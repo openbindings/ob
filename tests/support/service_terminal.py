@@ -1,0 +1,78 @@
+"""Drive the CLI on a pseudo-terminal and keep a transcript of the prompts."""
+import json
+import os
+import pty
+import select
+import subprocess
+import sys
+import termios
+import time
+
+master, slave = pty.openpty()
+child = subprocess.Popen(
+    [sys.argv[1], "--exact", "service_cases::service_driver", "--nocapture", "--quiet"],
+    stdin=slave, stderr=slave, stdout=subprocess.PIPE,
+)
+# This copy of the terminal stays open until the CLI has exited: on macOS the
+# last close of a terminal's child side discards output not yet read here.
+transcript = bytearray()
+cursor = 0
+deadline = time.monotonic() + 10
+steps = json.loads(os.environ["OB_SERVICE_TTY_STEPS"])
+# A person takes this long to answer each prompt.
+pause = float(os.environ.get("OB_SERVICE_TTY_PAUSE", "0"))
+
+
+def read_some():
+    """What the terminal shows within a moment: b"" while the CLI runs and
+    shows nothing new, None once it has exited and everything is read. The
+    exit is looked at first, so output written just before it is still read."""
+    exited = child.poll() is not None
+    ready, _, _ = select.select([master], [], [], 0 if exited else 0.05)
+    if ready:
+        try:
+            data = os.read(master, 8192)
+        except OSError:
+            data = b""
+        if data:
+            return data
+    return None if exited else b""
+
+
+try:
+    for end, answer in steps:
+        if end == "<paste until EOF>":
+            while termios.tcgetattr(master)[3] & termios.ECHO:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("terminal echo was not disabled")
+                time.sleep(0.01)
+            os.write(master, answer.encode() + b"\n\x04")
+            continue
+        while transcript.find(end.encode(), cursor) < 0:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("prompt did not arrive")
+            data = read_some()
+            if data is None:
+                # The CLI ended before asking; fail now rather than spin.
+                raise RuntimeError("terminal closed before the prompt")
+            transcript.extend(data)
+        cursor = transcript.index(end.encode(), cursor) + len(end.encode())
+        time.sleep(pause)
+        os.write(master, answer.encode() + b"\n")
+    while True:
+        if time.monotonic() >= deadline:
+            raise RuntimeError("terminal did not close")
+        data = read_some()
+        if data is None:
+            break
+        transcript.extend(data)
+    out, _ = child.communicate(timeout=5)
+    sys.stdout.buffer.write(out)
+    sys.stderr.buffer.write(transcript.replace(b"\r\n", b"\n"))
+    sys.exit(child.returncode)
+finally:
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+    os.close(slave)
+    os.close(master)

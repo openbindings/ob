@@ -1,0 +1,1315 @@
+//! `ob validate` (help/documents.md): each document against the rules, values
+//! against an operation's schemas, or a document's examples.
+mod at;
+mod kind_checks;
+use crate::{
+    exit::Status,
+    findings::{self, Place, Shown},
+    json::{self, Json, quoted},
+    obi::{self, Loaded, Problem, Reader},
+    output::{Warning, Warnings},
+    text,
+    values::{self, Outcome, Side},
+};
+use clap::ArgMatches;
+pub(crate) use kind_checks::rejected;
+use openbindings::{Conformance, ConformantDocument, Evidence, Operation, ValidationReport};
+use std::{
+    borrow::Cow,
+    io::{self, Write},
+};
+
+pub(crate) fn run(matches: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
+    let quiet = flag(matches, "quiet");
+    let json = matches
+        .get_one::<String>("format")
+        .is_some_and(|f| f == "json");
+    let mut output = Output {
+        quiet,
+        report: (!quiet && json).then(json::Documents::default),
+        warnings,
+    };
+    let documents = strings(matches, "obi");
+    let mut reader = Reader::new(warnings);
+    let mut status = Status::Done;
+    let operation = matches.get_one::<String>("operation");
+    let values = ["input", "output"]
+        .iter()
+        .any(|side| !strings(matches, side).is_empty());
+    match operation {
+        Some(name) if values => {
+            status = check_values(&mut reader, &documents[0], name, matches, &mut output)?;
+        }
+        _ => {
+            // With --at, one entry per document and pointer (choice 74).
+            let pointers = strings(matches, "at");
+            // --kinds and --examples add to the document check (choice 67).
+            let wanted = Wanted {
+                kinds: flag(matches, "kinds"),
+                examples: flag(matches, "examples").then_some(operation.map(String::as_str)),
+                several: documents.len() * pointers.len().max(1) > 1,
+            };
+            for document in &documents {
+                status = status.and(if pointers.is_empty() {
+                    check_document(&mut reader, document, &wanted, &mut output)?
+                } else {
+                    at::check(&mut reader, document, &pointers, &wanted, &mut output)?
+                });
+            }
+        }
+    }
+    if let Some(report) = output.report
+        && !report.finish(warnings)?
+    {
+        return Ok(Status::Done.code());
+    }
+    Ok(status.code())
+}
+
+/// Where results, hints and the JSON report go (spine, R6): results to
+/// standard output, `error:`, `warning:` and `hint:` lines to standard error;
+/// `-q` keeps only errors, and `-F json` replaces the text results with one
+/// report written at the end.
+struct Output<'a> {
+    quiet: bool,
+    report: Option<json::Documents>,
+    warnings: &'a Warnings,
+}
+
+impl Output<'_> {
+    fn line(&self, line: &str) -> io::Result<()> {
+        if self.quiet || self.report.is_some() {
+            return Ok(());
+        }
+        writeln!(crate::output::stdout(), "{}", text::visible(line))
+    }
+
+    fn note(&self, label: &str, text: &str) -> io::Result<()> {
+        if self.quiet {
+            return Ok(());
+        }
+        crate::output::diagnostic(&mut crate::output::stderr(), label, text)
+    }
+
+    fn error(&self, line: &str, details: &[String], hints: &[String]) -> io::Result<()> {
+        let hints = if self.quiet { &[] } else { hints };
+        let mut err = crate::output::stderr();
+        crate::output::message(&mut err, "error", text::visible(line), details, hints)
+    }
+
+    /// A document not checked: its error and hints, and its report entry.
+    fn problem(
+        &mut self,
+        entry: Vec<(&'static str, Json)>,
+        problem: &Problem,
+    ) -> io::Result<Status> {
+        self.fail(problem)?;
+        self.not_checked(entry, problem)?;
+        Ok(problem.status)
+    }
+
+    /// A problem's error, detail lines and hints.
+    fn fail(&self, problem: &Problem) -> io::Result<()> {
+        self.error(&problem.line(), &problem.details, &problem.hints)
+    }
+
+    /// The report entry of a document not checked for `problem`.
+    fn not_checked(
+        &mut self,
+        mut entry: Vec<(&'static str, Json)>,
+        problem: &Problem,
+    ) -> io::Result<()> {
+        // Every mode marks a document whose check was not made alike
+        // (e2e3-ci C8).
+        if !entry.iter().any(|(name, _)| *name == "conclusion") {
+            entry.push(("conclusion", Json::string("not-checked")));
+        }
+        entry.push(("error", problem.json()));
+        self.entry(|| Json::Object(entry))
+    }
+
+    fn entry(&mut self, make: impl FnOnce() -> Json) -> io::Result<()> {
+        match &mut self.report {
+            Some(report) => report.entry(make(), self.warnings),
+            None => Ok(()),
+        }
+    }
+}
+
+// ---- Documents
+
+/// What the document check adds once a document conforms (choice 67): its
+/// kind data, and its examples, of every operation or of the one named.
+struct Wanted<'a> {
+    kinds: bool,
+    examples: Option<Option<&'a str>>,
+    /// The run checks several documents, so example lines name theirs.
+    several: bool,
+}
+
+impl Wanted<'_> {
+    /// What a document that does not conform leaves unchecked.
+    fn skipped(&self) -> Option<&'static str> {
+        match (self.kinds, self.examples.is_some()) {
+            (true, true) => Some("kind data and examples not checked"),
+            (true, false) => Some("kind data not checked"),
+            (false, true) => Some("examples not checked"),
+            (false, false) => None,
+        }
+    }
+}
+
+fn check_document(
+    reader: &mut Reader<'_>,
+    argument: &str,
+    wanted: &Wanted<'_>,
+    output: &mut Output<'_>,
+) -> io::Result<Status> {
+    match reader.read(argument) {
+        Ok(loaded) => check_loaded(argument, &loaded, wanted, output),
+        Err(problem) => output.problem(vec![("document", Json::string(argument))], &problem),
+    }
+}
+
+/// The check of a document read: its own, or with --at the OBI selected in
+/// it (choice 74), which is checked alike.
+fn check_loaded(
+    argument: &str,
+    loaded: &Loaded,
+    wanted: &Wanted<'_>,
+    output: &mut Output<'_>,
+) -> io::Result<Status> {
+    let not_checked = || first_members(argument, loaded);
+    // Kind data and examples rest on what the document means, so they are
+    // checked once it conforms (§10); a document that does not conform gets
+    // its findings, and its result line says what was not checked.
+    let Some(document) = loaded.validation.conformant() else {
+        return check_rules(argument, loaded, wanted, output);
+    };
+    let operations = match wanted.examples {
+        None => None,
+        Some(None) => Some(in_order(&document)),
+        Some(Some(name)) => match resolved(&document, name, argument) {
+            Ok(operation) => Some(vec![operation]),
+            Err(problem) => {
+                // ob show reads a whole file, so it lists no operations of
+                // an OBI inside one.
+                let problem = match loaded.within {
+                    Some(_) => listed_by(problem, &document, None),
+                    None => listed(problem, &document, argument, "<obi>"),
+                };
+                return output.problem(not_checked(), &problem);
+            }
+        },
+    };
+    let mut status = Status::Done;
+    let mut summaries = Vec::new();
+    let mut checks = None;
+    if wanted.kinds {
+        let kinds = crate::installed_kinds::source_kinds(document.value());
+        let registry =
+            match crate::installed_kinds::registry_for_kinds(None, &kinds, output.warnings) {
+                Ok(registry) => registry,
+                Err(problem) => return output.problem(not_checked(), &problem),
+            };
+        let run = kind_checks::Checks::run(argument, &document, loaded, output, &registry)?;
+        summaries.push(run.summary(
+            document.sources().map_or(0, |s| s.len()),
+            document.bindings().map_or(0, |s| s.len()),
+        ));
+        status = status.and(run.status());
+        checks = Some(run);
+    }
+    let listed = operations.map(|operations| {
+        let named = wanted.examples.is_some_and(|name| name.is_some());
+        check_examples(&document, loaded, &operations, named)
+    });
+    if let Some(listed) = &listed {
+        listed.print(output, wanted.several)?;
+        summaries.push(listed.summary());
+        status = status.and(listed.status());
+    }
+    let summary = (!summaries.is_empty()).then(|| summaries.join("; "));
+    output.line(&result(
+        &loaded.shown(),
+        loaded.validation.report(),
+        0,
+        summary.as_deref(),
+    ))?;
+    // Every warning follows the result line (S2): the kind check's first,
+    // as its clause leads the summary, then the examples' and the external
+    // schemas'. Without --kinds, the kind data warning takes its place.
+    // --kinds and --examples list every entry and value, so only the plain
+    // check counts those that fail and warns of them; with the option the
+    // count is not taken, which is not the same as 0 (choices 72, 74).
+    let failing_kind_data = match &mut checks {
+        Some(checks) => {
+            checks.warn(output);
+            None
+        }
+        None => warn_about_kind_data(argument, &document, loaded, output)?,
+    };
+    let failing = match &listed {
+        None => warn_about_examples(argument, loaded, &document, output)?,
+        Some(_) => None,
+    };
+    let external = external_schemas(&document, loaded);
+    warn_about_external_schemas(argument, loaded, &external, output)?;
+    output.entry(|| {
+        let mut entry = document_entry(argument, loaded, &[]);
+        entry.push((
+            "externalSchemas",
+            Json::Array(external.iter().map(ExternalSchema::json).collect()),
+        ));
+        if let Some(failing) = failing {
+            entry.push(("failingExampleValues", Json::Number(failing)));
+        }
+        if let Some(failing) = failing_kind_data {
+            entry.push(("failingKindData", Json::Number(failing)));
+        }
+        if let Some(checks) = checks {
+            entry.push(("kinds", Json::Array(checks.rows)));
+        }
+        if let Some(listed) = &listed {
+            entry.push(("examples", results(listed.checked())));
+        }
+        Json::Object(entry)
+    })?;
+    Ok(status)
+}
+
+/// A document that does not conform: its findings and its result, which
+/// say what was not checked.
+fn check_rules(
+    argument: &str,
+    loaded: &Loaded,
+    wanted: &Wanted<'_>,
+    output: &mut Output<'_>,
+) -> io::Result<Status> {
+    let report = loaded.validation.report();
+    let shown = findings::shown(loaded);
+    for (line, hint) in findings::lines(&shown, &text::name(&loaded.name)) {
+        output.line(&line)?;
+        if let Some(hint) = hint {
+            output.note("hint", hint)?;
+        }
+    }
+    let count = findings::runs(&shown).count();
+    output.line(&result(&loaded.shown(), report, count, wanted.skipped()))?;
+    // The route adds the whole file as a source, so an OBI inside one gets
+    // none.
+    if loaded.within.is_none()
+        && let Some(route) = crate::documents::openapi_hint(loaded, argument)
+    {
+        output.note("hint", &route)?;
+    }
+    output.entry(|| Json::Object(document_entry(argument, loaded, &shown)))?;
+    Ok(match report.conclusion {
+        Conformance::Conformant => Status::Done,
+        Conformance::NonConformant => Status::No,
+        Conformance::Undetermined => Status::NoVerdict,
+    })
+}
+
+/// A schema a conformant document references but does not contain, with
+/// each reference to it, in document order (choice 66).
+struct ExternalSchema {
+    resource: String,
+    /// Each reference: the URI it names, and where it is.
+    references: Vec<(String, Place)>,
+}
+
+impl ExternalSchema {
+    fn json(&self) -> Json {
+        Json::Object(vec![
+            ("uri", Json::string(&self.resource)),
+            (
+                "references",
+                Json::Array(self.references.iter().map(|(_, at)| location(at)).collect()),
+            ),
+        ])
+    }
+}
+
+/// A reference to a schema neither the document nor ob holds: one that,
+/// resolved against any enclosing `$id`, names a resource no schema of the
+/// document declares, which the SDK leaves unresolved for want of that
+/// resource and ob never fetches for a check (choice 33). A JSON Schema
+/// meta-schema the evaluator carries resolves, so a reference to one is not
+/// external. This is ob's one reading of an external reference: ob validate
+/// warns of each (choice 66), ob bundle embeds each and no other (choice 72),
+/// and ob invoke refuses an operation whose schemas reach one
+/// (ERR_EXTERNAL_SCHEMA).
+pub(crate) struct External<'a> {
+    /// The resource, which ob bundle embeds under its `$id`.
+    pub(crate) resource: &'a str,
+    /// What the reference names: the resource, with its fragment.
+    pub(crate) uri: String,
+}
+
+pub(crate) fn external(reference: &openbindings::Reference) -> Option<External<'_>> {
+    if reference.location.retrieval_uri.is_some() {
+        return None;
+    }
+    let openbindings::ReferenceResolution::Unresolved { detail } = &reference.resolution else {
+        return None;
+    };
+    let resource = detail.resource_uri.as_deref()?;
+    let fragment = reference
+        .spelling
+        .as_deref()
+        .and_then(|s| s.find('#').map(|i| &s[i..]))
+        .unwrap_or("");
+    Some(External {
+        resource,
+        uri: format!("{resource}{fragment}"),
+    })
+}
+
+/// The external schemas a conformant document references, each once, in
+/// the order of its first reference.
+fn external_schemas(document: &ConformantDocument, loaded: &Loaded) -> Vec<ExternalSchema> {
+    let openbindings::ReferenceReport::Complete { references } = document.document().references()
+    else {
+        return vec![];
+    };
+    let mut sites: Vec<_> = references
+        .iter()
+        .filter_map(|reference| {
+            let found = external(reference)?;
+            let at = document.locate(&reference.location)?;
+            Some((found.resource.to_owned(), found.uri, loaded.place(&at)))
+        })
+        .collect();
+    sites.sort_by_key(|(_, _, at)| at.offset);
+    let mut schemas: Vec<ExternalSchema> = Vec::new();
+    for (resource, uri, at) in sites {
+        match schemas.iter_mut().find(|s| s.resource == resource) {
+            Some(schema) => schema.references.push((uri, at)),
+            None => schemas.push(ExternalSchema {
+                resource,
+                references: vec![(uri, at)],
+            }),
+        }
+    }
+    schemas
+}
+
+/// One warning for each external schema, naming it and its references,
+/// then the command that embeds them (R3, choice 66). Like the examples
+/// warning, it changes neither the result nor the exit status. ob bundle
+/// changes whole documents, so an OBI inside a file gets the warning alone
+/// (choice 74).
+fn warn_about_external_schemas(
+    argument: &str,
+    loaded: &Loaded,
+    schemas: &[ExternalSchema],
+    output: &Output<'_>,
+) -> io::Result<()> {
+    for schema in schemas {
+        let mut warning = Warning::new(format!(
+            "{} references a schema it does not contain",
+            loaded.shown()
+        ));
+        for (uri, at) in &schema.references {
+            let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
+            warning.detail(format!("{} (at {pointer})", text::visible(uri)));
+        }
+        output.warnings.warn(warning);
+    }
+    if loaded.within.is_some() {
+        return Ok(());
+    }
+    let pronoun = match schemas.len() {
+        0 => return Ok(()),
+        1 => "it",
+        _ => "them",
+    };
+    output.note(
+        "hint",
+        &format!("ob bundle {} embeds {pronoun}", operand(argument, "<obi>")),
+    )
+}
+
+/// The number of sources and bindings whose data fails the check of a kind
+/// this ob supports built in, after one warning when there are any (choice
+/// 74): the check --kinds makes, asking no delegate and fetching nothing.
+/// Like the examples warning, it changes neither the result nor the exit
+/// status, and -q, which prints neither, checks nothing.
+fn warn_about_kind_data(
+    argument: &str,
+    doc: &ConformantDocument,
+    loaded: &Loaded,
+    output: &Output<'_>,
+) -> io::Result<Option<usize>> {
+    if output.quiet {
+        return Ok(None);
+    }
+    let checks = kind_checks::Checks::built_in(argument, doc, loaded)?;
+    if let Some(warning) = checks.failing(&command(argument, loaded)) {
+        output.warnings.warn(warning);
+    }
+    Ok(Some(checks.failed()))
+}
+
+/// [warn_about_kind_data]'s warning of a document another command reads,
+/// without its prefix, `validate` being the command that checks it.
+pub(crate) fn kind_data_warning(
+    argument: &str,
+    doc: &ConformantDocument,
+    loaded: &Loaded,
+    validate: &str,
+) -> io::Result<Option<String>> {
+    let checks = kind_checks::Checks::built_in(argument, doc, loaded)?;
+    Ok(checks.failing(validate))
+}
+
+/// The number of example values whose outcome is `fails`, after one warning
+/// when there are any. A value with no verdict or an undefined result is not
+/// counted. -q prints neither the warning nor a report, so nothing is
+/// counted then.
+fn warn_about_examples(
+    argument: &str,
+    loaded: &Loaded,
+    doc: &ConformantDocument,
+    output: &Output<'_>,
+) -> io::Result<Option<usize>> {
+    if output.quiet {
+        return Ok(None);
+    }
+    let failing = values::failing_examples(doc);
+    if failing == 0 {
+        return Ok(Some(0));
+    }
+    let command = format!("{} --examples", command(argument, loaded));
+    let warning = if failing == 1 {
+        format!("an example value fails its schema; {command} lists it")
+    } else {
+        format!("{failing} example values fail their schemas; {command} lists them")
+    };
+    output.warnings.warn(warning);
+    Ok(Some(failing))
+}
+
+/// The last line for a document: its result, with the number of findings
+/// shown, with --kinds what the kind check found, and the specification
+/// applied.
+fn result(name: &str, report: &ValidationReport, count: usize, kinds: Option<&str>) -> String {
+    // The revision is named as ob --version and the JSON report name it
+    // (e2e3-newcomer step 1).
+    let applied = format!(
+        "OpenBindings {}, revision {}",
+        report.release,
+        short(report.revision)
+    );
+    let findings = format!(
+        "{count} finding{}{}",
+        if count == 1 { "" } else { "s" },
+        if report.findings_truncated {
+            ", more not shown"
+        } else {
+            ""
+        }
+    );
+    let state = match report.conclusion {
+        Conformance::Conformant => "conformant".to_owned(),
+        Conformance::NonConformant => format!("non-conformant, {findings}"),
+        Conformance::Undetermined => format!("conformance undetermined, {findings}"),
+    };
+    let kinds = kinds.map(|kinds| format!("; {kinds}")).unwrap_or_default();
+    format!("{name}: {state}{kinds} ({applied})")
+}
+
+fn short(revision: &str) -> &str {
+    revision.get(..7).unwrap_or(revision)
+}
+
+/// The members every checked document's entry has; a conformant document's
+/// check adds what it found beyond the rules.
+fn document_entry(
+    argument: &str,
+    loaded: &Loaded,
+    shown: &[Shown<'_>],
+) -> Vec<(&'static str, Json)> {
+    let report = loaded.validation.report();
+    let conclusion = match report.conclusion {
+        Conformance::Conformant => "conformant",
+        Conformance::NonConformant => "non-conformant",
+        Conformance::Undetermined => "undetermined",
+    };
+    // One finding for each run (findings::runs), under its first rule.
+    let findings = findings::runs(shown).map(|run| {
+        let shown = &run[0];
+        let finding = shown.finding;
+        let mut members = vec![
+            ("rule", Json::string(finding.rule)),
+            ("status", Json::string(evidence(finding.status))),
+            ("code", Json::string(finding.code)),
+        ];
+        if let Some(place) = &shown.place {
+            members.push(("location", location(place)));
+        }
+        members.push(("message", Json::string(findings::run_message(run))));
+        if let Some(hint) = &shown.hint {
+            members.push(("operation", Json::string(&hint.operation)));
+        } else if let Some(suggestion) = &shown.suggestion {
+            members.push(("suggestion", Json::string(&suggestion.name)));
+        }
+        Json::Object(members)
+    });
+    let mut members = first_members(argument, loaded);
+    members.extend([
+        (
+            "specification",
+            Json::Line(vec![
+                ("release", Json::string(report.release)),
+                ("revision", Json::string(short(report.revision))),
+            ]),
+        ),
+        ("conclusion", Json::string(conclusion)),
+        (
+            "rules",
+            Json::Object(
+                report
+                    .evidence
+                    .iter()
+                    .map(|(rule, status)| (*rule, Json::string(evidence(*status))))
+                    .collect(),
+            ),
+        ),
+        ("findings", Json::Array(findings.collect())),
+        ("findingsTruncated", Json::Bool(report.findings_truncated)),
+    ]);
+    members
+}
+
+/// The members every entry starts with: the document as given, and with
+/// --at the pointer as given (section 5).
+fn first_members(argument: &str, loaded: &Loaded) -> Vec<(&'static str, Json)> {
+    match &loaded.within {
+        Some(within) => at::entry(argument, &within.pointer.to_string()),
+        None => vec![("document", Json::string(argument))],
+    }
+}
+
+/// The ob validate command for an entry, as a hint or warning gives it
+/// (STYLE S6): the document, and with --at its pointer, quoted for the
+/// shell (choice 74).
+fn command(argument: &str, loaded: &Loaded) -> String {
+    let mut command = format!("ob validate {}", operand(argument, "<obi>"));
+    if let Some(within) = &loaded.within {
+        command.push_str(" --at ");
+        command.push_str(&text::shell(&within.pointer.to_string()));
+    }
+    command
+}
+
+fn evidence(status: Evidence) -> &'static str {
+    match status {
+        Evidence::Met => "met",
+        Evidence::Violated => "violated",
+        Evidence::Inconclusive => "inconclusive",
+        Evidence::NotApplicable => "not-applicable",
+    }
+}
+
+pub(crate) fn location(place: &Place) -> Json {
+    let mut members = Vec::new();
+    if let Some(pointer) = &place.pointer {
+        members.push(("pointer", Json::Pointer(pointer.clone())));
+    }
+    members.extend([
+        ("line", Json::Number(place.line)),
+        ("column", Json::Number(place.column)),
+        ("offset", Json::Number(place.offset)),
+    ]);
+    Json::Line(members)
+}
+
+// ---- Values and examples
+
+/// A conformant document, which values and examples need (spine, R3): a
+/// non-conformant one is refused, an undetermined one gets no verdict.
+fn conformant(
+    reader: &mut Reader<'_>,
+    argument: &str,
+    what: &str,
+    name: Option<&str>,
+) -> Result<ConformantDocument, Problem> {
+    let loaded = reader.read(argument)?;
+    require_conformant(&loaded, argument, what).map_err(|mut problem| {
+        if let Some(name) = name
+            && let Some(keys) = ambiguous_keys(&loaded, name)
+        {
+            problem.message.push_str("; ");
+            problem
+                .message
+                .push_str(&crate::names::ambiguous(name, &keys));
+        }
+        problem
+    })
+}
+
+/// The keys of the operations `name` identifies, in document order, when a
+/// violation of OBI-05 gives it more than one.
+fn ambiguous_keys<'a>(loaded: &'a Loaded, name: &str) -> Option<Vec<&'a str>> {
+    if loaded.validation.report().evidence.get("OBI-05") != Some(&Evidence::Violated) {
+        return None;
+    }
+    let entries = loaded
+        .validation
+        .document()?
+        .value()
+        .get("operations")?
+        .members()?;
+    let keys: Vec<_> = entries
+        .filter_map(|entry| {
+            let key = entry.name.as_str()?;
+            let aliases = entry.value.get("aliases").and_then(|v| v.elements());
+            (key == name
+                || aliases.is_some_and(|mut aliases| aliases.any(|a| a.as_str() == Some(name))))
+            .then_some(key)
+        })
+        .collect();
+    (keys.len() > 1).then_some(keys)
+}
+
+fn require_conformant(
+    loaded: &Loaded,
+    argument: &str,
+    what: &str,
+) -> Result<ConformantDocument, Problem> {
+    if let Some(document) = loaded.validation.conformant() {
+        return Ok(document);
+    }
+    let report = loaded.validation.report();
+    let (status, code, state, named) = match report.conclusion {
+        Conformance::NonConformant => (
+            Status::Refused,
+            "ERR_DOCUMENT_NON_CONFORMANT",
+            format!("{} is non-conformant", text::name(&loaded.name)),
+            Evidence::Violated,
+        ),
+        _ => (
+            Status::NoVerdict,
+            "ERR_DOCUMENT_UNDETERMINED",
+            format!("{} is undetermined", text::name(&loaded.name)),
+            Evidence::Inconclusive,
+        ),
+    };
+    let rules: Vec<_> = report
+        .evidence
+        .iter()
+        .filter(|(_, status)| **status == named)
+        .map(|(rule, _)| *rule)
+        .collect();
+    Err(Problem::new(
+        status,
+        code,
+        format!("{state} ({}), so {what}", rules.join(", ")),
+    )
+    .hint(format!(
+        "ob validate {} lists the findings",
+        operand(argument, "<obi>")
+    )))
+}
+
+/// A document argument in a copyable command (STYLE S6): quoted for the
+/// shell, or for standard input, whose bytes cannot be read twice, the
+/// placeholder of the argument it was given as.
+pub(crate) fn operand<'a>(argument: &'a str, placeholder: &'a str) -> Cow<'a, str> {
+    if argument == "-" {
+        text::shell(placeholder)
+    } else {
+        text::document_argument(argument)
+    }
+}
+
+/// The operation a name identifies, its key or an alias (spine, R4). A name
+/// that identifies none is the Operation Invoker's ERR_OPERATION_NOT_FOUND,
+/// a requested name that cannot be resolved, in every command that takes an
+/// operation's name (choice 75; STYLE S4).
+pub(crate) fn resolved(
+    document: &ConformantDocument,
+    name: &str,
+    argument: &str,
+) -> Result<Operation, Problem> {
+    if let Some(operation) = document.resolve_operation(name) {
+        return Ok(operation);
+    }
+    let problem = not_found(name, &obi::shown_name(argument));
+    Err(match suggestion(document, name) {
+        Some(suggestion) => problem.hint(format!("did you mean {suggestion}?")),
+        None => problem,
+    })
+}
+
+/// The refusal of `name`, which identifies no operation of `document`, a
+/// document as prose names it: its sentence and code, before any hint.
+pub(crate) fn not_found(name: &str, document: &str) -> Problem {
+    Problem::new(
+        Status::Trouble,
+        "ERR_OPERATION_NOT_FOUND",
+        format!(
+            "no operation named {} in {}",
+            quoted(name),
+            text::name(document)
+        ),
+    )
+}
+
+/// [resolved]'s refusal, when no identifier is close, with what there is:
+/// the document's operation keys in document order, in the form every name
+/// that identifies nothing takes (crate::names). A refusal with a
+/// did-you-mean is returned as it is.
+pub(crate) fn listed(
+    problem: Problem,
+    document: &ConformantDocument,
+    argument: &str,
+    placeholder: &str,
+) -> Problem {
+    let show = format!("ob show {}", operand(argument, placeholder));
+    listed_by(problem, document, Some(show))
+}
+
+/// [listed], with `show`, the command that lists the operations, if there
+/// is one.
+fn listed_by(mut problem: Problem, document: &ConformantDocument, show: Option<String>) -> Problem {
+    if !problem.hints.is_empty() {
+        return problem;
+    }
+    let keys = crate::names::keys(document.document().value().view(), "operations");
+    let there = crate::names::There {
+        holder: "it",
+        noun: ("operation", "operations"),
+        names: &keys,
+        list: show,
+    };
+    let fallback = there.fallback();
+    problem.message.push_str(&fallback.clause);
+    problem.details.extend(fallback.details);
+    problem.hints.extend(fallback.hint);
+    problem
+}
+
+/// The identifier closest to a mistyped name, when one is close: within a
+/// third of its length in edits, and never more than R4's three
+/// (crate::names::MOST_EDITS).
+pub(crate) fn suggest_key<'a>(name: &str, keys: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let len = name.chars().count();
+    let threshold = (len / 3).min(crate::names::MOST_EDITS);
+    keys.filter(|key| key.chars().count().abs_diff(len) <= threshold)
+        .map(|key| (distance(name, key), key))
+        .filter(|(d, _)| *d <= threshold)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, key)| key)
+}
+
+fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
+    // Every identifier, key or alias, with the key an alias identifies.
+    let operations: Vec<_> = document.operations().into_iter().collect();
+    let identifiers: Vec<(&str, Option<&str>)> = operations
+        .iter()
+        .flat_map(|operation| {
+            let key = operation.key();
+            let aliases = operation.aliases().into_iter().flatten();
+            std::iter::once((key, None)).chain(aliases.map(move |a| (a, Some(key))))
+        })
+        .collect();
+    let ids = || identifiers.iter().map(|(id, _)| *id);
+    // A name in a part's or a reference's shape means the operation it names
+    // (`health` for `operations/health`), before any typo's match (R4).
+    let close = crate::names::operation_meant(name)
+        .and_then(|meant| ids().find(|id| *id == meant))
+        .or_else(|| crate::names::closest(name, ids()))?;
+    let (identifier, of) = identifiers.iter().find(|(id, _)| *id == close)?;
+    Some(match of {
+        None => text::visible(identifier).into_owned(),
+        Some(key) => format!(
+            "{}, an alias of {}",
+            text::visible(identifier),
+            text::visible(key)
+        ),
+    })
+}
+
+/// The edit distance names are suggested by (crate::names).
+pub(crate) use crate::names::distance;
+
+/// The conclusion of an entry whose values or examples were checked, which
+/// only a conformant document allows: every validate entry carries one, as
+/// a document that was not checked carries not-checked (e2e4-ci C2).
+fn conformant_entry() -> (&'static str, Json) {
+    ("conclusion", Json::string("conformant"))
+}
+
+/// One value checked: what labels it, and its result.
+struct Checked {
+    members: Vec<(&'static str, Json)>,
+    label: String,
+    /// The label's width with its side spelled `output`, so `input` and
+    /// `output` results line up.
+    width: usize,
+    outcome: Outcome,
+}
+
+fn check_values(
+    reader: &mut Reader<'_>,
+    argument: &str,
+    name: &str,
+    matches: &ArgMatches,
+    output: &mut Output<'_>,
+) -> io::Result<Status> {
+    // The values are arguments: read them all before anything is checked.
+    let mut sides = Vec::new();
+    for side in ["input", "output"] {
+        let mut values = Vec::new();
+        let arguments = strings(matches, side);
+        for (index, value) in arguments.iter().enumerate() {
+            let position = values::position(index, arguments.len());
+            match values::read(value, &format!("--{side}"), position) {
+                Ok(read) => values.extend(read),
+                Err(unread) => {
+                    // A bad argument, before any document was read: the run
+                    // prints no report (STYLE S12), as for a usage error.
+                    output.error(&unread.message, &[], unread.hint.as_slice())?;
+                    output.report = None;
+                    return Ok(Status::Trouble);
+                }
+            }
+        }
+        sides.push((side, values));
+    }
+    let entry = vec![("document", Json::string(argument))];
+    let document = match conformant(
+        reader,
+        argument,
+        "values cannot be checked against it",
+        Some(name),
+    ) {
+        Ok(document) => document,
+        Err(problem) => return output.problem(entry, &problem),
+    };
+    let operation = match resolved(&document, name, argument) {
+        Ok(operation) => operation,
+        Err(problem) => {
+            let problem = listed(problem, &document, argument, "<obi>");
+            return output.problem(entry, &problem);
+        }
+    };
+    let mut checked = Vec::new();
+    for (side, values) in &sides {
+        if values.is_empty() {
+            continue;
+        }
+        let schema = if *side == "input" {
+            Side::input(&operation)
+        } else {
+            Side::output(&operation)
+        };
+        for (index, value) in values.iter().enumerate() {
+            checked.push(Checked {
+                members: vec![
+                    ("side", Json::string(*side)),
+                    ("index", Json::Number(index)),
+                ],
+                label: format!("{side} {}", index + 1),
+                width: format!("output {}", index + 1).len(),
+                outcome: schema.check(value, &document),
+            });
+        }
+    }
+    let key = operation.key();
+    if key == name {
+        output.line(key)?;
+    } else {
+        output.line(&format!("{key} (identified by its alias {name})"))?;
+    }
+    print(output, &checked, width(&checked), None)?;
+    bundle_hint(output, &checked, argument)?;
+    // A whole value given as an object where the schema takes the value
+    // itself: one hint per side, after the results.
+    for side in ["input", "output"] {
+        let hint = checked
+            .iter()
+            .filter(|c| c.label.starts_with(side))
+            .find_map(|c| values::scalar_hint(&c.outcome, side, key));
+        if let Some(hint) = hint {
+            output.note("hint", &hint)?;
+        }
+    }
+    let identified = if key == name { "key" } else { "alias" };
+    output.entry(|| {
+        Json::Object(vec![
+            ("document", Json::string(argument)),
+            conformant_entry(),
+            ("operation", Json::string(key)),
+            ("identifiedBy", Json::string(identified)),
+            ("results", results(checked.iter())),
+        ])
+    })?;
+    // Values need a schema to check against: no-schema answers nothing.
+    Ok(checked
+        .iter()
+        .map(|c| match c.outcome {
+            Outcome::Satisfies => Status::Done,
+            Outcome::Fails(_) => Status::No,
+            _ => Status::NoVerdict,
+        })
+        .fold(Status::Done, Status::and))
+}
+
+/// One document's examples, checked and waiting to print.
+struct Listed {
+    /// The file, as a problem's line names it.
+    name: String,
+    /// The entry, as an operation's line names it among several: the
+    /// document, or with --at the OBI in it ([`Loaded::shown`]).
+    label: String,
+    /// Each operation listed, with its results; an operation with none is
+    /// listed only when --operation named it.
+    groups: Vec<(String, Vec<Checked>)>,
+    /// What there is none of: examples, or example values.
+    empty: &'static str,
+}
+
+impl Listed {
+    fn checked(&self) -> impl Iterator<Item = &Checked> {
+        self.groups.iter().flat_map(|(_, checked)| checked)
+    }
+
+    /// The document's lines, before its result line, each operation naming
+    /// the document when the run checks several, as fmt names each document
+    /// then (e2e3-newcomer C3). A failing value's problem is located in the
+    /// document as a finding is (e2e4-ci F9, e2e4-contracts C5).
+    fn print(&self, output: &Output<'_>, several: bool) -> io::Result<()> {
+        let prefix = if several {
+            format!("{}: ", self.label)
+        } else {
+            String::new()
+        };
+        let width = width(self.checked());
+        for (key, checked) in &self.groups {
+            output.line(&format!("{prefix}{}", text::visible(key)))?;
+            if checked.is_empty() {
+                output.line(&format!("  {}", self.empty))?;
+            }
+            print(output, checked, width, Some(&self.name))?;
+        }
+        Ok(())
+    }
+
+    /// What the examples came to, for the document's result line (J7, J14),
+    /// in the words the --kinds summary uses.
+    fn summary(&self) -> String {
+        let (mut total, mut failed, mut undecided, mut unschematic) = (0, 0, 0, 0);
+        for checked in self.checked() {
+            total += 1;
+            match checked.outcome {
+                Outcome::Fails(_) => failed += 1,
+                Outcome::Undefined { .. } | Outcome::NoVerdict { .. } => undecided += 1,
+                Outcome::NoSchema => unschematic += 1,
+                Outcome::Satisfies => {}
+            }
+        }
+        if total == 0 {
+            return self.empty.to_owned();
+        }
+        let values = |n: usize| {
+            if n == 1 {
+                "1 example value".to_owned()
+            } else {
+                format!("{n} example values")
+            }
+        };
+        let of = if total == 1 {
+            "1 example value".to_owned()
+        } else {
+            format!("{total} example values")
+        };
+        let failures = match failed {
+            0 => None,
+            1 => Some(format!("1 of {of} fails its schema")),
+            n => Some(format!("{n} of {of} fail their schemas")),
+        };
+        let satisfied = total - failed - undecided - unschematic;
+        match (failures, undecided) {
+            (Some(failed), 0) => failed,
+            (Some(failed), n) => format!("{failed}; {n} without a verdict"),
+            (None, n) if n > 0 => format!("{} without a verdict", values(n)),
+            _ => {
+                let mut parts = Vec::new();
+                if satisfied > 0 {
+                    parts.push(if satisfied == 1 {
+                        "1 example value satisfies its schema".to_owned()
+                    } else {
+                        format!("{satisfied} example values satisfy their schemas")
+                    });
+                }
+                if unschematic > 0 {
+                    let verb = if unschematic == 1 { "has" } else { "have" };
+                    parts.push(format!("{} {verb} no schema", values(unschematic)));
+                }
+                parts.join("; ")
+            }
+        }
+    }
+
+    /// An example makes no claim where its side has no schema (choice 29).
+    fn status(&self) -> Status {
+        self.checked()
+            .map(|c| match c.outcome {
+                Outcome::Fails(_) => Status::No,
+                Outcome::Undefined { .. } | Outcome::NoVerdict { .. } => Status::NoVerdict,
+                _ => Status::Done,
+            })
+            .fold(Status::Done, Status::and)
+    }
+}
+
+/// The examples of `operations`, each value checked against its side's
+/// schema. `named` says --operation named the one operation, which is
+/// listed even when it has no example values.
+fn check_examples(
+    document: &ConformantDocument,
+    loaded: &Loaded,
+    operations: &[Operation],
+    named: bool,
+) -> Listed {
+    let mut groups = Vec::new();
+    let mut has_examples = false;
+    for operation in operations {
+        let (mut inputs, mut outputs) = (None, None);
+        let mut checked = Vec::new();
+        for example in examples_in_order(operation) {
+            has_examples = true;
+            let given = [
+                ("input", example.input(), &mut inputs),
+                ("output", example.output(), &mut outputs),
+            ];
+            for (side, value, prepared) in given {
+                let Some(value) = value else { continue };
+                let schema = prepared.get_or_insert_with(|| {
+                    if side == "input" {
+                        Side::input(operation)
+                    } else {
+                        Side::output(operation)
+                    }
+                });
+                let key = example.key();
+                checked.push(Checked {
+                    members: vec![
+                        ("operation", Json::string(operation.key())),
+                        ("example", Json::string(key)),
+                        ("side", Json::string(side)),
+                    ],
+                    label: format!("example {}, {side}", text::visible(key)),
+                    width: format!("example {}, output", text::visible(key))
+                        .chars()
+                        .count(),
+                    outcome: in_file(schema.check(&value, document), loaded),
+                });
+            }
+        }
+        if !checked.is_empty() || named {
+            groups.push((operation.key().to_owned(), checked));
+        }
+    }
+    Listed {
+        label: loaded.shown(),
+        name: text::name(&loaded.name).into_owned(),
+        groups,
+        empty: if has_examples {
+            "no example values"
+        } else {
+            "no examples"
+        },
+    }
+}
+
+/// An example value's result, its problems placed in the file for an OBI
+/// inside one; their pointers stay within the value (`ob help output`).
+fn in_file(outcome: Outcome, loaded: &Loaded) -> Outcome {
+    match (&loaded.within, outcome) {
+        (Some(within), Outcome::Fails(mut problems)) => {
+            for problem in &mut problems {
+                problem.place = problem.place.take().map(|place| within.position(place));
+            }
+            Outcome::Fails(problems)
+        }
+        (_, outcome) => outcome,
+    }
+}
+
+/// The operations in document order, as ob show gives them (the SDK's list
+/// is sorted by key).
+fn in_order(document: &ConformantDocument) -> Vec<Operation> {
+    names(document.document().value().get("operations"))
+        .filter_map(|key| document.operation(key))
+        .collect()
+}
+
+/// An operation's examples in document order.
+fn examples_in_order(operation: &Operation) -> Vec<openbindings::Example> {
+    names(operation.value().get("examples"))
+        .filter_map(|key| operation.example(key))
+        .collect()
+}
+
+fn names(map: Option<openbindings::JsonRef<'_>>) -> impl Iterator<Item = &str> {
+    map.and_then(|m| m.members())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.name.as_str())
+}
+
+fn width<'a>(checked: impl IntoIterator<Item = &'a Checked>) -> usize {
+    checked.into_iter().map(|c| c.width).max().unwrap_or(0) + 3
+}
+
+/// Each result on a line, label then word, with a failing value's problems
+/// beneath its word, each as [`Problem::line`](crate::values::Problem::line)
+/// gives it: located in `document` for a value the document holds.
+fn print<'a>(
+    output: &Output<'_>,
+    checked: impl IntoIterator<Item = &'a Checked>,
+    width: usize,
+    document: Option<&str>,
+) -> io::Result<()> {
+    for c in checked {
+        let pad = width - c.label.chars().count();
+        let mut line = format!("  {}{:pad$}{}", c.label, "", c.outcome.word());
+        match &c.outcome {
+            Outcome::Undefined { code, message } => line.push_str(&format!(" ({code}): {message}")),
+            Outcome::NoVerdict {
+                reason,
+                code,
+                message,
+                ..
+            } => {
+                let why = if code == reason {
+                    reason.clone()
+                } else {
+                    format!("{reason}, {code}")
+                };
+                line.push_str(&format!(" ({why}): {}", text::visible(message)));
+            }
+            _ => {}
+        }
+        output.line(&line)?;
+        if let Outcome::Fails(problems) = &c.outcome {
+            for problem in problems {
+                let detail = problem.line(document);
+                output.line(&format!("{:indent$}{detail}", "", indent = 2 + width))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// When an answer rests on a schema the document does not contain, the
+/// command that embeds it (choice 33).
+fn bundle_hint<'a>(
+    output: &Output<'_>,
+    checked: impl IntoIterator<Item = &'a Checked>,
+    argument: &str,
+) -> io::Result<()> {
+    let mut references: Vec<&str> = checked
+        .into_iter()
+        .filter_map(|c| match &c.outcome {
+            Outcome::NoVerdict {
+                reference: Some(reference),
+                ..
+            } => Some(reference.as_str()),
+            _ => None,
+        })
+        .collect();
+    references.sort_unstable();
+    references.dedup();
+    let pronoun = match references.len() {
+        0 => return Ok(()),
+        1 => "it",
+        _ => "them",
+    };
+    output.note(
+        "hint",
+        &format!("ob bundle {} embeds {pronoun}", operand(argument, "<obi>")),
+    )
+}
+
+fn results<'a>(checked: impl Iterator<Item = &'a Checked>) -> Json {
+    Json::Array(
+        checked
+            .map(|c| {
+                let mut members = c.members.clone();
+                members.push(("outcome", Json::string(c.outcome.word())));
+                match &c.outcome {
+                    Outcome::Fails(problems) => {
+                        let problems = problems.iter().map(|problem| {
+                            let location = match &problem.place {
+                                Some(place) => location(place),
+                                None => Json::Line(vec![(
+                                    "pointer",
+                                    Json::Pointer(problem.pointer.clone()),
+                                )]),
+                            };
+                            Json::Object(vec![
+                                ("location", location),
+                                ("code", Json::string(&problem.code)),
+                                ("message", Json::string(&problem.message)),
+                            ])
+                        });
+                        members.push(("problems", Json::Array(problems.collect())));
+                    }
+                    Outcome::Undefined { code, message } => {
+                        members.push(("code", Json::string(code)));
+                        members.push(("message", Json::string(message)));
+                    }
+                    Outcome::NoVerdict {
+                        reason,
+                        code,
+                        message,
+                        ..
+                    } => {
+                        members.push(("reason", Json::string(reason)));
+                        members.push(("code", Json::string(code)));
+                        members.push(("message", Json::string(message)));
+                    }
+                    Outcome::Satisfies | Outcome::NoSchema => {}
+                }
+                Json::Object(members)
+            })
+            .collect(),
+    )
+}
+
+// ---- Arguments
+
+fn flag(matches: &ArgMatches, name: &str) -> bool {
+    matches.get_one::<bool>(name).copied().unwrap_or(false)
+}
+
+fn strings(matches: &ArgMatches, name: &str) -> Vec<String> {
+    matches
+        .get_many::<String>(name)
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operation_distance_trims_equal_unicode_edges() {
+        let prefix = "窓/".repeat(10_000);
+        let suffix = "/🍎".repeat(10_000);
+        let name = format!("{prefix}get{suffix}");
+        let mistyped = format!("{prefix}got{suffix}");
+        assert_eq!(distance(&name, &mistyped), 1);
+        assert_eq!(distance("é", "é🍎"), 1);
+        assert_eq!(distance("xé", "yé"), 1);
+    }
+}

@@ -37,7 +37,10 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
                 CommandId::from_path(path).is_some(),
                 "dispatch missing for {path}"
             );
-            assert!(summary(path).is_some(), "no -h summary for {path}");
+            assert!(
+                page_summary(cmd).contains("Print help (see more with '--help')"),
+                "no -h summary for {path}"
+            );
             let flags = reference["flags"].as_array().unwrap();
             let actual: Vec<_> = cmd
                 .get_arguments()
@@ -65,11 +68,11 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
                     f["required"].as_bool().unwrap(),
                     "{path} --{name} required"
                 );
+                // A flag takes no value (section 3, choice 79).
                 let takes_value = f["takesValue"].as_bool().unwrap();
-                let is_boolean = arg
-                    .get_value_names()
-                    .is_some_and(|names| names[0] == "BOOL");
-                assert_eq!(takes_value, !is_boolean, "{path} --{name} takes a value");
+                let flag = matches!(arg.get_action(), ArgAction::SetTrue);
+                assert_eq!(takes_value, !flag, "{path} --{name} takes a value");
+                assert_eq!(flag, !arg.get_action().takes_values(), "{path} --{name}");
             }
             let arguments = reference["arguments"].as_array().unwrap();
             let positions: Vec<_> = cmd
@@ -102,37 +105,122 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 44);
+    assert_eq!(count, 17);
+}
+
+/// What a completion script says of an argument is its row in its page: each
+/// row describes an argument, each argument has one, and the rows hold every
+/// word of the page's arguments and options, as the page gives them.
+#[test]
+fn every_argument_is_described_by_its_pages_row() {
+    fn walk(command: &Command, count: &mut usize) {
+        let page = command.clone().render_long_help().to_string();
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut section: String = ["Arguments:", "Options:"]
+            .iter()
+            .filter_map(|heading| page.split_once(&format!("\n{heading}\n")))
+            .filter_map(|(_, rest)| rest.split("\n\n").next())
+            .map(|rows| words(rows) + " ")
+            .collect();
+        let rows = help::rows(&page);
+        let path = command.get_bin_name().unwrap();
+        for arg in command.get_arguments() {
+            let name = match arg.get_long() {
+                Some(long) => format!("--{long}"),
+                None => format!("<{}>", arg.get_id()),
+            };
+            let mut named = rows.iter().filter(|(row, _)| *row == name);
+            let (_, text) = named
+                .next()
+                .unwrap_or_else(|| panic!("{path} {name}: no row"));
+            assert!(named.next().is_none(), "{path} {name}: two rows");
+            assert!(!text.is_empty(), "{path} {name}: no text");
+            assert_eq!(arg.get_help().unwrap().to_string(), *text, "{path} {name}");
+            assert!(section.contains(text), "{path} {name}: {text}");
+            section = section.replacen(&format!(" {text} "), " ", 1);
+            *count += 1;
+        }
+        assert_eq!(rows.len(), command.get_arguments().count(), "{path}");
+        // What is left is the rows' other column: the names alone.
+        let left = section.replace("-F, ", "").replace("-h, ", "");
+        for word in left.replace("-V, ", "").replace("-q, ", "").split(' ') {
+            assert!(
+                word.is_empty() || word.starts_with(['-', '<']) || word == "JOB=NUMBER",
+                "{path}: {word} of {section}"
+            );
+        }
+        for sub in command.get_subcommands().filter(|c| c.get_name() != "help") {
+            walk(sub, count);
+        }
+    }
+    let mut command = root();
+    command.build();
+    let mut count = 0;
+    walk(&help::described(command), &mut count);
+    assert!(count > 80, "{count}");
+}
+
+/// A page's description as the frozen surface records it: its paragraphs
+/// after the usage, up to its first heading (STYLE S14).
+fn described(page: &str) -> String {
+    const HEADINGS: [&str; 5] = [
+        "Arguments:",
+        "Options:",
+        "Examples:",
+        "Exit status:",
+        "Commands:",
+    ];
+    page.trim_end()
+        .split("\n\n")
+        .skip(2)
+        .take_while(|paragraph| !HEADINGS.contains(&paragraph.lines().next().unwrap_or_default()))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Every entry's description is its page's, so a page that changes without
+/// its entry fails here, as the flags' and arguments' checks fail.
+#[test]
+fn every_frozen_description_is_its_pages() {
+    fn walk(reference: &Value, root: &Command, count: &mut usize) {
+        if let Some(description) = reference["description"].as_str() {
+            let path = reference["path"].as_str().unwrap();
+            let mut cmd = root.clone();
+            for name in path.split_whitespace().skip(1) {
+                cmd = cmd.find_subcommand(name).unwrap().clone();
+            }
+            let page = cmd.render_long_help().to_string();
+            assert_eq!(described(&page), description, "{path}");
+            *count += 1;
+        }
+        for child in reference["children"].as_array().into_iter().flatten() {
+            walk(child, root, count);
+        }
+    }
+    let reference: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
+    let mut count = 0;
+    walk(&reference, &root(), &mut count);
+    assert_eq!(count, 20);
 }
 
 #[test]
-fn explicit_false_repetition_and_opaque_values_are_preserved() {
+fn repetition_and_opaque_values_are_preserved() {
     let (id, matches, command) = parsed(&[
         "ob",
-        "binding",
-        "add",
+        "bundle",
         "any.filename",
-        "odd.key",
-        "--operation",
-        "op",
-        "--source",
-        "src",
-        "--idempotent=false",
-        "--preference",
-        "-7",
-        "--data",
-        "{\"n\":9007199254740993}",
+        "https://schemas.test/a.json#",
+        "urn:x",
     ]);
-    assert_eq!(id, CommandId::BindingAdd);
-    assert_eq!(matches.get_one::<bool>("idempotent"), Some(&false));
+    assert_eq!(id, CommandId::Bundle);
     assert_eq!(
-        matches.value_source("idempotent"),
-        Some(clap::parser::ValueSource::CommandLine)
-    );
-    assert_eq!(matches.get_one::<i64>("preference"), Some(&-7));
-    assert_eq!(
-        matches.get_one::<String>("data").unwrap(),
-        "{\"n\":9007199254740993}"
+        matches
+            .get_many::<String>("uri")
+            .unwrap()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["https://schemas.test/a.json#", "urn:x"]
     );
     syntax::validate(id, &matches, &command).unwrap();
     let (_, m, _) = parsed(&[
@@ -163,19 +251,19 @@ fn explicit_false_repetition_and_opaque_values_are_preserved() {
             .collect::<Vec<_>>(),
         ["b2", "b1"]
     );
-    // --force alone and --force=<entry> are distinct values of one option.
-    let (id, m, command) = parsed(&["ob", "source", "pull", "x", "--force=a.b", "--force=Task"]);
+    // --apply alone and --apply=<entry> are distinct values of one option.
+    let (id, m, command) = parsed(&["ob", "source", "pull", "x", "--apply=a.b", "--apply=Task"]);
     assert_eq!(
-        m.get_many::<String>("force")
+        m.get_many::<String>("apply")
             .unwrap()
             .map(String::as_str)
             .collect::<Vec<_>>(),
         ["a.b", "Task"]
     );
     syntax::validate(id, &m, &command).unwrap();
-    let (id, m, command) = parsed(&["ob", "source", "pull", "x", "httpApi", "--force"]);
+    let (id, m, command) = parsed(&["ob", "source", "pull", "x", "httpApi", "--apply"]);
     assert_eq!(
-        m.get_many::<String>("force")
+        m.get_many::<String>("apply")
             .unwrap()
             .map(String::as_str)
             .collect::<Vec<_>>(),
@@ -194,42 +282,17 @@ fn explicit_false_repetition_and_opaque_values_are_preserved() {
 #[test]
 fn missing_required_flags_invalid_types_and_repeated_singletons_refuse() {
     for args in [
-        vec!["ob", "binding", "add", "x", "b", "--operation", "op"],
         vec!["ob", "delegate", "add", "x"],
-        vec!["ob", "delegate", "resolve", "--job", "invoke"],
         vec!["ob", "show", "x", "-F", "yaml"],
         vec!["ob", "show", "x", "-F", "json", "-F", "text"],
-        vec!["ob", "kind", "list", "--supports", "synthesize"],
+        vec!["ob", "kind", "example.openapi@1", "example.other@1"],
         vec!["ob", "delegate", "add", "x", "--job", "inspect"],
-        vec![
-            "ob",
-            "binding",
-            "add",
-            "x",
-            "b",
-            "--operation",
-            "op",
-            "--source",
-            "s",
-            "--preference",
-            "1.5",
-        ],
-        vec![
-            "ob",
-            "binding",
-            "add",
-            "x",
-            "b",
-            "--operation",
-            "op",
-            "--source",
-            "s",
-            "--idempotent=maybe",
-        ],
+        vec!["ob", "show", "x", "createTask", "extra"],
+        vec!["ob", "bundle"],
+        vec!["ob", "bundle", "x", "--dry-run=maybe"],
         vec!["ob", "invoke", "x", "op", "--timeout", "tomorrow"],
         vec!["ob", "context", "set", "x", "s"],
         vec!["ob", "help", "primer"],
-        vec!["ob", "operation", "wat", "--help"],
     ] {
         assert!(root().try_get_matches_from(&args).is_err(), "{args:?}");
     }
@@ -262,6 +325,16 @@ fn cross_argument_grammar_refuses_without_interpreting_documents() {
         vec!["ob", "validate", "-", "--operation", "op", "--input", "-"],
         vec![
             "ob",
+            "validate",
+            "x",
+            "--kinds",
+            "--operation",
+            "op",
+            "--input",
+            "0",
+        ],
+        vec![
+            "ob",
             "compat",
             "x",
             "c",
@@ -271,14 +344,20 @@ fn cross_argument_grammar_refuses_without_interpreting_documents() {
             "o",
         ],
         vec!["ob", "merge", "x", "y", "--ours", "--theirs"],
-        vec!["ob", "merge", "x", "y", "--onto", "o"],
         vec!["ob", "merge", "-", "y", "-F", "json"],
         vec!["ob", "fmt", "x", "y", "--canonical"],
         vec!["ob", "fmt", "x", "--canonical", "--check"],
-        vec!["ob", "source", "pull", "x", "--check", "--force"],
+        vec!["ob", "source", "pull", "x", "--check", "--apply"],
         vec!["ob", "source", "pull", "x", "--check", "--dry-run"],
-        vec!["ob", "source", "pull", "x", "--force", "--force=entry"],
-        vec!["ob", "source", "rename", "-", "a", "b", "-F", "json"],
+        vec![
+            "ob",
+            "source",
+            "pull",
+            "x",
+            "--check",
+            "--apply",
+            "--apply=entry",
+        ],
         vec!["ob", "invoke", "x", "op", "--frames", "--preflight"],
         vec![
             "ob",
@@ -289,16 +368,6 @@ fn cross_argument_grammar_refuses_without_interpreting_documents() {
             "{\"token\":\"SECRET\"}",
         ],
         vec!["ob", "context", "set", "x", "s", "{\"token\":\"SECRET\"}"],
-        vec![
-            "ob",
-            "delegate",
-            "set",
-            "d",
-            "--add-job",
-            "pull",
-            "--remove-job",
-            "pull",
-        ],
     ] {
         let (id, matches, command) = parsed(&args);
         let error =
@@ -335,4 +404,468 @@ fn duration_syntax_is_exact_and_bounded() {
     ] {
         assert!(syntax::duration(value).is_err(), "{value}");
     }
+}
+
+/// A page's section under `heading`, through its last line, where it has one.
+fn section<'a>(page: &'a str, heading: &str) -> Option<&'a str> {
+    let start = page.find(&format!("\n{heading}\n"))? + 1;
+    let rest = &page[start + heading.len() + 1..];
+    let end = rest
+        .match_indices("\n")
+        .map(|(i, _)| i + 1)
+        .find(|&i| !rest[i..].starts_with([' ', '\n']))
+        .unwrap_or(rest.len());
+    Some(page[start..start + heading.len() + 1 + end].trim_end())
+}
+
+/// Every `-h` is the cut of its full page (choices 42 and 76): the
+/// summary's help row points to `--help`, it ends with one newline, and it
+/// keeps the page's own lines in the page's order: the sections STYLE S14
+/// names, whole, and in place of an exit table the line pointing to
+/// ob help exit-codes, which ends the summary as it ends the page.
+#[test]
+fn every_summary_is_the_cut_of_its_full_page() {
+    fn walk(command: &Command, path: &str, count: &mut usize) {
+        for sub in command.get_subcommands() {
+            let path = format!("{path} {}", sub.get_name());
+            if path == "ob help" {
+                continue;
+            }
+            let mut page = sub.clone().disable_help_subcommand(true);
+            let page = page.render_long_help().to_string();
+            let short = page_summary(sub);
+            assert!(
+                short.contains("Print help (see more with '--help')")
+                    && !short.contains("see a summary with '-h'"),
+                "{path}: {short}"
+            );
+            assert!(!short.contains("Exit status:"), "{path}: {short}");
+            const POINTER: &str = "  See 'ob help exit-codes'.\n";
+            let table = section(&page, "Exit status:");
+            assert!(
+                table.is_none_or(|table| format!("{table}\n").ends_with(POINTER)),
+                "{path}: {table:?}"
+            );
+            let cut = match table {
+                Some(_) => short.strip_suffix(&format!("\n{POINTER}")),
+                None => Some(short.as_str()),
+            }
+            .unwrap_or_else(|| panic!("{path}: {short}"));
+            assert!(!cut.contains(POINTER), "{path}: {short}");
+            for heading in ["Commands:", "Arguments:", "Options:", "Examples:"] {
+                assert_eq!(
+                    section(cut, heading).map(str::to_owned),
+                    section(&page, heading)
+                        .map(|s| s.replace("see a summary with '-h'", "see more with '--help'")),
+                    "{path} {heading}"
+                );
+            }
+            assert!(short.ends_with('\n') && !short.ends_with("\n\n"), "{path}");
+            assert!(short.len() < page.len(), "{path}");
+            let full: Vec<&str> = page.lines().collect();
+            let mut at = 0;
+            for line in short.lines().filter(|l| !l.is_empty()) {
+                let line = line.replace("see more with '--help'", "see a summary with '-h'");
+                at += full[at..]
+                    .iter()
+                    .position(|l| *l == line)
+                    .unwrap_or_else(|| panic!("{path}: {line} is not on the page in order"));
+            }
+            *count += 1;
+            walk(sub, &path, count);
+        }
+    }
+    let mut count = 0;
+    walk(&root(), "ob", &mut count);
+    assert!(count >= 20, "{count}");
+    let root_short = root_summary();
+    assert!(root_short.ends_with("for the full help.\n"));
+    assert!(root_short.contains("Print help (see more with '--help')"));
+}
+
+/// The words of one shell command line, as a POSIX shell splits them
+/// (quotes and backslashes; nothing the examples do not use).
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' => words.extend(word.take()),
+            '\'' => {
+                let w = word.get_or_insert_with(String::new);
+                w.extend(chars.by_ref().take_while(|c| *c != '\''));
+            }
+            '"' => {
+                let w = word.get_or_insert_with(String::new);
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => w.extend(chars.next()),
+                        c => w.push(c),
+                    }
+                }
+            }
+            '\\' => word.get_or_insert_with(String::new).extend(chars.next()),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// Each example group of a page: its comment lines and the ob commands
+/// it runs, continuation lines joined and pipelines split.
+fn example_groups(page: &str) -> Vec<(String, Vec<Vec<String>>)> {
+    let lines: Vec<&str> = page.lines().collect();
+    let Some(start) = lines.iter().position(|l| *l == "Examples:") else {
+        return Vec::new();
+    };
+    let body: Vec<&str> = lines[start + 1..]
+        .iter()
+        .take_while(|l| l.is_empty() || l.starts_with(' '))
+        .copied()
+        .collect();
+    let joined = body.join("\n").replace("\\\n", " ").replace("|\n", "| ");
+    joined
+        .split("\n\n")
+        .filter(|group| !group.trim().is_empty())
+        .map(|group| {
+            let (comments, commands): (Vec<&str>, Vec<&str>) = group
+                .lines()
+                .map(str::trim)
+                .partition(|l| l.starts_with('#'));
+            let runs = commands
+                .iter()
+                .flat_map(|l| l.split(" | ").flat_map(|s| s.split(" && ")))
+                .map(str::trim)
+                .filter(|s| s.starts_with("ob "))
+                .map(|s| {
+                    let command = s.split(" > ").next().unwrap_or(s);
+                    shell_words(command.split(" < ").next().unwrap_or(command))
+                })
+                .collect();
+            (comments.join(" "), runs)
+        })
+        .collect()
+}
+
+/// Help examples are runnable as written (STYLE S14): every group says
+/// what it does in a comment, every command parses, and a kind an example
+/// names is one this build has, or the example says a delegate provides
+/// it (the built-in example.openapi@1 is the only kind built in).
+#[test]
+fn every_help_example_is_commented_parses_and_names_a_kind_this_build_has() {
+    fn walk(command: &Command, path: &str, out: &mut Vec<(String, String)>) {
+        for sub in command.get_subcommands() {
+            let path = format!("{path} {}", sub.get_name());
+            if path.starts_with("ob help ") {
+                continue;
+            }
+            let mut page = sub.clone().disable_help_subcommand(true);
+            out.push((path.clone(), page.render_long_help().to_string()));
+            walk(sub, &path, out);
+        }
+    }
+    let mut pages = Vec::new();
+    walk(&root(), "ob", &mut pages);
+    let mut checked = 0;
+    for (path, page) in &pages {
+        for (comment, runs) in example_groups(page) {
+            assert!(!comment.is_empty(), "{path}: an example without a comment");
+            for words in runs {
+                if let Err(error) = root().try_get_matches_from(&words) {
+                    assert!(
+                        error.kind() == clap::error::ErrorKind::DisplayHelp,
+                        "{path}: {words:?}: {error}"
+                    );
+                }
+                for (i, word) in words.iter().enumerate() {
+                    let named = word.starts_with("example.") && word.contains('@');
+                    let kind = named
+                        && (words[i - 1] == "--kind"
+                            || words[i - 1] == "kind"
+                            || words[i - 1].starts_with("--kind"));
+                    if kind && word != "example.openapi@1" {
+                        assert!(
+                            comment.contains("delegate"),
+                            "{path}: {word} is not built in: {comment}"
+                        );
+                    }
+                }
+                checked += 1;
+            }
+            assert!(
+                !comment.contains("mcp") || comment.contains("delegate"),
+                "{path}: {comment}"
+            );
+        }
+        for line in page.lines().filter(|l| l.trim_start().starts_with("ob ")) {
+            assert!(
+                !line.contains(".mcp") && !line.contains("mcpServer"),
+                "{path}: {line}"
+            );
+        }
+    }
+    // 71 example runs on the eighteen commands' pages (2026-11-23).
+    assert!(checked > 60, "{checked}");
+}
+
+/// The root page's Start here commands parse as written, and teach no
+/// kind this build lacks.
+#[test]
+fn start_here_commands_parse() {
+    let start = ROOT_HELP
+        .split("Start here:\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .unwrap();
+    let mut count = 0;
+    for line in start.lines().filter(|l| l.starts_with("  ob ")) {
+        let command = line.trim().split("   ").next().unwrap();
+        let words = shell_words(command);
+        assert!(root().try_get_matches_from(&words).is_ok(), "{command}");
+        assert!(!command.contains("mcp"), "{command}");
+        count += 1;
+    }
+    assert_eq!(count, 6, "the six Start here commands");
+}
+
+/// invoke parses without an operation, so its handler can list the
+/// document's operations instead of the parser refusing (e2e-consumer).
+#[test]
+fn invoke_parses_without_an_operation() {
+    let (id, matches, command) = parsed(&["ob", "invoke", "tasks.obi.json"]);
+    assert_eq!(id, CommandId::Invoke);
+    assert!(matches.get_one::<String>("operation").is_none());
+    syntax::validate(id, &matches, &command).unwrap();
+}
+
+/// validate's page shows its result line and says what the release and
+/// revision in it are (e2e2-newcomer), those this build applies.
+#[test]
+fn validate_page_explains_the_revision_this_build_applies() {
+    let page = page_text(&["validate"]);
+    let line = format!(
+        "the specification ob\nchecked it against, such as:\n\n  tasks.obi.json: conformant (OpenBindings {}, revision {})",
+        openbindings::APPLIED_SPEC_RELEASE,
+        &openbindings::APPLIED_SPEC_REVISION[..7]
+    );
+    let at = page.find(&line).unwrap_or_else(|| panic!("{line}"));
+    // The first mention of the result line is where it is explained.
+    assert!(!page[..at].contains("revision"), "{}", &page[..at]);
+}
+
+fn page_text(path: &[&str]) -> String {
+    let mut command = root();
+    for name in path {
+        command = command.find_subcommand(name).unwrap().clone();
+    }
+    command
+        .disable_help_subcommand(true)
+        .render_long_help()
+        .to_string()
+}
+
+/// Command pages are CLI-shaped (e2e2-newcomer): no section numbers and
+/// no interface operation names outside ob help interfaces and the
+/// delegate pages, whose subject the interfaces are; and no page of 180
+/// lines or more.
+#[test]
+fn command_pages_use_plain_words_and_stay_short() {
+    fn walk(command: &Command, path: &str, out: &mut Vec<(String, String)>) {
+        for sub in command.get_subcommands() {
+            let path = format!("{path} {}", sub.get_name());
+            if path.starts_with("ob help") {
+                continue;
+            }
+            let mut page = sub.clone().disable_help_subcommand(true);
+            out.push((path.clone(), page.render_long_help().to_string()));
+            walk(sub, &path, out);
+        }
+    }
+    let mut pages = vec![("ob".to_owned(), ROOT_HELP.to_owned())];
+    walk(&root(), "ob", &mut pages);
+    let jargon = [
+        "§",
+        "checkSource",
+        "pullSource",
+        "describeKind",
+        "listKinds",
+        "Kind Descriptor's",
+        "Source Puller's",
+        "Binding Invoker's",
+        "Operation Invoker's",
+    ];
+    for (path, page) in &pages {
+        let about_interfaces = path.starts_with("ob delegate");
+        for word in jargon {
+            assert!(
+                about_interfaces || !page.contains(word),
+                "{path} says {word}"
+            );
+        }
+        let lines = page.lines().count();
+        assert!(lines < 180, "{path}: {lines} lines");
+    }
+    for (topic, text) in TOPICS {
+        if topic != "interfaces" {
+            assert!(!text.contains('§'), "ob help {topic}");
+        }
+    }
+}
+
+/// The pages describe what the round-three service and compare seats
+/// changed: ERR_BINDING_NOT_FOUND and an unreachable service exit 2, a
+/// file's input values, and a stream's first (choice 75), are checked
+/// before the call opens, an error frame carries no message of ob's, context set lists sources instead
+/// of hinting ob source add, compat's JSON issue carries its pointer, and
+/// validate shares one line among rules.
+#[test]
+fn pages_describe_the_merged_service_and_compare_behaviour() {
+    let invoke = page_text(&["invoke"]);
+    let exit = invoke.split("Exit status:").nth(1).unwrap();
+    let (two, three) = (
+        exit.split("\n  3 ").next().unwrap(),
+        exit.split("\n  3 ").nth(1).unwrap(),
+    );
+    assert!(two.contains("no binding ob can invoke"));
+    assert!(two.contains("a service the\n       binding could not reach"));
+    assert!(!three.contains("no binding ob can invoke"));
+    assert!(
+        three.contains(
+            "an inline or file input\n       value, or a first value from -, that failed"
+        )
+    );
+    assert!(invoke.contains(
+        "Inline values, a file's values and the\nfirst value from -, a pipe or a device are checked before"
+    ));
+    // e2e5 consumer F8: every failure with a code has its frame.
+    assert!(invoke.contains(
+        "Every failure with a code ends with its\nerror frame, carrying the code and any data, such as a CONTEXT_REQUIRED\nchallenge, but not ob's message; one with none prints no frame."
+    ));
+    assert!(invoke.contains("error: listTasks.http needs context that is not stored"));
+    let set = page_text(&["context", "set"]);
+    assert!(!set.contains("which the hint names"));
+    assert!(set.contains("lists the document's\nsources"));
+    // Round four: compat's JSON issue says what the text says, with its
+    // parts as members, and each side names whose callers it breaks.
+    let compat = page_text(&["compat"]);
+    assert!(!compat.contains("detail carries it verbatim"));
+    assert!(!compat.contains("candidate does not allow"));
+    assert!(compat.contains("detail (the text's words)"));
+    assert!(compat.contains("breaks the callers of <shared-contract> served by <obi>"));
+    assert!(compat.contains("input_incompatible"));
+    assert!(page_text(&["validate"]).contains("naming the rules (OBI-01 to OBI-14)"));
+}
+
+/// The pages describe what the round-four service seat changed: an error
+/// ends with a code only when it has one (consumer C4), and list judges
+/// staleness (consumer F4, C12).
+#[test]
+fn pages_describe_the_round_four_service_behaviour() {
+    let words = |path: &[&str]| {
+        page_text(path)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let invoke = words(&["invoke"]);
+    assert!(invoke.contains("when the failure has a code, ends with it"));
+    assert!(!invoke.contains("and ends with its code"));
+    // A stored member the challenge does not ask for is named as such, not
+    // as one to keep, beside what the object lacks (panel g16 Opus 3).
+    assert!(invoke.contains(
+        "the hint names the members the stored object lacks and those it holds that the challenge does not ask for"
+    ));
+    let list = words(&["context", "list"]);
+    assert!(list.contains("STALE says whether a call would still use each record"));
+    assert!(list.contains("not checked for a URL"));
+}
+
+/// Stopping for want of context, ob source add and ob source pull print the
+/// challenge's schema, while ob invoke gives the --preflight command that
+/// prints it; the context pages say which does which (panel g16 Astra 9).
+#[test]
+fn the_context_pages_say_what_each_command_prints_when_it_stops() {
+    let words = |path: &[&str]| {
+        page_text(path)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let set = words(&["context", "set"]);
+    assert!(!set.contains("ob invoke, ob source add and ob source pull print"));
+    assert!(set.contains(
+        "ob invoke --preflight prints it, ob source add and ob source pull print it when they stop for want of context, and ob invoke, when it stops, gives the --preflight command"
+    ));
+    let context = words(&["context"]);
+    assert!(!context.contains("with the schema ob invoke --preflight prints"));
+    assert!(context.contains("and the ob invoke --preflight command that prints the schema"));
+}
+
+/// The pages describe what the round-three safety, kinds and sources
+/// seats changed: edits and fmt refuse a file that declares no version,
+/// the built-in kind is marked a preview, and source pull reports in one
+/// shape, fails --check on a conflict and moves context on rename.
+#[test]
+fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
+    let documents = TOPICS
+        .iter()
+        .find(|(name, _)| *name == "documents")
+        .unwrap()
+        .1;
+    let documents = documents.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(documents.contains("refuse a file that declares no OpenBindings version"));
+    assert!(documents.contains("<doc> after the change"));
+    assert!(page_text(&["fmt"]).contains("ob formats OBIs only"));
+    assert!(page_text(&["kind"]).contains("(executes nothing on this machine)"));
+    let pull = page_text(&["source", "pull"]);
+    assert!(pull.contains("left out as a conflict"));
+    // The CI example checks in a second step, after && (item 47), once a
+    // re-add's dry run finds the source unchanged (panel g16, Opus 2).
+    assert!(pull.contains("jq -e '.change == \"no-change\"' > /dev/null &&\n"));
+    assert!(pull.contains("    ob source pull tasks.obi.json httpApi --check"));
+    assert!(!pull.contains("headed as --check heads its report"));
+    assert!(page_text(&["source", "add"]).contains("did-you-mean"));
+}
+
+/// ob help documents says what a name that identifies nothing gets.
+#[test]
+fn pages_describe_the_round_five_edits_behaviour() {
+    // A name that identifies nothing (e2e4-dogfood F8, e2e4-newcomer C-c).
+    let documents = TOPICS
+        .iter()
+        .find(|(name, _)| *name == "documents")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(documents.contains("such as get for openbindings.document-store.get"));
+    assert!(documents.contains("the error says how many of that part the document has"));
+}
+
+/// The pages describe what the round-five follow-up edits seat changed:
+/// ob fmt says what it writes without claiming the edits write it (e2e5-
+/// dogfood F1, F3), and, since choice 73, agrees with ob help documents
+/// that fmt and the edits both lay out in the document's own whitespace.
+#[test]
+fn pages_describe_the_round_five_follow_up_edits_behaviour() {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fmt = words(&page_text(&["fmt"]));
+    assert!(!fmt.contains("the one ob's edits write"));
+    assert!(fmt.contains("Rewrite each document in its own whitespace and ob's field order"));
+    assert!(
+        fmt.contains("do not reformat it: they lay out only what they insert, in its whitespace")
+    );
+    let documents = TOPICS
+        .iter()
+        .find(|(name, _)| *name == "documents")
+        .unwrap()
+        .1;
+    assert!(
+        words(documents)
+            .contains("in the document's own whitespace, as ob fmt lays out a whole document")
+    );
 }

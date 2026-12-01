@@ -1,0 +1,648 @@
+//! Source commands own document editing policy. Only add and pull execute under a kind.
+mod add;
+mod context;
+mod document;
+mod edit;
+mod prompt;
+mod pull;
+
+use crate::{
+    command_id::CommandId,
+    exit::Status,
+    findings,
+    json::{self, Json},
+    kinds::{Provider, Registry},
+    obi::{self, Loaded},
+    output::{Warning, Warnings},
+    text::{self, hint_document},
+};
+use clap::ArgMatches;
+use openbindings::{Conformance, Document, Evidence, JsonRef, JsonValue};
+use openbindings_kind_description::{
+    CancellationToken, DescribeKindRequest, KindDescription, KindDescriptorExt, KindError,
+    KindSummary,
+};
+use std::io::{self, Write};
+
+type Result<T> = std::result::Result<T, Error>;
+
+/// The hint that names the kinds this ob supports (STYLE S6).
+const SHOWS_KINDS: &str = "ob kind shows the kinds this ob supports, and for what";
+/// The hint for support ob could not establish (STYLE S4).
+const SHOWS_REGISTRATIONS: &str = "ob delegate list shows the registrations";
+
+#[derive(Debug)]
+struct Error {
+    status: Status,
+    /// The failure's code, an interface's, a kind's or ob's, which the
+    /// error line ends with (R7); empty for a failure that has none.
+    code: String,
+    message: String,
+    /// Detail lines under the error line (STYLE S2).
+    details: Vec<String>,
+    hints: Vec<String>,
+}
+impl Error {
+    fn new(status: Status, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code: String::new(),
+            message: message.into(),
+            details: vec![],
+            hints: vec![],
+        }
+    }
+    /// The failure's code, from the kind, the interface or ob's class.
+    fn coded(mut self, code: impl Into<String>) -> Self {
+        self.code = code.into();
+        self
+    }
+    fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.details.push(detail.into());
+        self
+    }
+    /// The error line and its detail lines (STYLE S2, S4).
+    fn text(&self) -> String {
+        let mut text = crate::output::error_line(&self.message, &self.code);
+        for detail in &self.details {
+            text.push_str("\n  ");
+            text.push_str(detail);
+        }
+        text
+    }
+    fn usage(message: impl Into<String>) -> Self {
+        Self::new(Status::Trouble, message)
+    }
+    fn refuse(message: impl Into<String>) -> Self {
+        Self::new(Status::Refused, message)
+    }
+    fn cancelled() -> Self {
+        Self::new(Status::Cancelled, "cancelled")
+    }
+    fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hints.push(hint.into());
+        self
+    }
+}
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Self::usage(obi::reason(&e))
+    }
+}
+impl From<crate::service::Error> for Error {
+    fn from(e: crate::service::Error) -> Self {
+        let status = match e.status {
+            3 => Status::Refused,
+            4 => Status::NoVerdict,
+            130 => Status::Cancelled,
+            _ => Status::Trouble,
+        };
+        Self {
+            status,
+            code: e.code,
+            message: e.message,
+            details: e.details,
+            hints: e.hints,
+        }
+    }
+}
+impl From<obi::Problem> for Error {
+    fn from(p: obi::Problem) -> Self {
+        Self {
+            status: p.status,
+            code: p.code.to_owned(),
+            message: p.message,
+            details: p.details,
+            hints: p.hints,
+        }
+    }
+}
+impl From<crate::error::Error> for Error {
+    fn from(error: crate::error::Error) -> Self {
+        match error {
+            crate::error::Error::Command(status, message) => Self::new(status, message),
+            crate::error::Error::Problem(problem) => problem.into(),
+            crate::error::Error::Output(e) => e.into(),
+        }
+    }
+}
+impl From<Error> for crate::error::Error {
+    fn from(e: Error) -> Self {
+        let mut message = e.text();
+        for hint in e.hints {
+            message.push_str("\nhint: ");
+            message.push_str(&hint);
+        }
+        Self::Command(e.status, message)
+    }
+}
+
+/// What a command prints, kept in the order it was written, so a terminal
+/// shows standard output and standard error interleaved as if each line had
+/// been written directly. Standard output is withheld when the command fails.
+#[derive(Default)]
+pub(crate) struct Output {
+    written: Vec<(Fd, Vec<u8>)>,
+    /// What the command did all the same, should standard output fail
+    /// (STYLE S4).
+    done: Option<String>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fd {
+    Out,
+    Err,
+    /// Standard error's warnings, which a failed standard output leaves.
+    Warnings,
+}
+pub(crate) struct Stream<'a>(&'a mut Output, Fd);
+impl Write for Stream<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.0.written.last_mut() {
+            Some((fd, chunk)) if *fd == self.1 => chunk.extend_from_slice(bytes),
+            _ => self.0.written.push((self.1, bytes.to_vec())),
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl Output {
+    pub(crate) fn out(&mut self) -> Stream<'_> {
+        Stream(self, Fd::Out)
+    }
+    pub(crate) fn err(&mut self) -> Stream<'_> {
+        Stream(self, Fd::Err)
+    }
+    fn warnings(&mut self) -> Stream<'_> {
+        Stream(self, Fd::Warnings)
+    }
+    fn discard_out(&mut self) {
+        self.written.retain(|(fd, _)| *fd != Fd::Out);
+    }
+    /// What was written to standard output, and what to standard error,
+    /// each in its own order.
+    fn split(self) -> (Output, Output) {
+        let (out, err) = (self.written.into_iter()).partition(|(fd, _)| *fd == Fd::Out);
+        let done = self.done;
+        let output = |written, done| Output { written, done };
+        (output(out, done), output(err, None))
+    }
+    fn append(&mut self, other: Output) {
+        self.done = other.done.or(self.done.take());
+        for (fd, bytes) in other.written {
+            // Stream writes coalesce runs of one descriptor.
+            let _ = Stream(self, fd).write_all(&bytes);
+        }
+    }
+    /// Write everything in order, flushing at each change of descriptor,
+    /// until standard output fails: then only the warnings, as a command
+    /// that writes directly prints them.
+    pub(crate) fn emit(self, out: &mut impl Write, err: &mut impl Write) -> io::Result<()> {
+        let mut shown = Ok(());
+        for (fd, bytes) in self.written {
+            if fd == Fd::Warnings || fd == Fd::Err && shown.is_ok() {
+                err.write_all(&bytes)?;
+                err.flush()?;
+            } else if fd == Fd::Out && shown.is_ok() {
+                shown = out.write_all(&bytes).and_then(|()| out.flush());
+                match shown {
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Err(e),
+                    _ => {}
+                }
+            }
+        }
+        shown.map_err(|e| crate::output::after(e, self.done))
+    }
+}
+pub(crate) fn handles(id: CommandId) -> bool {
+    use CommandId::*;
+    matches!(id, SourceAdd | SourcePull)
+}
+
+/// What gives the installed kinds once the document is read: for the
+/// kinds named, or every kind when given none.
+pub(crate) type Installed<'a> =
+    &'a dyn Fn(Option<&[String]>) -> std::result::Result<Registry, crate::obi::Problem>;
+
+pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
+    let mut output = Output::default();
+    // Asked once the document is read, only the delegates that could decide
+    // which provider serves the kinds the command consults are asked.
+    let installed = |kinds: Option<&[String]>| {
+        let job = (id == CommandId::SourcePull).then_some("pull");
+        match kinds {
+            Some(kinds) => crate::installed_kinds::registry_for_kinds(job, kinds, warnings),
+            None if id == CommandId::SourcePull => {
+                crate::installed_kinds::registry_for("pull", warnings)
+            }
+            None => crate::installed_kinds::registry(warnings),
+        }
+    };
+    let status = execute(id, m, &installed, &mut output, warnings);
+    output.emit(&mut crate::output::stdout(), &mut crate::output::stderr())?;
+    Ok(status.code())
+}
+
+pub(crate) fn execute(
+    id: CommandId,
+    m: &ArgMatches,
+    installed: Installed<'_>,
+    io: &mut Output,
+    warnings: &Warnings,
+) -> Status {
+    match dispatch(id, m, installed, io, warnings) {
+        Ok(s) => s,
+        Err(e) => {
+            io.discard_out();
+            // -q keeps the error line, which is no answer, and its details,
+            // and no hint, as validate's does (STYLE S11).
+            let hints = if flag(m, "quiet") { &[] } else { &e.hints[..] };
+            let _ = crate::output::message(&mut io.err(), "error", e.text(), &[], hints);
+            e.status
+        }
+    }
+}
+
+fn dispatch(
+    id: CommandId,
+    m: &ArgMatches,
+    installed: Installed<'_>,
+    io: &mut Output,
+    warnings: &Warnings,
+) -> Result<Status> {
+    use CommandId::*;
+    let arg = one(m, "obi");
+    // A URL is refused in the sentence every command that changes a
+    // document gives it (STYLE S4).
+    if obi::is_url(arg) {
+        return Err(Error::usage("the document to change must be a path or -").hint(syntax(id)));
+    }
+    let loaded = document::read(arg)?;
+    if id == SourcePull
+        && let Some(reason) = diagnosis(&loaded)
+    {
+        let hint = format!("ob validate {} lists the findings", hint_document(arg));
+        let code = if loaded.validation.report().conclusion == Conformance::Undetermined {
+            "ERR_DOCUMENT_UNDETERMINED"
+        } else {
+            "ERR_DOCUMENT_NON_CONFORMANT"
+        };
+        return Err(
+            Error::refuse(format!("{reason}, so its sources cannot be pulled"))
+                .coded(code)
+                .hint(hint),
+        );
+    }
+    let doc = readable(&loaded, arg)?;
+    // source add consults the kind it names, or offers every kind at a
+    // terminal; pull consults the kinds of the sources it pulls.
+    let kinds = match id {
+        SourceAdd => self::arg(m, "kind").map(|kind| vec![kind.to_owned()]),
+        _ => {
+            let keys = many(m, "key");
+            Some(crate::installed_kinds::kinds_of(doc.value().view(), &keys))
+        }
+    };
+    let registry = || installed(kinds.as_deref()).map_err(Error::from);
+    match id {
+        SourceAdd => add::run(&loaded, doc, m, &registry()?, io, warnings),
+        SourcePull => pull::run(&loaded, doc, m, &registry()?, io, warnings),
+        _ => Err(Error::usage("unknown source command")),
+    }
+}
+fn readable<'a>(loaded: &'a Loaded, arg: &str) -> Result<&'a Document> {
+    if let Some(doc) = loaded.validation.document()
+        && doc.value().view().members().is_some()
+        && loaded.validation.report().evidence.get("OBI-01") == Some(&Evidence::Met)
+    {
+        return Ok(doc);
+    }
+    Err(findings::unreadable(loaded, &hint_document(arg)).into())
+}
+/// The usage hint every source command's command-line errors end with.
+fn syntax(id: CommandId) -> String {
+    let name = match id {
+        CommandId::SourceAdd => "add",
+        _ => "pull",
+    };
+    format!("ob source {name} --help shows the syntax")
+}
+fn diagnosis(loaded: &Loaded) -> Option<String> {
+    let report = loaded.validation.report();
+    let label = match report.conclusion {
+        Conformance::Conformant => return None,
+        Conformance::NonConformant => "non-conformant",
+        Conformance::Undetermined => "undetermined",
+    };
+    let rules = report
+        .evidence
+        .iter()
+        .filter(|(_, e)| matches!(e, Evidence::Violated | Evidence::Inconclusive))
+        .map(|(r, _)| *r)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "{} is {label} ({rules})",
+        text::visible(&loaded.name)
+    ))
+}
+fn arg<'a>(m: &'a ArgMatches, k: &str) -> Option<&'a str> {
+    m.try_get_one::<String>(k)
+        .ok()
+        .flatten()
+        .map(String::as_str)
+}
+fn one<'a>(m: &'a ArgMatches, k: &str) -> &'a str {
+    arg(m, k).unwrap_or_default()
+}
+fn flag(m: &ArgMatches, k: &str) -> bool {
+    m.try_get_one::<bool>(k).ok().flatten() == Some(&true)
+}
+fn many<'a>(m: &'a ArgMatches, k: &str) -> Vec<&'a str> {
+    m.get_many::<String>(k)
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect()
+}
+fn string(v: &str) -> Result<JsonValue> {
+    JsonValue::string(v).map_err(|e| Error::usage(e.to_string()))
+}
+fn entries<'a>(root: JsonRef<'a>, map: &str) -> impl Iterator<Item = (&'a str, JsonRef<'a>)> {
+    root.get(map)
+        .and_then(JsonRef::members)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m.name.as_str()?, m.value)))
+}
+fn names<'a>(doc: &'a Document, map: &str, field: &str, value: &str) -> Vec<&'a str> {
+    entries(doc.value().view(), map)
+        .filter(|(_, v)| v.get(field).and_then(JsonRef::as_str) == Some(value))
+        .map(|(k, _)| k)
+        .collect()
+}
+fn entry<'a>(doc: &'a Document, m: &ArgMatches, key: &str) -> Result<JsonRef<'a>> {
+    doc.value()
+        .get("sources")
+        .and_then(|v| v.get(key))
+        .ok_or_else(|| {
+            let name = text::visible(obi::name(one(m, "obi")));
+            let message = format!("no source named {} in {name}", json::quoted(key));
+            // --apply takes an entry only after =, so one typed as the next
+            // word is read as a source's key, which holds no / (OBI-04).
+            let entry = key
+                .split_once('/')
+                .is_some_and(|(map, _)| matches!(map, "bindings" | "schemas" | "sources"));
+            if entry && many(m, "apply").contains(&"") {
+                let option = format!("--apply={key}");
+                return Error::usage(message)
+                    .hint(format!("did you mean {}?", text::shell(&option)));
+            }
+            let keys: Vec<_> = entries(doc.value().view(), "sources")
+                .map(|(k, _)| k)
+                .collect();
+            let list = format!("ob show {}", hint_document(one(m, "obi")));
+            let there = crate::names::There {
+                holder: "it",
+                noun: ("source", "sources"),
+                names: &keys,
+                list: Some(list),
+            };
+            unknown(&message, key, &there)
+        })
+}
+/// A name that identifies nothing, in the form every such name takes
+/// (crate::names): a did-you-mean when one name there is close; otherwise
+/// how many there are and each of them.
+fn unknown(message: &str, name: &str, there: &crate::names::There<'_>) -> Error {
+    unnamed(crate::names::unknown(
+        message,
+        name,
+        there.names.iter().copied(),
+        there,
+    ))
+}
+/// The error crate::names composed, its hint apart from the error's lines,
+/// as every error keeps them.
+fn unnamed(composed: String) -> Error {
+    match composed.split_once("\nhint: ") {
+        Some((message, hint)) => Error::usage(message).hint(hint),
+        None => Error::usage(composed),
+    }
+}
+fn segment(s: &str) -> String {
+    s.replace('~', "~0").replace('/', "~1")
+}
+fn label(map: &str, key: &str) -> String {
+    format!("/{map}/{}", segment(key))
+}
+fn strings<I: IntoIterator<Item = impl AsRef<str>>>(items: I) -> Json {
+    Json::Array(
+        items
+            .into_iter()
+            .map(|s| Json::string(s.as_ref()))
+            .collect(),
+    )
+}
+/// A provider's operational failure of its `op` call, after ob's sentence
+/// `message` (S4). A built-in kind's: its own reason, which kinds keep
+/// fixed and free of credentials, then its code. A delegate's: the failure
+/// as the binding carrying the call reported it, with the registration to
+/// look at, as for a kind a delegate could not describe, unless the delegate
+/// itself answered with an error, or that the delegate could not be asked
+/// ([unasked]). What the kind reads is the next step, except where the
+/// service could not be reached.
+fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static str) -> Error {
+    if let Some(error) = unasked(error, provider) {
+        return error;
+    }
+    if let Some(cause) = crate::install::bridge::call_failed(op, error) {
+        let id = provider.origin();
+        let mut failed = Error::usage(format!(
+            "{message} through delegate {}: {cause}",
+            text::visible(id),
+        ));
+        failed.details = crate::install::bridge::answer_details(error);
+        return if crate::install::bridge::answered_with_error(error) {
+            failed
+        } else {
+            failed.hint(crate::install::bridge::registration_hint(id))
+        };
+    }
+    let reason = error.to_string();
+    let message = if reason.trim().is_empty() {
+        message
+    } else {
+        format!("{message}: {}", text::visible(&reason))
+    };
+    let kind = provider.kind();
+    let code = crate::kinds::kind_code(error).unwrap_or_default();
+    let error = Error::usage(message).coded(code);
+    if crate::kinds::unreachable(kind, code) {
+        return error;
+    }
+    error.hint(format!(
+        "ob kind {} shows what the kind reads",
+        text::shell(kind)
+    ))
+}
+/// The refusal when ob could not ask a delegate for its `op`, because the
+/// kind carrying the call asked for context, which ob never sends a
+/// delegate; None when `error` is another failure.
+fn unasked(error: &io::Error, provider: &Provider) -> Option<Error> {
+    use crate::install::bridge;
+    let id = provider.origin();
+    let cause = bridge::never_asked(id, error)?;
+    Some(
+        Error::refuse(cause.message())
+            .coded(cause.code().unwrap_or_default())
+            .hint(bridge::registration_hint(id)),
+    )
+}
+/// A failure of `provider`'s `op` call in an answer ob cannot use, after
+/// ob's sentence `message` (choice 73, STYLE S4): the delegate that gave it,
+/// and what is wrong with it, `why` said after the answer. A built-in kind's
+/// is its `result`.
+fn unusable(
+    message: &str,
+    provider: &Provider,
+    op: &'static str,
+    result: &str,
+    why: &str,
+) -> Error {
+    let id = provider.origin();
+    if id == "built-in" {
+        return Error::usage(format!("{message}: its {result} {why}"));
+    }
+    Error::usage(format!(
+        "{message} through delegate {}: its {op} answer {why}",
+        text::visible(id)
+    ))
+    .hint(crate::install::bridge::registration_hint(id))
+}
+/// The warning that the data `written` holds at `entry`, a label, which
+/// `command` writes, fails `schema`, its kind's schema of it, with each
+/// problem where the written document holds it (choice 76), as data it does
+/// not hold fails one; none when the data satisfies the schema, or the schema
+/// gives no verdict on it.
+fn rejected_data(
+    written: &Document,
+    loaded: &Loaded,
+    m: &ArgMatches,
+    entry: &str,
+    kind: &str,
+    schema: &crate::kind_data::KindSchema,
+    command: &str,
+) -> Option<Warning> {
+    let (map, key) = entry.split_once('/')?;
+    let part = if map == "bindings" {
+        "binding"
+    } else {
+        "source"
+    };
+    let held = written.value().at(&label(map, key))?;
+    let rejected = crate::validate::rejected(part, schema, held);
+    if rejected.is_empty() {
+        return None;
+    }
+    let dry = flag(m, "dry-run");
+    let kind = text::visible(kind);
+    let what = if held.get("data").is_some() {
+        format!("{part} data that fails {kind}'s schema")
+    } else {
+        format!("no {part} data, which {kind}'s schema asks for")
+    };
+    let mut warning = Warning::new(format!(
+        "{}: the {command} {} {what}",
+        text::visible(entry),
+        if dry { "would write" } else { "wrote" },
+    ));
+    for (value, message) in rejected {
+        let place = findings::Place::new(written.as_bytes(), &value.location());
+        let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
+        // No document holds the lines of a dry run's result.
+        let within = if dry {
+            String::new()
+        } else {
+            let name = text::name(&loaded.name);
+            format!("{name}:{}:{}: ", place.line, place.column)
+        };
+        warning.detail(format!(
+            "{within}{} (at {pointer})",
+            text::visible(&message)
+        ));
+    }
+    Some(warning)
+}
+/// That nothing ob could ask supports `kind` for `what`, when a delegate
+/// could not be asked, which may support it; none when every one was.
+fn unestablished(registry: &Registry, kind: &str, what: &str) -> Option<String> {
+    let unasked = registry.unasked();
+    let ids: Vec<String> = unasked
+        .iter()
+        .map(|id| text::visible(id).into_owned())
+        .collect();
+    let noun = if ids.len() == 1 {
+        "delegate"
+    } else {
+        "delegates"
+    };
+    (!ids.is_empty()).then(|| {
+        format!(
+            "nothing that could be asked supports {} for {what}; {noun} {} could not be asked",
+            text::visible(kind),
+            edit::series(&ids)
+        )
+    })
+}
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?)
+}
+fn listed(provider: &Provider, rt: &tokio::runtime::Runtime) -> Result<KindSummary> {
+    let kind = provider.kind();
+    let summaries = rt
+        .block_on(provider.descriptor().list_kinds(CancellationToken::new()))
+        .map_err(|err| match err {
+            KindError::Cancelled => Error::cancelled(),
+            _ => Error::refuse(format!(
+                "could not list support for {}",
+                text::visible(kind)
+            )),
+        })?;
+    summaries
+        .into_iter()
+        .find(|s| s.kind().eq_str(kind))
+        .ok_or_else(|| {
+            Error::refuse(format!(
+                "the provider does not list {}",
+                text::visible(kind)
+            ))
+        })
+}
+fn describe(provider: &Provider, rt: &tokio::runtime::Runtime) -> Result<KindDescription> {
+    let request =
+        DescribeKindRequest::new(provider.kind()).map_err(|e| Error::usage(e.to_string()))?;
+    rt.block_on(
+        provider
+            .descriptor()
+            .describe_kind(request, CancellationToken::new()),
+    )
+    .map_err(|err| match err {
+        KindError::Cancelled => Error::cancelled(),
+        // A delegate's failure names its cause and the registration (S4).
+        err if provider.origin() != "built-in" => {
+            let (message, hint) =
+                crate::install::bridge::undescribed(provider.origin(), provider.kind(), &err);
+            let mut error = Error::refuse(message).hint(hint);
+            error.details = crate::install::bridge::undescribed_details(&err);
+            error
+        }
+        _ => Error::refuse(format!(
+            "could not describe kind {}",
+            text::visible(provider.kind())
+        )),
+    })
+}

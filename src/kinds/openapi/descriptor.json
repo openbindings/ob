@@ -1,0 +1,152 @@
+{
+  "kind": "example.openapi@1",
+  "description": "An OpenAPI 3.1 document and the HTTP API it describes, supported here as a preview: how its operations take input, report error responses and use credentials may change. Each operation in the document becomes an operation, and a binding's data points at its path item and method. An embedded document is the source: nothing is re-fetched for it.\n\nInput: an operation with a request body and no parameters takes the body itself. One with a single path parameter and no body takes that parameter's value itself, such as \"t_1\" for /tasks/{id}, not an object. Any other takes one object, with each parameter under its own name and the body under body; one with neither takes an empty object or no input.\n\nOutput: the body of each response the operation declares, error statuses included, so a declared 404 body is the call's output and the call succeeds. A status the operation does not declare, or a body where it declares none, fails the call.\n\nSpecification: https://openbindings.com/kinds/openapi-3.1",
+  "supports": [
+    "openbindings.kind-descriptor.checkSource",
+    "openbindings.source-puller.pullSource",
+    "openbindings.binding-invoker.invokeBinding"
+  ],
+  "check": {
+    "description": "fetches the OpenAPI document when asked to embed it, or confirms it is served at origin; sends no other request",
+    "executes": false
+  },
+  "pull": {
+    "description": "reads the embedded document, or fetches the one at origin; sends no other request",
+    "executes": false
+  },
+  "invoke": {
+    "description": "sends the HTTP request the binding's path item and method describe to the document's first server; a document at origin is read afresh for each call, and the request then goes only to that origin unless context names the API origin",
+    "executes": false
+  },
+  "sourceData": {
+    "oneOf": [
+      {
+        "title": "Reference the document at a URL",
+        "description": "Read from the URL on every pull and invoke. The document is never embedded.",
+        "type": "object",
+        "properties": {
+          "origin": {
+            "type": "string",
+            "format": "uri",
+            "title": "Where the OpenAPI document is served",
+            "examples": [
+              "https://api.example.com/openapi.json"
+            ],
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/#?@\\s]+([/?][^#\\s]*)?$"
+          }
+        },
+        "required": [
+          "origin"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "title": "Embed the document fetched from a URL",
+        "description": "check fetches the document once and returns the embedded form. The URL is not kept.",
+        "type": "object",
+        "properties": {
+          "fetch": {
+            "type": "string",
+            "format": "uri",
+            "title": "Where to fetch the OpenAPI document",
+            "examples": [
+              "https://api.example.com/openapi.json"
+            ],
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/#?@\\s]+([/?][^#\\s]*)?$"
+          }
+        },
+        "required": [
+          "fetch"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "title": "Embed a document you have",
+        "description": "The document is the source. Nothing is fetched.",
+        "type": "object",
+        "properties": {
+          "artifact": {
+            "type": "object",
+            "title": "The OpenAPI document",
+            "required": [
+              "openapi",
+              "info"
+            ],
+            "properties": {
+              "openapi": {
+                "type": "string",
+                "pattern": "^3\\.1\\.(0|[1-9][0-9]*)$",
+                "examples": [
+                  "3.1.0"
+                ]
+              },
+              "info": {
+                "type": "object",
+                "required": [
+                  "title",
+                  "version"
+                ],
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                }
+              },
+              "paths": {
+                "type": "object"
+              },
+              "webhooks": {
+                "type": "object"
+              },
+              "components": {
+                "type": "object"
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "paths"
+                ]
+              },
+              {
+                "required": [
+                  "webhooks"
+                ]
+              },
+              {
+                "required": [
+                  "components"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "artifact"
+        ],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "bindingData": {
+    "type": "object",
+    "properties": {
+      "target": {
+        "type": "string",
+        "title": "The operation in the document",
+        "description": "A JSON Pointer to the path item and method, after #, such as #/paths/~1tasks~1{id}/get",
+        "examples": [
+          "#/paths/~1tasks~1{id}/get"
+        ],
+        "pattern": "^#/paths/(~1([^/~]|~[01])*)/(get|put|post|delete|options|head|patch|trace)$"
+      }
+    },
+    "required": [
+      "target"
+    ],
+    "additionalProperties": false
+  }
+}

@@ -1,0 +1,713 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob validate report, format version 1",
+  "description": "The report of ob validate: one entry per document, in the order given, even for one. A document check gives each document's conclusion, rule evidence and findings, and once it conforms its external schemas, its counts of failing example values and kind data and, as asked, its kind data and example results; a check of values gives each value's result; a document that could not be read or was refused is not-checked, with the error.",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/documentCheck"
+          },
+          {
+            "$ref": "#/$defs/valuesCheck"
+          },
+          {
+            "$ref": "#/$defs/notChecked"
+          }
+        ]
+      }
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
+    }
+  },
+  "required": [
+    "formatVersion",
+    "documents",
+    "warnings"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "documentCheck": {
+      "type": "object",
+      "properties": {
+        "document": {
+          "description": "The argument as given.",
+          "type": "string"
+        },
+        "at": {
+          "$ref": "#/$defs/at"
+        },
+        "specification": {
+          "description": "The OpenBindings release and revision the check applies.",
+          "type": "object",
+          "properties": {
+            "release": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "release",
+            "revision"
+          ],
+          "additionalProperties": false
+        },
+        "conclusion": {
+          "enum": [
+            "conformant",
+            "non-conformant",
+            "undetermined"
+          ]
+        },
+        "rules": {
+          "description": "Each rule, OBI-01 to OBI-14, with its evidence.",
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^OBI-[0-9]{2}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/evidence"
+          },
+          "required": [
+            "OBI-01",
+            "OBI-02",
+            "OBI-03",
+            "OBI-04",
+            "OBI-05",
+            "OBI-06",
+            "OBI-07",
+            "OBI-08",
+            "OBI-09",
+            "OBI-10",
+            "OBI-11",
+            "OBI-12",
+            "OBI-13",
+            "OBI-14"
+          ]
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        },
+        "findingsTruncated": {
+          "type": "boolean"
+        },
+        "externalSchemas": {
+          "description": "Once the document conforms: each schema it references that ob does not hold, with each reference to it.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "references": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/location"
+                }
+              }
+            },
+            "required": [
+              "uri",
+              "references"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "failingExampleValues": {
+          "description": "Once the document conforms, without --examples: the number of example values whose outcome is fails. A value with no verdict or an undefined result is not counted.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "failingKindData": {
+          "description": "Once the document conforms, without --kinds: the number of sources and bindings whose data fails the check of a kind ob supports built in. No delegate is asked and nothing is fetched, so 0 does not mean every entry was checked.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "kinds": {
+          "description": "With --kinds, once the document conforms: one result per source and binding, in document order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/kindResult"
+          }
+        },
+        "examples": {
+          "description": "With --examples, once the document conforms: one result per example value.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/exampleResult"
+          }
+        }
+      },
+      "required": [
+        "document",
+        "specification",
+        "conclusion",
+        "rules",
+        "findings",
+        "findingsTruncated"
+      ],
+      "if": {
+        "properties": {
+          "conclusion": {
+            "const": "conformant"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "externalSchemas"
+        ]
+      },
+      "else": {
+        "properties": {
+          "externalSchemas": false,
+          "failingExampleValues": false,
+          "failingKindData": false,
+          "kinds": false,
+          "examples": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "valuesCheck": {
+      "description": "With --operation and --input or --output: the result of each value given.",
+      "type": "object",
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "conclusion": {
+          "const": "conformant"
+        },
+        "operation": {
+          "description": "The operation's key.",
+          "type": "string"
+        },
+        "identifiedBy": {
+          "description": "Whether the operation was named by its key or by an alias.",
+          "enum": [
+            "key",
+            "alias"
+          ]
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/valueResult"
+          }
+        }
+      },
+      "required": [
+        "document",
+        "conclusion",
+        "operation",
+        "identifiedBy",
+        "results"
+      ],
+      "additionalProperties": false
+    },
+    "notChecked": {
+      "description": "A document that could not be read or was refused, or whose values or examples could not be checked.",
+      "type": "object",
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "at": {
+          "$ref": "#/$defs/at"
+        },
+        "conclusion": {
+          "const": "not-checked"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "description": "The error's code, an open string: an interface's where one defines the failure, such as the Operation Invoker's ERR_OPERATION_NOT_FOUND for an operation --operation names that the document lacks, otherwise one of ob's.",
+              "type": "string",
+              "examples": [
+                "ERR_OPERATION_NOT_FOUND",
+                "ERR_DOCUMENT_NON_CONFORMANT",
+                "ERR_DOCUMENT_UNDETERMINED",
+                "ERR_UNSUPPORTED_VERSION",
+                "ERR_DOCUMENT_UNREADABLE",
+                "ERR_NO_OBI_PUBLISHED"
+              ]
+            },
+            "message": {
+              "type": "string"
+            },
+            "details": {
+              "$ref": "common.json#/$defs/errorDetails"
+            },
+            "reason": {
+              "$ref": "common.json#/$defs/unreadReason"
+            },
+            "status": {
+              "$ref": "common.json#/$defs/unreadStatus"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "details"
+          ],
+          "additionalProperties": false,
+          "dependentRequired": {
+            "reason": [
+              "code"
+            ],
+            "status": [
+              "reason"
+            ]
+          }
+        }
+      },
+      "required": [
+        "document",
+        "conclusion",
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "at": {
+      "description": "With --at: the JSON Pointer, as given, that selected the OBI checked in the document; one entry per document and pointer.",
+      "type": "string"
+    },
+    "evidence": {
+      "enum": [
+        "met",
+        "violated",
+        "inconclusive",
+        "not-applicable"
+      ]
+    },
+    "finding": {
+      "type": "object",
+      "properties": {
+        "rule": {
+          "type": "string",
+          "pattern": "^OBI-[0-9]{2}$"
+        },
+        "status": {
+          "$ref": "#/$defs/evidence"
+        },
+        "code": {
+          "description": "The finding's code, an open string; readers accept codes they do not know.",
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/location"
+        },
+        "message": {
+          "type": "string"
+        },
+        "operation": {
+          "description": "On an OBI-06 or OBI-08 finding that names its operation by an alias: the operation's key, which the alias hint gives.",
+          "type": "string"
+        },
+        "suggestion": {
+          "description": "On a finding whose name is close to one name that would meet its rule, where the alias hint does not apply: that name, which the did-you-mean gives. A field the specification defines for the object (OBI-02), an operation key (OBI-06, OBI-08), a source key (OBI-07), or a reference that identifies a schema the document contains (OBI-11, OBI-12), in place of one whose name is close or whose shape is another's.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "status",
+        "code",
+        "message"
+      ],
+      "not": {
+        "required": [
+          "operation",
+          "suggestion"
+        ]
+      },
+      "additionalProperties": false
+    },
+    "location": {
+      "description": "A place in a document: line and column from 1, the column counting characters, and offset in bytes from 0.",
+      "type": "object",
+      "properties": {
+        "pointer": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "line",
+        "column",
+        "offset"
+      ],
+      "additionalProperties": false
+    },
+    "problem": {
+      "description": "Where a value fails its schema, the keyword that failed, and why.",
+      "type": "object",
+      "properties": {
+        "location": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/location"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "pointer": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "pointer"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "location",
+        "code",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "outcome": {
+      "description": "A value's result. fails carries problems; undefined carries code and message; no-verdict carries reason, code and message. undefined and no-schema are outcomes of their own, never a no-verdict reason.",
+      "properties": {
+        "outcome": {
+          "enum": [
+            "satisfies",
+            "fails",
+            "undefined",
+            "no-verdict",
+            "no-schema"
+          ]
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/problem"
+          }
+        },
+        "reason": {
+          "description": "The SDK's no-verdict category, an open string: a reader takes one it does not know as no verdict for a cause it cannot name.",
+          "type": "string",
+          "examples": [
+            "unsupported-capability",
+            "conservative-preparation",
+            "resource-unavailable",
+            "limit-exceeded",
+            "cancelled",
+            "evaluator-failure"
+          ]
+        },
+        "code": {
+          "description": "The SDK's detail code, an open string.",
+          "type": "string",
+          "examples": [
+            "pattern-search-work-limit",
+            "evaluation-work-limit",
+            "semantic-analysis-memory-limit"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "fails"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "problems"
+            ],
+            "properties": {
+              "reason": false,
+              "code": false,
+              "message": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "undefined"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "problems": false,
+              "reason": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "no-verdict"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason",
+              "code",
+              "message"
+            ],
+            "properties": {
+              "problems": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "satisfies",
+                  "no-schema"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "problems": false,
+              "reason": false,
+              "code": false,
+              "message": false
+            }
+          }
+        }
+      ]
+    },
+    "valueResult": {
+      "description": "A value given with --input or --output, by side and index from 0 in the order given.",
+      "type": "object",
+      "$ref": "#/$defs/outcome",
+      "properties": {
+        "side": {
+          "enum": [
+            "input",
+            "output"
+          ]
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "side",
+        "index"
+      ],
+      "unevaluatedProperties": false
+    },
+    "exampleResult": {
+      "description": "An example value, by operation key, example key and side.",
+      "type": "object",
+      "$ref": "#/$defs/outcome",
+      "properties": {
+        "operation": {
+          "type": "string"
+        },
+        "example": {
+          "type": "string"
+        },
+        "side": {
+          "enum": [
+            "input",
+            "output"
+          ]
+        }
+      },
+      "required": [
+        "operation",
+        "example",
+        "side"
+      ],
+      "unevaluatedProperties": false
+    },
+    "kindResult": {
+      "description": "A source's or binding's data checked against the schema its kind gives for it. fails carries problems located in the document; satisfies may carry warnings; no-verdict carries reason, message and location, where the entry is.",
+      "type": "object",
+      "properties": {
+        "part": {
+          "enum": [
+            "source",
+            "binding"
+          ]
+        },
+        "key": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "provider": {
+          "description": "What described the kind: built-in or a delegate ID. Absent when nothing could.",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "satisfies",
+            "fails",
+            "no-verdict"
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/located"
+          }
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/located"
+          }
+        },
+        "reason": {
+          "enum": [
+            "kind-unsupported",
+            "delegate-unavailable",
+            "schema-undetermined"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/location"
+        }
+      },
+      "required": [
+        "part",
+        "key",
+        "kind",
+        "outcome"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "satisfies"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "problems": false,
+              "reason": false,
+              "message": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "fails"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "problems"
+            ],
+            "properties": {
+              "warnings": false,
+              "reason": false,
+              "message": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "no-verdict"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason",
+              "message",
+              "location"
+            ],
+            "properties": {
+              "warnings": false,
+              "problems": false
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "located": {
+      "type": "object",
+      "properties": {
+        "location": {
+          "$ref": "#/$defs/location"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "location",
+        "message"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

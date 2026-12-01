@@ -1,0 +1,1376 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Source Puller with Kind Descriptor",
+  "description": "The slice of Source Puller 0.1.0 and Kind Descriptor 0.1.0 that ob accepts for its pull job: pullSource, listKinds and describeKind, each with the schemas it references, copied unchanged. A delegate may also carry checkSource. No interface publishes this slice under a name or version of its own.",
+  "operations": {
+    "openbindings.source-puller.pullSource": {
+      "description": "Pull the named source of the supplied interface document and return what it offers as additions, with a report of the same pull. source is the key of a sources entry in interface; a key that names no sources entry fails the call. The puller reads the source's data under the source's kind, and whatever that data refers to as the kind defines; what the data means and what the kind consults to read it is the kind's definition alone. A kind that needs values it was not given to read the source completes unsuccessfully with CONTEXT_REQUIRED, carrying the context document's challenge (message and schema), and a later call supplies them as context. The pull expresses each item the source offers as an operation, the schemas it needs and a binding naming the source, and adds what no current, stale or unassessed binding of that source already binds. It never adds a second binding for something already bound: a stale binding gets a proposal, and an unassessed one is left as it is, never duplicated. Only bindings naming the pulled source take part. When one of an offered operation's identifiers, its key or one of its aliases, already identifies an operation of the document, as its key or one of its aliases, the puller compares the offered input and output with the existing operation's: equal under the schema-comparison profile's identical mode with the reference rule in PullReport, the added binding realizes the existing operation, naming its own key, and its added entry says reused; otherwise the item is omitted as a conflict and the author decides, as it is when its identifiers identify two different operations of the document; a comparison that cannot finish (a reference cycle or a reference it cannot resolve) decides neither, and the item is omitted as implementation-unsupported. An item that needs a schemas entry, or another operation's input or output, that the document holds with another shape is omitted as a conflict too, since an addition never claims the author's shape, and so is an item whose additions would declare again an identifier the document declares, a $id or a plain name. Added operation keys are new to the document's operation identifier namespace, which holds operation keys and aliases; added schema and binding keys are new to their maps; added bindings name the pulled source. Inserting the additions into the input document gives the pulled document. The report's added entries account for each added binding exactly once, naming the operation it realizes, whether that operation already existed, the other additions its data needs and any disclosed loss of fidelity. Its existing entries report each binding naming the source, each schema the source offers under a key the document already has, and the source entry itself where the kind has something to report, as current, stale with a proposal and the kind's judgment of the change, unmatched, or unassessed when the puller could not judge the entry, a comparison that cannot finish among the reasons. current is judged as the schema-comparison profile's identical mode compares schemas, with the same reference rule in PullReport, so annotations, which are the author's, never make an entry stale. A proposal carries only what the kind owns: a binding's data, the input or output of the operation it realizes, what of those the puller would no longer write, and the additions the data needs; a schema; the source's data, or its removal. Its omitted entries report what the source offers that was not represented: excluded under a kind-defined rule, invalid, implementation-unsupported, or a conflict with what the document holds, each labelling the item it leaves out, a conflict also naming what the document holds and the item's version of it. exhaustive says whether the puller read the whole source; a non-exhaustive report carries limitation evidence. The result is a complete pull when exhaustive is true, no omitted entry is implementation-unsupported and no existing entry is unassessed; kind-defined exclusions, invalid parts, conflicts and lossy additions still meet it. Callers apply that condition or their own policy, and a partial result makes its gaps explicit without claiming a complete pull. Inspection is a pull whose result is read and discarded. To keep only some of the result, a caller keeps the chosen added entries, inserting each one, its operation when that operation is added, and what its uses name, then what those bring in: each addition a schema reference reaches and, for an added binding, its own operation and uses. Drift is read from existing and added. The report is an author claim that consumers may assess independently, and disclosure does not make an unsound binding faithful. Editing an added or existing entry afterward creates a new author claim. A pull changes neither the input document nor the source, and performs none of the source's operations; a kind whose pull runs what the data names, such as starting a server, discloses it in the kind descriptor's pull description, and an application asks before running it. Naming, composition, report construction, validation strategy and failure recovery remain implementation choices.",
+      "input": {
+        "$ref": "#/schemas/PullSourceInput"
+      },
+      "output": {
+        "$ref": "#/schemas/PullSourceResult"
+      },
+      "examples": {
+        "textTools": {
+          "description": "A complete pull of a source of the illustrative kind example.text@1, whose sources carry no data and offer two targets: echo returns its input string; length counts Unicode code points. Binding data names the target. The pull starts from a minimal document that carries the interface's name and the source, and adds an operation and a binding for each target. Added keys are example choices.",
+          "input": {
+            "interface": {
+              "openbindings": "0.2.0",
+              "name": "Text tools",
+              "operations": {},
+              "sources": {
+                "text": {
+                  "kind": "example.text@1"
+                }
+              }
+            },
+            "source": "text"
+          },
+          "output": {
+            "additions": {
+              "operations": {
+                "repeat": {
+                  "description": "Return the input string.",
+                  "input": {
+                    "type": "string"
+                  },
+                  "output": {
+                    "type": "string"
+                  }
+                },
+                "count": {
+                  "description": "Count Unicode code points in the input string.",
+                  "input": {
+                    "type": "string"
+                  },
+                  "output": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "bindings": {
+                "repeatText": {
+                  "operation": "repeat",
+                  "source": "text",
+                  "data": "echo"
+                },
+                "countText": {
+                  "operation": "count",
+                  "source": "text",
+                  "data": "length"
+                }
+              }
+            },
+            "report": {
+              "exhaustive": true,
+              "added": [
+                {
+                  "binding": "repeatText",
+                  "operation": "repeat"
+                },
+                {
+                  "binding": "countText",
+                  "operation": "count"
+                }
+              ]
+            }
+          }
+        },
+        "partialTextTools": {
+          "description": "The same source and request, from a puller that adds only echo and cannot confirm the kind's full target list. The non-exhaustive report and the implementation-unsupported omission each mean the result is not a complete pull. The omission's details describe the target; they are not an address.",
+          "input": {
+            "interface": {
+              "openbindings": "0.2.0",
+              "name": "Text tools",
+              "operations": {},
+              "sources": {
+                "text": {
+                  "kind": "example.text@1"
+                }
+              }
+            },
+            "source": "text"
+          },
+          "output": {
+            "additions": {
+              "operations": {
+                "repeat": {
+                  "description": "Return the input string.",
+                  "input": {
+                    "type": "string"
+                  },
+                  "output": {
+                    "type": "string"
+                  }
+                }
+              },
+              "bindings": {
+                "repeatText": {
+                  "operation": "repeat",
+                  "source": "text",
+                  "data": "echo"
+                }
+              }
+            },
+            "report": {
+              "exhaustive": false,
+              "limitation": {
+                "code": "example.inventory-unconfirmed",
+                "message": "This puller cannot confirm the kind's full target list, so further targets may exist."
+              },
+              "added": [
+                {
+                  "binding": "repeatText",
+                  "operation": "repeat"
+                }
+              ],
+              "omitted": [
+                {
+                  "status": "implementation-unsupported",
+                  "reasonCode": "example.length-unavailable",
+                  "message": "This puller does not generate the length target.",
+                  "details": {
+                    "target": "length"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "existingTextTools": {
+          "description": "The same source pulled into a document that already binds echo as repeatText and also has shoutText, whose data names a target the kind does not offer. repeatText is current, shoutText is unmatched, and the pull adds only length. Added keys are example choices.",
+          "input": {
+            "interface": {
+              "openbindings": "0.2.0",
+              "name": "Text tools",
+              "operations": {
+                "repeat": {
+                  "description": "Return the input string.",
+                  "input": {
+                    "type": "string"
+                  },
+                  "output": {
+                    "type": "string"
+                  }
+                },
+                "shout": {
+                  "description": "Return the input string in upper case.",
+                  "input": {
+                    "type": "string"
+                  },
+                  "output": {
+                    "type": "string"
+                  }
+                }
+              },
+              "sources": {
+                "text": {
+                  "kind": "example.text@1"
+                }
+              },
+              "bindings": {
+                "repeatText": {
+                  "operation": "repeat",
+                  "source": "text",
+                  "data": "echo"
+                },
+                "shoutText": {
+                  "operation": "shout",
+                  "source": "text",
+                  "data": "shout"
+                }
+              }
+            },
+            "source": "text"
+          },
+          "output": {
+            "additions": {
+              "operations": {
+                "count": {
+                  "description": "Count Unicode code points in the input string.",
+                  "input": {
+                    "type": "string"
+                  },
+                  "output": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "bindings": {
+                "countText": {
+                  "operation": "count",
+                  "source": "text",
+                  "data": "length"
+                }
+              }
+            },
+            "report": {
+              "exhaustive": true,
+              "added": [
+                {
+                  "binding": "countText",
+                  "operation": "count"
+                }
+              ],
+              "existing": [
+                {
+                  "binding": "repeatText",
+                  "status": "current"
+                },
+                {
+                  "binding": "shoutText",
+                  "status": "unmatched",
+                  "reasonCode": "example.unknown-target",
+                  "message": "The kind offers no shout target."
+                }
+              ]
+            }
+          }
+        },
+        "staleTextTools": {
+          "description": "The same source pulled into a document that binds both targets but declares no output schema for repeat. The puller would write repeat with its output schema, so repeatText is stale with a proposal carrying only the output and the kind's judgment that declaring it breaks no caller. Nothing is added.",
+          "input": {
+            "interface": {
+              "openbindings": "0.2.0",
+              "name": "Text tools",
+              "operations": {
+                "repeat": {
+                  "description": "Return the input string.",
+                  "input": {
+                    "type": "string"
+                  }
+                },
+                "count": {
+                  "description": "Count Unicode code points in the input string.",
+                  "input": {
+                    "type": "string"
+                  },
+                  "output": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "sources": {
+                "text": {
+                  "kind": "example.text@1"
+                }
+              },
+              "bindings": {
+                "repeatText": {
+                  "operation": "repeat",
+                  "source": "text",
+                  "data": "echo"
+                },
+                "countText": {
+                  "operation": "count",
+                  "source": "text",
+                  "data": "length"
+                }
+              }
+            },
+            "source": "text"
+          },
+          "output": {
+            "additions": {},
+            "report": {
+              "exhaustive": true,
+              "added": [],
+              "existing": [
+                {
+                  "binding": "repeatText",
+                  "status": "stale",
+                  "change": "non-breaking",
+                  "message": "The operation declares no output schema; the kind would declare a string.",
+                  "proposal": {
+                    "output": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "binding": "countText",
+                  "status": "current"
+                }
+              ]
+            }
+          }
+        },
+        "reusedTextTools": {
+          "description": "A second source of the same kind pulled into a document whose repeat is already realized through another source. The offered repeat has the same input and output as the existing operation, so the pull binds the new source to it and says reused, adding no second operation; count is new and is added with its operation. Added keys are example choices.",
+          "input": {
+            "interface": {
+              "openbindings": "0.2.0",
+              "name": "Text tools",
+              "operations": {
+                "repeat": {
+                  "description": "Return the input string.",
+                  "input": {
+                    "type": "string"
+                  },
+                  "output": {
+                    "type": "string"
+                  }
+                }
+              },
+              "sources": {
+                "legacy": {
+                  "kind": "example.text@1"
+                },
+                "text": {
+                  "kind": "example.text@1"
+                }
+              },
+              "bindings": {
+                "repeatLegacy": {
+                  "operation": "repeat",
+                  "source": "legacy",
+                  "data": "echo"
+                }
+              }
+            },
+            "source": "text"
+          },
+          "output": {
+            "additions": {
+              "operations": {
+                "count": {
+                  "description": "Count Unicode code points in the input string.",
+                  "input": {
+                    "type": "string"
+                  },
+                  "output": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "bindings": {
+                "repeatText": {
+                  "operation": "repeat",
+                  "source": "text",
+                  "data": "echo"
+                },
+                "countText": {
+                  "operation": "count",
+                  "source": "text",
+                  "data": "length"
+                }
+              }
+            },
+            "report": {
+              "exhaustive": true,
+              "added": [
+                {
+                  "binding": "repeatText",
+                  "operation": "repeat",
+                  "reused": true
+                },
+                {
+                  "binding": "countText",
+                  "operation": "count"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "openbindings.kind-descriptor.listKinds": {
+      "description": "Return the kinds this implementation reads, each with the operations it performs under it, named by their keys. The list is this implementation's claim about itself: a listed kind and key mean the implementation performs that operation under that kind; absence makes no claim. Kind equality is the core's exact string equality. This is a capability query and performs no operation under any kind.",
+      "output": {
+        "type": "array",
+        "items": {
+          "$ref": "#/schemas/KindSummary"
+        }
+      },
+      "examples": {
+        "builtIn": {
+          "description": "An implementation that invokes, pulls and checks three illustrative kinds, and invokes a fourth without describing or checking it. The kinds are defined for these examples only.",
+          "output": [
+            {
+              "kind": "example.text@1",
+              "description": "A fixed set of text functions.",
+              "supports": [
+                "openbindings.binding-invoker.invokeBinding",
+                "openbindings.source-puller.pullSource",
+                "openbindings.kind-descriptor.checkSource"
+              ]
+            },
+            {
+              "kind": "example.openapi@1",
+              "description": "An OpenAPI 3.1 document and the HTTP API it describes.",
+              "supports": [
+                "openbindings.binding-invoker.invokeBinding",
+                "openbindings.source-puller.pullSource",
+                "openbindings.kind-descriptor.checkSource"
+              ]
+            },
+            {
+              "kind": "example.mcp-stdio@1",
+              "description": "An MCP server started over standard input and output.",
+              "supports": [
+                "openbindings.binding-invoker.invokeBinding",
+                "openbindings.source-puller.pullSource",
+                "openbindings.kind-descriptor.checkSource"
+              ]
+            },
+            {
+              "kind": "example.usage@1",
+              "description": "A command-line tool described by a usage specification.",
+              "supports": [
+                "openbindings.binding-invoker.invokeBinding"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "openbindings.kind-descriptor.describeKind": {
+      "description": "Describe one kind this implementation reads: its description, the operations this implementation performs under it, what its check and its pull do, and the schemas of its source data and binding data. The schemas are the two shapes the kind reads and are written to be filled: an application renders them as prompts, an agent fills them as it fills any schema. An absent sourceData means sources of the kind carry no data; an absent bindingData means its bindings carry none; an absent check means this implementation does not check entries of the kind. A kind this implementation does not read completes unsuccessfully. Kind equality is the core's exact string equality. This is a capability query and performs no operation under the kind.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The exact kind to describe."
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "$ref": "#/schemas/KindDescription"
+      },
+      "examples": {
+        "textTools": {
+          "description": "The illustrative kind example.text@1: its sources carry no data, since the kind's inventory of targets is fixed, and a binding's data names a target. Its check reads nothing.",
+          "input": {
+            "kind": "example.text@1"
+          },
+          "output": {
+            "kind": "example.text@1",
+            "description": "A fixed set of text functions: echo returns its input string and length counts its Unicode code points. Each becomes an operation; a binding's data names the function.",
+            "supports": [
+              "openbindings.binding-invoker.invokeBinding",
+              "openbindings.source-puller.pullSource",
+              "openbindings.kind-descriptor.checkSource"
+            ],
+            "check": {
+              "description": "Confirms the kind is known and derives the source's description. Reads nothing.",
+              "executes": false
+            },
+            "pull": {
+              "description": "Lists the kind's fixed functions as operations. Reads nothing.",
+              "executes": false
+            },
+            "invoke": {
+              "description": "Calls the binding as the kind defines it.",
+              "executes": false
+            },
+            "bindingData": {
+              "type": "string",
+              "title": "The text function",
+              "enum": [
+                "echo",
+                "length"
+              ]
+            }
+          }
+        },
+        "openapi": {
+          "description": "The illustrative kind example.openapi@1. Its source schema offers three exclusive forms as titled oneOf branches; the fetch form asks check to fetch the document once and return the embedded form. Which forms a kind offers, and what each means, is the kind's definition.",
+          "input": {
+            "kind": "example.openapi@1"
+          },
+          "output": {
+            "kind": "example.openapi@1",
+            "description": "An OpenAPI 3.1 document and the HTTP API it describes. Each operation in the document becomes an operation; its parameters and request body become the input, a lone path parameter as its bare value, its success response the output; a binding's data points at the path item and method. An embedded document is the source; nothing is re-fetched for it.",
+            "supports": [
+              "openbindings.binding-invoker.invokeBinding",
+              "openbindings.source-puller.pullSource",
+              "openbindings.kind-descriptor.checkSource"
+            ],
+            "check": {
+              "description": "Fetches the OpenAPI document when asked to embed it, or confirms it is served at origin. Sends no other request.",
+              "executes": false
+            },
+            "pull": {
+              "description": "Reads the embedded OpenAPI document, or fetches the one the data names. Sends no other request.",
+              "executes": false
+            },
+            "invoke": {
+              "description": "Calls the binding as the kind defines it.",
+              "executes": false
+            },
+            "sourceData": {
+              "oneOf": [
+                {
+                  "title": "Reference the document at a URL",
+                  "description": "Read from the URL on every pull and invoke. The document is never embedded.",
+                  "type": "object",
+                  "properties": {
+                    "origin": {
+                      "type": "string",
+                      "format": "uri",
+                      "title": "Where the OpenAPI document is served"
+                    }
+                  },
+                  "required": [
+                    "origin"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "title": "Embed the document fetched from a URL",
+                  "description": "check fetches the document once and returns the embedded form. The URL is not kept.",
+                  "type": "object",
+                  "properties": {
+                    "fetch": {
+                      "type": "string",
+                      "format": "uri",
+                      "title": "Where to fetch the OpenAPI document"
+                    }
+                  },
+                  "required": [
+                    "fetch"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "title": "Embed a document you have",
+                  "description": "The document is the source. Nothing is fetched.",
+                  "type": "object",
+                  "properties": {
+                    "artifact": {
+                      "type": "object",
+                      "title": "The OpenAPI document"
+                    }
+                  },
+                  "required": [
+                    "artifact"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "bindingData": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "type": "string",
+                  "title": "The operation in the document",
+                  "description": "A JSON Pointer to the path item and method, such as #/paths/~1tasks/post."
+                }
+              },
+              "required": [
+                "target"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "schemas": {
+    "OpenBindingsInterface": {
+      "type": "object",
+      "description": "A valid OpenBindings interface document.",
+      "additionalProperties": true
+    },
+    "PullContext": {
+      "type": "object",
+      "description": "Opaque context supplied by value for one pull, as the context document defines it: values the source's kind needs to read the source. Which values a kind needs and what they mean is the kind's; this interface defines none of them. A pull that cannot proceed without a value it was not given completes unsuccessfully with CONTEXT_REQUIRED and the context document's challenge, message and schema, as its data, and a later call carries the values the schema described here.",
+      "additionalProperties": true
+    },
+    "PullSourceInput": {
+      "type": "object",
+      "description": "The document to add to, the key of the source in it to pull, and context to apply.",
+      "properties": {
+        "interface": {
+          "$ref": "#/schemas/OpenBindingsInterface",
+          "description": "The document to add to. A new document starts as a minimal document plus the sources entry to pull. The document carries its own name, version, description and specification version."
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key of a sources entry in interface. The puller reads that entry's data under its kind. A key that names no sources entry fails the call."
+        },
+        "context": {
+          "$ref": "#/schemas/PullContext"
+        }
+      },
+      "required": [
+        "interface",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "Binding": {
+      "type": "object",
+      "description": "A binding as an OpenBindings 0.2 document carries it. It names a source; the source's kind gives the binding's data meaning. Absent data and present JSON null are distinct. Only core binding fields and x- extensions may appear; the open carrier schema does not fully check that boundary. Handling malformed carriers is implementation policy.",
+      "properties": {
+        "operation": {
+          "type": "string",
+          "description": "Key of the operation this binding realizes."
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key of the sources entry this binding names."
+        },
+        "data": {
+          "description": "Binding data read under the source's kind: any JSON value, absent when the binding has none."
+        },
+        "idempotent": {
+          "type": "boolean",
+          "description": "The binding author's idempotency claim, carried as information."
+        },
+        "preference": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991,
+          "description": "The author's preference signal, carried as information."
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable description."
+        },
+        "deprecated": {
+          "type": "boolean",
+          "description": "The author's deprecation signal, carried as information."
+        }
+      },
+      "required": [
+        "operation",
+        "source"
+      ],
+      "additionalProperties": true
+    },
+    "JSONSchemaValue": {
+      "type": [
+        "object",
+        "boolean"
+      ],
+      "description": "A JSON Schema 2020-12 schema in object or boolean form, as a schemas entry or an operation's input or output carries it."
+    },
+    "PullAdditions": {
+      "type": "object",
+      "description": "Entries to add to the input document, by map. Each key is new to the corresponding map of the input document, and each added operation key is also new to its operation identifier namespace (keys and aliases). Added bindings name the pulled source. Added schemas and binding data may refer to entries already in the input document and to other additions, as the kind defines. Inserting the additions into the input document gives the pulled document.",
+      "properties": {
+        "operations": {
+          "type": "object",
+          "description": "Added operations.",
+          "additionalProperties": {
+            "type": "object"
+          }
+        },
+        "schemas": {
+          "type": "object",
+          "description": "Added schemas entries.",
+          "additionalProperties": {
+            "$ref": "#/schemas/JSONSchemaValue"
+          }
+        },
+        "bindings": {
+          "type": "object",
+          "description": "Added bindings. Each names the pulled source and realizes an added operation or, when its added entry says reused, an operation already in the input document.",
+          "additionalProperties": {
+            "$ref": "#/schemas/Binding"
+          }
+        }
+      }
+    },
+    "PullUses": {
+      "type": "array",
+      "description": "Labels of the other additions a binding's data needs, each <map>/<key> naming a key of that map in additions: schemas/ApiError, operations/getUser, bindings/getUser.api. Only the kind can read binding data, so a need held there is one a reader could not find. A schema reference shows its own target and is left out. Absent means none. No label appears twice.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "PullLoss": {
+      "type": "object",
+      "description": "Disclosed loss of fidelity in an addition, such as an approximated schema. The addition is still an added path; the loss marks what it does not represent exactly.",
+      "properties": {
+        "reasonCode": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable namespaced reason code for this kind or implementation."
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable explanation."
+        },
+        "details": {
+          "type": "object",
+          "description": "Kind-specific structured evidence.",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "reasonCode",
+        "message"
+      ]
+    },
+    "PullAddedEntry": {
+      "type": "object",
+      "description": "One added binding. Each added binding has exactly one entry. operation names the operation it realizes: an added operation, or, when reused is present, an operation already in the input document, under its own key, that one of the offered operation's identifiers, its key or an alias, identifies as a key or an alias, and whose input and output equal what the source offers. uses names the other additions the binding's data needs. A caller keeps the entry by inserting it, its operation when that operation is added, and its uses, then what those bring in: each addition a schema reference reaches and, for an added binding, its own operation and uses.",
+      "properties": {
+        "binding": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key of the added binding."
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key of the operation the binding realizes; it equals the added binding's operation."
+        },
+        "reused": {
+          "const": true,
+          "description": "Present when the operation already existed in the input document, one of the offered operation's identifiers, its key or an alias, identifying it as its key or one of its aliases, and the puller bound the source to it because the offered input and output equal the existing ones under the schema-comparison profile's identical mode with the reference rule in PullReport. Absent when the operation is an addition."
+        },
+        "uses": {
+          "$ref": "#/schemas/PullUses"
+        },
+        "lossy": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/schemas/PullLoss"
+          },
+          "description": "Each loss of fidelity in the addition, such as an approximated schema; an addition that lost fidelity twice lists both."
+        }
+      },
+      "required": [
+        "binding",
+        "operation"
+      ]
+    },
+    "PullBindingProposal": {
+      "type": "object",
+      "description": "How the puller would write a stale binding and the operation it realizes now, carrying only what the kind owns. data is the binding data it would write; input and output are the operation's schemas it would write; remove names what it would no longer write: the binding's data, or the operation's input or output. Each of data, input and output appears where the puller would write it differently, a member named in remove does not also appear, each name appears at most once, and at least one of the four appears. uses names the additions the proposed data needs. The operation's description, and the binding's preference and idempotent, are the author's and are not in a proposal. A caller applies a proposal by copying what it carries onto the existing binding and operation, removing what remove names, and inserting the additions it needs: what uses names and what its schemas reach, followed as for an added entry.",
+      "properties": {
+        "data": {
+          "description": "Proposed binding data, read under the source's kind: any JSON value."
+        },
+        "input": {
+          "$ref": "#/schemas/JSONSchemaValue",
+          "description": "Proposed input schema for the operation the binding realizes."
+        },
+        "output": {
+          "$ref": "#/schemas/JSONSchemaValue",
+          "description": "Proposed output schema for the operation the binding realizes."
+        },
+        "remove": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "data",
+              "input",
+              "output"
+            ]
+          },
+          "description": "What the puller would no longer write: data, the binding's data; input or output, the schema of the operation the binding realizes. Each name appears at most once, and a member named here does not also appear in the proposal."
+        },
+        "uses": {
+          "$ref": "#/schemas/PullUses"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "data"
+          ]
+        },
+        {
+          "required": [
+            "input"
+          ]
+        },
+        {
+          "required": [
+            "output"
+          ]
+        },
+        {
+          "required": [
+            "remove"
+          ]
+        }
+      ]
+    },
+    "PullSourceProposal": {
+      "type": "object",
+      "description": "How the puller would write the source entry's data now: the data it would write, or, under remove, that it would write none. Only a kind whose definition treats its source data as something the kind may refresh proposes this; the interface takes no stance on what a kind's data means.",
+      "properties": {
+        "data": {
+          "description": "Proposed source data, read under the source's kind: any JSON value."
+        },
+        "remove": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "const": "data"
+          },
+          "description": "Present when the puller would write the source with no data."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "data"
+          ],
+          "properties": {
+            "remove": false
+          }
+        },
+        {
+          "required": [
+            "remove"
+          ],
+          "properties": {
+            "data": false
+          }
+        }
+      ]
+    },
+    "PullSchemaProposal": {
+      "type": "object",
+      "description": "How the puller would write a stale schemas entry now: the schema it would write. A caller applies it by replacing the entry with schema and inserting the additions that schema reaches, followed as for an added entry.",
+      "properties": {
+        "schema": {
+          "$ref": "#/schemas/JSONSchemaValue",
+          "description": "The schema the puller would write for the entry."
+        }
+      },
+      "required": [
+        "schema"
+      ]
+    },
+    "PullExistingEntry": {
+      "type": "object",
+      "description": "How one entry of the input document that the pulled source accounts for compares with what the puller read: a binding naming the source, a schema the source offers under a key the document already has, or the source entry itself. Exactly one of binding, schema or source names the entry. current: the puller would write the entry unchanged. Schemas compare as the schema-comparison profile's identical mode compares them, so a difference only in what the profile strips as annotations never makes an entry stale: annotations are the author's. The reference rule in PullReport applies. An entry that differs only through a target the report does not account for is unassessed, since nothing the puller would write at the entry carries the change. Binding data and source data compare as JSON values. stale: the entry still corresponds to something the source offers, but the puller would write it differently now; the entry carries a proposal and the kind's judgment of the change. unmatched: nothing the puller read and would write corresponds to the entry any more; when exhaustive is false, it may correspond to something unread. unassessed: the entry corresponds to something the source offers, but the puller could not judge it, as when it cannot represent that item; reasonCode and message say why.",
+      "properties": {
+        "binding": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key of a binding in the input document that names the pulled source."
+        },
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key of a schemas entry in the input document that the source offers under the same key."
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The pulled source's key. A kind whose definition lets it refresh its source data may report the source stale with a proposal; a kind that does not, never does."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "current",
+            "stale",
+            "unmatched",
+            "unassessed"
+          ],
+          "description": "current: the puller would write the entry unchanged. Schemas compare as the schema-comparison profile's identical mode compares them, so a difference only in what the profile strips as annotations never makes an entry stale: annotations are the author's. The reference rule in PullReport applies. An entry that differs only through a target the report does not account for is unassessed, since nothing the puller would write at the entry carries the change. Binding data and source data compare as JSON values. stale: it still corresponds to something the source offers, but the puller would write it differently now; unmatched: nothing the puller read and would write corresponds to it any more, and when exhaustive is false it may correspond to something unread; unassessed: it corresponds to something the source offers, but the puller could not judge it."
+        },
+        "change": {
+          "type": "string",
+          "enum": [
+            "breaking",
+            "dangerous",
+            "non-breaking"
+          ],
+          "description": "Only on a stale entry: the kind's judgment of the proposal's effect on a caller of the affected operation. breaking: a caller that satisfied the old input or relied on the old output may fail. dangerous: a caller may fail depending on how it was written. non-breaking: no caller is affected; a non-breaking proposal of only the input or output leaves the existing binding realizing its operation as core section 5.3 states realization, so the author may decline it without breaking the claim, while a proposal of data says the existing data may no longer reach what the source offers. A kind that cannot classify a change says dangerous. For a schema several operations reach, as an input of one and an output of another, the label is the most severe across them. A label for agents and policy, not an instruction to apply."
+        },
+        "proposal": {
+          "description": "Only on a stale entry: what the puller would write now, carrying only what the kind owns. For a binding, a PullBindingProposal; for a schema, a PullSchemaProposal; for the source, a PullSourceProposal."
+        },
+        "references": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Only on a binding's entry: what its data refers to in the input document, as labels, schemas/<key>, or operations/<key>/input or /output, absent when it refers to nothing there. A reader sees nothing inside binding data, so this is how it learns what the binding depends on. A label names the whole entry or input or output, so a change anywhere in it reaches the binding. What those entries refer to in turn shows in the document and is left out."
+        },
+        "reasonCode": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable namespaced reason code for a stale, unmatched or unassessed entry; required for unassessed."
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable explanation of a stale, unmatched or unassessed entry; required for unassessed."
+        },
+        "details": {
+          "type": "object",
+          "description": "Kind-specific structured evidence about a stale, unmatched or unassessed entry.",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "binding"
+              ],
+              "properties": {
+                "schema": false,
+                "source": false,
+                "proposal": {
+                  "$ref": "#/schemas/PullBindingProposal"
+                }
+              }
+            },
+            {
+              "required": [
+                "schema"
+              ],
+              "properties": {
+                "binding": false,
+                "source": false,
+                "proposal": {
+                  "$ref": "#/schemas/PullSchemaProposal"
+                },
+                "references": false
+              }
+            },
+            {
+              "required": [
+                "source"
+              ],
+              "properties": {
+                "binding": false,
+                "schema": false,
+                "proposal": {
+                  "$ref": "#/schemas/PullSourceProposal"
+                },
+                "references": false
+              }
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "properties": {
+                "status": {
+                  "const": "current"
+                },
+                "proposal": false,
+                "change": false,
+                "reasonCode": false,
+                "message": false,
+                "details": false
+              }
+            },
+            {
+              "properties": {
+                "status": {
+                  "const": "stale"
+                }
+              },
+              "required": [
+                "proposal",
+                "change"
+              ]
+            },
+            {
+              "properties": {
+                "status": {
+                  "const": "unmatched"
+                },
+                "proposal": false,
+                "change": false
+              }
+            },
+            {
+              "properties": {
+                "status": {
+                  "const": "unassessed"
+                },
+                "proposal": false,
+                "change": false
+              },
+              "required": [
+                "reasonCode",
+                "message"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "PullOmittedEntry": {
+      "type": "object",
+      "description": "Something the source offers that the pull did not represent. item labels it when it has a key. A conflict names what the document holds as existing and the item's version of it as offered. details describes the item further but is not an address: no request names an item by it.",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "excluded",
+            "invalid",
+            "implementation-unsupported",
+            "conflict"
+          ],
+          "description": "excluded: left out under a kind-defined rule, identified by rule; invalid: a malformed or contradictory part of the source; implementation-unsupported: something the kind admits that this implementation did not represent; conflict: the item needs something the document already holds with another shape: an operation that one of the item's identifiers, its key or an alias, identifies whose input or output differ from the item's, or two operations the item's identifiers identify at once, a schemas entry under the key the item refers to, another operation's input or output the item refers to, or an identifier, a $id or a plain name, that the item's additions would declare again. The puller leaves it out and the author decides. An implementation's restriction of a kind defined elsewhere is implementation-unsupported, not excluded."
+        },
+        "reasonCode": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable namespaced reason code for this kind, implementation or puller."
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable explanation."
+        },
+        "rule": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Evidence identifying the kind-owned rule governing the exclusion, including enough revision information to locate its defining document or code. Required for excluded."
+        },
+        "item": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The item left out, as a <map>/<key> label of what the source offers it as: operations/<key>, the key the source offers, or schemas/<key>. Present whenever the omitted part has a key; absent for a part with none."
+        },
+        "existing": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required on a conflict: what the document holds that differs, as a label, operations/<key> by the operation's own key even when the item offers it under an alias, or schemas/<key>; for a conflict over an identifier, the place that declares it, schemas/<key>, operations/<key>/input or operations/<key>/output. When the item's identifiers identify several operations, the first of them in the order of the identifiers, the item's key and then its aliases. On any other status of an operation item, present exactly when the item's identifiers identify an operation of the document: that operation, as operations/<key>, so a reader can tell what the omission touches."
+        },
+        "alsoIdentifies": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Present exactly when an operation item's identifiers identify several operations of the document: each operation beyond existing, as operations/<key> by its own key, in the order of the item's identifiers."
+        },
+        "offered": {
+          "type": [
+            "object",
+            "boolean"
+          ],
+          "description": "Only on a conflict, and required there: the item's version of what existing labels. For an operation, an object carrying the offered input and output, each absent where the item offers none, and the offered aliases, absent when it offers none, so the identifier through which it conflicts is plain; for a schemas entry, the schema the item needs under that key; for a conflict over an identifier, the schema in the item's additions that would declare it, whatever existing labels."
+        },
+        "identifier": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Only on a conflict over an identifier, and present exactly then: the $id or plain name the item's additions would declare again. existing then labels the place that declares it, and offered is the item's schema that would declare it."
+        },
+        "through": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Only on a conflict: when existing and offered read the same and differ through what they refer to, those parts as labels, schemas/<key> for a schemas entry and operations/<key>/input or operations/<key>/output for another operation's input or output."
+        },
+        "details": {
+          "type": "object",
+          "description": "Kind-specific structured evidence describing the omitted item. It is not an address.",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "status",
+        "reasonCode",
+        "message"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "status": {
+              "const": "excluded"
+            },
+            "offered": false,
+            "through": false,
+            "identifier": false
+          },
+          "required": [
+            "rule"
+          ]
+        },
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "invalid",
+                "implementation-unsupported"
+              ]
+            },
+            "offered": false,
+            "through": false,
+            "identifier": false
+          }
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "conflict"
+            }
+          },
+          "required": [
+            "existing",
+            "offered"
+          ]
+        }
+      ]
+    },
+    "PullLimitation": {
+      "type": "object",
+      "description": "Machine-readable evidence explaining why a pull is not exhaustive.",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable namespaced reason code."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Human-readable explanation of what may be missing and why."
+        },
+        "details": {
+          "type": "object",
+          "description": "Optional implementation- or kind-specific structured evidence.",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "PullReport": {
+      "type": "object",
+      "description": "The report of one pull: whether the puller read the whole source, what it added, how the entries the source accounts for compare, and what it left out. The report is an author claim that consumers may assess independently. The comparisons for reuse and for existing entries use the same reference rule. A reference spelled the same on both sides counts as the same when its target is something the source offers that the offered item's own additions or this report account for: a schemas entry in those additions or listed in existing, or the whole input or output of an operation in those additions or realized by a binding listed in added or existing. A target inside an entry or slot does not count merely because the containing entry or slot is accounted for. A change behind such a reference is reported once, at its target's own entry. The comparison keeps each such reference as a leaf, equal to one spelled the same, and applies every other normalization of the profile; the reference's siblings, and an allOf that holds it, are kept unmerged, as the profile keeps a merge it cannot make. Any other reference is followed. The conflict rule for an item that needs an existing entry with another shape still applies when that entry is accounted for.",
+      "properties": {
+        "exhaustive": {
+          "type": "boolean",
+          "description": "True when the puller read the whole source. False leaves a possible remainder, explained by limitation."
+        },
+        "limitation": {
+          "$ref": "#/schemas/PullLimitation"
+        },
+        "added": {
+          "type": "array",
+          "items": {
+            "$ref": "#/schemas/PullAddedEntry"
+          },
+          "description": "One entry per added binding, each appearing exactly once."
+        },
+        "existing": {
+          "type": "array",
+          "items": {
+            "$ref": "#/schemas/PullExistingEntry"
+          },
+          "description": "One entry for each binding of the input document naming the pulled source, each schema the source offers under a key the document already has, and, when the kind has something to report about it, the source entry itself. Absent or empty means none."
+        },
+        "omitted": {
+          "type": "array",
+          "items": {
+            "$ref": "#/schemas/PullOmittedEntry"
+          },
+          "description": "What the source offers that the pull did not represent. Absent or empty means none."
+        }
+      },
+      "required": [
+        "exhaustive",
+        "added"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "exhaustive": {
+              "const": true
+            },
+            "limitation": false
+          }
+        },
+        {
+          "properties": {
+            "exhaustive": {
+              "const": false
+            }
+          },
+          "required": [
+            "limitation"
+          ]
+        }
+      ]
+    },
+    "PullSourceResult": {
+      "type": "object",
+      "description": "Additions to the input document and the report of the same pull.",
+      "properties": {
+        "additions": {
+          "$ref": "#/schemas/PullAdditions"
+        },
+        "report": {
+          "$ref": "#/schemas/PullReport"
+        }
+      },
+      "required": [
+        "additions",
+        "report"
+      ]
+    },
+    "KindSummary": {
+      "type": "object",
+      "description": "One kind this implementation reads, with the operations it performs under it.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact, opaque kind as a source carries it."
+        },
+        "description": {
+          "type": "string",
+          "description": "A brief overview of the kind for a person choosing one."
+        },
+        "supports": {
+          "$ref": "#/schemas/Supports"
+        }
+      },
+      "required": [
+        "kind",
+        "supports"
+      ]
+    },
+    "Supports": {
+      "type": "array",
+      "description": "The operations this implementation performs under the kind, each named by its operation key, such as openbindings.binding-invoker.invokeBinding, openbindings.source-puller.pullSource or openbindings.kind-descriptor.checkSource. A kind is only ever supported for particular operations; listing a key is this implementation's claim for this kind and that operation, and absence of a key makes no claim. No key appears twice. An empty list describes a kind the implementation knows but performs nothing under.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "DataSchema": {
+      "type": [
+        "object",
+        "boolean"
+      ],
+      "description": "A JSON Schema 2020-12 schema of a kind's source data or binding data, written to be filled: titled oneOf branches for alternative forms, required for what must be given, description for what a value is and where it comes from, default and enum where they apply. An application renders it as prompts or hands it to an agent; a value the schema accepts is valid data for the kind."
+    },
+    "CheckDescription": {
+      "type": "object",
+      "description": "What this implementation's checkSource does for the kind, so an application can decide whether to run it and tell a person what will happen.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One sentence from the kind saying what its check does, such as which document it fetches or which process it starts."
+        },
+        "executes": {
+          "type": "boolean",
+          "description": "True when the check runs something the source data names, such as starting a command; false when it only reads. An application asks before running a check that executes."
+        }
+      },
+      "required": [
+        "description",
+        "executes"
+      ]
+    },
+    "PullDescription": {
+      "type": "object",
+      "description": "What this implementation's pullSource does for the kind, so an application can decide whether to run a pull and tell a person what will happen.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One sentence from the kind saying what its pull does, such as which document it fetches or which process it starts."
+        },
+        "executes": {
+          "type": "boolean",
+          "description": "True when the pull runs something the source data names, such as starting a command; false when it only reads. An application asks before running a pull that executes."
+        }
+      },
+      "required": [
+        "description",
+        "executes"
+      ]
+    },
+    "InvokeDescription": {
+      "type": "object",
+      "description": "What this implementation's invokeBinding does for the kind, so an application can decide whether to run a call and tell a person what will happen.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One sentence from the kind saying what a call does, such as which service it reaches or which process it starts."
+        },
+        "executes": {
+          "type": "boolean",
+          "description": "True when a call runs something the source or binding data names, such as starting a command; false when it only reaches a service. An application asks before running a call that executes."
+        }
+      },
+      "required": [
+        "description",
+        "executes"
+      ]
+    },
+    "KindDescription": {
+      "type": "object",
+      "description": "Everything an application needs to add a source of this kind and to bind to it: the kind's description, the operations this implementation performs under it, what its check, its pull and a call do, and the two shapes the kind reads. An absent sourceData means sources of this kind carry no data; an absent bindingData means its bindings carry none; an absent check means this implementation does not check source entries of this kind, and an absent pull that it does not pull sources of this kind; check is present exactly when supports names openbindings.kind-descriptor.checkSource, pull exactly when it names openbindings.source-puller.pullSource, and invoke exactly when it names openbindings.binding-invoker.invokeBinding.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The exact kind described."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A brief overview of the kind: what its sources are and how its operations arise. It may link the kind's written definition, if one exists."
+        },
+        "supports": {
+          "$ref": "#/schemas/Supports"
+        },
+        "check": {
+          "$ref": "#/schemas/CheckDescription"
+        },
+        "pull": {
+          "$ref": "#/schemas/PullDescription"
+        },
+        "invoke": {
+          "$ref": "#/schemas/InvokeDescription"
+        },
+        "sourceData": {
+          "$ref": "#/schemas/DataSchema",
+          "description": "The schema of a sources entry's data under this kind."
+        },
+        "bindingData": {
+          "$ref": "#/schemas/DataSchema",
+          "description": "The schema of a binding's data under this kind."
+        }
+      },
+      "required": [
+        "kind",
+        "description",
+        "supports"
+      ]
+    }
+  }
+}

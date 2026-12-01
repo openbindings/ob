@@ -1,0 +1,93 @@
+[
+  {
+    "session": "J3",
+    "command": "show tasks.obi.json createTask",
+    "status": 0,
+    "stdout": "createTask\n  Create a new task.\n\nAliases           acme.tasks.createTask\nTags              none\nInput schema      {\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}\nOutput schema     {\"anyOf\":[{\"$ref\":\"#/schemas/Task\"},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          basic\n                    input    {\"title\":\"Plan the release\"}\n                    output   {\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}\nBindings          createTask.http   httpApi     example.openapi@1   idempotent false, preference 10\n                  createTask.mcp    mcpServer   example.mcp@1\nDependencies      none\n",
+    "stderr": ""
+  },
+  {
+    "session": "J3",
+    "command": "show tasks.obi.json createTask -F json",
+    "status": 0,
+    "stdout": "{\n  \"description\": \"Create a new task.\",\n  \"aliases\": [\"acme.tasks.createTask\"],\n  \"input\": {\n    \"type\": \"object\",\n    \"properties\": { \"title\": { \"type\": \"string\" } },\n    \"required\": [\"title\"]\n  },\n  \"output\": {\n    \"anyOf\": [{ \"$ref\": \"#/schemas/Task\" }, { \"$ref\": \"#/schemas/Problem\" }]\n  },\n  \"examples\": {\n    \"basic\": {\n      \"input\": { \"title\": \"Plan the release\" },\n      \"output\": { \"id\": \"t_1\", \"title\": \"Plan the release\", \"done\": false }\n    }\n  }\n}\n",
+    "stderr": ""
+  },
+  {
+    "session": "J3",
+    "command": "show tasks.obi.json bindings/createTask.http",
+    "status": 0,
+    "stdout": "createTask.http\n\nOperation    createTask\nSource       httpApi (example.openapi@1)\nData         {\"target\":\"#/paths/~1tasks/post\"}\nIdempotent   false\nPreference   10\n",
+    "stderr": ""
+  },
+  {
+    "session": "J3",
+    "command": "show tasks.obi.json bindings/createTask.http -F json",
+    "status": 0,
+    "stdout": "{\n  \"operation\": \"createTask\",\n  \"source\": \"httpApi\",\n  \"data\": { \"target\": \"#/paths/~1tasks/post\" },\n  \"idempotent\": false,\n  \"preference\": 10\n}\n",
+    "stderr": ""
+  },
+  {
+    "session": "J3",
+    "command": "show tasks.obi.json bindings/createTask.htp",
+    "status": 2,
+    "stdout": "",
+    "stderr": "error: no binding named \"createTask.htp\" in tasks.obi.json\nhint: did you mean bindings/createTask.http?\n"
+  },
+  {
+    "session": "J3",
+    "command": "show tasks.obi.json sources/httpApi",
+    "status": 0,
+    "stdout": "httpApi\n  Task Manager API 1.4.0\n\nKind       example.openapi@1\nData       {\"origin\":\"https://api.example.com/openapi.json\"}\nBindings   createTask.http, listTasks.http, completeTask.http\n",
+    "stderr": ""
+  },
+  {
+    "session": "J3",
+    "command": "show tasks.obi.json dependencies/assigneeNotifier",
+    "status": 0,
+    "stdout": "assigneeNotifier\n  Tells an assignee about a new task.\n\nOperation   notifications.send\nKinds       example.grpc@1\n",
+    "stderr": "hint: ob compat '<candidate>' tasks.obi.json --dependency assigneeNotifier\n"
+  },
+  {
+    "session": "J3",
+    "command": "show tasks.obi.json schemas/Problem",
+    "status": 0,
+    "stdout": "Problem\n\nReferenced at   /operations/createTask/output/anyOf/1/$ref\n                /operations/listTasks/output/anyOf/1/$ref\n                /operations/completeTask/output/anyOf/1/$ref\n\n{\n  \"type\": \"object\",\n  \"properties\": { \"problem\": { \"type\": \"string\" } },\n  \"required\": [\"problem\"],\n  \"additionalProperties\": false\n}\n",
+    "stderr": ""
+  },
+  {
+    "session": "J4",
+    "command": "show tasks.obi.json acme.tasks.listTasks",
+    "status": 0,
+    "stdout": "listTasks (identified by its alias acme.tasks.listTasks)\n  List all tasks.\n\nAliases           acme.tasks.listTasks\nTags              none\nInput schema      {\"type\":\"object\",\"maxProperties\":0}\nOutput schema     {\"anyOf\":[{\"type\":\"array\",\"items\":{\"$ref\":\"#/schemas/Task\"}},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          none\nBindings          listTasks.http   httpApi   example.openapi@1   idempotent true\nDependencies      none\n",
+    "stderr": ""
+  },
+  {
+    "session": "J4",
+    "command": "show tasks.obi.json acme.task.listTasks",
+    "status": 2,
+    "stdout": "",
+    "stderr": "error: no operation named \"acme.task.listTasks\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean acme.tasks.listTasks, an alias of listTasks?\n"
+  },
+  {
+    "session": "J26",
+    "command": "show tasks.obi.json dependencies/assigneeNotifier",
+    "status": 0,
+    "stdout": "assigneeNotifier\n  Tells an assignee about a new task.\n\nOperation   notifications.send\nKinds       example.grpc@1\n",
+    "stderr": "hint: ob compat '<candidate>' tasks.obi.json --dependency assigneeNotifier\n"
+  },
+  {
+    "session": "J13",
+    "command": "show tasks-new.obi.json",
+    "status": 0,
+    "stdout": "Task Manager, declares OpenBindings 0.2.0\n\nOperations\n  createTask     realized through createTask.httpApi\n  listTasks      realized through listTasks.httpApi\n  completeTask   realized through completeTask.httpApi\n  deleteTask     realized through deleteTask.httpApi\n\nSources\n  httpApi   example.openapi@1   4 bindings\n\nBindings\n  createTask.httpApi     createTask     httpApi\n  listTasks.httpApi      listTasks      httpApi\n  completeTask.httpApi   completeTask   httpApi\n  deleteTask.httpApi     deleteTask     httpApi\n",
+    "stderr": ""
+  },
+  {
+    "session": "J16",
+    "command": "show tasks.obi.json bindings/completeTask.http",
+    "status": 0,
+    "stdout": "completeTask.http\n\nOperation    completeTask\nSource       httpApi (example.openapi@1)\nData         {\"target\":\"#/paths/~1tasks~1{id}~1done/post\"}\nIdempotent   true\n",
+    "stderr": ""
+  }
+]

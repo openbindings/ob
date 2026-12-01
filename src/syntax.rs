@@ -1,6 +1,7 @@
 //! Argument grammar only. This module never opens files, reads stdin, or interprets an OBI.
 use crate::command_id::CommandId;
 use clap::{ArgMatches, Command, parser::ValueSource};
+use std::ffi::OsString;
 
 fn present(m: &ArgMatches, name: &str) -> bool {
     m.try_contains_id(name).unwrap_or(false)
@@ -25,27 +26,32 @@ fn values<'a>(m: &'a ArgMatches, name: &str) -> Vec<&'a str> {
 fn input_reference(value: &str) -> bool {
     value == "-" || value.strip_prefix('@').is_some_and(|path| !path.is_empty())
 }
+/// A context value, which may hold a secret, comes only from `-` or `@FILE`
+/// (R9, R10): any other word given as `label` is refused, never repeated,
+/// since it may be the secret itself. For a word that may be a path, the
+/// hint says how to read a file (item 32); a JSON value or an empty one
+/// names no file, so it gets the syntax hint any other usage error does
+/// (STYLE S4, S6).
+fn context_reference(label: &str, value: Option<&str>) -> Result<(), String> {
+    match value {
+        Some(value) if !input_reference(value) => {
+            let mut message =
+                format!("{label} takes @FILE or -; context values stay off the command line");
+            if !value.is_empty() && openbindings::JsonValue::parse(value).is_err() {
+                message.push_str("\nhint: to read a file, put @ before its path");
+            }
+            Err(message)
+        }
+        _ => Ok(()),
+    }
+}
 
 /// Commands that change a document: `-F json` needs `--dry-run` when the
 /// document is read from standard input, since standard output then carries
 /// the document (spine, R5).
 fn edits_document(id: CommandId) -> bool {
     use CommandId::*;
-    matches!(
-        id,
-        Merge
-            | Patch
-            | OperationRename
-            | OperationRemove
-            | BindingAdd
-            | SchemaRename
-            | SchemaRemove
-            | SchemaBundle
-            | SourceAdd
-            | SourcePull
-            | SourceRename
-            | SourceRemove
-    )
+    matches!(id, Merge | Bundle | SourceAdd | SourcePull)
 }
 
 pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Result<(), String> {
@@ -63,16 +69,9 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             let source = if arg.get_index().is_some() {
                 matches!(
                     name,
-                    "obi"
-                        | "before"
-                        | "after"
-                        | "shared-contract"
-                        | "from"
-                        | "patch"
-                        | "delegate-obi"
-                        | "value"
+                    "obi" | "shared-contract" | "from" | "delegate-obi" | "value"
                 ) && id != Init
-                    && !matches!(id, ContextSet | ContextShow | ContextRemove if name == "obi")
+                    && !matches!(id, ContextSet | ContextList | ContextRemove if name == "obi")
             } else {
                 matches!(name, "obi" | "input" | "output" | "data" | "context")
             };
@@ -82,16 +81,20 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
         }
     }
     if stdin > 1 {
-        return usage("stdin (-) can supply only one input per command");
+        return usage("only one argument can read standard input (-)");
     }
     if edits_document(id)
         && values(m, "obi").first() == Some(&"-")
         && values(m, "format").first() == Some(&"json")
         && !on(m, "dry-run")
+        && !(id == SourcePull && on(m, "check"))
     {
         return usage(
             "-F json needs --dry-run when <obi> is -: standard output carries the document",
         );
+    }
+    if matches!(id, SourceAdd | SourcePull) {
+        context_reference("--context", values(m, "context").first().copied())?;
     }
     match id {
         Validate => {
@@ -110,6 +113,25 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             if present(m, "operation") && values(m, "obi").len() > 1 {
                 return usage("--operation takes one document");
             }
+            // --kinds and --examples add to the document check; values
+            // replace it (choice 67).
+            if on(m, "kinds") && (input || output) {
+                return usage("--kinds does not combine with --input or --output");
+            }
+            // --at selects the OBI a document check checks (choice 74).
+            let at = values(m, "at");
+            if !at.is_empty() && (input || output) {
+                return usage("--at does not combine with --input or --output");
+            }
+            if let Some(bad) = at
+                .iter()
+                .find(|p| p.parse::<openbindings::Pointer>().is_err())
+            {
+                return Err(format!(
+                    "--at takes a JSON Pointer, such as /left, not {}",
+                    crate::json::quoted(bad)
+                ));
+            }
         }
         Compat => {
             if present(m, "dependency") && (present(m, "operation") || present(m, "check-as")) {
@@ -120,59 +142,73 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             if on(m, "ours") && on(m, "theirs") {
                 return usage("choose --ours or --theirs, not both");
             }
-            if present(m, "onto") && values(m, "operation").len() != 1 {
-                return usage("--onto takes exactly one --operation");
-            }
         }
         Fmt => {
+            if on(m, "quiet") && !on(m, "check") {
+                return usage("ob fmt takes -q only with --check");
+            }
             if on(m, "canonical") && (on(m, "check") || on(m, "dry-run")) {
-                return usage("--canonical does not combine with --check or --dry-run");
+                let other = if on(m, "check") {
+                    "--check"
+                } else {
+                    "--dry-run"
+                };
+                return Err(format!(
+                    "--canonical cannot be used with {other}: it writes nothing and prints other bytes"
+                ));
+            }
+            let json = values(m, "format").first() == Some(&"json");
+            if on(m, "canonical") && json {
+                return usage(
+                    "--canonical cannot be used with -F json: it prints the RFC 8785 bytes, not a report",
+                );
+            }
+            if json && !on(m, "check") && !on(m, "dry-run") && values(m, "obi").contains(&"-") {
+                return usage(
+                    "-F json needs --check or --dry-run when an <obi> is -: standard output carries the document",
+                );
             }
             if on(m, "canonical") && values(m, "obi").len() != 1 {
-                return usage("--canonical prints exactly one document");
+                let documents: Vec<_> = values(m, "obi")
+                    .into_iter()
+                    .map(crate::text::document_argument)
+                    .collect();
+                return Err(format!(
+                    "--canonical prints the RFC 8785 bytes of one document, so it takes one <obi>\nhint: give it one document at a time: for f in {}; do ob fmt --canonical \"$f\" | shasum -a 256; done",
+                    documents.join(" ")
+                ));
             }
         }
         SourcePull => {
-            let force = values(m, "force");
-            if on(m, "check") && (!force.is_empty() || on(m, "prune") || on(m, "dry-run")) {
-                return usage(
-                    "--check writes nothing: it does not combine with --force, --prune, or --dry-run",
-                );
+            // Only a check's answer is its exit status (R11).
+            if on(m, "quiet") && !on(m, "check") {
+                return usage("ob source pull takes -q only with --check");
             }
-            if force.iter().any(|v| v.is_empty()) && force.iter().any(|v| !v.is_empty()) {
+            if present(m, "add") && values(m, "key").len() != 1 {
+                return usage("--add requires exactly one source key");
+            }
+            let apply = values(m, "apply");
+            if on(m, "check")
+                && (!apply.is_empty() || present(m, "add") || on(m, "prune") || on(m, "dry-run"))
+            {
                 return usage(
-                    "--force applies every proposal; give --force=<entry> for some, not both",
+                    "--check writes nothing: it does not combine with --add, --apply, --prune, or --dry-run",
                 );
             }
         }
         Invoke => {
-            if let Some(value) = values(m, "context").first()
-                && !input_reference(value)
+            if values(m, "timeout")
+                .first()
+                .is_some_and(|v| duration_nanos(v).is_ok_and(|n| n <= 0))
             {
-                return usage(
-                    "--context takes @FILE or -; context values stay off the command line",
-                );
+                return usage("--timeout takes a positive duration, such as 30s");
             }
+            context_reference("--context", values(m, "context").first().copied())?;
             if on(m, "frames") && on(m, "preflight") {
                 return usage("--preflight calls nothing, so it does not combine with --frames");
             }
         }
-        ContextSet => {
-            if let Some(value) = values(m, "value").first()
-                && !input_reference(value)
-            {
-                return usage("<value> takes @FILE or -; context values stay off the command line");
-            }
-        }
-        DelegateSet => {
-            let added = values(m, "add-job");
-            if values(m, "remove-job")
-                .iter()
-                .any(|job| added.contains(job))
-            {
-                return usage("--add-job and --remove-job name the same job");
-            }
-        }
+        ContextSet => context_reference("<value>", values(m, "value").first().copied())?,
         _ => {}
     }
     Ok(())
@@ -181,11 +217,15 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
 /// Recognize Go-style duration syntax retained by the designed --timeout flag.
 /// The string remains input to a future handler; no clock or timer is created.
 pub(crate) fn duration(value: &str) -> Result<String, String> {
-    let invalid = || "use a duration such as 30s, 500ms, or 1m30s".to_owned();
+    duration_nanos(value).map(|_| value.to_owned())
+}
+
+pub(crate) fn duration_nanos(value: &str) -> Result<i64, String> {
+    let invalid = || "takes a duration, such as 30s, 500ms or 1m30s".to_owned();
     let negative = value.starts_with('-');
     let mut rest = value.strip_prefix(['+', '-']).unwrap_or(value);
     if rest == "0" {
-        return Ok(value.to_owned());
+        return Ok(0);
     }
     let limit = i64::MAX as u128 + u128::from(negative);
     let mut total = 0u128;
@@ -244,5 +284,633 @@ pub(crate) fn duration(value: &str) -> Result<String, String> {
     if count == 0 {
         return Err(invalid());
     }
-    Ok(value.to_owned())
+    Ok(if negative {
+        -(total as i128)
+    } else {
+        total as i128
+    } as i64)
+}
+
+/// A usage error, in ob's own lines (STYLE S4): the `error:` message and
+/// the `hint:` that follows it, if any.
+pub(crate) struct Usage {
+    pub(crate) message: String,
+    pub(crate) hint: Option<String>,
+}
+
+impl Usage {
+    fn new(message: impl Into<String>, hint: Option<String>) -> Self {
+        Usage {
+            message: message.into(),
+            hint,
+        }
+    }
+    fn syntax(message: impl Into<String>, path: &str) -> Self {
+        Usage::new(message, Some(syntax_hint(path)))
+    }
+}
+
+pub(crate) fn syntax_hint(path: &str) -> String {
+    format!("{path} --help shows the syntax")
+}
+
+/// A `validate` refusal of the command `path` names: a message that carries
+/// its own hint keeps it in place of the syntax hint.
+pub(crate) fn refusal(path: &str, message: String) -> Usage {
+    let (message, hint) = match message.split_once("\nhint: ") {
+        Some((message, hint)) => (message.to_owned(), hint.to_owned()),
+        None => (message, syntax_hint(path)),
+    };
+    Usage::new(message, Some(hint))
+}
+
+/// The names `ob help` was given: each word after `help` but its options
+/// and the `--` that ends them, after which every word is a name.
+fn help_names<S: AsRef<str>>(words: &[S]) -> Vec<&str> {
+    let mut ended = false;
+    let mut names = Vec::new();
+    for word in words.iter().skip(1).map(AsRef::as_ref) {
+        if !ended && word == "--" {
+            ended = true;
+        } else if ended || !word.starts_with('-') {
+            names.push(word);
+        }
+    }
+    names
+}
+
+/// `ob help`'s words name a command or a topic, and it takes no option
+/// with a value, so `--` there only ends its options: the names after it
+/// are the ones it names without it, and the parser, which reads no
+/// command name after `--`, is given them so. A word after `--` that
+/// starts with `-` is a name no command or topic has; the `--` stays, and
+/// the parser's error names it.
+pub(crate) fn end_of_help_options(mut args: Vec<OsString>) -> Vec<OsString> {
+    let words: Vec<_> = args.iter().skip(1).map(|a| a.to_string_lossy()).collect();
+    if words.first().is_some_and(|w| w == "help")
+        && let Some(end) = words.iter().position(|w| w == "--")
+        && help_names(&words).iter().all(|name| !name.starts_with('-'))
+    {
+        args.remove(end + 1);
+    }
+    args
+}
+
+/// The command the words name, as far as they go: its path (`ob source
+/// pull`) and its definition. Options are skipped; the first word that
+/// names no subcommand ends the walk.
+pub(crate) fn command_named<'a, S: AsRef<str>>(
+    root: &'a Command,
+    words: &[S],
+) -> (String, &'a Command) {
+    let mut path = String::from("ob");
+    let mut current = root;
+    for word in words.iter().map(AsRef::as_ref) {
+        if word == "--" || current.get_subcommands().next().is_none() {
+            break;
+        }
+        if word.starts_with('-') {
+            continue;
+        }
+        let Some(sub) = current.find_subcommand(word) else {
+            break;
+        };
+        path.push(' ');
+        path.push_str(word);
+        current = sub;
+    }
+    (path, current)
+}
+
+/// A dash argument the parser would misread, said before it parses: a
+/// word such as a file named `-h.obi.json`, which it would take as the
+/// cluster `-h`, and a value that starts with `-` given after an option,
+/// which it would not take as the value. Negative numbers and `-` are
+/// values, and a short option's attached value (`-Fjson`) is its own.
+pub(crate) fn misread_dash<S: AsRef<str>>(root: &Command, words: &[S]) -> Option<Usage> {
+    let (path, leaf) = command_named(root, words);
+    let mut wants_value: Option<String> = None;
+    for word in words.iter().map(AsRef::as_ref) {
+        if word == "--" {
+            break;
+        }
+        let dashed = word.len() > 1
+            && word.starts_with('-')
+            && !word[1..].starts_with(|c: char| c.is_ascii_digit());
+        if let Some(option) = wants_value.take() {
+            if dashed {
+                return Some(Usage::new(
+                    format!("{option} needs a value"),
+                    Some(format!(
+                        "write a value that starts with - as {option}=<value>"
+                    )),
+                ));
+            }
+            continue;
+        }
+        if let Some(name) = word.strip_prefix("--") {
+            if !name.contains('=') && long_takes_value(leaf, name) {
+                wants_value = Some(word.to_owned());
+            }
+            continue;
+        }
+        if !dashed {
+            continue;
+        }
+        let cluster = &word[1..];
+        let first = cluster.chars().next().unwrap_or_default();
+        if cluster[first.len_utf8()..].starts_with('=') && short_flag(leaf, first) {
+            return Some(Usage::syntax(takes_no_value(&format!("-{first}")), &path));
+        }
+        if short_takes_value(leaf, first) {
+            if cluster.len() == 1 {
+                wants_value = long_of(leaf, first);
+            }
+            continue;
+        }
+        let letters = cluster.chars().all(|c| c.is_ascii_alphanumeric());
+        if cluster.len() == 1 || letters && first != 'h' {
+            continue;
+        }
+        return Some(unknown_option(&path, leaf, word));
+    }
+    None
+}
+
+/// The arguments that name a document, which a name is never typed for.
+const DOCUMENT_ARGUMENTS: [&str; 5] = ["obi", "shared-contract", "from", "patch", "delegate-obi"];
+
+/// The positional words of the command the words name, each with its
+/// place in `words`: what is left after the command's own words, the
+/// options and the values they take.
+fn positional_words<S: AsRef<str>>(leaf: &Command, words: &[S], skip: usize) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut named = 0;
+    let mut value_next = false;
+    let mut rest = false;
+    for (at, word) in words.iter().map(AsRef::as_ref).enumerate() {
+        if rest {
+            found.push(at);
+        } else if value_next {
+            value_next = false;
+        } else if word == "--" {
+            rest = true;
+        } else if let Some(name) = word.strip_prefix("--") {
+            value_next = !name.contains('=') && long_takes_value(leaf, name);
+        } else if word.len() > 1 && word.starts_with('-') {
+            value_next = word.len() == 2
+                && word[1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| short_takes_value(leaf, c));
+        } else if named < skip {
+            named += 1;
+        } else {
+            found.push(at);
+        }
+    }
+    found
+}
+
+/// A name typed where the document goes and the document typed after it,
+/// as in `ob invoke createTask tasks.obi.json`: the name names no file,
+/// and the word in the name's place is a file or a URL. ob says what the
+/// command would have said, that the first does not exist, with its code,
+/// and gives the command with the two in their places. `exists` and
+/// `is_file` ask the file system; the grammar itself opens nothing.
+pub(crate) fn swapped_document<S: AsRef<str>>(
+    root: &Command,
+    words: &[S],
+    exists: impl Fn(&str) -> bool,
+    is_file: impl Fn(&str) -> bool,
+) -> Option<Usage> {
+    let (path, leaf) = command_named(root, words);
+    let mut positionals = leaf.get_positionals();
+    let first = positionals.next()?;
+    let second = positionals.next()?;
+    if first.get_id() != "obi" || DOCUMENT_ARGUMENTS.contains(&second.get_id().as_str()) {
+        return None;
+    }
+    let places = positional_words(leaf, words, path.split(' ').count() - 1);
+    let (&at, &other) = (places.first()?, places.get(1)?);
+    let (name, document) = (words[at].as_ref(), words[other].as_ref());
+    let url = crate::obi::is_url;
+    if name == "-" || url(name) || exists(name) || document == "-" {
+        return None;
+    }
+    if !url(document) && !is_file(document) {
+        return None;
+    }
+    let mut corrected: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
+    corrected.swap(at, other);
+    let command: Vec<String> = corrected
+        .iter()
+        .map(|word| crate::text::shell(word).into_owned())
+        .collect();
+    Some(Usage::new(
+        crate::obi::missing(name).line(),
+        Some(format!(
+            "the document comes first: ob {}",
+            command.join(" ")
+        )),
+    ))
+}
+
+fn long_of(command: &Command, short: char) -> Option<String> {
+    command
+        .get_arguments()
+        .find(|arg| arg.get_short() == Some(short))
+        .and_then(|arg| arg.get_long())
+        .map(|long| format!("--{long}"))
+}
+
+fn long_takes_value(command: &Command, name: &str) -> bool {
+    command
+        .get_arguments()
+        .any(|arg| arg.get_long() == Some(name) && needs_value(arg))
+}
+
+fn short_takes_value(command: &Command, short: char) -> bool {
+    command
+        .get_arguments()
+        .any(|arg| arg.get_short() == Some(short) && needs_value(arg))
+}
+
+/// Whether the command's option written `name` (`--dry-run`, `-q`) is a flag,
+/// which takes no value.
+fn flag(command: &Command, name: &str) -> bool {
+    command.get_arguments().any(|arg| {
+        let named = match name.strip_prefix("--") {
+            Some(long) => arg.get_long() == Some(long),
+            None => name.strip_prefix('-').and_then(|s| s.chars().next()) == arg.get_short(),
+        };
+        named && !arg.is_positional() && !arg.get_action().takes_values()
+    })
+}
+fn short_flag(command: &Command, short: char) -> bool {
+    flag(command, &format!("-{short}"))
+}
+/// A value given to a flag (section 3, choice 79): `--dry-run=false`.
+fn takes_no_value(typed: &str) -> String {
+    format!("{} takes no value", crate::text::visible(typed))
+}
+
+/// An option that takes the next word as its value: not a flag, and not
+/// one whose value follows `=` (`--apply=<entry>`).
+fn needs_value(arg: &clap::Arg) -> bool {
+    arg.get_action().takes_values()
+        && arg.get_num_args().is_none_or(|n| n.min_values() > 0)
+        && !arg.is_require_equals_set()
+}
+
+/// How an option is written in a message: its short form when it has one,
+/// as the pages and the draft write `-F`.
+fn option_name(command: &Command, display: &str) -> String {
+    let long = display
+        .trim_start_matches('-')
+        .split([' ', '=', '['])
+        .next()
+        .unwrap_or_default();
+    if !display.starts_with("--") {
+        return display.to_owned();
+    }
+    command
+        .get_arguments()
+        .find(|arg| arg.get_long() == Some(long))
+        .and_then(|arg| arg.get_short())
+        .map_or_else(|| format!("--{long}"), |short| format!("-{short}"))
+}
+
+/// Several things in prose: `a`, `a or b`, `a, b or c`.
+fn either(items: &[String], last: &str) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., final_item] => format!("{} {last} {final_item}", rest.join(", ")),
+    }
+}
+
+/// A suggestion that names something that exists, when the typed word is
+/// close to it: within a third of its length, one swap of neighbours, or
+/// the start, two characters or more, of exactly one name (`ob operation
+/// ad` means add).
+fn close<'a>(word: &str, names: &[&'a str]) -> Option<&'a str> {
+    crate::validate::suggest_key(word, names.iter().copied())
+        .or_else(|| {
+            names.iter().copied().find(|name| {
+                let (a, b): (Vec<char>, Vec<char>) =
+                    (word.chars().collect(), name.chars().collect());
+                a.len() == b.len() && {
+                    let differ: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+                    matches!(differ[..], [i, j] if j == i + 1 && a[i] == b[j] && a[j] == b[i])
+                }
+            })
+        })
+        .or_else(|| {
+            if word.chars().count() < 2 {
+                return None;
+            }
+            let mut starting = names
+                .iter()
+                .copied()
+                .filter(|name| name.len() > word.len() && name.starts_with(word));
+            let first = starting.next()?;
+            starting.next().is_none().then_some(first)
+        })
+}
+
+/// One argument more than `path` takes. After ob invoke's operation it can
+/// only be meant as a value to send, so it is never repeated, as no value
+/// is, since it may be a secret; the line says how a value is given.
+fn no_further_argument(path: &str, arg: &str) -> String {
+    if CommandId::from_path(path) == Some(CommandId::Invoke) {
+        return format!("{path} takes no further argument; a value to send is given with --input");
+    }
+    format!(
+        "{path} takes no further argument {}",
+        crate::json::quoted(arg)
+    )
+}
+
+/// The parser's error, said in ob's words (STYLE S4).
+pub(crate) fn parser_error<S: AsRef<str>>(
+    root: &Command,
+    words: &[S],
+    error: &clap::Error,
+) -> Usage {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    let (path, leaf) = command_named(root, words);
+    let string = |kind| match error.get(kind) {
+        Some(ContextValue::String(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let strings = |kind| match error.get(kind) {
+        Some(ContextValue::Strings(s)) => s.clone(),
+        Some(ContextValue::String(s)) => vec![s.clone()],
+        _ => Vec::new(),
+    };
+    let arg = string(ContextKind::InvalidArg).unwrap_or_default();
+    let in_help = path == "ob help" || path.starts_with("ob help ");
+    match error.kind() {
+        ErrorKind::InvalidSubcommand => {
+            let word = string(ContextKind::InvalidSubcommand).unwrap_or_default();
+            unknown_command(&path, leaf, words, &word)
+        }
+        // After `--` every word is an argument, so the word is one too many
+        // and no option is suggested for it.
+        ErrorKind::UnknownArgument if !in_help && after_options(&path, leaf, words, &arg) => {
+            Usage::syntax(no_further_argument(&path, &arg), &path)
+        }
+        // After `--`, a word of ob help's that starts with - is a name too.
+        ErrorKind::UnknownArgument if in_help && help_names(words).contains(&arg.as_str()) => {
+            unknown_command(&path, leaf, words, &arg)
+        }
+        ErrorKind::UnknownArgument if arg.starts_with('-') => {
+            unknown_option(&path, leaf, &typed_argument(words, &arg))
+        }
+        ErrorKind::UnknownArgument => {
+            let message = no_further_argument(&path, &arg);
+            // A word one of the command's options takes as a value, such
+            // as invoke for --job: the option was left out.
+            match option_taking(leaf, &arg) {
+                Some(name) => Usage::new(message, Some(format!("did you mean {name} {arg}?"))),
+                None => Usage::syntax(message, &path),
+            }
+        }
+        // A flag takes no value, so `--dry-run=false` is refused, never read
+        // as a switch (section 3, choice 79).
+        ErrorKind::TooManyValues if flag(leaf, &arg) => {
+            Usage::syntax(takes_no_value(&typed_argument(words, &arg)), &path)
+        }
+        ErrorKind::InvalidValue => {
+            let name = option_name(leaf, &arg);
+            let valid = strings(ContextKind::ValidValue);
+            let bad = string(ContextKind::InvalidValue).unwrap_or_default();
+            let message = match (bad.is_empty(), valid.is_empty()) {
+                (true, true) => format!("{name} needs a value"),
+                (true, false) => format!("{name} needs a value: {}", either(&valid, "or")),
+                (false, _) => format!(
+                    "{name} takes {}, not {}",
+                    either(&valid, "or"),
+                    crate::json::quoted(&bad)
+                ),
+            };
+            let valid: Vec<&str> = valid.iter().map(String::as_str).collect();
+            match close(&bad, &valid).filter(|_| !bad.is_empty()) {
+                Some(value) => Usage::new(message, Some(format!("did you mean {name} {value}?"))),
+                None => Usage::syntax(message, &path),
+            }
+        }
+        ErrorKind::ValueValidation => {
+            let name = option_name(leaf, &arg);
+            let bad = string(ContextKind::InvalidValue).unwrap_or_default();
+            let message = if name == "--timeout" {
+                format!("{name} {}", duration_nanos("").unwrap_err())
+            } else if bad.parse::<i128>().is_ok() {
+                format!("{name} takes an integer from -9007199254740991 to 9007199254740991")
+            } else {
+                format!("{name} takes an integer, such as 10 or -5")
+            };
+            Usage::syntax(message, &path)
+        }
+        ErrorKind::MissingRequiredArgument => {
+            let missing = strings(ContextKind::InvalidArg);
+            Usage::syntax(format!("{path} needs {}", either(&missing, "and")), &path)
+        }
+        ErrorKind::ArgumentConflict => {
+            let name = option_name(leaf, &arg);
+            let prior = strings(ContextKind::PriorArg);
+            let message = match prior.first() {
+                Some(other) if *other != arg => {
+                    format!("{name} does not combine with {}", option_name(leaf, other))
+                }
+                _ => format!("{name} can be given only once"),
+            };
+            Usage::syntax(message, &path)
+        }
+        ErrorKind::NoEquals => {
+            let name = option_name(leaf, &arg);
+            Usage::syntax(
+                format!("{name} takes its value after =, as {name}=<value>"),
+                &path,
+            )
+        }
+        ErrorKind::InvalidUtf8 => Usage::syntax("an argument is not valid UTF-8", &path),
+        _ => Usage::syntax(fallback(error), &path),
+    }
+}
+
+/// Whether the argument the parser refused is a word typed after the `--`
+/// that ends the options, where no word is an option (`ob help
+/// documents`): the word in the place past the command's last positional
+/// argument, as [`positional_words`] counts them, and not an option the
+/// command does not take typed before the `--`, which the parser would have
+/// refused first. The first `--` ends the options, as in [`misread_dash`].
+fn after_options<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], refused: &str) -> bool {
+    let Some(end) = words.iter().position(|w| w.as_ref() == "--") else {
+        return false;
+    };
+    let slots = leaf.get_positionals().fold(0usize, |n, arg| {
+        n.saturating_add(arg.get_num_args().map_or(1, |r| r.max_values()))
+    });
+    let places = positional_words(leaf, words, path.split(' ').count() - 1);
+    let extra = places
+        .get(slots)
+        .is_some_and(|&at| at > end && words[at].as_ref() == refused);
+    // The parser reports a long option without the value given after `=`.
+    let typed_before = words[..end].iter().map(AsRef::as_ref).any(|w| {
+        w == refused
+            || refused.starts_with("--")
+                && w.strip_prefix(refused).is_some_and(|v| v.starts_with('='))
+    });
+    extra && !(typed_before && !takes(leaf, refused))
+}
+
+/// Whether the command takes the option the parser reports as `option`,
+/// such as `--name` or `-F`.
+fn takes(command: &Command, option: &str) -> bool {
+    command
+        .get_arguments()
+        .any(|arg| match option.strip_prefix("--") {
+            Some(long) => arg.get_long() == Some(long),
+            None => arg.get_short().is_some_and(|c| option == format!("-{c}")),
+        })
+}
+
+/// `ob --version` with anything else, which the parser would ignore: the
+/// version line has no other form, so a word beside it is refused (S4).
+pub(crate) fn version_with<S: AsRef<str>>(words: &[S]) -> Option<Usage> {
+    let extra = words
+        .iter()
+        .map(AsRef::as_ref)
+        .find(|w| !matches!(*w, "--version" | "-V"))?;
+    let (message, hint) = if extra.starts_with('-') {
+        let option = extra.split('=').next().unwrap_or(extra);
+        (
+            format!(
+                "ob --version takes no {} option",
+                crate::text::visible(option)
+            ),
+            syntax_hint("ob"),
+        )
+    } else {
+        (
+            format!(
+                "ob --version takes no further argument {}",
+                crate::json::quoted(extra)
+            ),
+            syntax_hint("ob"),
+        )
+    };
+    Some(Usage::new(message, Some(hint)))
+}
+
+/// The one option of `leaf` that takes `word` as one of its fixed values,
+/// as written in a message.
+fn option_taking(leaf: &Command, word: &str) -> Option<String> {
+    let mut taking = leaf.get_arguments().filter(|a| {
+        !a.is_positional()
+            && a.get_possible_values()
+                .iter()
+                .any(|v| !v.is_hide_set() && v.get_name() == word)
+    });
+    let option = taking.next()?;
+    if taking.next().is_some() {
+        return None;
+    }
+    let long = option.get_long()?;
+    Some(option_name(leaf, &format!("--{long}")))
+}
+
+/// Any other parser error: its first line, without the parser's layout.
+fn fallback(error: &clap::Error) -> String {
+    let rendered = error.render().to_string();
+    let line = rendered.lines().next().unwrap_or_default();
+    let line = line.strip_prefix("error: ").unwrap_or(line);
+    crate::text::visible(&line.replace('\'', "")).into_owned()
+}
+
+/// A word that names no command: `ob has no <words> command` (spine,
+/// section 3), with a suggestion only when one is close.
+fn unknown_command<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], word: &str) -> Usage {
+    if path == "ob help" || path.starts_with("ob help ") {
+        let named = help_names(words);
+        let names: Vec<&str> = leaf.get_subcommands().map(Command::get_name).collect();
+        let hint = match close(word, &names) {
+            Some(name) => format!("did you mean {} {name}?", path.trim_start_matches("ob ")),
+            None => "ob help lists them".to_owned(),
+        };
+        return Usage::new(
+            format!(
+                "ob help has no topic or command named {}",
+                crate::json::quoted(&named.join(" "))
+            ),
+            Some(hint),
+        );
+    }
+    let names: Vec<&str> = leaf.get_subcommands().map(Command::get_name).collect();
+    let hint = close(word, &names).map(|name| {
+        let group = path.strip_prefix("ob").unwrap_or(path).trim_start();
+        let suggested = if group.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{group} {name}")
+        };
+        format!("did you mean {suggested}?")
+    });
+    let group = &path["ob".len()..];
+    let shown = crate::text::visible(word);
+    Usage::new(format!("ob has no{group} {shown} command"), hint)
+}
+
+/// An option the command does not take: a mistyped option gets the one it
+/// is close to, `--json` gets `-F json`, a format for ob invoke, whose output
+/// is JSON already, gets `--frames`, and a word that looks like a file
+/// name gets the two ways to name a file that starts with `-`.
+fn unknown_option(path: &str, leaf: &Command, typed: &str) -> Usage {
+    let shown = crate::text::visible(typed);
+    let message = format!("{path} takes no {shown} option");
+    let has_format = leaf.get_arguments().any(|a| a.get_long() == Some("format"));
+    let longs: Vec<&str> = leaf.get_arguments().filter_map(|a| a.get_long()).collect();
+    let format = matches!(typed.split('=').next(), Some("-F" | "--format"));
+    let hint = if typed == "--json" && has_format {
+        "did you mean -F json?".to_owned()
+    } else if format && CommandId::from_path(path) == Some(CommandId::Invoke) {
+        "ob invoke prints JSON values; --frames prints every frame of the call".to_owned()
+    } else if let Some(name) = typed
+        .strip_prefix("--")
+        .and_then(|name| close(name.split('=').next().unwrap_or(name), &longs))
+    {
+        format!("did you mean --{name}?")
+    } else if looks_like_a_file(typed) && leaf.get_positionals().next().is_some() {
+        format!(
+            "to name the file {shown}, write {} or put -- before it",
+            crate::text::document_argument(typed)
+        )
+    } else {
+        syntax_hint(path)
+    };
+    Usage::new(message, Some(hint))
+}
+
+fn looks_like_a_file(word: &str) -> bool {
+    word.contains(['.', '/'])
+}
+
+/// The argument as typed: the parser reports a long option without the
+/// value given to it after `=`.
+fn typed_argument<S: AsRef<str>>(words: &[S], reported: &str) -> String {
+    let Some(long) = reported.strip_prefix("--") else {
+        return reported.to_owned();
+    };
+    let long = long.split([' ', '=']).next().unwrap_or(long);
+    words
+        .iter()
+        .map(AsRef::as_ref)
+        .take_while(|w| *w != "--")
+        .find_map(|w| {
+            let name = w.strip_prefix("--")?.split('=').next()?;
+            (name == long).then(|| format!("--{name}"))
+        })
+        .unwrap_or_else(|| reported.to_owned())
 }

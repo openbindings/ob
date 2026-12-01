@@ -1,0 +1,18 @@
+--- tasks.obi.json
++++ tasks.obi.json
+@@ -55,6 +55,15 @@
+         "required": ["to", "message"]
+       },
+       "output": { "type": "object", "maxProperties": 0 }
++    },
++    "acme.tasks.deleteTask": {
++      "description": "Delete a task.",
++      "input": {
++        "type": "object",
++        "properties": { "id": { "type": "string" } },
++        "required": ["id"]
++      },
++      "output": { "type": "object", "maxProperties": 0 }
+     }
+   },
+   "sources": {

@@ -1,0 +1,333 @@
+// Test-only kind. A bridge binds each operation to a fixed local function.
+// Its source data supplies its advertised kind and the operations it supports.
+use crate::{
+    install::bridge::Task,
+    kinds::{Provider, Registry},
+};
+use openbindings::JsonValue;
+use openbindings_invocation::{
+    BindingInvoker, BindingRequest, CancellationToken, ContextChallenge, INVOKE_BINDING,
+    InvocationError, PREFLIGHT_BINDING, ProviderIo,
+};
+use openbindings_kind_description::{
+    CHECK_SOURCE, CheckFailure, CheckSourceRequest, CheckedSource, DESCRIBE_KIND,
+    DescribeKindRequest, KindDescription, KindDescriptor, KindSummary, LIST_KINDS, SourceChecker,
+};
+use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullRequest, PullResult, SourcePuller};
+use serde_json::{Value, json};
+use std::{
+    cell::Cell,
+    future::{Ready, ready},
+    rc::Rc,
+};
+
+pub(crate) const KIND: &str = "example.openapi@1";
+#[derive(Clone, Default)]
+pub(crate) struct Local {
+    pub calls: Rc<Cell<usize>>,
+    pub prompted: Rc<Cell<usize>>,
+    /// Whether the built-in kind's own calls execute what their data names.
+    pub executes: bool,
+}
+impl Local {
+    fn context(
+        &self,
+        kind: &str,
+        request: openbindings::JsonRef<'_>,
+    ) -> Result<(), InvocationError> {
+        let supplied = request.get("context");
+        if kind != "test.gated@1" {
+            assert!(supplied.is_none(), "a caller context reached the bridge");
+            return Ok(());
+        }
+        if let Some(supplied) = supplied {
+            assert_eq!(
+                supplied.get("answer").unwrap().as_str(),
+                Some("for this bridge only")
+            );
+            self.prompted.set(self.prompted.get() + 1);
+            return Ok(());
+        }
+        Err(InvocationError::challenge(challenge()))
+    }
+}
+fn challenge() -> ContextChallenge {
+    ContextChallenge::try_from(exact(json!({
+        "message": "The test bridge needs an answer.", "schema": {"type": "object"}
+    })))
+    .unwrap()
+}
+pub(crate) fn registry(local: Local) -> Registry {
+    let mut registry = Registry::default();
+    let local = Rc::new(local);
+    registry.register(
+        Provider::new(KIND, "built-in", local.clone())
+            .with_checker(local.clone())
+            .with_puller(local.clone(), 0)
+            .with_invoker(local, 0),
+    );
+    registry
+}
+fn exact(v: Value) -> JsonValue {
+    JsonValue::parse(v.to_string()).unwrap()
+}
+fn description(kind: &str, operations: &[&str]) -> JsonValue {
+    let mut result = json!({"kind":kind,"description":"A test-only kind","supports":operations});
+    for (key, short) in [
+        (CHECK_SOURCE, "check"),
+        (PULL_SOURCE, "pull"),
+        (INVOKE_BINDING, "invoke"),
+    ] {
+        if operations.contains(&key) {
+            result[short] = json!({"description":"Calls the test fixture.","executes":false});
+        }
+    }
+    exact(result)
+}
+impl KindDescriptor for Local {
+    type Error = InvocationError;
+    type List<'a> = Ready<Result<Vec<KindSummary>, Self::Error>>;
+    type Describe<'a> = Ready<Result<KindDescription, Self::Error>>;
+    fn handle_list_kinds(&self, _: CancellationToken) -> Self::List<'_> {
+        ready(Ok(vec![
+            KindSummary::from_json(exact(
+                json!({"kind":KIND,"supports":[CHECK_SOURCE,PULL_SOURCE,INVOKE_BINDING]}),
+            ))
+            .unwrap(),
+        ]))
+    }
+    fn handle_describe_kind(
+        &self,
+        r: DescribeKindRequest,
+        _: CancellationToken,
+    ) -> Self::Describe<'_> {
+        assert_eq!(r.kind().as_str(), Some(KIND));
+        let mut described: Value = serde_json::from_str(
+            description(KIND, &[CHECK_SOURCE, PULL_SOURCE, INVOKE_BINDING]).text(),
+        )
+        .unwrap();
+        described["invoke"]["executes"] = self.executes.into();
+        ready(Ok(KindDescription::from_json(exact(described)).unwrap()))
+    }
+}
+impl SourceChecker for Local {
+    type Error = InvocationError;
+    type Check<'a> = Ready<Result<CheckedSource, CheckFailure<Self::Error>>>;
+    fn handle_check_source(&self, r: CheckSourceRequest, _: CancellationToken) -> Self::Check<'_> {
+        ready(Ok(
+            CheckedSource::from_json(r.value().value().clone()).unwrap()
+        ))
+    }
+}
+const PULL: &str = r#"{"additions":{},"report":{"exhaustive":true,"added":[],"existing":[{"binding":"echo.remote","status":"current"}]}}"#;
+impl SourcePuller for Local {
+    type Error = InvocationError;
+    type Pull<'a> = Ready<Result<PullResult, PullFailure<Self::Error>>>;
+    fn handle_pull_source(&self, _: PullRequest, _: CancellationToken) -> Self::Pull<'_> {
+        ready(Ok(
+            PullResult::from_json(JsonValue::parse(PULL).unwrap()).unwrap()
+        ))
+    }
+}
+impl BindingInvoker for Local {
+    type Invoke<'a> = Task<'a, Result<(), InvocationError>>;
+    type Preflight<'a> = Ready<Result<Option<ContextChallenge>, InvocationError>>;
+    fn handle_preflight<'a>(
+        &'a self,
+        _: BindingRequest,
+        _: CancellationToken,
+    ) -> Self::Preflight<'a> {
+        ready(Ok(None))
+    }
+    fn handle_invoke<'a>(
+        &'a self,
+        r: BindingRequest,
+        mut io: ProviderIo,
+        _: CancellationToken,
+    ) -> Self::Invoke<'a> {
+        Box::pin(async move {
+            self.calls.set(self.calls.get() + 1);
+            assert!(r.context.is_none(), "transport received caller context");
+            let binding = r.interface.binding(&r.binding).unwrap();
+            let call = binding.data().unwrap();
+            let source = binding.source().data().unwrap();
+            let kind = source.get("kind").unwrap().as_str().unwrap();
+            let supports: Vec<_> = source
+                .get("supports")
+                .unwrap()
+                .elements()
+                .unwrap()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            let value = match call.view().as_str().unwrap() {
+                LIST_KINDS => {
+                    assert!(io.next().await.is_none());
+                    exact(json!([{"kind":kind,"supports":supports}]))
+                }
+                DESCRIBE_KIND => {
+                    assert_eq!(
+                        io.next().await.unwrap().get("kind").unwrap().as_str(),
+                        Some(kind)
+                    );
+                    description(kind, &supports)
+                }
+                CHECK_SOURCE => {
+                    let request = io.next().await.unwrap();
+                    self.context(kind, request.view())?;
+                    CheckSourceRequest::new(kind, request.get("data").map(|v| v.to_owned()), None)
+                        .unwrap()
+                        .value()
+                        .value()
+                        .clone()
+                }
+                PULL_SOURCE => {
+                    let request = io.next().await.unwrap();
+                    self.context(kind, request.view())?;
+                    assert!(request.get("interface").is_some());
+                    JsonValue::parse(PULL).unwrap()
+                }
+                PREFLIGHT_BINDING => {
+                    let request = io.next().await.unwrap();
+                    assert!(request.get("context").is_none());
+                    if kind == "test.gated@1" {
+                        challenge().value().value().clone()
+                    } else {
+                        JsonValue::parse("null").unwrap()
+                    }
+                }
+                INVOKE_BINDING => {
+                    let frame = io.next().await.unwrap();
+                    assert_eq!(frame.get("kind").unwrap().as_str(), Some("open"));
+                    if let Err(error) = self.context(kind, frame.get("input").unwrap()) {
+                        let error = error.to_json().unwrap();
+                        return io
+                            .send(
+                                JsonValue::parse(format!(
+                                    r#"{{"kind":"error","error":{}}}"#,
+                                    error.text()
+                                ))
+                                .unwrap(),
+                            )
+                            .await;
+                    }
+                    while let Some(frame) = io.next().await {
+                        match frame.get("kind").unwrap().as_str().unwrap() {
+                            "input" => {
+                                let value = frame.get("value").unwrap().text();
+                                io.send(
+                                    JsonValue::parse(format!(
+                                        r#"{{"kind":"output","value":{value}}}"#
+                                    ))
+                                    .unwrap(),
+                                )
+                                .await?;
+                            }
+                            "close" => break,
+                            _ => return Err(InvocationError::frame_protocol()),
+                        }
+                    }
+                    exact(json!({"kind":"complete"}))
+                }
+                "fail" => return Err(InvocationError::execution_failed()),
+                // A delegate that answers with a value no operation returns.
+                "garbage" => {
+                    let _ = io.next().await;
+                    exact(json!({"kind": 5, "added": "x"}))
+                }
+                // What the built-in OpenAPI kind answers when nothing
+                // listens where the delegate should be.
+                "down" => {
+                    return Err(InvocationError::new(
+                        "example.openapi.unreachable",
+                        Some(
+                            JsonValue::string(
+                                "Could not connect to 127.0.0.1:9, so the request was not sent.",
+                            )
+                            .unwrap(),
+                        ),
+                    )
+                    .unwrap());
+                }
+                // What it answers when the delegate took the call and its
+                // process exited before answering.
+                "exited" => {
+                    let _ = io.next().await;
+                    return Err(InvocationError::new(
+                        "example.openapi.http",
+                        Some(
+                            JsonValue::string(
+                                "The exchange with 127.0.0.1:9 failed before a response arrived.",
+                            )
+                            .unwrap(),
+                        ),
+                    )
+                    .unwrap());
+                }
+                // A delegate that answered, unusably, with a message.
+                "status" => {
+                    return Err(InvocationError::new(
+                        "example.openapi.status",
+                        Some(
+                            JsonValue::string(
+                                "The API returned HTTP status 500, which the operation does not declare.",
+                            )
+                            .unwrap(),
+                        ),
+                    )
+                    .unwrap());
+                }
+                // A delegate that accepts the call and never answers.
+                "hang" => {
+                    std::future::pending::<()>().await;
+                    return Err(InvocationError::execution_failed());
+                }
+                _ => return Err(InvocationError::frame_protocol()),
+            };
+            io.send(value).await
+        })
+    }
+}
+
+pub(crate) fn bridge_document(
+    name: &str,
+    version: &str,
+    kind: &str,
+    supports: &[&str],
+) -> openbindings::ConformantDocument {
+    let mut doc: Value =
+        serde_json::from_str(include_str!("../../src/install/contracts/invoke.json")).unwrap();
+    let pull: Value =
+        serde_json::from_str(include_str!("../../src/install/contracts/pull.json")).unwrap();
+    // checkSource is optional for a delegate: carry it only where the bridge checks.
+    let check: Value =
+        serde_json::from_str(include_str!("../fixtures/install/check-source.json")).unwrap();
+    let optional = if supports.contains(&CHECK_SOURCE) {
+        Some(&check)
+    } else {
+        None
+    };
+    for k in ["operations", "schemas"] {
+        for part in std::iter::once(&pull).chain(optional) {
+            doc[k]
+                .as_object_mut()
+                .unwrap()
+                .extend(part[k].as_object().unwrap().clone());
+        }
+    }
+    doc["name"] = name.into();
+    doc["version"] = version.into();
+    doc["sources"] = json!({"local":{"kind":KIND,"data":{"kind":kind,"supports":supports}}});
+    let ops: Vec<_> = doc["operations"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    for op in ops {
+        doc["bindings"][&op] = json!({"operation":op,"source":"local","data":op});
+    }
+    openbindings::validate_document(doc.to_string().as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap()
+}

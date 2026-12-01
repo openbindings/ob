@@ -1,0 +1,71 @@
+Interfaces: what ob follows, and the names it gives them
+
+ob follows the OpenBindings specification and the interfaces published
+with it. The command pages use ob's short words; this topic says where
+each one comes from, for anyone who writes a delegate, reads a JSON
+report closely, or checks ob against the specification.
+
+This ob reads the OpenBindings 0.2 line and applies release 0.2.0,
+revision c1419c9 (ob --version prints both). It follows HTTP Discovery
+0.1.0, the Operation Invoker 0.1.0, the Binding Invoker 0.1.0, the
+Source Puller 0.1.0, the Kind Descriptor 0.1.0, the context document 0.1
+and the Delegate Manager 0.1.0, and claims the comparison profile
+OB-2020-12 0.1.
+
+  check      A kind's check of a source entry: the Kind Descriptor's
+             checkSource, which ob source add runs
+  pull       A kind's pull of a source: the Source Puller's pullSource,
+             which ob source pull runs. The pull report's words are the
+             Source Puller's: proposal, stale, unmatched, unassessed,
+             reused, omitted, conflict, exhaustive and complete pull
+  invoke     One call through one binding: the Binding Invoker's
+             invokeBinding and its preflight, whose codes are
+             CONTEXT_REQUIRED, ERR_REFUSED, ERR_EXECUTION_FAILED,
+             ERR_FRAME_PROTOCOL, ERR_TRANSPORT_CLOSED and ERR_CANCELLED
+  kinds      The Kind Descriptor's listKinds and describeKind: ob kind,
+             and the source-data and binding-data schemas ob source add
+             prompts from and ob validate --kinds checks against
+  frames     A call of an operation, by key or alias, through one of its
+             bindings: the Operation Invoker, whose frames ob invoke
+             --frames prints and whose codes are ERR_OPERATION_NOT_FOUND,
+             ERR_BINDING_NOT_FOUND, ERR_BINDING_SELECTION_REQUIRED,
+             ERR_OPERATION_VALIDATION_FAILED, ERR_SCHEMA_UNRESOLVED and
+             ERR_CANCELLED
+  context    What a call needs beyond its input: the context document
+             published with the interfaces, which defines a challenge,
+             acquiring an answer and providing it (ob context)
+  jobs       The Delegate Manager's registrations (ob delegate). A
+             delegate for pull implements the Source Puller, and one for
+             invoke the Binding Invoker, each with the Kind Descriptor
+             for its kinds
+  compat     The Schema Comparison Profile OB-2020-12, which decides
+             whether two schemas are compatible: ob compat, and ob merge
+             where it checks before it writes
+
+ob's own codes, for failures no interface defines, are
+ERR_DOCUMENT_NON_CONFORMANT, ERR_DOCUMENT_UNDETERMINED,
+ERR_UNSUPPORTED_VERSION and ERR_EXTERNAL_SCHEMA for refusals;
+ERR_DOCUMENT_UNREADABLE for a document ob could not read;
+ERR_DOCUMENT_CHANGED for a file that changed after ob read it;
+ERR_NO_OBI_PUBLISHED for an origin that publishes no OBI; and
+ERR_DELEGATE for delegate registrations ob could not use. A name that
+identifies no operation, given to ob invoke, ob show, ob compat, ob merge
+or ob validate --operation, is the Operation Invoker's
+ERR_OPERATION_NOT_FOUND. A kind may define codes of its own, such as
+example.openapi.status. Every error: line ends with the code of its
+failure, where it has one.
+
+The specification's sections, for the words the pages use:
+
+  operations, keys, aliases, published names, examples   5.1
+  sources and kinds                                       5.2, 6
+  bindings: realized, idempotent, preference, deprecated  5.3
+  dependencies: consumed, kinds                           5.4
+  schemas: satisfies, fails, undefined                    5.5
+  references, $id and external schemas                    7
+  the openbindings version a document declares            8.1
+  the media type application/vnd.openbindings+json        11
+  extensions (x-)                                         12
+
+Discovery at /.well-known/openbindings, which every URL argument uses for
+a bare origin, is the HTTP Discovery document's.

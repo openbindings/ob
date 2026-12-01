@@ -6,10 +6,9 @@ pub(super) fn commands() -> Vec<Command> {
         cmd_init(),
         cmd_show(),
         cmd_validate(),
-        cmd_diff(),
         cmd_compat(),
         cmd_merge(),
-        cmd_patch(),
+        cmd_bundle(),
         cmd_fmt(),
     ]
 }
@@ -21,16 +20,9 @@ pub(super) fn cmd_init() -> Command {
         PAGE_INIT,
         "ob init [options] <obi>",
     )
-    .arg(positional(
-        "obi",
-        "The file to create, or - for standard output",
-        true,
-        false,
-    ))
-    .arg(text("name", "The document's name").value_name("name"))
-    .arg(text("description", "The document's description").value_name("text"))
-    .arg(text("interface-version", "The interface-version label").value_name("label"))
-    .arg(boolean("force", "Replace an existing file"))
+    .arg(positional("obi", true, false))
+    .arg(text("name").value_name("name"))
+    .arg(boolean("force"))
 }
 const PAGE_INIT: &str = r####"Create a new document
 
@@ -41,62 +33,53 @@ operations map, and write it to <obi>, laid out as ob fmt lays out a
 document. Given - as <obi>, it writes the document to standard output. It
 refuses to replace an existing file unless --force is given.
 
-The options fill in the document's own fields. --interface-version sets
-the interface-version label, the "version" field: the author's label for
-the interface, which neither the specification nor ob interprets. It is
-not the OpenBindings version the document declares, which is always
-0.2.0. A label that is present must not be empty, so an empty
---interface-version is refused.
-
-With --name "Task Manager" and --interface-version 1.0.0, ob init writes:
+With --name "Task Manager", ob init writes:
 
   {
     "openbindings": "0.2.0",
     "name": "Task Manager",
-    "version": "1.0.0",
     "operations": {}
   }
 
+The document's other fields, its description and its interface-version
+label ("version", the author's label for the interface, which is not the
+OpenBindings version the document declares), are written in your editor,
+like everything else in it.
+
 From there, write operations in your editor and check the result with
-ob validate (scripts use ob patch), or copy a shared contract's
-operations in with ob merge. To start from an existing description such
-as an OpenAPI document, add it as a source with ob source add and bring
-its operations in with ob source pull.
+ob validate ('ob help obi' shows a minimal operation), or copy a shared
+contract's operations in with ob merge. To start from an existing
+description such as an OpenAPI document, add it as a source with
+ob source add and bring its operations in with ob source pull. --force
+starts over, replacing an existing file.
 
 Arguments:
   <obi>    The file to create, or - for standard output
 
 Options:
-      --name <name>                The document's name
-      --description <text>         The document's description
-      --interface-version <label>  The interface-version label
-      --force                      Replace an existing file
-  -h, --help                       Print help (see a summary with '-h')
+      --name <name>    The document's name
+      --force          Replace an existing file
+  -h, --help           Print help (see a summary with '-h')
 
 Examples:
-  # A document with a name and an interface-version label
-  ob init tasks.obi.json --name "Task Manager" --interface-version 1.0.0
+  # A document with a name
+  ob init tasks.obi.json --name "Task Manager"
 
   # Print the new document instead of writing a file
-  ob init - --name "Task Manager" \
-    --description "Create, list and complete tasks."
+  ob init - --name "Task Manager"
 
   # Start from the operations of a shared contract
   ob init tasks.obi.json && ob merge tasks.obi.json acme-tasks.obi.json
 
-  # Start from an existing OpenAPI description
+  # Start from an OpenAPI description, with the built-in kind (a preview)
   ob init tasks.obi.json --name "Task Manager" \
     && ob source add tasks.obi.json httpApi --kind example.openapi@1 \
          --data '{"fetch":"https://api.example.com/openapi.json"}' \
     && ob source pull tasks.obi.json httpApi
 
-  # Start over, replacing an existing file
-  ob init tasks.obi.json --name "Task Manager" --force
-
 Exit status:
   0    the document was written
-  2    bad arguments, such as a URL as <obi> or an empty
-       --interface-version, or a file ob cannot write
+  2    bad arguments, such as a URL as <obi>, or a file ob cannot write
   3    refused: the file exists and --force was not given; nothing was
        written
   See 'ob help exit-codes'."####;
@@ -106,27 +89,72 @@ pub(super) fn cmd_show() -> Command {
         "show",
         "Show what a document describes",
         PAGE_SHOW,
-        "ob show [options] <obi>",
+        "ob show [options] <obi> [<part>]",
     )
-    .arg(positional(
-        "obi",
-        "The document: a path, - for standard input, or a URL",
-        true,
-        false,
-    ))
+    .arg(positional("obi", true, false))
+    .arg(positional("part", false, false))
     .arg(format(&["text", "json"]))
 }
 const PAGE_SHOW: &str = r####"Show what a document describes
 
-Usage: ob show [options] <obi>
+Usage: ob show [options] <obi> [<part>]
 
-Print an overview of a document: its name, interface-version label,
-declared OpenBindings version and description; its operations, each with
-its identifiers (key and aliases), its bindings and the dependencies that
+Print an overview of a document, or, given a part, that part in full.
+-F json prints the document, or the part, exactly as stored; at a
+terminal, hidden characters show as escapes (ob help output).
+
+The overview gives the document's name, interface-version label, declared
+OpenBindings version and description; its operations, each with its
+identifiers (key and aliases), its bindings and the dependencies that
 consume it; then its sources, bindings, dependencies and named schemas.
-To see one part in full, use the show command of its part: ob operation
-show, ob binding show, ob dependency show, ob source show or ob schema
-show.
+Every line of a description, in the overview and in a part's text, is
+indented two spaces, the first too, so no line a document holds passes
+for one of ob's.
+
+<part> names one part of the document:
+
+  createTask                      an operation, by its key or any alias
+  operations/createTask           the same, by key or alias, in the form
+                                  the other maps use
+  bindings/createTask.http        a binding
+  sources/httpApi                 a source
+  dependencies/assigneeNotifier   a dependency
+  schemas/Task                    a named schema
+
+A key cannot contain / (OBI-04), so the two forms never collide, and the
+second is the label ob source pull --apply takes. A part the document
+does not have is a usage error (exit 2), with a suggestion when a name is
+close; a name that identifies two operations is refused (exit 3), naming
+both.
+
+A part's text shows:
+
+  operation    its key, description and tags, and whether it is
+               deprecated; its aliases, the other names that identify it,
+               such as the published names it carries (ob compat checks
+               such claims); its input and output schemas, references as
+               written, or that none is stated; its examples, each with
+               the values it gives (ob validate --examples checks them);
+               its bindings, each with its source and kind; and the
+               dependencies that consume it, each with its kinds
+  binding      the operation it binds, its source and that source's kind,
+               its data, its idempotent claim, its preference, whether it
+               is deprecated, and its description
+  source       its kind, its description, its data, and the bindings that
+               name it
+  dependency   the operation it consumes, its kinds constraint and its
+               description, then a hint with the command that checks a
+               candidate for it, such as the OBI of a service that might
+               serve it
+  schema       the schema, its $id when it declares one, and every
+               reference to it, each with its location
+
+Data is shown as stored, and references as written: what a source's or a
+binding's data means is read under its kind, which ob show does not
+consult ('ob kind <kind>' describes a kind). For the dependency
+assigneeNotifier in tasks.obi.json, the hint is:
+
+  hint: ob compat '<candidate>' tasks.obi.json --dependency assigneeNotifier
 
 <obi> is a path, - for standard input, or a URL. A bare origin such as
 https://api.example.com is looked up at /.well-known/openbindings (HTTP
@@ -134,8 +162,8 @@ Discovery).
 
 ob reads the declared version first. A text that declares a version
 outside the 0.2 line is governed by that line, so ob never judges it by
-0.2's rules: -F json prints its bytes, unchanged, and the overview
-refuses it (exit 3), as other commands do (ob fetch still saves it).
+0.2's rules: -F json with no part prints its bytes, unchanged, and
+anything else refuses it (exit 3), as other commands do.
 
 Any other text is read under 0.2's rules, and ob show reads drafts: a
 document that does not conform is still shown, with one warning naming
@@ -146,35 +174,51 @@ no byte-order mark, repeated member name or unpaired-surrogate escape)
 cannot be shown: ob prints its first findings and a hint to run
 ob validate (exit 2). See 'ob help documents'.
 
--F json prints the document exactly as stored, rather than a report.
+-F json prints a value rather than a report: the document's bytes exactly
+as stored, or the part as stored, every value spelled exactly, with only
+the indentation it had inside the document removed. An operation's
+bindings and dependencies are stored elsewhere in the document, so they
+are not part of it. Saving the bytes keeps a copy of a published
+document, whatever line it declares. The shell empties the file it
+writes before ob runs, so a fetch that fails would leave a copy you kept
+empty: write a new file, and move it into place when ob succeeds.
+
+  ob show https://api.example.com -F json > tasks.new.json \
+    && mv tasks.new.json tasks.obi.json
 
 Arguments:
-  <obi>    The document: a path, - for standard input, or a URL
+  <obi>     The document: a path, - for standard input, or a URL
+  <part>    An operation's key or alias, or <map>/<key>
 
 Options:
-  -F, --format <format>    Output format: text or json [default: text]
+  -F, --format <format>    Output format: text, or json for the document
+                           or the part as stored [default: text]
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
   # An overview of a local document
   ob show tasks.obi.json
 
-  # The document a service publishes at /.well-known/openbindings
-  ob show https://api.example.com
+  # One operation in full, named by its key or an alias
+  ob show tasks.obi.json createTask
 
-  # The stored document, for jq and other JSON tools
-  ob show tasks.obi.json -F json | jq '.operations | keys'
+  # A named schema as stored, for jq and other JSON tools
+  ob show tasks.obi.json schemas/Task -F json
+
+  # Keep a copy of the document a service publishes
+  ob show https://api.example.com -F json > published.obi.json
 
   # An earlier revision, read from standard input
   git show HEAD~1:tasks.obi.json | ob show -
 
 Exit status:
   0    shown
-  1    no OBI is published at the URL given
-  2    bad arguments, a file that does not exist, input ob cannot read, or
-       a network failure
+  1    no OBI is published at the origin given
+  2    bad arguments, a part the document does not have, a file or URL
+       that does not exist, input ob cannot read, or a network failure
   3    refused: the document declares a version outside the 0.2 line
-       (without -F json)
+       (unless -F json is given with no part), or a name identifies two
+       operations
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_validate() -> Command {
@@ -184,52 +228,27 @@ pub(super) fn cmd_validate() -> Command {
         PAGE_VALIDATE,
         "ob validate [options] <obi>...",
     )
-    .arg(positional(
-        "obi",
-        "The documents: paths, - for standard input, or URLs; with --operation, one document",
-        true,
-        true,
-    ))
-    .arg(
-        text(
-            "operation",
-            "The operation whose values or examples to check, by key or alias",
-        )
-        .value_name("name"),
-    )
-    .arg(
-        repeated(
-            "input",
-            "An input value to check: JSON, @FILE, or - (repeatable)",
-        )
-        .value_name("value"),
-    )
-    .arg(
-        repeated(
-            "output",
-            "An output value to check: JSON, @FILE, or - (repeatable)",
-        )
-        .value_name("value"),
-    )
-    .arg(boolean(
-        "examples",
-        "Check examples instead of the document",
-    ))
-    .arg(boolean("quiet", "Print nothing; answer through the exit status").short('q'))
+    .arg(positional("obi", true, true))
+    .arg(text("operation").value_name("name"))
+    .arg(repeated("input").value_name("value"))
+    .arg(repeated("output").value_name("value"))
+    .arg(boolean("examples"))
+    .arg(boolean("kinds"))
+    .arg(repeated("at").value_name("pointer"))
+    .arg(boolean("quiet").short('q'))
     .arg(format(&["text", "json"]))
 }
 const PAGE_VALIDATE: &str = r####"Check a document, values, or examples
 
 Usage: ob validate [options] <obi>...
 
-Check one of three things: each document against the rules of
-OpenBindings 0.2, OBI-01 to OBI-14 (the default); with --operation and
---input or --output, values against that operation's input or output
-contract; or, with --examples, each value an example gives against its
-operation's value contract for that side. The document and examples
-checks take several documents at once; --operation takes one.
+Check each document against the rules of OpenBindings 0.2, OBI-01 to
+OBI-14, and, once it conforms, with --kinds its sources' and bindings'
+data against their kinds' schemas and with --examples its examples; or,
+with --operation and --input or --output, check values against an
+operation's input and output schemas.
 
-Checking documents. The result for each document is one of:
+Checking documents, the default. The result for each document is one of:
 
   conformant                  every rule is met
   non-conformant              some rule is violated
@@ -242,75 +261,107 @@ Each finding is one line on standard output:
 
 <document> is the argument as given (<stdin> for standard input), so the
 findings of several documents stay apart; line and column count from 1,
-the column counts characters, and <pointer> is a JSON Pointer to the
-place in the document. A last line for each document gives its result
-and names the specification release and revision ob applied. A text that
-is not JSON is non-conformant (OBI-01), not unreadable. A document that
-declares another line, or a prerelease, is refused, not judged: see
-'ob help documents'.
+the column in characters, and <pointer> is a JSON Pointer to the place
+in the document. Findings that differ only in their rule, as past an
+admission limit, share one line naming the rules (OBI-01 to OBI-14);
+JSON gives it under its first rule. A text that is not JSON is
+non-conformant (OBI-01), not unreadable. A document that declares
+another line, or a prerelease, is refused, not judged: see
+'ob help documents'. When a binding or dependency names its operation by
+an alias (OBI-06, OBI-08), a hint gives the operation's key, which
+bindings and dependencies use; when a field, operation, source or schema
+a finding names is close to one that exists, a hint asks: did you mean
+createTask?
 
-When an OBI-06 or OBI-08 finding is a binding or dependency that names
-its operation by an alias, a hint follows it with the key that alias
-identifies: "hint: acme.tasks.listTasks is an alias of listTasks;
-bindings name operations by key".
+A last line for each document gives its result and the specification ob
+checked it against, such as:
 
-When a document conforms, ob also checks its examples, and when any
-example value fails its value contract it prints one warning pointing to
-ob validate --examples, which lists each one. Examples are author claims,
-which conformance does not judge (spec §5.1), so the warning never
-changes the result or the exit status.
+  tasks.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)
+
+Edited by hand. A document is written in an editor, and ob validate is the
+check that follows: a rename that missed a reference, or a part removed
+while something still names it, is a finding at each reference left behind
+(OBI-06 for a binding, OBI-08 for a dependency, OBI-12 for a schema
+reference). Warnings may follow a conformant document's result line,
+changing neither it nor the exit status: one when any example value fails
+its schema (examples are author claims; --examples lists each); one when
+the data of a source or binding fails the check of a kind built into this
+ob (--kinds lists each, and asks delegates too); and one for each external
+schema the document references, one neither the document nor ob holds,
+with the ob bundle command that embeds it (ob never fetches one).
+
+Checking kind data. --kinds adds a check of each source's data and each
+binding's data against the schema its kind gives for it (what
+ob kind <kind> shows), for data written or edited by hand. The built-in
+kind also checks that each binding's target exists in a description its
+source embeds, warns of a target it could not check (ob source pull
+--check checks it), and warns when the operation's input and what the
+target takes share no JSON type; a warning never changes the result, and
+in JSON it is in the binding's warnings. Data that fails is a finding in
+the format above, the kind in place of the rule; one a delegate's schema
+judged says checked by delegate d_0001, and the result line names it. An
+entry of a kind nothing this ob can ask describes gets a no verdict line.
+
+Checking examples. --examples adds a check of the examples of every
+operation, or with --operation, of that one. An example claims that each
+value it gives satisfies the schema for its side; a value given as null
+is checked like any other. Each value gets a result in the words below,
+labelled by operation, example and side, and by document when there are
+several. Where the operation states no schema for a side, the example
+makes no claim there: the value is no-schema and leaves the exit status
+alone. A failing value's problem is a finding line, its keyword in place
+of the rule and <pointer> a JSON Pointer into the value. --kinds and
+--examples combine, so one run checks the rules, the kind data and the
+examples; a document that does not conform gets its findings and result
+alone, and its result line says what was not checked.
+
+An OBI inside another file. --at <pointer> checks the value at that JSON
+Pointer in each file as an OBI of its own, such as a test fixture's /left:
+its own openbindings member, its references resolved within it, its bytes
+as the file holds them. Findings give the file's line and column, and
+pointers from its root; the result line names the pointer (fixture.json
+at /left: conformant). --at repeats, each pointer checked in each file; one
+that reaches no value, or passes through a repeated member, is that
+entry's error (exit 2). It combines with --kinds and --examples only.
 
 Checking values. --operation names the operation by key or alias. Each
---input is checked against its input contract and each --output against
-its output contract, and one run may check both. A file or standard
-input may hold several values separated by whitespace, each checked in
-turn; only one argument may read standard input. Each result is labelled
-by side and position (input 1, input 2, output 1) and is one of:
+--input is checked against its input schema and each --output against
+its output schema, and one run may check both. A file or standard input
+may hold several values separated by whitespace, each checked in turn;
+only one argument may read standard input. The document must conform: a
+non-conformant one is refused (exit 3), and an undetermined one gets no
+verdict (exit 4). Each result is labelled by side and position (input 1,
+input 2, output 1) and is one of:
 
-  satisfies      the value satisfies the value contract
-  fails          the value fails the value contract; the problem is
-                 given at a JSON Pointer into the value
-  undefined      whether it satisfies the value contract is undefined (spec
-                 §5.2), as when the answer rests on a pattern that is not
-                 an ECMA-262 regular expression with Unicode semantics
-  no-verdict     ob could not decide, and says why; for example, the
-                 answer rests on an external schema, which ob names but
-                 never fetches (ob schema bundle embeds it, so later
-                 checks can decide)
-  no-value-contract
-                 the operation states no value contract for that side, so
-                 the value neither satisfies nor fails one (spec §5.2)
+  satisfies    the value satisfies the schema
+  fails        it fails the schema, at a JSON Pointer into the value
+  undefined    whether it does is undefined, as for a pattern that is
+               not an ECMA-262 regular expression with Unicode semantics
+  no-verdict   ob could not decide, and says why: a limit reached (not a
+               failure), such as one pattern search's work; an external
+               schema, which ob never fetches (ob bundle embeds it); a
+               capability the evaluator lacks; a cancellation; an
+               evaluator failure; or an evaluation it could not show sound
+  no-schema    the operation states no schema for that side
 
-Checking examples. --examples checks the examples of every operation of
-each document, or with --operation, of that one. An example claims that
-each value it gives satisfies the value contract for its side (spec
-§5.1). A value given as null is a value, and is checked like any other.
-Each value is reported in the words above, labelled by operation,
-example and side. Where the operation states no value contract for a
-side, the example makes no claim there: that value is listed as
-no-value-contract and does not affect the exit status.
+undefined and no-schema are results of their own, never no-verdict, but a
+value for a side with no schema leaves the run with no verdict.
+--operation takes one document (exit 2 otherwise).
 
-Values and examples need a conformant document: a non-conformant one is
-refused (exit 3), and an undetermined one gets no verdict (exit 4). See
-'ob help documents'.
-
-For values and examples, one exit status covers each document: 1 if
-anything fails; otherwise 4 if anything is undefined or no-verdict, or,
-when checking values, no-value-contract (nothing was checked); otherwise
-0.
-
-Several documents. The document and examples checks take any number of
-documents, at most one of them -, and check each in turn. --operation
-takes one document (exit 2 otherwise), because values belong to one
-operation. The exit status is the most serious across the documents: 2,
-then 3, then 1, then 4, then 0, since a document that could not be read
-or was refused leaves the run incomplete.
-
--q prints nothing and answers through the exit status alone. -F json
-prints the report as JSON (see 'ob help output'): one report whose
-documents array holds one entry per document, in the order given, even
-for one, so a script reads the same shape however many documents a glob
-matches. With --operation, it holds the one document's entry.
+-q prints no report, warning or hint and answers through the exit status;
+an error that stops a check still prints its error: line. -F json prints
+one report whose documents array holds one entry per document, or with
+--at one per document and pointer, the pointer in its at member, in the
+order given, even for one, each with a conclusion (see 'ob help output');
+a finding with a did-you-mean carries suggestion. A conformant document's
+entry lists the external schemas it references in externalSchemas, and
+counts what fails: example values in failingExampleValues, without
+--examples, and sources and bindings in failingKindData, without --kinds
+(0 when none); kinds adds one result per source and binding, examples one
+per example value. A no-verdict result carries reason, the SDK's category
+(an open set, such as limit-exceeded; a script treats one it does not know
+as no verdict), and code, the SDK's detail code, such as
+pattern-search-work-limit.
 
 Arguments:
   <obi>...    The documents: paths, - for standard input, or URLs; with
@@ -323,7 +374,11 @@ Options:
                              (repeatable)
       --output <value>       An output value to check: JSON, @FILE, or -
                              (repeatable)
-      --examples             Check examples instead of the document
+      --examples             Also check the examples
+      --kinds                Also check each source's and binding's data
+                             against its kind's schemas
+      --at <pointer>         Check the OBI at this JSON Pointer in each
+                             file (repeatable)
   -q, --quiet                Print nothing; answer through the exit status
   -F, --format <format>      Output format: text or json [default: text]
   -h, --help                 Print help (see a summary with '-h')
@@ -332,154 +387,51 @@ Examples:
   # Check a document against the rules
   ob validate tasks.obi.json
 
-  # Check the document a service publishes, in a script
-  ob validate https://api.example.com -q && echo conformant
+  # In CI: every document in a directory, and the one a service publishes
+  ob validate api/*.json https://api.example.com -q
 
-  # In CI: check every document in a directory
-  ob validate api/*.json -q
+  # A release gate: the rules, the kind data and the examples in one run
+  ob validate tasks.obi.json --kinds --examples
+
+  # A test fixture that holds two OBIs
+  ob validate fixture.json --at /left --at /right
 
   # Check an input and a recorded output in one run
   ob validate tasks.obi.json --operation createTask \
     --input '{"title":"Plan the release"}' --output @response.json
 
-  # Check every output value in a file; the alias identifies listTasks
-  ob validate tasks.obi.json --operation acme.tasks.listTasks \
-    --output @responses.json
-
-  # Check the examples of every operation
-  ob validate tasks.obi.json --examples
-
 Exit status:
-  0    every document conforms; or every value checked satisfies its
-       value contract
-  1    a document is non-conformant; or some value fails its value
-       contract; or no OBI is published at a URL given
-  2    bad arguments, such as --input without --operation or with
-       --examples, --operation with nothing to check or with more than
-       one document, or a value that is not JSON; a name or file that
-       does not exist; a network failure
+  0    every document conforms, and every kind data entry, example and
+       value checked satisfies its schema
+  1    a document is non-conformant; some kind data or example value
+       fails its kind's check or its schema; some value fails its
+       schema; or no OBI is published at an origin given
+  2    bad arguments, such as --input without --operation, or a value
+       that is not JSON; a name, file or URL that does not exist, or an
+       --at pointer that reaches no value; a network failure
   3    refused: a document declares a version outside the 0.2 line; for
-       values and examples, a document is non-conformant
-  4    no verdict: a document's conformance is undetermined; or, for
-       values and examples, nothing fails but a result is undefined or
-       no-verdict; or, for values only, nothing fails but a side has no
-       value contract to check
+       values, the document is non-conformant
+  4    no verdict: a document is undetermined; or nothing fails, but a
+       kind could not be asked, a result is undefined or no-verdict, or,
+       for values, a side has no schema to check
   With several documents, the most serious status wins: 2, then 3, then
   1, then 4, then 0.
   See 'ob help exit-codes'."####;
 
-pub(super) fn cmd_diff() -> Command {
-    leaf(
-        "diff",
-        "Show what changed between two documents",
-        PAGE_DIFF,
-        "ob diff [options] <before> <after>",
-    )
-    .arg(positional(
-        "before",
-        "The earlier document: a path, -, or a URL",
-        true,
-        false,
-    ))
-    .arg(positional(
-        "after",
-        "The later document: a path, -, or a URL",
-        true,
-        false,
-    ))
-    .arg(boolean(
-        "patch",
-        "Print an RFC 6902 JSON Patch from <before> to <after>",
-    ))
-    .arg(boolean(
-        "exit-code",
-        "Exit 1 when the documents differ, other than in changes reported as reordered",
-    ))
-    .arg(format(&["text", "json"]))
-}
-const PAGE_DIFF: &str = r####"Show what changed between two documents
-
-Usage: ob diff [options] <before> <after>
-
-List the differences between two documents, part by part: the
-document's own fields, then operations, sources, bindings, dependencies
-and schemas. Each change names the part and its key, says whether it was
-added, removed, changed or reordered, and gives a JSON Pointer to what
-changed.
-
-The documents are compared as JSON values, so layout, field order and
-the spelling of a number (1.0 and 1) are not differences. ob fmt settles
-layout and the order of the fields the specification defines; it keeps
-number spelling (ob fmt --canonical writes one spelling, for hashing).
-Array order is a difference, except in aliases, tags and kinds, whose
-order means nothing to the specification: there a reorder, or for tags a
-repetition (a repeated tag adds nothing), is reported as reordered, not
-changed. --patch still turns <before> into <after> exactly.
-
-ob diff reports differences only, not whether they matter to anyone who
-calls the operations. To check whether <after> still serves the callers
-of <before>, run ob compat <after> <before>, which treats <before> as the
-shared contract.
-
---patch prints the differences as an RFC 6902 JSON Patch that turns
-<before> into <after>; ob patch applies it to this or another document.
---exit-code makes the run a predicate: exit 1 when the documents differ,
-0 when they do not. A change reported as reordered does not count, so a
-CI gate does not fail over an order the specification gives no meaning.
-
--F json prints the differences as a report. Each change also carries the
-exact values as stored: oldValue when it was removed, changed or
-reordered, and newValue when it was added, changed or reordered; each is
-absent when that side is absent.
-
-Each argument is a path, -, or a URL; at most one may be -. Like ob show,
-ob diff reads drafts, with one warning for each document that does not
-conform: see 'ob help documents'.
-
-Arguments:
-  <before>    The earlier document: a path, -, or a URL
-  <after>     The later document: a path, -, or a URL
-
-Options:
-      --patch              Print an RFC 6902 JSON Patch from <before> to
-                           <after>
-      --exit-code          Exit 1 when the documents differ, other than
-                           in changes reported as reordered
-  -F, --format <format>    Output format: text or json [default: text]
-  -h, --help               Print help (see a summary with '-h')
-
-Examples:
-  # What changed between two versions
-  ob diff tasks.obi.json tasks-next.obi.json
-
-  # What changed since the last commit
-  git show HEAD:tasks.obi.json | ob diff - tasks.obi.json
-
-  # The change as a patch, to apply elsewhere with ob patch
-  ob diff tasks.obi.json tasks-next.obi.json --patch > changes.json
-
-  # In CI: fail when the published document differs from yours
-  ob diff https://api.example.com tasks.obi.json --exit-code
-
-Exit status:
-  0    done; with --exit-code, the documents do not differ, other than
-       in changes reported as reordered
-  1    with --exit-code, the documents differ in a change that is not
-       reordered; or no OBI is published at a URL given
-  2    bad arguments, a file that does not exist, input ob cannot read, or
-       a network failure
-  3    refused: a document declares a version outside the 0.2 line
-  See 'ob help exit-codes'."####;
-
 pub(super) fn cmd_compat() -> Command {
-    leaf("compat", "Check a document against a shared contract", PAGE_COMPAT, "ob compat [options] <obi> <shared-contract>")
-        .arg(positional("obi", "The document to check: a path, -, or a URL; with --dependency, the candidate", true, false))
-        .arg(positional("shared-contract", "The shared contract: a path, -, or a URL; with --dependency, the document that declares it", true, false))
-        .arg(repeated("operation", "Check only this operation of the shared contract, by key or alias (repeatable)").value_name("name"))
-        .arg(choice("check-as", "Check an operation with neither bindings nor dependencies as realized, consumed, or both", &["realized", "consumed", "both"]).default_value("both"))
-        .arg(text("dependency", "Check <obi> as a candidate for this dependency of <shared-contract>").value_name("key"))
-        .arg(boolean("quiet", "Print nothing; answer through the exit status").short('q'))
-        .arg(format(&["text", "json"]))
+    leaf(
+        "compat",
+        "Check a document against a shared contract",
+        PAGE_COMPAT,
+        "ob compat [options] <obi> <shared-contract>",
+    )
+    .arg(positional("obi", true, false))
+    .arg(positional("shared-contract", true, false))
+    .arg(repeated("operation").value_name("name"))
+    .arg(choice("check-as", &["realized", "consumed", "both"]).default_value("both"))
+    .arg(text("dependency").value_name("key"))
+    .arg(boolean("quiet").short('q'))
+    .arg(format(&["text", "json"]))
 }
 const PAGE_COMPAT: &str = r####"Check a document against a shared contract
 
@@ -487,126 +439,132 @@ Usage: ob compat [options] <obi> <shared-contract>
 
 Check <obi> against a shared contract: for each operation of the shared
 contract, which of <obi>'s operations its published names identify, and
-whether their value contracts are compatible under the Schema Comparison
-Profile OB-2020-12. With --dependency, check instead whether <obi> can
-serve a dependency that <shared-contract> declares.
+whether their input and output schemas are compatible under the
+comparison profile OB-2020-12. With --dependency, check instead whether
+<obi> can serve a dependency that <shared-contract> declares.
 
-A shared contract is a published set of operations offered for adoption,
-such as another OBI. Its operations' keys and aliases are published
-names. An operation that carries a published name, as its key or as an
-alias, claims correspondence with the operation that name identifies.
+A shared contract is a set of operations published for others to adopt,
+such as another OBI. Its operations' keys and aliases are published names:
+an operation of <obi> that carries one, as its key or as an alias, claims
+to correspond to the operation it names. The report's published name is
+the one that identified the operation: <obi>'s key when it is one of them,
+otherwise the alias it carries. Where several of <obi>'s operations carry
+names of one operation, each is checked and listed. Operations that carry
+no published name of the shared contract are not part of the check, and
+are listed after the table, apart from the result. --operation limits the
+check to the shared contract's operations it names, lists none, and heads
+the report with how many it checked: 3 of 6 operations.
 
-For each operation of the shared contract, ob compat reports:
+Each pair is checked the way <obi> uses its operation:
 
-  - which of <obi>'s operations its published names (its key and its
-    aliases) identify, and whether by key or by alias; when they identify
-    more than one, each is checked and listed;
-  - whether the two operations' value contracts are compatible under the
-    Schema Comparison Profile OB-2020-12, checked the way <obi> uses its
-    operation:
+  realized   it has bindings: it must accept every input the shared
+             contract allows, and return only outputs it allows, or it
+             breaks the callers of <shared-contract> served by <obi>
+  consumed   a dependency names it: it must send only inputs the
+             shared contract accepts, and take every output it allows,
+             or it breaks the callers of <obi> served by an
+             implementation of <shared-contract>
 
-    realized   it has bindings: it must accept every input the shared
-               contract allows, and return only outputs it allows
-    consumed   a dependency names it: it must send only inputs the
-               shared contract accepts, and take every output it allows
+An operation with both bindings and dependencies is checked both ways; one
+with neither, as --check-as says: realized, consumed, or both (the default).
+A row that is not compatible says, per side, whose callers its definite
+differences break, whose its undecided ones may, and for whose a failed
+comparison gives no verdict. A side for which either operation states no
+schema is not compared; where only one states it, the row says so: output
+not compared: new.obi.json states no output schema. In an <obi> with
+bindings, a row notes an operation with no binding that no dependency
+consumes, with hints to pull or write one. The verdict line counts both, in
+any <obi>: compatible (4 compatible; 1 slot not compared; 3 have no binding).
 
-An operation with both bindings and dependencies is checked both ways.
-One with neither is checked as --check-as says: realized, consumed, or
-both (the default). Where either operation states no value contract for a
-side, that side is not compared. Operations of <obi> that carry no
-published name of the shared contract are not part of the check.
---operation limits the check to the shared contract's operations it
-names.
+Any OBI can serve as the shared contract. To check a new version of a
+document, compare the new with the old: ob compat new.obi.json old.obi.json.
+An operation renamed with its old key kept as an alias still corresponds,
+and a row names each published name it no longer carries, such as a dropped
+alias. A contract that neither realizes nor consumes its operations is
+checked both ways by default: as realized, whether the new version serves
+existing callers; as consumed, whether existing implementations of the
+operations both have serve its callers. --check-as never changes which
+operations are looked for. When only the second fails, a hint gives
+--check-as realized, which asks the first alone.
 
-An operation of the shared contract that no operation of <obi> carries is
-missing, and counts as incompatible. For each one, when <obi> is a path,
-ob prints the two ways to claim it as hints: copy the shared contract's
-operation in without its bindings, or give one of your operations its
-published name as an alias.
+An operation of the shared contract none of whose published names an
+operation of <obi> carries is missing, and its row names each. It counts
+as incompatible: it breaks the callers of <shared-contract> served by
+<obi>, even if removed on purpose. When <obi> is a path, two hints give
+the ways to answer it: claim the name in your editor by adding it to the
+aliases of an operation that does the job, a claim ob compat then checks;
+or copy in its declaration, which serves no caller until you bind it:
 
   ob merge <obi> <shared-contract> --operation <name> --no-bindings
-  ob merge <obi> <shared-contract> --operation <name> --onto <operation>
 
-With -F json, the missing operation's entry carries the same two
-commands as its remedies, each in two forms: command, the display
-string, quoted for the shell, and argv, an array of its arguments, ob
-first, in which each placeholder, such as <operation>, is its own
-element, so a program can fill one in without re-quoting.
+The result is incompatible when anything is, a missing operation included;
+otherwise indeterminate when any comparison is indeterminate or errored;
+otherwise compatible. An operation checked on several sides combines them
+the same way, and the report keeps each side's result.
 
-The result is compatible, incompatible, or indeterminate, combined as the
-profile combines its outcomes: any indeterminate comparison makes the
-result indeterminate; otherwise any incompatibility, a missing operation
-included, makes it incompatible; otherwise it is compatible. The exit
-status follows the result, so an indeterminate comparison beside a
-definite incompatibility exits 4, not 1. In that case ob prints a
-warning naming each operation found incompatible and each one missing,
-and -F json lists each operation's verdict.
+A keyword the profile does not decide, such as pattern, not or oneOf,
+makes a comparison indeterminate where the two schemas differ (identical
+positions are compatible, whatever keywords they use). What the profile
+treats as an error rather than a verdict (a reference cycle, or an
+external schema, which ob never fetches) ob reports as error, apart from
+indeterminate, naming the cause; it counts as indeterminate does. For each
+slot and side that is not compatible, one difference is said in plain
+words, at the JSON Pointer where it was found, with its cause where the
+documents give one: the profile names one, and fixing it may show another.
+An indeterminate pair's hint shows the two operations, or the named
+schemas a slot only references, to judge by hand.
 
-A keyword outside the profile, such as pattern or not, at a position
-where the two schemas are not identical makes a comparison indeterminate
-(identical positions are compatible, whatever keywords they use). What
-the profile treats as an error rather than a verdict (a reference cycle,
-an external schema, which ob never fetches, or an allOf no value can
-satisfy) ob also reports as indeterminate, naming the cause.
+With -F json, the report adds profileVersion and additionalOperations, the
+keys listed after the table (omitted with --operation or --dependency). An
+identified operation's entry adds unbound, true when it has no bindings;
+namesNotCarried, the published names it does not carry; and notCompared, each
+slot only one document states a schema for, with the document that states
+none. Each issue is missing, input-incompatible, output-incompatible (the
+profile's input_incompatible and output_incompatible), outside-profile (with
+keyword, where the detail names the one left undecided), unresolved or
+comparison-error, with checkedAs (the side), slot (input or output), pointer
+(into the slot's schema, "" at its root), detail (the text's words) and
+locations: where each document states that position, or the shared contract a
+missing operation, each a location (ob help output) naming the document. A
+missing operation's remedies are remedy alias, with alias, the name to add to
+an operation's aliases, then remedy merge, with command (quoted for the shell)
+and argv (its arguments, ob first, each placeholder an element of its own).
 
-For each incompatibility the profile gives a reason, prefixed by the
-keyword that decided it and, for a nested failure, the path to it, such
-as:
-
-  required: candidate requires "extra" but target does not
-
-With -F json, an issue's detail carries that reason verbatim, its prefix
-and path included; the text output may say it in plain words.
-
-Any OBI can serve as the shared contract. To check whether a new version
-of a document breaks the callers of the old one, compare the new against
-the old: ob compat new.obi.json old.obi.json. An operation renamed with
-its old key kept as an alias still corresponds.
-
---dependency checks a candidate for a dependency. <shared-contract> is
-then the document that declares the dependency, and <obi> is the
-candidate, such as the OBI of a service that might serve it:
+--dependency checks <obi>, the candidate, such as the OBI of a service that
+might serve the dependency, against <shared-contract>, the document that
+declares it; where only <obi> declares the key, a hint gives this order:
 
   ob compat <candidate> <document> --dependency <key>
 
-ob reads the dependency <key> from <shared-contract>: the operation it
-consumes, and its kinds. It checks that operation as --operation would,
-but always as realized, since the candidate's bindings would carry the
-calls. For each operation of <obi> that a published name (key or alias)
-of the dependency's operation identifies, it lists that operation's
-bindings, each with its source's kind, and marks each binding that meets
-the dependency's kinds: its source's kind is the same string as one of
-the kinds listed (spec §5.5, §6). A dependency without kinds accepts
-every kind.
+ob reads the operation the dependency consumes, and its kinds, and checks
+each operation of <obi> that one of that operation's published names
+identifies, always as realized, since the candidate's bindings would carry
+the calls. It lists that operation's bindings, each with its source's kind,
+and marks those that meet the dependency's kinds: the source's kind is the
+same string as one of them. A dependency without kinds accepts every kind.
 
-Each such operation is judged on its own. It serves when it has a
-binding that meets the kinds and its comparison is compatible. It cannot
-serve when no binding meets the kinds, whatever the comparison, or when
-the comparison is incompatible. Otherwise, with a binding that meets the
-kinds beside an indeterminate comparison, it gives no verdict. A
-dependency needs one realization, so the answer is yes (exit 0) when
-some operation serves; no verdict (exit 4) when none serves and some
-gives no verdict; and no (exit 1) otherwise, including when the names
-identify no operation. This is a different question from a whole shared
-contract, whose summary follows the profile.
+An operation serves when it has a binding that meets the kinds and its
+comparison is compatible; the answer says which slots were not compared.
+It cannot serve when no binding meets the kinds, or when the comparison
+is incompatible. Otherwise it gives no verdict. A dependency needs one
+realization, so the answer is yes (exit 0) when some operation serves;
+no verdict (exit 4) when none serves and some gives no verdict; and no
+(exit 1) otherwise, including when no operation corresponds.
 
 With -F json, the report adds dependency (its key, its operation, its
 kinds when stated, and answer: serves, cannot-serve or no-verdict, which
-decides the exit status), and each identified operation's entry adds
-serving (the same three values) and its bindings (key, source, kind,
-meetsKinds). The top-level verdict stays the profile's summary of the
-comparisons made, which is not the dependency's answer: scripts read
-dependency.answer. ob prints no merge hints here, and the report carries
-no remedies: they would edit the candidate's document.
+decides the exit status), and each operation's entry adds serving (the
+same three values) and its bindings (key, source, kind, meetsKinds). The
+top-level verdict stays the profile's summary of the comparisons, which is
+not the dependency's answer: scripts read dependency.answer, and the text
+prints the answer line in place of the verdict line. There are no merge
+hints or remedies here: they would edit the candidate. The check reads
+only the two documents (ob kind <kind> says whether this ob can invoke a
+binding), and does not combine with --operation or --check-as.
 
-The check reads only the two documents. Whether this ob can invoke such
-a binding is a question for ob kind list, and nothing records the
-wiring: a dependency names no realization (spec §5.5). --dependency does
-not combine with --operation or --check-as.
-
-Both documents must conform: see 'ob help documents'. Each argument is a
-path, -, or a URL; at most one may be -. -q prints nothing and answers
-through the exit status alone.
+Both documents must conform (ob help documents), and at most one argument
+may be -. -q prints no report, warning or hint and answers through the
+exit status; an error that stops the check still prints its error: line.
 
 Arguments:
   <obi>                The document to check: a path, -, or a URL; with
@@ -630,17 +588,8 @@ Examples:
   # Which of Acme's task operations does tasks.obi.json correspond to?
   ob compat tasks.obi.json acme-tasks.obi.json
 
-  # The same against a published shared contract, in a script
-  ob compat tasks.obi.json https://acme.example.com/tasks.obi.json -q
-
   # Does the next version break callers of this one?
   ob compat tasks-next.obi.json tasks.obi.json
-
-  # A new version of an unbound shared contract, checked as realized
-  ob compat acme-tasks-v3.obi.json acme-tasks.obi.json --check-as realized
-
-  # The service's published document, as a JSON report
-  ob compat https://api.example.com acme-tasks.obi.json -F json
 
   # Can the notification service serve the assigneeNotifier dependency?
   ob compat https://notify.example.com tasks.obi.json \
@@ -650,48 +599,53 @@ Exit status:
   0    compatible; with --dependency, some operation of <obi> serves
        the dependency: it corresponds, is compatible, and has a binding
        that meets the dependency's kinds
-  1    incompatible, a missing operation included; with --dependency,
-       no operation serves and none gives no verdict; or no OBI is
-       published at a URL given
-  2    bad arguments, such as --dependency with --operation or
-       --check-as; a name or file that does not exist, such as a
-       dependency key <shared-contract> does not have; input ob cannot
-       read; a network failure
+  1    incompatible, a missing operation included, even when another
+       comparison is indeterminate or errored; with --dependency, no
+       operation serves and none gives no verdict; or no OBI is
+       published at an origin given
+  2    bad arguments, such as --dependency with --operation; a name
+       (such as a dependency key), file or URL that does not exist;
+       input ob cannot read; a network failure
   3    refused: a document is non-conformant or declares a version
        outside the 0.2 line
-  4    indeterminate, even when an operation is also incompatible or
-       missing, which a warning names; with --dependency, no operation
-       serves and some gives no verdict; or a document's conformance is
-       undetermined
+  4    indeterminate, a comparison that errored included, and nothing is
+       incompatible or missing; with --dependency, no operation serves and
+       some gives no verdict; or a document's conformance is undetermined
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_merge() -> Command {
-    leaf("merge", "Bring operations in from another document", PAGE_MERGE, "ob merge [options] <obi> <from>")
-        .arg(positional("obi", "The document to change: a path, or - for standard input", true, false))
-        .arg(positional("from", "The document to copy from: a path, -, or a URL", true, false))
-        .arg(repeated("operation", "Merge only this operation of <from>, named by key or alias (repeatable)").value_name("name"))
-        .arg(text("onto", "Add the --operation name as an alias of this operation of <obi>, instead of copying").value_name("operation"))
-        .arg(choice("check-as", "Check an operation of <obi> with neither bindings nor dependencies as realized, consumed, or both", &["realized", "consumed", "both"]).default_value("both"))
-        .arg(boolean("no-bindings", "Bring in no bindings or sources"))
-        .arg(boolean("ours", "Where the documents conflict, keep what <obi> has"))
-        .arg(boolean("theirs", "Where the documents conflict, take what <from> has"))
-        .arg(boolean("dry-run", "Show the change without writing it"))
-        .arg(format(&["text", "json"]))
+    leaf(
+        "merge",
+        "Bring operations in from another document",
+        PAGE_MERGE,
+        "ob merge [options] <obi> <from>",
+    )
+    .arg(positional("obi", true, false))
+    .arg(positional("from", true, false))
+    .arg(repeated("operation").value_name("name"))
+    .arg(boolean("no-bindings"))
+    .arg(boolean("ours"))
+    .arg(boolean("theirs"))
+    .arg(boolean("dry-run"))
+    .arg(format(&["text", "json"]))
 }
 const PAGE_MERGE: &str = r####"Bring operations in from another document
 
 Usage: ob merge [options] <obi> <from>
 
-Copy operations from <from> into <obi> with the schemas, bindings and
-sources they need: every named schema their value contracts reach
-through references, transitively; their bindings; and the sources those
-bindings go through. Dependencies are not copied: each is a consumption
-point of <from>'s own described component. Each operation keeps its key
-and aliases, so an operation copied from a shared contract carries its
-published names, and so claims correspondence with the operation they
-identify there. --operation limits the merge to the operations it names,
-by key or alias in <from>. --no-bindings copies operations and their
-schemas without bindings or sources.
+Copy operations from <from> into <obi>, with the named schemas, bindings
+and sources they need. Each keeps its key and aliases, so an operation
+copied from a shared contract claims correspondence with it. --ours or
+--theirs settles a conflict. To claim a shared contract's name for an
+operation you already have instead, add the name to its aliases in your
+editor; ob compat checks the claim.
+
+A copied operation brings every named schema its input and output schemas
+reach through references, transitively; its bindings; and the sources
+those bindings go through. Dependencies are not copied: each is a
+consumption point of the software <from> describes. --operation limits the
+merge to the operations it names, by key or alias in <from>. --no-bindings
+copies operations and their schemas without bindings or sources.
 
 ob never rebinds a copied reference silently, and never rewrites one. A
 reference can reach into another operation of <from>, by JSON Pointer,
@@ -703,28 +657,44 @@ Otherwise ob refuses (exit 3) and names the reference; when the operation
 was not being copied, it hints --operation with that operation, which
 then follows the conflict rules below.
 
-Named schemas follow the same rule where <obi> already holds a key with
-different content. --ours keeps <obi>'s schema, so a copied operation
-that reaches it would reach a different contract than it does in
-<from>: ob refuses (exit 3), names the reference, and hints ob schema
-rename to make room. --theirs takes <from>'s schema, so it refuses
-(exit 3) when operations outside the merge use the schema, and names
-them: --operation limits the merge, and their contracts must not change
-behind it. Its hint gives two ways on: ob schema rename one side's
-schema first, or name those operations with --operation too, when
-<from> has them. Identity decides, not compatibility: a compatible
-schema is still a different contract.
+When a copied operation reaches a named schema <obi> holds differently,
+--ours refuses (exit 3), names the reference, and hints renaming one
+schema with the references to it. --theirs refuses to replace a named
+schema or an operation's input or output that outside operations use.
+Merge also refuses to bring in an $id that makes an outside operation's
+external reference resolve inside the document. ob names the operations
+and hints an edit: rename a schema, make an operation's schema a named
+one, or change the incoming $id, with the references to it. Where
+naming those operations with --operation also works, ob hints it too.
+A compatible schema can still change a contract outside the merge.
 
 Where <obi> already has an entry (the same key; for an operation, one
 that the incoming operation's key or one of its aliases identifies):
 
   - an identical entry is left as it is;
-  - an operation whose value contracts are already compatible with the
-    incoming one's, checked as ob compat checks them (see --check-as
-    below), is skipped as already compatible;
-  - anything else, an indeterminate comparison included, is a conflict.
+  - an operation whose input and output schemas are already compatible
+    with the incoming one's, checked as ob compat checks them (one with
+    neither bindings nor dependencies both ways), and that states each
+    schema the incoming one states, is skipped as already compatible;
+  - anything else, an indeterminate comparison and a schema only <from>
+    states included, is a conflict.
     ob lists every conflict and writes nothing, unless you choose a side:
     --ours keeps what <obi> has, --theirs takes what <from> has.
+
+A source key both documents hold, with different data, is refused either
+way (exit 3): --ours would re-point <from>'s bindings at <obi>'s source,
+and --theirs would swap the source under <obi>'s bindings, and either
+changes what a binding's data is read against. ob names the key and
+hints renaming one of the two sources, with the bindings that name it,
+to make room, as for a named schema. An identical source is left as it
+is. Where the two have the same kind and <from>'s has data, a second
+hint gives the route that takes <from>'s source, then merge again:
+
+  ob show <from> sources/<key> -F json | jq .data |
+    ob source add <obi> <key> --kind <kind> --replace --data -
+
+The replace drops the stored context, and ob source pull --check names
+any binding that no longer matches.
 
 When an incoming operation's identifiers identify more than one
 operation of <obi>, ob refuses (exit 3) and names them.
@@ -734,52 +704,65 @@ key, so the bindings and dependencies that name it stay valid, and takes
 <from>'s other fields. By key or by alias, the operation keeps its own
 aliases and gains every identifier <from> gives it, its key and its
 aliases, except the kept key, so each name that identified it in either
-document still identifies it (spec §5.1). There is no option to replace
-the aliases instead: like git's -X theirs, --theirs settles only what
-conflicts, and dropping a name stays an edit of your own.
+document still identifies it. There is no option to replace the aliases
+instead: like git's -X theirs, --theirs settles only what conflicts, and
+dropping a name stays an edit of your own. An operation left as
+identical or skipped as already compatible gains those identifiers too
+under --theirs, and nothing else of <from>'s. The summary lists the
+fields of each replaced operation, binding or source that the entry
+taken from <from> does not have, and each operation --theirs changed
+through a schema it replaced that still differs from <from>'s, with the
+slot (createPayment still differs from pay.obi.json in its input); a
+warning names each binding <obi> keeps for an operation whose schemas
+--theirs changed, with ob source pull --check, and each dependency that
+consumes one.
 
-An operation <obi> already has, left as identical, or skipped as already
-compatible when checked as realized, still brings the bindings <from>
-has for it, and the sources they go through, unless --no-bindings: a
-binding claims that its target realizes the operation as the document
-describes it (spec §5.3), so the bindings of an operation compatible as
-realized realize <obi>'s too. Binding and source keys that collide
-follow the conflict rules above. Every binding merge brings in for an
-operation matched by alias, copied with it under --theirs or brought in
-this way, is written to name <obi>'s key, as ob operation rename
-rewrites references.
-
---onto claims correspondence for an operation you already have, instead
-of copying. It takes exactly one --operation, and adds the name given
-there as an alias of the <obi> operation that --onto names, copying
-nothing else. ob first compares the two operations' value contracts as ob
-compat does. It refuses when the comparison establishes that they are
-incompatible, and prints a hint with the ob patch command that adds the
-alias directly, as your own claim (spec §5.1), which ob does not check;
-there is no --force, so --onto always makes a checked claim. It goes
-ahead with a warning when the comparison is indeterminate: carrying a
-name is the author's claim, and only an established incompatibility
-rules it out. It also refuses a name that already identifies another
-operation of <obi>, since no name may identify two operations (OBI-05).
-
---check-as has ob compat's meaning (see 'ob help compat'), and applies
-both to the skip check above and to --onto.
+An operation <obi> already has, left as identical or skipped as already
+compatible, still brings the bindings <from> has for it, and the sources
+they go through, unless --no-bindings, when the two operations are
+compatible both ways: <obi>'s as a realization of <from>'s, and <from>'s
+as a realization of <obi>'s. A binding claims to carry out <from>'s
+operation; attached to <obi>'s, it must take <obi>'s inputs and stay
+inside <obi>'s outputs, which only the second comparison establishes,
+and only for a slot both state or neither does. Otherwise merge brings
+no binding for the operation, says so, and hints --theirs, which takes
+<from>'s schemas, where a slot both state differs, and writing the
+binding in your editor. Binding and source keys that collide follow the
+conflict rules above. Every binding merge brings in for an operation
+matched by alias, copied with it under --theirs or brought in this way,
+is written to name <obi>'s key. What a binding's data refers to is read
+under its source's kind: merge copies the data as it is and follows
+nothing inside it. An operation that had one binding and has several
+after the merge is warned of, naming them, since a call must then choose
+one with --binding.
 
 Both documents must conform, because merging relies on what they mean:
-see 'ob help documents'. Like every edit, merge never writes a result
-that violates a rule, warns about an example it makes fail, and changes
-<obi> in place, or filters - to standard output (only one of <obi> and
-<from> may be -); --dry-run prints the change instead of writing it.
+see 'ob help documents'. Like every command that changes a document,
+merge never writes a result that violates a rule, warns about an example
+it makes fail, and changes <obi> in place, or filters - to standard
+output (only one of <obi> and <from> may be -); --dry-run prints the
+change instead of writing it.
 
 A summary on standard error says what was added, what was skipped as
-already compatible, which entries were replaced, and which aliases were
-added. With -F json, the report adds them as four arrays: added (the
-locations of the entries added, the bindings and sources brought for
-operations <obi> already had included), skipped (the keys of the
-operations skipped as already compatible), replaced (the locations of
-the entries replaced) and aliasesAdded (the locations of the aliases
-added to operations <obi> already had, by --onto or --theirs). When
-there is nothing to bring in, the result is "no change".
+already compatible, which bindings were not brought, what --ours kept in a
+conflict, which entries were replaced, and which aliases were added, and
+with --dry-run what would be (would add operation acme.tasks.deleteTask).
+With -F json, the report adds them as seven arrays: added (the locations
+of the entries added, the bindings and sources brought for operations
+<obi> already had included), skipped (the keys of the operations skipped
+as already compatible, none of whose schemas the merge changes),
+bindingsSkipped (the locations in <from> of the bindings not brought,
+because their operation is compatible one way only, a slot only one
+document states was not compared, or --ours kept <obi>'s operation in a
+conflict), replaced (the locations of the entries replaced), kept (the
+locations in <obi> of the entries --ours kept in a conflict), aliasesAdded
+(the locations of the aliases added to operations <obi> already had, by
+--theirs) and differs (each operation --theirs leaves differing from
+<from>, with entry and slots, as ob source pull's). When there is nothing
+to bring in, the result is "no change". A merge refused for its conflicts
+prints, with -F json, a report of its own: applied false and conflicts,
+each with part, key, reason, message and locations, and for an operation
+the issues and notCompared ob compat gives.
 
 Arguments:
   <obi>     The document to change: a path, or - for standard input
@@ -788,17 +771,12 @@ Arguments:
 Options:
       --operation <name>   Merge only this operation of <from>, named by
                            key or alias (repeatable)
-      --onto <operation>   Add the --operation name as an alias of this
-                           operation of <obi>, instead of copying
-      --check-as <how>     Check an operation of <obi> with neither
-                           bindings nor dependencies as realized,
-                           consumed, or both [default: both]
       --no-bindings        Bring in no bindings or sources
       --ours               Where the documents conflict, keep what <obi>
                            has
       --theirs             Where the documents conflict, take what
                            <from> has
-      --dry-run            Show the change without writing it
+      --dry-run            Write nothing; print the change
   -F, --format <format>    Output format: text, or json for a report
                            holding the patch that would apply (with
                            --dry-run) or that was applied [default: text]
@@ -809,144 +787,137 @@ Examples:
   ob merge tasks.obi.json acme-tasks.obi.json \
     --operation acme.tasks.deleteTask --no-bindings
 
-  # Or claim it for an operation you already have
-  ob merge tasks.obi.json acme-tasks.obi.json \
-    --operation acme.tasks.deleteTask --onto removeTask
-
   # Preview: add what is missing, keep your own where they conflict
   ob merge tasks.obi.json acme-tasks.obi.json --ours --dry-run
-
-  # Operations you have not bound yet will be realized: check them so
-  ob merge tasks.obi.json acme-tasks.obi.json --check-as realized \
-    --dry-run
-
-  # One operation from a newer version, without its bindings
-  ob merge tasks.obi.json tasks-next.obi.json \
-    --operation archiveTask --no-bindings
 
   # Start a new document from a shared contract
   ob init tasks.obi.json && ob merge tasks.obi.json acme-tasks.obi.json
 
 Exit status:
   0    merged, or "no change"
-  1    no OBI is published at the URL given as <from>
-  2    bad arguments, such as a URL as <obi>, --ours with --theirs,
-       --onto without exactly one --operation, or -F json without
-       --dry-run when <obi> is -; a name or file that does not exist;
-       input ob cannot read; a network failure
-  3    refused: a conflict without --ours or --theirs; an incoming
-       operation whose identifiers identify more than one operation of
-       <obi>; a copied operation's reference that reaches into an
-       operation, or a named schema, that the result keeps from <obi>,
-       where <obi> holds no identical schema; --theirs replacing a named
-       schema that operations outside the merge use; --onto with
-       contracts established as incompatible (a hint gives the ob patch
-       command that adds the alias), or with a name that already
-       identifies another operation; a result that would violate a rule;
-       a document that is non-conformant or whose conformance is
-       undetermined; a version outside the 0.2 line
+  1    no OBI is published at the origin given as <from>
+  2    bad arguments, such as a URL as <obi>, or --ours with --theirs; a
+       name, file or URL that does not exist; input ob cannot read; a
+       network failure
+  3    refused: a conflict without --ours or --theirs; a source key
+       both documents hold differently; a name that identifies two
+       operations of <obi>; a copied reference the result would rebind;
+       a schema change that affects operations outside the merge; a result
+       that would break a rule; or a document that does not conform or
+       declares a version outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;
 
-pub(super) fn cmd_patch() -> Command {
+pub(super) fn cmd_bundle() -> Command {
     leaf(
-        "patch",
-        "Apply a JSON Patch",
-        PAGE_PATCH,
-        "ob patch [options] <obi> <patch>",
+        "bundle",
+        "Embed the external schemas the document references",
+        PAGE_BUNDLE,
+        "ob bundle [options] <obi> [<uri>...]",
     )
-    .arg(positional(
-        "obi",
-        "The document to change: a path, or - for standard input",
-        true,
-        false,
-    ))
-    .arg(positional(
-        "patch",
-        "The RFC 6902 patch: a file, or - for standard input",
-        true,
-        false,
-    ))
-    .arg(boolean("dry-run", "Show the change without writing it"))
+    .arg(positional("obi", true, false))
+    .arg(positional("uri", false, true))
+    .arg(boolean("dry-run"))
     .arg(format(&["text", "json"]))
 }
-const PAGE_PATCH: &str = r####"Apply a JSON Patch
+const PAGE_BUNDLE: &str = r####"Embed the external schemas the document references
 
-Usage: ob patch [options] <obi> <patch>
+Usage: ob bundle [options] <obi> [<uri>...]
 
-Apply an RFC 6902 JSON Patch to a document. The patch is read from the
-file <patch>, or from standard input when <patch> is -. Its paths are
-JSON Pointers into the document (RFC 6901), such as
-/bindings/createTask.http/preference; a / inside a key is written ~1.
+Fetch each external schema the document references (one that, resolved
+against any enclosing $id, neither the document nor ob holds; ob holds the
+JSON Schema meta-schemas), by its URI without the fragment, and embed it
+under schemas with that URI as its $id. References do not change:
+references to the URI now resolve to the embedded copy, as JSON Schema's
+bundling defines, so the document no longer needs that schema from
+outside. External schemas that a copy references in turn are bundled too.
+Given <uri> arguments, it bundles only those, and what they reference in
+turn.
 
-The patch applies whole or not at all. If any of its operations fails,
-nothing is written. A test operation that does not hold is a definite no
-(exit 1), so a patch can carry its own precondition; any other operation
-that cannot apply, such as one whose path does not exist, exits 2.
+This is the one command that fetches external schemas, and it embeds
+what it fetches. Checks never fetch one, so bundling is what lets them
+read one, and lets ob invoke call an operation whose input or output
+schema references one; ob compat still gives no verdict where two schemas
+differ and one carries the $id that bundling writes, which its profile
+does not decide. ob validate names each external schema a
+conformant document references.
 
-ob patch applies the guard every edit applies (see 'ob help documents'):
-it refuses a result that breaks a rule the document met, naming the
-rule and where, with the findings in ob validate's format. A document
-that already breaks rules can be repaired one patch at a time: a further
-break of a rule it already breaks is written, with a warning for each
-new finding. When it refuses a binding or dependency that names its
-operation by an alias, the hint gives the key that alias identifies:
-"hint: acme.tasks.listTasks is an alias of listTasks; bindings name
-operations by key". Like every edit, it also warns about an example it
-makes fail, and writes the change anyway.
+A document read from a URL is bundled through standard input, which
+writes the result to standard output:
 
-ob patch is for scripts, and for changes no other command makes: setting
-the interface-version label in a release pipeline, deprecating a
-binding, adding an extension field. By hand, edit the document in your
-editor, then run ob validate to check the result.
+  ob show https://api.example.com -F json | ob bundle - > tasks.obi.json
 
-Like every edit, ob patch changes <obi> in place, keeping every byte the
-patch does not touch, or filters - to standard output (with <patch> then
-a file); --dry-run prints the change instead of writing it. With
--F json, the report holds the patch that would apply or was applied, and
-adds no summary members. A patch whose result is already true is "no
-change".
+ob fetches https and http URIs, sending no credentials of its own. It
+follows redirects, never from https to http, and gives up on a retrieval
+that has not finished within 30 seconds. At a terminal it prints
+fetching <uri> on standard error for each schema it fetches. One run
+fetches at most 100 schemas: a larger closure is refused (exit 3), so
+bundle it a few URIs at a time.
+
+It refuses a fetched schema that declares a $schema other than 2020-12
+(OBI-09), or an $id other than its URI, and names that $id. Nothing is
+written, so every schema stays external; name the other URIs to bundle
+them without it. A URI that cannot be fetched stops the bundle in the
+same way. Either error names each reference that needs the schema: in
+the document by line, column and pointer, or by pointer in a schema
+fetched in the same run. A <uri> the document does not reference is an
+error that names those it does.
+
+Each copy's key comes from its URI, such as date-time for
+https://schemas.example.com/date-time.json, made unique among the
+document's schemas. Renaming the key in your editor changes nothing
+else: references keep resolving through the $id.
+
+A schema served from another URI than the one referenced, after a
+redirect, is embedded under the URI that served it, and the referenced
+URI gets an alias entry, {"$id": <referenced>, "$ref": <served>}, so a
+reference to either resolves to the copy; the summary names both. This
+holds when the fetched schema declares no absolute $id of its own. A
+reference with a fragment, such as <referenced>#/properties/n, cannot
+resolve through an alias, so ob refuses (exit 3) and names each one:
+point them at the served URI first.
+
+Like every command that changes a document, it changes <obi> in place,
+or filters - to standard output, keeps the bytes it does not change,
+refuses a result that breaks a rule the document met, and warns about an
+example it makes fail (see 'ob help documents'). --dry-run still
+fetches, and prints the change instead of writing it, with a summary of
+what it would embed (would embed <uri> as schemas/<key>). With -F json,
+the report adds the array added (the keys of the schemas embedded).
 
 Arguments:
-  <obi>      The document to change: a path, or - for standard input
-  <patch>    The RFC 6902 patch: a file, or - for standard input
+  <obi>         The document to change: a path, or - for standard input
+  <uri>...      Only these external schemas, by URI [default: every one]
 
 Options:
-      --dry-run            Show the change without writing it
-  -F, --format <format>    Output format: text, or json for a report
-                           holding the patch that would apply (with
-                           --dry-run) or that was applied [default: text]
+      --dry-run            Write nothing; print the change
+  -F, --format <format>    Output format: text (with --dry-run, a unified
+                           diff) or json (a report holding the RFC 6902
+                           patch that would apply, or that was applied)
+                           [default: text]
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
-  # Apply a patch file
-  ob patch tasks.obi.json changes.json
+  # Embed every external schema the document references
+  ob bundle tasks.obi.json
 
-  # Apply it, and read back the patch that was applied
-  ob patch tasks.obi.json changes.json -F json | jq '.patch'
+  # See what it would embed, without writing
+  ob bundle tasks.obi.json --dry-run
 
-  # Set the interface-version label in a release pipeline
-  echo '[{"op":"add","path":"/version","value":"1.5.0"}]' |
-    ob patch tasks.obi.json -
-
-  # See what a patch would change, without writing it
-  ob patch tasks.obi.json deprecate-mcp.json --dry-run
-
-  # Apply the change between two versions to another document
-  ob diff tasks.obi.json tasks-next.obi.json --patch |
-    ob patch tasks-staging.obi.json -
-
-  # As a filter
-  ob patch - changes.json < tasks.obi.json > tasks-next.obi.json
+  # Only one of them, and what it references in turn
+  ob bundle tasks.obi.json https://schemas.example.com/date-time.json
 
 Exit status:
-  0    applied, or "no change"
-  1    a test operation in the patch does not hold; nothing was written
-  2    bad arguments, such as a URL as <obi>, or -F json without
-       --dry-run when <obi> is -; a file that does not exist; a patch or
-       document ob cannot read; an operation that cannot apply
-  3    refused: the result would violate a rule the document did not
-       already violate, or the document declares a version outside the
-       0.2 line
+  0    bundled, or no change (no external schema is left to embed)
+  2    the arguments are wrong, such as -F json without --dry-run when
+       <obi> is -; <obi> is a URL or cannot be read; a <uri> is not a
+       schema the document references; or a schema cannot be fetched or
+       read
+  3    refused: a fetched schema declares another $id or $schema, more
+       than 100 schemas to fetch, a reference with a fragment to a URI
+       that redirected, the result would break another rule, or the
+       document declares no OpenBindings version, or one outside the 0.2
+       line; nothing was written
+  130  cancelled; nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_fmt() -> Command {
@@ -956,77 +927,119 @@ pub(super) fn cmd_fmt() -> Command {
         PAGE_FMT,
         "ob fmt [options] <obi>...",
     )
-    .arg(positional(
-        "obi",
-        "The documents to format: paths, or - for standard input",
-        true,
-        true,
-    ))
-    .arg(boolean(
-        "check",
-        "Change nothing; exit 1 if any file would change",
-    ))
-    .arg(boolean(
-        "canonical",
-        "Print the RFC 8785 form of one document",
-    ))
-    .arg(boolean("dry-run", "Show the change without writing it"))
+    .arg(positional("obi", true, true))
+    .arg(boolean("check"))
+    .arg(boolean("quiet").short('q'))
+    .arg(boolean("canonical"))
+    .arg(boolean("dry-run"))
+    .arg(format(&["text", "json"]))
 }
 const PAGE_FMT: &str = r####"Format documents
 
 Usage: ob fmt [options] <obi>...
 
-Rewrite each document with two-space indentation and ob's field order.
-The root object, and each of its top-level maps that is not empty
-(operations, sources, bindings, dependencies, schemas), always puts its
-members one to a line, so the first member added never reflows the file.
-Below them, an object or array is written on one line when that line is
-at most 80 columns, and otherwise has its members one to a line.
+Rewrite each document in its own whitespace and ob's field order, with
+every value kept exactly. --check lists the documents that would change,
+and --canonical prints the RFC 8785 form of one.
 
-The specification defines no layout; the layout is ob's own. The fields
-of each object the specification defines come in the order its tables
-list them: openbindings, name, version, description, operations,
+ob formats OBIs only: a file that declares no OpenBindings version, such
+as a package.json or a tsconfig.json, is refused (exit 3) and left as it
+is. A glob that also matches such a file, as *.json may, therefore makes
+the run exit 3, as ob validate finds the file non-conformant; for a CI
+gate, give ob fmt the OBIs alone, such as with a glob that matches only
+their names.
+
+ob keeps the document's whitespace and makes it consistent: its indent
+unit, the indentation of the root's first member, in spaces or tabs (two
+spaces when no line is indented); its line ending, CRLF where most lines
+end so, otherwise LF; and how it lays out objects and arrays. The root
+object, and each of its top-level maps that is not empty (operations,
+sources, bindings, dependencies, schemas), always puts its members one to
+a line, so the first member added never reflows the file. Below them, an
+object or array is written on one line when that line is at most 80
+columns, and otherwise has its members one to a line, unless most of the
+document's objects that would fit on one line have their members one to a
+line, as jq and JSON.stringify(value, null, 4) write them: then every
+object does. Arrays are judged the same way, on their own. A document on
+one line, as jq -c writes it, gets two spaces, with objects and arrays on
+one line where they fit.
+
+The specification defines no layout, so the whitespace stays the
+document's; the field order is ob's, everywhere, the root included. The
+fields of each object the specification defines come in the order its
+tables list them: openbindings, name, version, description, operations,
 sources, bindings, dependencies, schemas at the top; description,
-deprecated, tags, aliases, input, output, examples in an operation;
-kind, data, description in a source; operation, source, data,
-idempotent, preference, description, deprecated in a binding; and so on
-for dependencies and examples. Unknown fields, such as extensions,
-follow in the order they had. Map entries (operations, sources,
-bindings and the other maps) keep their order, and so do the members of
-schemas, data and every other value.
+deprecated, tags, aliases, input, output, examples in an operation; kind,
+data, description in a source; operation, source, data, idempotent,
+preference, description, deprecated in a binding; and so on for
+dependencies and examples. Unknown fields, such as extensions, follow in
+the order they had. Map entries (operations, sources, bindings and the
+other maps) keep their order, and so do the members of schemas, data and
+every other value.
+
+ob init writes two spaces, with objects and arrays on one line where
+they fit. The other commands that change a document (ob merge, ob
+bundle, ob source add and ob source pull) do not reformat it: they lay
+out only what they insert, in its whitespace as above, or into a
+document on one line, on that line, and keep every other byte (see 'ob
+help documents'). ob fmt is what makes a whole document consistent and
+puts its fields in ob's order.
 
 Values are kept exactly: every number and string keeps its spelling, so
 1.0 stays 1.0 and 1e3 stays 1e3. Formatting never changes a value.
 
 --check changes nothing: it prints the name of each file that would
-change and exits 1 if any would. --dry-run writes nothing and prints each
-change as a unified diff. Together, --check --dry-run prints the diffs
-and exits 1 if any file would change, as black --check --diff does. (fmt
-takes no -F: formatting changes no value, so a JSON Patch of it would
-always be empty.) Give - as <obi> to format standard input to standard
-output; at most one <obi> may be -.
+change, with a hint that --dry-run shows each change, and exits 1 if any
+would; -q prints none of it, and answers through the exit status.
+--dry-run writes nothing and prints each change as a unified diff.
+Together, --check --dry-run prints the diffs and exits 1 if any file
+would change, as black --check --diff does. Without --check, a summary
+on standard error says what happened to each document, as every change
+does: formatted <document> and what changed, as in formatted
+tasks.obi.json (field order), (whitespace) or (field order and
+whitespace); or no change (no change to <document> when several are
+given). --dry-run says would format. Give - as <obi> to format standard
+input to standard output; at most one <obi> may be -.
+
+-F json prints, in place of the names or diffs, one report whose documents
+array holds an entry for each document, in the order given, as
+ob validate's does: document, the argument as given; change, changed or
+no-change; formatChanges, what changed (field-order, whitespace); and
+applied, whether fmt wrote it. A document fmt could not format has error
+in their place, with its message, the detail lines printed below it
+(details) and, where ob has one, its code. A name in the report is a
+JSON string, so a file name that holds a newline or a backslash reads
+back exactly. The report holds no patch: formatting changes no value.
+-F json does not combine with --canonical, nor with an <obi> of - unless
+--check or --dry-run is given, since standard output then carries a
+document.
 
 With several documents, ob formats each one it can, and the most serious
 status wins: 2, then 3, then 1, then 0, since a document that could not
 be read or was refused leaves the run incomplete.
 
---canonical prints the JSON Canonicalization Scheme form (RFC 8785) of
-one document to standard output and writes nothing, for hashing and
-signing (spec Appendix A), so it excludes --check and --dry-run
-(exit 2). JCS sorts members, removes whitespace, and writes each number
-from its binary64 value, so 1.0 becomes 1, the same number. ob refuses a
-document that JCS cannot carry exactly (exit 3) rather than alter it:
-one with a number whose value that rendering would change, such as
-1000000000000000128, or other input RFC 8785 does not accept, such as a
-number too large for binary64 or a noncharacter in a string.
+--canonical prints the JSON Canonicalization Scheme form (RFC 8785) of one
+document to standard output and writes nothing, for hashing and signing,
+as the specification's canonical serialization does, so it excludes
+--check and --dry-run (exit 2). JCS sorts members, removes whitespace, and
+writes each number from its binary64 value, so 1.0 becomes 1, the same
+number. ob refuses a document that JCS cannot carry exactly (exit 3)
+rather than alter it: one with a number whose value that rendering would
+change, such as 1000000000000000128, or other input RFC 8785 does not
+accept, such as a number too large for binary64 or a noncharacter in a
+string.
 
 Arguments:
   <obi>...    The documents to format: paths, or - for standard input
 
 Options:
       --check              Change nothing; exit 1 if any file would change
+  -q, --quiet              With --check, print nothing; answer through the
+                           exit status
       --canonical          Print the RFC 8785 form of one document
-      --dry-run            Show the change without writing it
+      --dry-run            Write nothing; print the change
+  -F, --format <format>    Output format: text, or json for a report of
+                           each document [default: text]
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
@@ -1039,21 +1052,23 @@ Examples:
   # See what formatting would change
   ob fmt tasks.obi.json --dry-run
 
+  # In CI: the documents that need formatting, as JSON
+  ob fmt --check -F json api/*.json | jq -r '.documents[]
+    | select(.change == "changed") | .document'
+
   # A stable digest of the document's value
   ob fmt --canonical tasks.obi.json | shasum -a 256
-
-  # As a filter
-  ob fmt - < tasks.obi.json > formatted.obi.json
 
 Exit status:
   0    formatted, or already formatted; with --check, no file would
        change
   1    with --check, some file would change
   2    bad arguments, such as a URL, or --canonical with more than one
-       document or with --check or --dry-run; a file that does not
-       exist; input that is not JSON
-  3    refused: --canonical on a document JCS cannot carry exactly, or a
-       document that declares a version outside the 0.2 line
+       document or with --check, --dry-run or -F json; a file that does
+       not exist; input that is not JSON
+  3    refused: --canonical on a document JCS cannot carry exactly; a
+       document that declares no OpenBindings version, or one outside
+       the 0.2 line; or a result past the admission limit
   With several documents, the most serious status wins: 2, then 3, then
   1, then 0.
   See 'ob help exit-codes'."####;

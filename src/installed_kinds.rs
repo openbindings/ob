@@ -1,0 +1,96 @@
+//! Acquire per-user delegate advertisements only for commands that need a provider.
+use crate::{
+    install::{self, resolve::Need},
+    kinds,
+    obi::Problem,
+    output::Warnings,
+};
+pub(crate) fn registry(warnings: &Warnings) -> Result<kinds::Registry, Problem> {
+    installed(Need::Descriptor, None, warnings)
+}
+/// Ask only the delegates registered for one job: a command that only
+/// pulls, or only invokes, has no use for the others' answers.
+pub(crate) fn registry_for(
+    job: &'static str,
+    warnings: &Warnings,
+) -> Result<kinds::Registry, Problem> {
+    installed(Need::Job(job), None, warnings)
+}
+/// The registry for a command that consults only the `wanted` kinds: a delegate whose
+/// answer cannot change which provider serves any of them is not asked, so
+/// one that cannot be reached costs nothing there (ob delegate --help
+/// gives the rule). The registry answers for those kinds alone.
+pub(crate) fn registry_for_kinds(
+    job: Option<&'static str>,
+    wanted: &[String],
+    warnings: &Warnings,
+) -> Result<kinds::Registry, Problem> {
+    let need = job.map_or(Need::Descriptor, Need::Job);
+    installed(need, Some(wanted), warnings)
+}
+/// The registry for one job and the kinds a command consults, for a
+/// command already running asynchronously: ob invoke asks its delegates
+/// under the call's deadline.
+pub(crate) async fn registry_within(
+    job: &'static str,
+    wanted: &[String],
+    warnings: &Warnings,
+) -> Result<kinds::Registry, Problem> {
+    asked(Need::Job(job), Some(wanted), warnings).await
+}
+/// What ob kind <kind> consults: the registry, with every registered
+/// delegate asked, and what ob would use for pull and invoke on the kind.
+/// A delegate that cannot be asked is skipped with a warning naming it and
+/// why, and whether it might have ranked above the provider chosen.
+pub(crate) fn survey(
+    kind: &str,
+    warnings: &Warnings,
+) -> Result<(kinds::Registry, Vec<install::resolve::Choice>), Problem> {
+    let (registry, jobs, found) =
+        install::runtime()?.block_on(install::resolve::survey(kinds::registry(), kind))?;
+    for warning in found {
+        warnings.warn(warning);
+    }
+    Ok((registry, jobs))
+}
+/// The kinds the sources of a document name, each once: what a command
+/// over the document consults, for [registry_for_kinds].
+pub(crate) fn source_kinds(document: openbindings::JsonRef<'_>) -> Vec<String> {
+    kinds_of(document, &[])
+}
+/// The kinds of the sources `keys` names, or, given none, of every source.
+pub(crate) fn kinds_of(document: openbindings::JsonRef<'_>, keys: &[&str]) -> Vec<String> {
+    let mut kinds: Vec<String> = document
+        .get("sources")
+        .and_then(|sources| sources.members())
+        .into_iter()
+        .flatten()
+        .filter(|source| {
+            keys.is_empty() || source.name.as_str().is_some_and(|key| keys.contains(&key))
+        })
+        .filter_map(|source| Some(source.value.get("kind")?.as_str()?.to_owned()))
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
+}
+fn installed(
+    need: Need,
+    wanted: Option<&[String]>,
+    warnings: &Warnings,
+) -> Result<kinds::Registry, Problem> {
+    install::runtime()?.block_on(asked(need, wanted, warnings))
+}
+/// A delegate that cannot be asked is skipped with a warning naming it and
+/// why, whichever command asked (ob delegate --help states the rule).
+async fn asked(
+    need: Need,
+    wanted: Option<&[String]>,
+    warnings: &Warnings,
+) -> Result<kinds::Registry, Problem> {
+    let (registry, found) = install::resolve::installed(kinds::registry(), need, wanted).await?;
+    for warning in found {
+        warnings.warn(warning);
+    }
+    Ok(registry)
+}

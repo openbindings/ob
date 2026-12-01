@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob context list report, format version 1",
+  "type": "object",
+  "required": ["formatVersion", "contexts", "warnings"],
+  "properties": {
+    "formatVersion": { "const": 1 },
+    "contexts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["document", "source", "context"],
+        "properties": {
+          "document": { "type": "string" },
+          "source": { "type": "string" },
+          "context": {
+            "type": "object",
+            "additionalProperties": { "const": { "masked": true } }
+          },
+          "stale": {
+            "description": "True when the context no longer matches its source's entry (the document is gone, has no such source, or the source has another kind or data), so no call uses it; false when it matches. Absent when ob cannot tell: for a URL, which ob does not fetch to list, or a document it cannot read.",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "warnings": { "$ref": "common.json#/$defs/warnings" }
+  }
+}

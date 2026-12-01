@@ -4,96 +4,57 @@ pub(crate) enum CommandId {
     Init,
     Show,
     Validate,
-    Diff,
     Compat,
     Merge,
-    Patch,
+    Bundle,
     Fmt,
-    OperationList,
-    OperationShow,
-    OperationRename,
-    OperationRemove,
-    BindingList,
-    BindingShow,
-    BindingAdd,
-    DependencyList,
-    DependencyShow,
-    SchemaList,
-    SchemaShow,
-    SchemaRename,
-    SchemaRemove,
-    SchemaBundle,
-    SourceList,
-    SourceShow,
     SourceAdd,
     SourcePull,
-    SourceRename,
-    SourceRemove,
-    Fetch,
     Invoke,
     ContextSet,
     ContextList,
-    ContextShow,
     ContextRemove,
-    KindList,
-    KindDescribe,
-    DelegateJobs,
+    Kind,
     DelegateAdd,
-    DelegateSet,
     DelegateRemove,
     DelegateList,
-    DelegateShow,
-    DelegateResolve,
-    Describe,
 }
+/// Every command, by the words that name it.
+const COMMANDS: [(&str, CommandId); 17] = [
+    ("ob init", CommandId::Init),
+    ("ob show", CommandId::Show),
+    ("ob validate", CommandId::Validate),
+    ("ob compat", CommandId::Compat),
+    ("ob merge", CommandId::Merge),
+    ("ob bundle", CommandId::Bundle),
+    ("ob fmt", CommandId::Fmt),
+    ("ob source add", CommandId::SourceAdd),
+    ("ob source pull", CommandId::SourcePull),
+    ("ob invoke", CommandId::Invoke),
+    ("ob context set", CommandId::ContextSet),
+    ("ob context list", CommandId::ContextList),
+    ("ob context remove", CommandId::ContextRemove),
+    ("ob kind", CommandId::Kind),
+    ("ob delegate add", CommandId::DelegateAdd),
+    ("ob delegate remove", CommandId::DelegateRemove),
+    ("ob delegate list", CommandId::DelegateList),
+];
+
 impl CommandId {
     pub(crate) fn from_path(path: &str) -> Option<Self> {
-        match path {
-            "ob init" => Some(Self::Init),
-            "ob show" => Some(Self::Show),
-            "ob validate" => Some(Self::Validate),
-            "ob diff" => Some(Self::Diff),
-            "ob compat" => Some(Self::Compat),
-            "ob merge" => Some(Self::Merge),
-            "ob patch" => Some(Self::Patch),
-            "ob fmt" => Some(Self::Fmt),
-            "ob operation list" => Some(Self::OperationList),
-            "ob operation show" => Some(Self::OperationShow),
-            "ob operation rename" => Some(Self::OperationRename),
-            "ob operation remove" => Some(Self::OperationRemove),
-            "ob binding list" => Some(Self::BindingList),
-            "ob binding show" => Some(Self::BindingShow),
-            "ob binding add" => Some(Self::BindingAdd),
-            "ob dependency list" => Some(Self::DependencyList),
-            "ob dependency show" => Some(Self::DependencyShow),
-            "ob schema list" => Some(Self::SchemaList),
-            "ob schema show" => Some(Self::SchemaShow),
-            "ob schema rename" => Some(Self::SchemaRename),
-            "ob schema remove" => Some(Self::SchemaRemove),
-            "ob schema bundle" => Some(Self::SchemaBundle),
-            "ob source list" => Some(Self::SourceList),
-            "ob source show" => Some(Self::SourceShow),
-            "ob source add" => Some(Self::SourceAdd),
-            "ob source pull" => Some(Self::SourcePull),
-            "ob source rename" => Some(Self::SourceRename),
-            "ob source remove" => Some(Self::SourceRemove),
-            "ob fetch" => Some(Self::Fetch),
-            "ob invoke" => Some(Self::Invoke),
-            "ob context set" => Some(Self::ContextSet),
-            "ob context list" => Some(Self::ContextList),
-            "ob context show" => Some(Self::ContextShow),
-            "ob context remove" => Some(Self::ContextRemove),
-            "ob kind list" => Some(Self::KindList),
-            "ob kind describe" => Some(Self::KindDescribe),
-            "ob delegate jobs" => Some(Self::DelegateJobs),
-            "ob delegate add" => Some(Self::DelegateAdd),
-            "ob delegate set" => Some(Self::DelegateSet),
-            "ob delegate remove" => Some(Self::DelegateRemove),
-            "ob delegate list" => Some(Self::DelegateList),
-            "ob delegate show" => Some(Self::DelegateShow),
-            "ob delegate resolve" => Some(Self::DelegateResolve),
-            "ob describe" => Some(Self::Describe),
-            _ => None,
-        }
+        COMMANDS
+            .iter()
+            .find(|(words, _)| *words == path)
+            .map(|(_, id)| *id)
+    }
+
+    /// The words that name the command, such as `ob source add`, for a
+    /// hint that names it.
+    pub(crate) fn path(self) -> &'static str {
+        COMMANDS
+            .iter()
+            .find(|(_, id)| *id == self)
+            .map(|(words, _)| *words)
+            .expect("every command is in the table")
     }
 }

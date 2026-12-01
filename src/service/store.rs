@@ -1,0 +1,983 @@
+//! One private record per document and source key. The entry inside the
+//! record must also match before a caller may use the context.
+use super::credentials::Backend;
+use super::*;
+use crate::storage::Part;
+use openbindings::{JsonValue, Source};
+use openbindings_context::Context;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::Read as _;
+use std::{
+    fs::{self, File, OpenOptions},
+    path::{Component, Path, PathBuf},
+};
+
+#[derive(Deserialize, Serialize)]
+struct Record {
+    pub document: String,
+    pub source: String,
+    pub kind: String,
+    pub data: Option<String>,
+    context: String,
+}
+impl Record {
+    fn context(&self, at: &Place) -> Read<Context> {
+        context::parse(self.context.as_bytes()).map_err(|_| at.damaged().into())
+    }
+    /// The entry the record was stored for.
+    fn key(self) -> Key {
+        Key {
+            document: self.document,
+            source: self.source,
+            kind: self.kind,
+            data: self.data,
+        }
+    }
+}
+/// The document and source a record says it was stored for, read as far as
+/// the record can be: one cut short still holds its first members. None
+/// unless they are the ones the record's ID names.
+fn identity(id: &str, bytes: &[u8]) -> Option<(String, String)> {
+    struct Members(Option<String>, Option<String>);
+    impl<'de> serde::de::Visitor<'de> for &mut Members {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a context record")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<(), A::Error> {
+            while let Some(name) = map.next_key::<String>()? {
+                match name.as_str() {
+                    "document" => self.0 = Some(map.next_value()?),
+                    "source" => self.1 = Some(map.next_value()?),
+                    _ => {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut found = Members(None, None);
+    let _ = serde::Deserializer::deserialize_map(
+        &mut serde_json::Deserializer::from_slice(bytes),
+        &mut found,
+    );
+    let (document, source) = (found.0?, found.1?);
+    (record_id(&document, &source) == id).then_some((document, source))
+}
+/// Where a record is kept: its file, or, beside a marker in that file, the
+/// system's credential store.
+struct Place {
+    path: PathBuf,
+    native: bool,
+}
+impl Place {
+    /// The record there is not one ob writes.
+    fn damaged(&self) -> Unreadable {
+        Unreadable {
+            path: self.path.clone(),
+            cause: if self.native {
+                "its record in the system credential store is not a valid context record".into()
+            } else {
+                format!(
+                    "{} is not a valid context record",
+                    text::visible(&self.path.to_string_lossy())
+                )
+            },
+        }
+    }
+}
+/// Why a record was not read.
+enum Unread {
+    /// ob cannot read this one, whatever else is stored.
+    Record(Unreadable),
+    /// The store refused, or failed: another read of it would too.
+    Store(Error),
+}
+impl From<Unreadable> for Unread {
+    fn from(record: Unreadable) -> Self {
+        Self::Record(record)
+    }
+}
+impl From<Error> for Unread {
+    fn from(error: Error) -> Self {
+        Self::Store(error)
+    }
+}
+impl Unread {
+    /// The error, for the record of `source` in `document` (STYLE S4).
+    fn stored_for(self, document: &str, source: &str) -> Error {
+        match self {
+            Self::Record(record) => record.stored_for(document, source),
+            Self::Store(error) => error,
+        }
+    }
+}
+type Read<T> = std::result::Result<T, Unread>;
+/// A record ob cannot read, and why. Nothing else in the store stops for it,
+/// and it is removed, or replaced by what is stored anew, unread.
+struct Unreadable {
+    path: PathBuf,
+    cause: String,
+}
+impl Unreadable {
+    /// The error, for the record of `source` in `document`.
+    fn stored_for(self, document: &str, source: &str) -> Error {
+        let (message, removes) = self.said(document, source);
+        Error::usage(message).hint(removes)
+    }
+    /// That ob cannot read the context stored for `source` in `document`,
+    /// the store's key for it, and the command that removes the record.
+    fn said(&self, document: &str, source: &str) -> (String, String) {
+        let typed = context::as_typed(document);
+        let message = format!(
+            "cannot read the context stored for {} {}: {}",
+            obi::label(&typed),
+            text::visible(source),
+            self.cause
+        );
+        let removes = if self.directory() {
+            self.removed_by_hand()
+        } else {
+            format!(
+                "ob context remove {} {} removes it",
+                text::document_argument(&typed),
+                text::shell(source)
+            )
+        };
+        (message, removes)
+    }
+    /// Whether a directory is in the record's place. ob writes none there,
+    /// so it neither replaces nor empties one.
+    fn directory(&self) -> bool {
+        fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_dir())
+    }
+    /// The command that removes what is there, whoever's it is.
+    fn removed_by_hand(&self) -> String {
+        let command = match (self.directory(), cfg!(windows)) {
+            (false, false) => "rm",
+            (true, false) => "rm -r",
+            (false, true) => "del",
+            (true, true) => "rmdir /s",
+        };
+        format!(
+            "{command} {} removes it",
+            text::shell(&self.path.to_string_lossy())
+        )
+    }
+}
+/// A record a listing could not read.
+pub(super) struct Unlisted {
+    /// The document and source it was stored for, where that can be told.
+    stored_for: Option<(String, String)>,
+    record: Unreadable,
+}
+impl Unlisted {
+    /// Whether the record may be one of `document`'s.
+    pub(super) fn may_be_of(&self, document: &str) -> bool {
+        self.stored_for.as_ref().is_none_or(|(d, _)| d == document)
+    }
+    /// The warning: what ob cannot read, and the command that removes it.
+    pub(super) fn warning(&self) -> String {
+        match &self.stored_for {
+            Some((document, source)) => {
+                let (message, removes) = self.record.said(document, source);
+                format!("{message}; {removes}")
+            }
+            // Nothing says whose it is, so the file itself is removed.
+            None => format!(
+                "cannot read a stored context record: {}; {}",
+                self.record.cause,
+                self.record.removed_by_hand()
+            ),
+        }
+    }
+}
+pub(crate) struct Key {
+    pub document: String,
+    pub source: String,
+    pub kind: String,
+    pub data: Option<String>,
+}
+impl Key {
+    pub fn from_source(doc: &str, source: &Source) -> Result<Self> {
+        Self::new(
+            doc,
+            source.key(),
+            source.kind(),
+            source.data().as_ref().map(openbindings::JsonValue::view),
+        )
+    }
+    pub fn new(
+        doc: &str,
+        source: &str,
+        kind: &str,
+        data: Option<openbindings::JsonRef<'_>>,
+    ) -> Result<Self> {
+        Ok(Self {
+            document: document_name(doc)?,
+            source: source.into(),
+            kind: kind.into(),
+            data: data.map(|v| v.text().into()),
+        })
+    }
+    /// Whether two keys name one entry: the same document and source, and
+    /// the same kind and data.
+    pub fn same_entry(&self, other: &Key) -> bool {
+        self.document == other.document
+            && self.source == other.source
+            && self.kind == other.kind
+            && same_data(self.data.as_deref(), other.data.as_deref())
+    }
+    fn matches(&self, record: &Record) -> bool {
+        self.document == record.document
+            && self.source == record.source
+            && self.kind == record.kind
+            && same_data(self.data.as_deref(), record.data.as_deref())
+    }
+}
+/// Data is compared as JSON values, as the SDK compares them, so reformatting
+/// a document keeps its context; absent data stays distinct from null.
+fn same_data(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a == b
+                || matches!((JsonValue::parse(a), JsonValue::parse(b)),
+                    (Ok(a), Ok(b)) if a.semantic_eq(&b) == Some(true))
+        }
+        _ => false,
+    }
+}
+/// What storing changed, by member name, never by value.
+#[derive(Default)]
+pub(crate) struct Stored {
+    pub changed: bool,
+    /// Members stored before that hold the same value after: ones a merge
+    /// left alone, and ones given again unchanged. The summary is computed
+    /// against what was stored, so one end state reads one way however it
+    /// was reached.
+    pub kept: Vec<String>,
+    /// Members stored before that now hold another value.
+    pub replaced: Vec<String>,
+    /// Members the object adds to what was stored before.
+    pub added: Vec<String>,
+    /// Members stored before that a whole new object no longer has.
+    pub removed: Vec<String>,
+    /// What was stored belonged to an earlier kind or data of the source,
+    /// so none of it was kept.
+    pub earlier: bool,
+}
+/// What the store holds for a document and source.
+pub(crate) enum Lookup {
+    Found(Context),
+    /// A record acquired for an earlier kind or data of the source.
+    OtherEntry,
+    Absent,
+}
+/// The document's key: its URL in one spelling, or its absolute path with
+/// `.` and `..` resolved by name, so each spelling of one document finds the
+/// same record.
+pub(super) fn document_name(name: &str) -> Result<String> {
+    if name == "-" {
+        return Err(Error::usage(
+            "a document from standard input has no context store key",
+        ));
+    }
+    if obi::is_url(name) {
+        return fetch::document_key(name);
+    }
+    let mut path = PathBuf::new();
+    for part in std::path::absolute(name)?.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                path.pop();
+            }
+            part => path.push(part),
+        }
+    }
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| Error::usage("the absolute document path is not UTF-8"))
+}
+const READ: &str = "read";
+const WRITE: &str = "write";
+/// A failure to read or write the store at `path`, in STYLE S4's form, with
+/// where the directory came from when OB_CONFIG_DIR chose it, as the
+/// delegate store says it.
+fn failed<'a>(path: &'a Path, access: &'static str) -> impl FnOnce(io::Error) -> Error + 'a {
+    move |error| {
+        let shown = |p: &Path| text::visible(&p.to_string_lossy()).into_owned();
+        let err = Error::usage(format!(
+            "cannot {access} {}: {}",
+            shown(path),
+            obi::reason(&error)
+        ));
+        match crate::install::state_dir() {
+            Ok((base, true)) => err.hint(format!(
+                "OB_CONFIG_DIR chose {}; point it at a directory ob can {access}",
+                shown(&base)
+            )),
+            _ => err,
+        }
+    }
+}
+fn record_id(document: &str, source: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update((document.len() as u64).to_be_bytes());
+    hash.update(document.as_bytes());
+    hash.update(source.as_bytes());
+    format!("{:x}", hash.finalize())
+}
+pub(crate) struct Store {
+    dir: PathBuf,
+    forced_files: bool,
+}
+impl Store {
+    pub fn configured() -> Result<Self> {
+        // One base for all per-user state, shared with delegate registrations.
+        let (root, forced_files) = crate::install::state_dir().map_err(Error::usage)?;
+        Ok(Self {
+            dir: root.join("contexts"),
+            forced_files,
+        })
+    }
+    fn lock(&self, create: bool) -> Result<Option<File>> {
+        let access = if create { WRITE } else { READ };
+        if create {
+            private_dir(&self.dir)?;
+        }
+        if !create && !self.dir.try_exists().map_err(failed(&self.dir, READ))? {
+            return Ok(None);
+        }
+        check_private(
+            &fs::symlink_metadata(&self.dir).map_err(failed(&self.dir, access))?,
+            Part::Named(&self.dir),
+            &self.dir,
+            true,
+        )?;
+        #[cfg(windows)]
+        windows::verify_private(&wide_path(&self.dir))?;
+        let mut options = OpenOptions::new();
+        options.create(true).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        unfollowed(&mut options);
+        let lock = self.dir.join(".lock");
+        let new = fs::symlink_metadata(&lock).is_err();
+        let file = options.open(&lock).map_err(failed(&self.dir, access))?;
+        #[cfg(unix)]
+        if new {
+            crate::storage::access::unlisted(Part::Open(&file))
+                .map_err(failed(&self.dir, access))?;
+        }
+        #[cfg(not(unix))]
+        let _ = new;
+        #[cfg(windows)]
+        windows::verify_private(&wide_path(&lock))?;
+        check_private(
+            &file.metadata().map_err(failed(&self.dir, access))?,
+            Part::Open(&file),
+            &lock,
+            false,
+        )?;
+        file.lock().map_err(failed(&self.dir, access))?;
+        Ok(Some(file))
+    }
+
+    fn place(&self, id: &str, backend: Backend) -> Place {
+        Place {
+            path: self.dir.join(id),
+            native: backend != Backend::Files,
+        }
+    }
+    /// The store a new record goes to.
+    fn default_backend(&self) -> Backend {
+        if self.forced_files {
+            Backend::Files
+        } else {
+            Backend::default_for_user()
+        }
+    }
+    /// Where storing context for the entry keeps it, as a question names it:
+    /// the OS keychain, or the directory of plain files. A record already
+    /// there stays where it is, as [Store::set_locked] keeps it.
+    pub(crate) fn destination(&self, key: &Key) -> Result<String> {
+        let id = record_id(&key.document, &key.source);
+        let found = match self.lock(false)? {
+            Some(_lock) => match self.record_file(&id) {
+                Ok(found) => found.map(|(backend, _)| backend),
+                Err(Unread::Record(_)) => None,
+                Err(Unread::Store(error)) => return Err(error),
+            },
+            None => None,
+        };
+        Ok(match found.unwrap_or_else(|| self.default_backend()) {
+            Backend::Files => text::visible(&self.dir.to_string_lossy()).into_owned(),
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            _ => "the OS keychain".to_owned(),
+        })
+    }
+    /// The bytes of the record's file, which must be a regular file and the
+    /// user's alone. `exposed`: of one that other users could have written
+    /// too, to tell whose it is, which its ID confirms, and nothing else.
+    fn bytes(&self, id: &str, exposed: bool) -> Read<Option<Vec<u8>>> {
+        let path = self.dir.join(id);
+        let shown = text::visible(&path.to_string_lossy()).into_owned();
+        let unread = |cause| Unreadable {
+            path: path.clone(),
+            cause,
+        };
+        let failed = |error: io::Error| unread(format!("{shown}: {}", obi::reason(&error)));
+        let check = |meta: &fs::Metadata, part| match exposure(meta, part, false) {
+            Err(Exposure::Owner | Exposure::Open(_)) if exposed => Ok(()),
+            checked => checked.map_err(|exposure| unread(format!("{shown} {}", exposure.is()))),
+        };
+        // Before it is opened, since it may not be a file at all, and once it
+        // is, so one put in its place between is refused too.
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => check(&meta, Part::Named(&path))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(failed(e).into()),
+        }
+        let mut options = OpenOptions::new();
+        options.read(true);
+        unfollowed(&mut options);
+        let file = options.open(&path).map_err(failed)?;
+        let meta = file.metadata().map_err(failed)?;
+        check(&meta, Part::Open(&file))?;
+        #[cfg(windows)]
+        if !exposed && !windows::owner_only(&wide_path(&path)).map_err(failed)? {
+            return Err(unread(format!("{shown} is open to other users")).into());
+        }
+        // A source entry can occupy one full admitted document, and context
+        // one full admitted JSON value. A JSON string escapes at most 6:1.
+        let limit = openbindings::JsonLimits::default().max_bytes as u64 * 12 + 65536;
+        let damaged = || self.place(id, Backend::Files).damaged();
+        if meta.len() > limit {
+            return Err(damaged().into());
+        }
+        let mut bytes = vec![];
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(failed)?;
+        if bytes.len() as u64 > limit {
+            return Err(damaged().into());
+        }
+        Ok(Some(bytes))
+    }
+    /// The store the bytes of the record's file name.
+    fn backend(&self, id: &str, bytes: &[u8]) -> Read<Backend> {
+        let place = self.place(id, Backend::Files);
+        let backend = Backend::from_marker(bytes).ok_or_else(|| place.damaged())?;
+        if self.forced_files && backend != Backend::Files {
+            let shown = text::visible(&place.path.to_string_lossy()).into_owned();
+            return Err(Unreadable {
+                path: place.path,
+                cause: format!(
+                    "{shown} marks a record in the system credential store, which ob does not use under OB_CONFIG_DIR"
+                ),
+            }
+            .into());
+        }
+        Ok(backend)
+    }
+    fn record_file(&self, id: &str) -> Read<Option<(Backend, Vec<u8>)>> {
+        let Some(bytes) = self.bytes(id, false)? else {
+            return Ok(None);
+        };
+        Ok(Some((self.backend(id, &bytes)?, bytes)))
+    }
+    /// The record and where it is kept.
+    fn read(&self, id: &str) -> Read<Option<(Record, Place)>> {
+        let Some((backend, bytes)) = self.record_file(id)? else {
+            return Ok(None);
+        };
+        let Some(bytes) = self.contents(id, backend, bytes)? else {
+            return Ok(None);
+        };
+        let place = self.place(id, backend);
+        Ok(Some((decode(id, &bytes, &place)?, place)))
+    }
+    /// The record's bytes: the file's, or what the system's credential store
+    /// holds beside the file's marker.
+    fn contents(&self, id: &str, backend: Backend, file: Vec<u8>) -> Result<Option<Vec<u8>>> {
+        if backend == Backend::Files {
+            Ok(Some(file))
+        } else {
+            backend.read(id)
+        }
+    }
+    pub fn get(&self, key: &Key) -> Result<Option<Context>> {
+        Ok(match self.lookup(key)? {
+            Lookup::Found(context) => Some(context),
+            Lookup::OtherEntry | Lookup::Absent => None,
+        })
+    }
+    pub fn lookup(&self, key: &Key) -> Result<Lookup> {
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(Lookup::Absent);
+        };
+        let found = || -> Read<Lookup> {
+            Ok(match self.read(&record_id(&key.document, &key.source))? {
+                Some((r, at)) if key.matches(&r) => Lookup::Found(r.context(&at)?),
+                Some(_) => Lookup::OtherEntry,
+                None => Lookup::Absent,
+            })
+        };
+        found().map_err(|unread| unread.stored_for(&key.document, &key.source))
+    }
+    /// Store `value` as the whole object for the entry (ob context set).
+    pub fn set(&self, key: &Key, value: &Context) -> Result<Stored> {
+        let _lock = self.lock(true)?;
+        self.store_locked(key, value, false)
+    }
+    /// Add `value`'s members to what is stored for the entry, replacing a
+    /// member it gives again and keeping the others: what a person answers
+    /// at a prompt is what that challenge asked for, not all the source needs.
+    pub fn merge(&self, key: &Key, value: &Context) -> Result<Stored> {
+        let _lock = self.lock(true)?;
+        self.store_locked(key, value, true)
+    }
+    fn store_locked(&self, key: &Key, value: &Context, merge: bool) -> Result<Stored> {
+        let mut stored = Stored::default();
+        let mut found = || -> Read<Option<Context>> {
+            Ok(match self.read(&record_id(&key.document, &key.source))? {
+                Some((r, at)) if key.matches(&r) => Some(r.context(&at)?),
+                Some(_) => {
+                    stored.earlier = true;
+                    None
+                }
+                None => None,
+            })
+        };
+        let base = match found() {
+            // Storing replaces the whole object, so nothing of a record ob
+            // cannot read is wanted; adding to one would drop the rest.
+            Err(Unread::Record(_)) if !merge => None,
+            found => found.map_err(|unread| unread.stored_for(&key.document, &key.source))?,
+        };
+        let next = match (&base, merge) {
+            (Some(base), true) => context::merged(Some(base), value)?,
+            _ => value.clone(),
+        };
+        if let Some(base) = &base {
+            let old = context::members(base);
+            let given = context::members(value);
+            stored.added = given
+                .iter()
+                .filter(|(name, _)| !old.iter().any(|(n, _)| n == name))
+                .map(|(name, _)| name.clone())
+                .collect();
+            for (name, old_value) in &old {
+                match given.iter().find(|(n, _)| n == name) {
+                    Some((_, new))
+                        if (*old_value).to_owned().semantic_eq(&(*new).to_owned())
+                            != Some(true) =>
+                    {
+                        stored.replaced.push(name.clone());
+                    }
+                    Some(_) => stored.kept.push(name.clone()),
+                    None if merge => stored.kept.push(name.clone()),
+                    None => stored.removed.push(name.clone()),
+                }
+            }
+        }
+        stored.changed = self.set_locked(key, &next)?;
+        Ok(stored)
+    }
+    fn set_locked(&self, key: &Key, value: &Context) -> Result<bool> {
+        let id = record_id(&key.document, &key.source);
+        // A record ob cannot read is replaced, in the store it names, if any.
+        let existing = match self.record_file(&id) {
+            Err(Unread::Record(record)) if !record.directory() => None,
+            found => found.map_err(|unread| unread.stored_for(&key.document, &key.source))?,
+        };
+        let has_marker = existing.is_some();
+        let backend = existing
+            .as_ref()
+            .map_or_else(|| self.default_backend(), |(backend, _)| *backend);
+        let place = self.place(&id, backend);
+        let previous = match existing {
+            Some((backend, file)) => self
+                .contents(&id, backend, file)?
+                .and_then(|bytes| decode(&id, &bytes, &place).ok()),
+            None => None,
+        };
+        if let Some(r) = previous
+            && key.matches(&r)
+            && r.context(&place).is_ok_and(|stored| {
+                stored.value().value().semantic_eq(value.value().value()) == Some(true)
+            })
+        {
+            return Ok(false);
+        }
+        let record = Record {
+            document: key.document.clone(),
+            source: key.source.clone(),
+            kind: key.kind.clone(),
+            data: key.data.clone(),
+            context: value.value().value().text().into(),
+        };
+        let bytes = serde_json::to_vec(&record)
+            .map_err(|_| Error::usage("cannot write the context record"))?;
+
+        match backend.marker() {
+            None => self.persist(&id, &bytes)?,
+            Some(marker) => {
+                // Publish the index under the lock first. A missing native
+                // record reads as absent, including after an interrupted create.
+                if !has_marker {
+                    self.persist(&id, marker)?;
+                }
+                if let Err(e) = backend.write(&id, &bytes) {
+                    if !has_marker {
+                        let _ = fs::remove_file(self.dir.join(&id));
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(true)
+    }
+    fn persist(&self, id: &str, bytes: &[u8]) -> Result<()> {
+        let write = || failed(&self.dir, WRITE);
+        let temp = crate::storage::temporary(&self.dir, true).map_err(write())?;
+        #[cfg(unix)]
+        crate::storage::access::unlisted(Part::Open(temp.as_file())).map_err(write())?;
+        #[cfg(windows)]
+        windows::private(&wide_path(temp.path()))?;
+        temp.as_file().write_all(bytes).map_err(write())?;
+        temp.as_file().sync_all().map_err(write())?;
+        temp.persist(self.dir.join(id))
+            .map_err(|e| write()(e.error))?;
+        Ok(())
+    }
+
+    /// Every record, or the one stored for a document and source, whichever
+    /// entry it was stored for, and those ob cannot read.
+    // Retain only the caller's projection while scanning. In particular, a
+    // masked listing never collects every secret-bearing record in memory.
+    pub(super) fn list<T>(
+        &self,
+        only: Option<(&str, &str)>,
+        mut project: impl FnMut(Key, &Context) -> T,
+    ) -> Result<(Vec<T>, Vec<Unlisted>)> {
+        let (mut entries, mut unlisted) = (vec![], vec![]);
+        let Some(_lock) = self.lock(false)? else {
+            return Ok((entries, unlisted));
+        };
+        let mut ids = vec![];
+        if let Some((document, source)) = only {
+            ids.push(record_id(document, source));
+        } else {
+            for file in fs::read_dir(&self.dir).map_err(failed(&self.dir, READ))? {
+                let name = file.map_err(failed(&self.dir, READ))?.file_name();
+                ids.extend(
+                    name.to_str()
+                        .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .map(str::to_owned),
+                );
+            }
+        }
+        for id in ids {
+            let found = || -> Read<Option<(Key, Context)>> {
+                Ok(match self.read(&id)? {
+                    Some((r, at)) => {
+                        let context = r.context(&at)?;
+                        Some((r.key(), context))
+                    }
+                    None => None,
+                })
+            };
+            match found() {
+                Ok(Some((key, context))) => entries.push(project(key, &context)),
+                Ok(None) => (),
+                Err(Unread::Record(record)) => unlisted.push(Unlisted {
+                    stored_for: only
+                        .map(|(document, source)| (document.to_owned(), source.to_owned()))
+                        .or_else(|| self.stored_for(&id)),
+                    record,
+                }),
+                Err(Unread::Store(error)) => return Err(error),
+            }
+        }
+        Ok((entries, unlisted))
+    }
+    /// What a record ob cannot read was stored for, where that can be told.
+    fn stored_for(&self, id: &str) -> Option<(String, String)> {
+        let file = self.bytes(id, true).ok()??;
+        let backend = self.backend(id, &file).ok()?;
+        identity(id, &self.contents(id, backend, file).ok()??)
+    }
+    /// Hold the store lock until publication so a failed document write can
+    /// restore the original credentials without overwriting a concurrent set.
+    pub(crate) fn publish(
+        &self,
+        changes: &[(Key, Option<Context>)],
+        publish: impl FnOnce() -> crate::error::Result<()>,
+    ) -> Result<bool> {
+        if changes.is_empty() {
+            publish()?;
+            return Ok(false);
+        }
+        let creating = changes.iter().any(|(_, v)| v.is_some());
+        let Some(_lock) = self.lock(creating)? else {
+            publish()?;
+            return Ok(false);
+        };
+        let mut undo = Vec::new();
+        let mut removed = false;
+        let commit = || -> Result<()> {
+            for (key, value) in changes {
+                let named = |unread: Unread| unread.stored_for(&key.document, &key.source);
+                let old = self
+                    .read(&record_id(&key.document, &key.source))
+                    .map_err(named)?;
+                if value.is_none() && !old.as_ref().is_some_and(|(record, _)| key.matches(record)) {
+                    continue;
+                }
+                let prior = old
+                    .map(|(r, at)| -> Result<_> {
+                        let ctx = r.context(&at).map_err(named)?;
+                        Ok((r.key(), ctx))
+                    })
+                    .transpose()?;
+                undo.push((key, prior));
+                if let Some(value) = value {
+                    self.set_locked(key, value)?;
+                } else {
+                    removed |= self.remove_locked(&key.document, &key.source)?;
+                }
+            }
+            publish()?;
+            Ok(())
+        };
+        if let Err(e) = commit() {
+            let mut recovered = true;
+            for (key, prior) in undo.into_iter().rev() {
+                let result = match prior {
+                    Some((old, value)) => self.set_locked(&old, &value),
+                    None => self.remove_locked(&key.document, &key.source),
+                };
+                recovered &= result.is_ok();
+            }
+            if !recovered {
+                return Err(Error::new(
+                    3,
+                    "",
+                    "the previous stored context could not be restored",
+                ));
+            }
+            return Err(e);
+        }
+        Ok(removed)
+    }
+
+    pub fn remove(&self, doc: &str, source: &str) -> Result<bool> {
+        let document = document_name(doc)?;
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(false);
+        };
+        self.remove_locked(&document, source)
+    }
+    fn remove_locked(&self, document: &str, source: &str) -> Result<bool> {
+        let id = record_id(document, source);
+        let (backend, present) = match self.record_file(&id) {
+            Ok(None) => return Ok(false),
+            Ok(Some((Backend::Files, _))) => (Backend::Files, true),
+            Ok(Some((backend, _))) => (backend, backend.read(&id)?.is_some()),
+            // What ob cannot read may mark a record in the system's store,
+            // which removing one that is absent leaves as it is.
+            Err(Unread::Record(record)) if !record.directory() => (self.default_backend(), true),
+            Err(unread) => return Err(unread.stored_for(document, source)),
+        };
+        if present {
+            backend.remove(&id)?;
+        }
+        fs::remove_file(self.dir.join(id)).map_err(failed(&self.dir, WRITE))?;
+        Ok(present)
+    }
+}
+fn decode(id: &str, bytes: &[u8], at: &Place) -> Read<Record> {
+    serde_json::from_slice(bytes)
+        .ok()
+        .filter(|record: &Record| id == record_id(&record.document, &record.source))
+        .ok_or_else(|| at.damaged().into())
+}
+fn private_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    crate::storage::access::private_dir(dir).map_err(failed(dir, WRITE))?;
+    #[cfg(windows)]
+    {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .create(dir)
+            .map_err(failed(dir, WRITE))?;
+        check_private(
+            &fs::symlink_metadata(dir).map_err(failed(dir, WRITE))?,
+            Part::Named(dir),
+            dir,
+            true,
+        )?;
+        windows::private(&wide_path(dir))?;
+    }
+    Ok(())
+}
+#[cfg(windows)]
+fn wide_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+#[cfg(windows)]
+fn no_reparse(options: &mut OpenOptions) {
+    use std::os::windows::fs::OpenOptionsExt;
+    options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+}
+/// The store holds secrets: each part of it, beside the records, must be
+/// what it should be, and the user's alone. A refusal names the part and how
+/// to repair it.
+fn check_private(meta: &fs::Metadata, part: Part<'_>, path: &Path, dir: bool) -> Result<()> {
+    let shown = text::visible(&path.to_string_lossy()).into_owned();
+    exposure(meta, part, dir).map_err(|exposure| match &exposure {
+        Exposure::Other(what) => {
+            Error::usage(format!("the context store expects {shown} to be {what}"))
+        }
+        Exposure::Owner => Error::usage(format!(
+            "{shown} belongs to another user; the context store must belong to the user running ob"
+        )),
+        Exposure::Open(_) => Error::usage(format!(
+            "{shown} is open to other users; the context store must allow only its owner"
+        ))
+        .hint(exposure.repair(path).unwrap_or_default()),
+    })
+}
+/// What makes a part of ob's per-user state, stored context or delegate
+/// registrations, one ob refuses to use: another user could have written it.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) enum Exposure {
+    /// It is not `a directory` or `a regular file`, as it should be, but
+    /// something else, such as a symbolic link.
+    Other(&'static str),
+    Owner,
+    /// Other users may use it, by its mode or its access list; `chmod` with
+    /// this argument repairs it: a mode, or `-N`, which removes a macOS
+    /// access list.
+    Open(&'static str),
+}
+impl Exposure {
+    /// What is wrong with the part, after its name.
+    pub(crate) fn is(&self) -> String {
+        match self {
+            Self::Other(what) => format!("is not {what}"),
+            Self::Owner => "belongs to another user".to_owned(),
+            Self::Open(_) => "is open to other users".to_owned(),
+        }
+    }
+    /// The command that repairs the part at `path`, when one does.
+    pub(crate) fn repair(&self, path: &Path) -> Option<String> {
+        match self {
+            Self::Open(mode) => Some(format!(
+                "chmod {mode} {}",
+                text::shell(&path.to_string_lossy())
+            )),
+            _ => None,
+        }
+    }
+}
+/// Whether a part of ob's per-user state, a directory or a regular file, is
+/// the user's alone, from its own metadata and access list, not those of
+/// what a symbolic link there names. `part` is the one `meta` describes.
+/// The directories above it are not checked: one others may write lets them
+/// remove a part, not put one of theirs in its place, which its owner shows.
+pub(crate) fn exposure(
+    meta: &fs::Metadata,
+    part: Part<'_>,
+    dir: bool,
+) -> std::result::Result<(), Exposure> {
+    let other = || Exposure::Other(if dir { "a directory" } else { "a regular file" });
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return Err(other());
+        }
+    }
+    if (dir && !meta.is_dir()) || (!dir && !meta.is_file()) {
+        return Err(other());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != rustix::process::geteuid().as_raw() {
+            return Err(Exposure::Owner);
+        }
+        if meta.mode() & 0o077 != 0 {
+            return Err(Exposure::Open(if dir { "700" } else { "600" }));
+        }
+        if crate::storage::access::shared(part, meta.uid()) {
+            return Err(Exposure::Open("-N"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = part;
+    Ok(())
+}
+/// Open a file of ob's per-user state without following a symbolic link
+/// there, or waiting on one that is a pipe.
+pub(crate) fn unfollowed(options: &mut OpenOptions) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+        );
+    }
+    #[cfg(windows)]
+    no_reparse(options);
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// Where a question says storing keeps a record: the directory of plain
+    /// files, or the OS keychain for one already there (choice 77).
+    #[test]
+    fn a_question_names_where_a_record_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store {
+            dir: root.path().join("contexts"),
+            forced_files: true,
+        };
+        let key = Key::new("/a.obi.json", "s", "k", None).ok().unwrap();
+        let destination = || store.destination(&key).ok().unwrap();
+        assert_eq!(destination(), store.dir.to_string_lossy());
+        assert!(!store.dir.exists());
+        drop(store.lock(true).ok().unwrap());
+        let native = Store {
+            dir: store.dir.clone(),
+            forced_files: false,
+        };
+        let id = record_id(&key.document, &key.source);
+        let marker = Backend::Keychain.marker().unwrap();
+        native.persist(&id, marker).ok().unwrap();
+        assert_eq!(native.destination(&key).ok().unwrap(), "the OS keychain");
+        fs::write(native.dir.join(&id), "{}").unwrap();
+        assert_eq!(
+            native.destination(&key).ok().unwrap(),
+            store.dir.to_string_lossy()
+        );
+    }
+}

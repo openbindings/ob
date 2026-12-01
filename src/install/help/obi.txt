@@ -1,0 +1,103 @@
+OBI: what a document contains, and which command does what
+
+An OBI (OpenBindings interface document) is one JSON object that declares
+the OpenBindings version it follows and describes a piece of software's
+interface in five maps:
+
+  operations     What it can do: each a named capability with optional
+                 input and output schemas (JSON Schema 2020-12) for the
+                 values a caller sends and receives, plus aliases and
+                 examples
+  sources        What its operations are realized through: each an exact
+                 kind, which names how its data and its bindings' data
+                 are read, and that data (an API description, a URL, a
+                 command line, or nothing)
+  bindings       Each a declaration that an operation is realized through
+                 a source, with data read under the source's kind: the
+                 author's claim, which conformance does not judge
+  dependencies   Where the software described consumes an operation,
+                 optionally limited to some kinds
+  schemas        Named JSON Schemas that operations and other schemas
+                 reference
+
+The document also carries its own name, interface-version label and
+description. Conformance (ob validate) is about the document's shape and
+its cross-references, rules OBI-01 to OBI-14; whether a binding's claim
+is true, or an example's, is outside it. What a source's or a binding's
+data means is its kind's definition, which ob never interprets: it shows
+the kind's schemas and records what the kind returns.
+
+The jobs, and the command for each:
+
+  see a document         ob show, the whole of it or one part
+  check it               ob validate: the rules; --kinds for source and
+                         binding data; --examples; --operation for values
+  compare                ob compat: whether it serves a shared contract,
+                         an earlier version of itself, or a dependency
+  start one              ob init; ob merge, from a shared contract
+  add a source and
+  pull what it offers    ob source add; ob source pull (--check in CI)
+  write and change it    your editor, then ob validate (below)
+  adopt operations       ob merge, which copies them with every schema
+  from another OBI       they reach
+  make it self-contained ob bundle
+  tidy and sign          ob fmt; ob fmt --canonical
+  publish one            serve it at /.well-known/openbindings on the
+                         service's origin, with the media type
+                         application/vnd.openbindings+json; every command
+                         then finds it from the origin alone
+  call an operation      ob invoke; ob context set for what a call needs
+                         beyond its input
+  this installation      ob kind; ob delegate
+
+Writing by hand. ob has no command that adds, renames or removes a part:
+you write the document in your editor, or a script writes it with jq,
+and ob validate checks the result, naming each reference left behind
+with its line and column; ob fmt then makes the layout consistent and
+puts fields in ob's order. The smallest pieces:
+
+  an operation   "archiveTask": {"input": {"$ref": "#/schemas/TaskId"}}
+                 under operations; its fields are description,
+                 deprecated, tags, aliases, input, output and examples
+  an example     "basic": {"input": "t_1"} under the operation's examples;
+                 its fields, all optional, are description, input and
+                 output, and ob validate --examples checks it
+  a binding      "archiveTask.http": {"operation": "archiveTask",
+                 "source": "httpApi", "data": ...} under bindings, its
+                 data in the form ob kind <kind> gives, which
+                 ob validate --kinds checks
+  a dependency   "notifier": {"operation": "notifyAssignee"} under
+                 dependencies, naming an operation of the same document;
+                 ob merge copies the provider's operation in
+
+To rename a part, change its key and every place that names it:
+
+  an operation   the operation of each binding and dependency, and each
+                 reference into it, such as "#/operations/getTask/input"
+  a schema       each reference to it or into it, such as "#/schemas/Task"
+                 or "#/schemas/Task/properties/id", however its JSON
+                 Pointer is spelled (%20, ~1)
+  a source       the source of each binding
+
+ob validate finds each one missed. It cannot find one changed too many:
+an embedded source holds the names pulled from it, and examples and
+descriptions can hold the same words, so do not replace a name
+throughout the file. jq can rename in operations, schemas, bindings and
+dependencies and leave sources alone, but it lays the whole file out
+anew, a layout ob fmt keeps, and a key that is already taken loses what
+it held. Keeping an operation's old key among its aliases lets callers
+that know the old name still find it, and, for an operation a pull wrote,
+lets a later pull still match it when the source moves its target, where
+the source's kind matches operations by name. ob source pull does not
+follow a renamed schema: when the source changes that schema, the pull
+proposes the source's name for it again, and its row says which
+references move.
+
+Removing a part works the same way. A source renamed or changed by hand
+starts with no stored context (ob context --help). To claim a shared
+contract's operation for one of yours, add the contract's name to your
+operation's aliases; ob compat checks the claim.
+
+Each command's help says what it does with these parts, in the
+specification's words; ob help interfaces says where those words come
+from.

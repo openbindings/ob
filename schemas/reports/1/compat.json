@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob compat report, format version 1",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "document": {
+      "type": "string"
+    },
+    "sharedContract": {
+      "type": "string"
+    },
+    "profile": {
+      "const": "OB-2020-12"
+    },
+    "profileVersion": {
+      "type": "string"
+    },
+    "verdict": {
+      "enum": [
+        "compatible",
+        "incompatible",
+        "indeterminate"
+      ]
+    },
+    "additionalOperations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "publishedName": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "identifiedBy": {
+            "enum": [
+              "key",
+              "alias"
+            ]
+          },
+          "checkedAs": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "realized",
+                "consumed"
+              ]
+            }
+          },
+          "unbound": {
+            "description": "True when the operation has no bindings, whether or not a dependency consumes it, as the interfaces use the word.",
+            "type": "boolean"
+          },
+          "namesNotCarried": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notCompared": {
+            "$ref": "common.json#/$defs/notCompared"
+          },
+          "verdict": {
+            "enum": [
+              "compatible",
+              "incompatible",
+              "indeterminate",
+              "error"
+            ]
+          },
+          "issues": {
+            "$ref": "common.json#/$defs/issues"
+          },
+          "remedies": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "remedy": {
+                      "const": "merge"
+                    },
+                    "command": {
+                      "type": "string"
+                    },
+                    "argv": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "remedy",
+                    "command",
+                    "argv"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "remedy": {
+                      "const": "alias"
+                    },
+                    "alias": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "remedy",
+                    "alias"
+                  ]
+                }
+              ]
+            }
+          },
+          "serving": {
+            "enum": [
+              "serves",
+              "cannot-serve",
+              "no-verdict"
+            ]
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "meetsKinds": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "key",
+                "source",
+                "kind",
+                "meetsKinds"
+              ]
+            }
+          }
+        },
+        "required": [
+          "publishedName",
+          "verdict",
+          "issues"
+        ],
+        "dependentRequired": {
+          "operation": [
+            "identifiedBy",
+            "checkedAs",
+            "unbound",
+            "namesNotCarried",
+            "notCompared"
+          ],
+          "serving": [
+            "bindings",
+            "operation"
+          ]
+        }
+      }
+    },
+    "dependency": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "answer": {
+          "enum": [
+            "serves",
+            "cannot-serve",
+            "no-verdict"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "operation",
+        "answer"
+      ]
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
+    }
+  },
+  "required": [
+    "formatVersion",
+    "document",
+    "sharedContract",
+    "profile",
+    "profileVersion",
+    "verdict",
+    "operations",
+    "warnings"
+  ]
+}

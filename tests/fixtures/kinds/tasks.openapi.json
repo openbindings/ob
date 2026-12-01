@@ -1,0 +1,40 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Task Manager API", "version": "1.4.0" },
+  "servers": [{"url": "https://api.example.com/v1"}],
+  "paths": {
+    "/tasks": {
+      "post": {
+        "operationId": "createTask",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {
+          "type": "object", "required": ["title"], "properties": {"title": {"type":"string"}}
+        }}}},
+        "responses": {
+          "201": {"description":"Created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Task"}}}},
+          "400": {"description":"Problem","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Problem"}}}}
+        }
+      },
+      "get": {
+        "operationId":"listTasks",
+        "responses":{"200":{"description":"Task list","content":{"application/json":{
+          "schema":{"type":"array","items":{"$ref":"#/components/schemas/Task"}}
+        }}}}
+      }
+    },
+    "/tasks/{id}/done": {
+      "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}}],
+      "post":{"operationId":"completeTask","responses":{"204":{"description":"Completed"}}}
+    },
+    "/tasks/{id}": {
+      "delete":{"operationId":"deleteTask","parameters":[{"in":"path","name":"id","required":true,"schema":{"type":"string"}}],
+        "responses":{"204":{"description":"Removed"}}}
+    }
+  },
+  "components": {
+    "schemas": {
+      "Task": {"type":"object","properties":{"id":{"type":"integer"},"title":{"type":"string"}},"required":["id","title"]},
+      "Problem": {"type":"object","properties":{"problem":{"type":"string"}},"required":["problem"]}
+    }
+  },
+  "webhooks": {"taskCompleted":{"post":{"responses":{"204":{"description":"Delivered"}}}}}
+}

@@ -1,0 +1,77 @@
+Output
+
+Results go to standard output: a report, a table, a document, a value or a
+diff. error:, warning: and hint: lines go to standard error, and so do the
+one-line summary a change prints (formatted tasks.obi.json, no change),
+progress lines such as fetching <uri>, questions asked at a terminal, and
+ob source pull's report, which is its summary, except with --check, where
+it is its result. Redirecting standard error (2>/dev/null) keeps only the
+result. A hint: line names a next step, such as a command to run or a name
+you may have meant; it is advice, never a requirement.
+
+A command that stops with an error: line prints no result, in text or in
+JSON, so a script checks the exit status before it reads standard output
+(ob help exit-codes). Two commands that take several documents still
+print what they found in the others: ob validate prints an entry for
+each document it checked, and with -F json one for each document it
+could not check, carrying the error (its code, its message, the detail
+lines printed below it as details, and, for a document ob could not
+read, reason, such as not-found, sign-in, http-status, unreachable or
+deadline, and status, the HTTP status when a server answered); ob fmt
+--check and --dry-run print their list or diffs
+for the files they judged, and with -F json an entry for each document,
+as validate does. ob merge, refused for its conflicts, prints them with
+-F json. ob invoke keeps the output values printed before the error, and
+ob invoke --preflight prints its answer before the error that gives its
+exit status. Otherwise, with -F json, standard output is exactly one
+JSON value.
+
+-F text (the default) is for people and may change between versions.
+
+-F json is for programs. Each report is one JSON object with a
+formatVersion. Within a format version, fields are only added; read the
+fields you need and ignore the rest. Fields use the specification's and
+interfaces' words. Absent, null, false and 0 stay distinct. Values
+copied from a document keep their exact spelling; numbers are never
+rounded. JSON carries every fact the text shows, though not words ob
+derives from members it holds whole, such as a pull row's summary of a
+proposal: each report's warnings array holds every warning: line the run
+printed, its message and, indented below it in text, its details. hint:
+lines, progress lines and questions are not facts of the result and stay
+text. The exit status is the run's answer (ob help exit-codes): a
+validate entry's conclusion is whether the document meets the rules,
+whatever examples, values or kind data fail beside it.
+
+Some commands print a value rather than a report, whatever -F says:
+
+  ob show -F json       the document, or the part, as stored
+  ob invoke             output values, or frames
+  ob fmt --canonical    the RFC 8785 bytes
+  ob init -             the new document
+
+At a terminal, the hidden characters of a value or a diff (control,
+bidirectional, tag and zero-width space characters) are shown as JSON
+escapes, with a line saying so; piped or redirected, the bytes are exact.
+
+Locations in JSON: pointer (a JSON Pointer), line and column (from 1; the
+column counts characters), and offset (bytes, from 0). A finding's
+pointer is within the document (with ob validate --at, within the file),
+and a value problem's within the value, while an example value's line,
+column and offset give its place in the document. Text shows a pointer
+after at, and the root of a document or value as /, where JSON gives the
+pointer "". Text numbers the values of a run from 1 (input 1, input 2);
+JSON gives their index from 0.
+
+The reports of the commands that change a document hold the RFC 6902
+patch the change would apply (with --dry-run) or applied, and the
+summary members its help names.
+
+JSON Schemas for these reports, format version 1, one file per report,
+are in ob's source repository (https://github.com/openbindings/ob),
+under schemas/reports/1.
+
+Presence: a member copied from the document keeps the document's
+presence; a list ob computes is always present, possibly empty; a member
+that does not apply is omitted. In a document that does not conform, an
+entry whose shape is wrong appears with unreadable: true and its
+location, in place of the facts ob cannot read.

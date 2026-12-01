@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob source add report, format version 1",
+  "allOf": [
+    {
+      "$ref": "source-edit.json"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "added": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "replaced": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "locations": {
+          "type": "array",
+          "items": {
+            "$ref": "common.json#/$defs/location"
+          }
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "change",
+        "patch",
+        "locations",
+        "provider"
+      ]
+    }
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "added"
+      ]
+    },
+    {
+      "required": [
+        "replaced"
+      ]
+    }
+  ]
+}

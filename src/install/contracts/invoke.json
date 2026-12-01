@@ -1,0 +1,662 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Binding Invoker with Kind Descriptor",
+  "description": "The slice of Binding Invoker 0.1.0 and Kind Descriptor 0.1.0 that ob accepts for its invoke job: invokeBinding, preflightBinding, listKinds and describeKind, each with the schemas it references, copied unchanged. A delegate may also carry checkSource. No interface publishes this slice under a name or version of its own.",
+  "operations": {
+    "openbindings.binding-invoker.invokeBinding": {
+      "description": "Invoke the named binding of the supplied interface document and exchange caller-facing values as the kind of the binding's source defines. The invoker reads the binding's data, the data of the source it names and whatever those refer to, and nothing else on the kind's behalf; in particular, it does not read the operation declaration. Adaptation that needs an operation's schemas is expressed in binding data, which may refer to them. The invoker selects no binding and validates no values. A key that names no binding in the document is ERR_BINDING_NOT_FOUND. The caller may send a smaller document that preserves the binding's meaning.\n\nThe caller sends an open frame carrying the invocation request, followed by input frames and an optional close. close means no further input values; input_closed reports that the invoked binding is no longer accepting input. Repeated close has the same meaning. A caller close is unnecessary when input has already closed or the invocation has ended. The service returns output and input_closed frames followed by one terminal complete or error. complete reports successful completion; error reports unsuccessful completion. No further frames belong to the invocation after its terminal frame. An output value alone does not report success. A late failure does not retract values already delivered or assert that no effects occurred.\n\nFrame schemas describe the messages. Handling malformed frames, late inputs or interrupted transports is implementation policy; ERR_FRAME_PROTOCOL and ERR_TRANSPORT_CLOSED identify those reported failures. The interface does not prescribe parser order, buffer admission, internal terminal-race arbitration, queue draining, polling or handle disposal. ERR_CANCELLED reports cancellation without promising rollback or that external work has stopped.\n\nCONTEXT_REQUIRED carries ContextRequiredDetails, the context document's challenge: why the attempt could not proceed and a JSON Schema of the context to supply on the next attempt. It means that the attempt produced neither operation output nor observable effects of the requested operation; this meaning also applies if supplied context proved unusable. The caller may acquire what the schema describes and make another attempt; the signal does not require or authorize automatic replay. The interface supplies no store, acquisition mechanism, trust decision or retry policy.\n\nERR_REFUSED means the requested operation had no observable effects; ERR_EXECUTION_FAILED makes no such claim. Other error codes retain the meanings described for them or by their defining kind. The interface does not prescribe how an implementation determines these outcomes.",
+      "input": {
+        "$ref": "#/schemas/BindingInvokerInputFrame"
+      },
+      "output": {
+        "$ref": "#/schemas/BindingInvokerOutputFrame"
+      },
+      "examples": {
+        "openText": {
+          "description": "One opening frame that runs repeatText in the illustrative text document. Under example.text@1, binding data echo returns the input string. Further input/output and a terminal outcome belong to this exchange.",
+          "input": {
+            "kind": "open",
+            "input": {
+              "interface": {
+                "openbindings": "0.2.0",
+                "name": "Text tools",
+                "operations": {
+                  "repeat": {
+                    "description": "Return the input string.",
+                    "input": {
+                      "type": "string"
+                    },
+                    "output": {
+                      "type": "string"
+                    }
+                  },
+                  "count": {
+                    "description": "Count Unicode code points in the input string.",
+                    "input": {
+                      "type": "string"
+                    },
+                    "output": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "sources": {
+                  "text": {
+                    "kind": "example.text@1"
+                  }
+                },
+                "bindings": {
+                  "repeatText": {
+                    "operation": "repeat",
+                    "source": "text",
+                    "data": "echo"
+                  },
+                  "countText": {
+                    "operation": "count",
+                    "source": "text",
+                    "data": "length"
+                  }
+                }
+              },
+              "binding": "repeatText"
+            }
+          }
+        },
+        "textValue": {
+          "description": "Individual value frames within that exchange; not the whole invocation.",
+          "input": {
+            "kind": "input",
+            "value": "Hello"
+          },
+          "output": {
+            "kind": "output",
+            "value": "Hello"
+          }
+        },
+        "completion": {
+          "description": "One possible successful terminal outcome. A preceding output value alone would not report success.",
+          "output": {
+            "kind": "complete"
+          }
+        },
+        "contextChallenge": {
+          "description": "A separate illustrative protected service asks for an access token. This terminal outcome claims no operation output or effects; the schema describes what to supply on the next attempt, not permission to disclose anything else. Whether and how to make another attempt is the caller's choice.",
+          "output": {
+            "kind": "error",
+            "error": {
+              "code": "CONTEXT_REQUIRED",
+              "data": {
+                "message": "The text service needs an access token.",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "accessToken": {
+                      "type": "string",
+                      "writeOnly": true,
+                      "description": "A bearer token for the text service."
+                    }
+                  },
+                  "required": [
+                    "accessToken"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "openbindings.binding-invoker.preflightBinding": {
+      "description": "Report context requirements identifiable for a possible invocation, as ContextRequiredDetails, or null for no prediction. Preflight does not perform the requested operation, consume its inputs or produce its outputs. It is advisory: null is a valid result even when invocation will need context; invocation does not depend on prior preflight. An unsuccessful completion reports inability to answer; ERR_REFUSED additionally reports that the same request would be refused without operation effects. Acquiring what the binding's data and its source's data refer to, caching and other preparation are implementation choices under the source's kind.",
+      "input": {
+        "$ref": "#/schemas/BindingInvocationInput"
+      },
+      "output": {
+        "oneOf": [
+          {
+            "$ref": "#/schemas/ContextRequiredDetails"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "openbindings.kind-descriptor.listKinds": {
+      "description": "Return the kinds this implementation reads, each with the operations it performs under it, named by their keys. The list is this implementation's claim about itself: a listed kind and key mean the implementation performs that operation under that kind; absence makes no claim. Kind equality is the core's exact string equality. This is a capability query and performs no operation under any kind.",
+      "output": {
+        "type": "array",
+        "items": {
+          "$ref": "#/schemas/KindSummary"
+        }
+      },
+      "examples": {
+        "builtIn": {
+          "description": "An implementation that invokes, pulls and checks three illustrative kinds, and invokes a fourth without describing or checking it. The kinds are defined for these examples only.",
+          "output": [
+            {
+              "kind": "example.text@1",
+              "description": "A fixed set of text functions.",
+              "supports": [
+                "openbindings.binding-invoker.invokeBinding",
+                "openbindings.source-puller.pullSource",
+                "openbindings.kind-descriptor.checkSource"
+              ]
+            },
+            {
+              "kind": "example.openapi@1",
+              "description": "An OpenAPI 3.1 document and the HTTP API it describes.",
+              "supports": [
+                "openbindings.binding-invoker.invokeBinding",
+                "openbindings.source-puller.pullSource",
+                "openbindings.kind-descriptor.checkSource"
+              ]
+            },
+            {
+              "kind": "example.mcp-stdio@1",
+              "description": "An MCP server started over standard input and output.",
+              "supports": [
+                "openbindings.binding-invoker.invokeBinding",
+                "openbindings.source-puller.pullSource",
+                "openbindings.kind-descriptor.checkSource"
+              ]
+            },
+            {
+              "kind": "example.usage@1",
+              "description": "A command-line tool described by a usage specification.",
+              "supports": [
+                "openbindings.binding-invoker.invokeBinding"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "openbindings.kind-descriptor.describeKind": {
+      "description": "Describe one kind this implementation reads: its description, the operations this implementation performs under it, what its check and its pull do, and the schemas of its source data and binding data. The schemas are the two shapes the kind reads and are written to be filled: an application renders them as prompts, an agent fills them as it fills any schema. An absent sourceData means sources of the kind carry no data; an absent bindingData means its bindings carry none; an absent check means this implementation does not check entries of the kind. A kind this implementation does not read completes unsuccessfully. Kind equality is the core's exact string equality. This is a capability query and performs no operation under the kind.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The exact kind to describe."
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "$ref": "#/schemas/KindDescription"
+      },
+      "examples": {
+        "textTools": {
+          "description": "The illustrative kind example.text@1: its sources carry no data, since the kind's inventory of targets is fixed, and a binding's data names a target. Its check reads nothing.",
+          "input": {
+            "kind": "example.text@1"
+          },
+          "output": {
+            "kind": "example.text@1",
+            "description": "A fixed set of text functions: echo returns its input string and length counts its Unicode code points. Each becomes an operation; a binding's data names the function.",
+            "supports": [
+              "openbindings.binding-invoker.invokeBinding",
+              "openbindings.source-puller.pullSource",
+              "openbindings.kind-descriptor.checkSource"
+            ],
+            "check": {
+              "description": "Confirms the kind is known and derives the source's description. Reads nothing.",
+              "executes": false
+            },
+            "pull": {
+              "description": "Lists the kind's fixed functions as operations. Reads nothing.",
+              "executes": false
+            },
+            "invoke": {
+              "description": "Calls the binding as the kind defines it.",
+              "executes": false
+            },
+            "bindingData": {
+              "type": "string",
+              "title": "The text function",
+              "enum": [
+                "echo",
+                "length"
+              ]
+            }
+          }
+        },
+        "openapi": {
+          "description": "The illustrative kind example.openapi@1. Its source schema offers three exclusive forms as titled oneOf branches; the fetch form asks check to fetch the document once and return the embedded form. Which forms a kind offers, and what each means, is the kind's definition.",
+          "input": {
+            "kind": "example.openapi@1"
+          },
+          "output": {
+            "kind": "example.openapi@1",
+            "description": "An OpenAPI 3.1 document and the HTTP API it describes. Each operation in the document becomes an operation; its parameters and request body become the input, a lone path parameter as its bare value, its success response the output; a binding's data points at the path item and method. An embedded document is the source; nothing is re-fetched for it.",
+            "supports": [
+              "openbindings.binding-invoker.invokeBinding",
+              "openbindings.source-puller.pullSource",
+              "openbindings.kind-descriptor.checkSource"
+            ],
+            "check": {
+              "description": "Fetches the OpenAPI document when asked to embed it, or confirms it is served at origin. Sends no other request.",
+              "executes": false
+            },
+            "pull": {
+              "description": "Reads the embedded OpenAPI document, or fetches the one the data names. Sends no other request.",
+              "executes": false
+            },
+            "invoke": {
+              "description": "Calls the binding as the kind defines it.",
+              "executes": false
+            },
+            "sourceData": {
+              "oneOf": [
+                {
+                  "title": "Reference the document at a URL",
+                  "description": "Read from the URL on every pull and invoke. The document is never embedded.",
+                  "type": "object",
+                  "properties": {
+                    "origin": {
+                      "type": "string",
+                      "format": "uri",
+                      "title": "Where the OpenAPI document is served"
+                    }
+                  },
+                  "required": [
+                    "origin"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "title": "Embed the document fetched from a URL",
+                  "description": "check fetches the document once and returns the embedded form. The URL is not kept.",
+                  "type": "object",
+                  "properties": {
+                    "fetch": {
+                      "type": "string",
+                      "format": "uri",
+                      "title": "Where to fetch the OpenAPI document"
+                    }
+                  },
+                  "required": [
+                    "fetch"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "title": "Embed a document you have",
+                  "description": "The document is the source. Nothing is fetched.",
+                  "type": "object",
+                  "properties": {
+                    "artifact": {
+                      "type": "object",
+                      "title": "The OpenAPI document"
+                    }
+                  },
+                  "required": [
+                    "artifact"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "bindingData": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "type": "string",
+                  "title": "The operation in the document",
+                  "description": "A JSON Pointer to the path item and method, such as #/paths/~1tasks/post."
+                }
+              },
+              "required": [
+                "target"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "schemas": {
+    "OpenBindingsInterface": {
+      "type": "object",
+      "description": "A valid OpenBindings interface document.",
+      "additionalProperties": true
+    },
+    "BindingContext": {
+      "type": "object",
+      "description": "Opaque context supplied by value for one attempt, as the context document defines it. Its members are whatever a previous challenge's schema described or the caller knows the source's kind reads; this interface defines none of them, requires no store, and prescribes no acquisition mechanism. How a value is used stays inside the kind's implementation. A value may be secret: a challenge marks secrets writeOnly, and callers avoid disclosing context through logs, diagnostics or storage keys.",
+      "additionalProperties": true
+    },
+    "ContextRequiredDetails": {
+      "type": "object",
+      "description": "The data of a CONTEXT_REQUIRED error or a preflight result, as the context document defines it: why the attempt could not proceed, in the producer's words, and a JSON Schema of the context object to supply on the next attempt. The schema is ordinary JSON Schema 2020-12: oneOf branches with a title each for alternatives, required for values needed together, writeOnly on secrets, and a property description for where a person obtains a value. It describes the context requested for one attempt, not permission to disclose anything else. Acquisition, trust, storage and retry decisions belong to the caller.",
+      "properties": {
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why the attempt could not proceed, in the producer's words, for a person to read."
+        },
+        "schema": {
+          "type": "object",
+          "description": "A JSON Schema 2020-12 schema, in object form, of the context object to supply on the next attempt. The context document defines the conventions it uses and the oauth2 annotation an application may act on."
+        }
+      },
+      "required": [
+        "message",
+        "schema"
+      ],
+      "additionalProperties": false
+    },
+    "InvocationError": {
+      "type": "object",
+      "description": "Unsuccessful-completion record carried by an error frame. The frame kind signals failure independently of the code. Codes defined by the invocation interfaces retain their documented meanings; kind-defined codes have that kind's meaning, and other strings have implementation-specific meaning. ERR_REFUSED asserts no observable effect of the requested operation; CONTEXT_REQUIRED additionally carries the context challenge and asserts no operation output. ERR_EXECUTION_FAILED reports failure without a claim about effects, dispatch, blame, retryability or protocol category. Choosing whether to trust or act on an error is consumer policy.",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Machine-readable reason. Binding invocation owns ERR_BINDING_NOT_FOUND (the requested key names no binding in the supplied interface), CONTEXT_REQUIRED (context requested, no operation output or effects), ERR_REFUSED (no operation effects), ERR_EXECUTION_FAILED (failure making no claim about effects or dispatch), ERR_FRAME_PROTOCOL (reported frame-exchange violation), ERR_TRANSPORT_CLOSED (transport ended before a terminal outcome), and ERR_CANCELLED (caller cancellation, with no rollback or external-stop claim). Operation invocation additionally owns ERR_OPERATION_NOT_FOUND (unresolved operation), ERR_BINDING_SELECTION_REQUIRED (ambiguous binding choice), ERR_OPERATION_VALIDATION_FAILED (value violates a declared schema), and ERR_SCHEMA_UNRESOLVED (validity could not be determined), and also reports ERR_BINDING_NOT_FOUND with a broader meaning (unresolved allowed binding). These meanings do not prescribe detection, recovery or precedence. Other codes have kind-defined or implementation-specific meanings."
+        },
+        "data": {
+          "description": "Optional portable JSON data associated with the unsuccessful completion. A rule defining `code` may define its structure and semantics; otherwise, the source's kind may use it to preserve an opaque application-authored failure value. For CONTEXT_REQUIRED, this is a ContextRequiredDetails object. For ERR_REFUSED, it may carry a reason for refusal whose shape and meaning the source's kind defines; it does not repeat document values. Presence is significant: an absent member means no portable associated value, while an explicit null is a present JSON null value. Statuses, headers, trailers, envelopes, raw debugging bytes, exception prose, stacks, and implementation evidence do not belong here unless they are themselves application data under an explicit governing rule."
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "BindingInvocationInput": {
+      "type": "object",
+      "description": "Initial open-frame payload: the interface document, the key of the binding to invoke in it, and context to apply.",
+      "properties": {
+        "interface": {
+          "$ref": "#/schemas/OpenBindingsInterface"
+        },
+        "binding": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key of the binding to invoke in interface. A key that names no binding in interface is ERR_BINDING_NOT_FOUND."
+        },
+        "context": {
+          "$ref": "#/schemas/BindingContext"
+        }
+      },
+      "required": [
+        "interface",
+        "binding"
+      ],
+      "additionalProperties": false
+    },
+    "BindingInvokerInputFrame": {
+      "description": "Caller messages: open introduces the invocation request, input carries a value and close ends caller input. The exchange begins with one open; close is optional when input or invocation has already ended. Repeated close has the same meaning. Handling messages outside the described exchange is implementation policy.",
+      "discriminator": {
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "title": "open",
+          "type": "object",
+          "description": "Open the invocation. MUST be the first frame on the input stream.",
+          "properties": {
+            "kind": {
+              "const": "open"
+            },
+            "input": {
+              "$ref": "#/schemas/BindingInvocationInput"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "input",
+          "type": "object",
+          "description": "Write one input value to the underlying binding. The value's schema is determined by the underlying binding's operation, not by this contract.",
+          "properties": {
+            "kind": {
+              "const": "input"
+            },
+            "value": {
+              "description": "One caller-facing operation input value."
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "close",
+          "type": "object",
+          "description": "Caller half-close: no further input values. It does not itself report operation completion. Repetition has the same meaning.",
+          "properties": {
+            "kind": {
+              "const": "close"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "BindingInvokerOutputFrame": {
+      "description": "One frame from the service back to the caller. The service streams a sequence: zero or more non-terminal frames (`output`, `input_closed`) followed by exactly one terminal frame (`complete` or `error`).",
+      "discriminator": {
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "title": "output",
+          "type": "object",
+          "description": "One output value from the underlying binding. The value's schema is determined by the underlying binding's operation, not by this contract.",
+          "properties": {
+            "kind": {
+              "const": "output"
+            },
+            "value": {
+              "description": "One caller-facing operation output value."
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "input_closed",
+          "type": "object",
+          "description": "The invoked binding is no longer accepting input. This is not a terminal outcome; outputs may still follow. Handling subsequent caller frames is implementation policy.",
+          "properties": {
+            "kind": {
+              "const": "input_closed"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "complete",
+          "type": "object",
+          "description": "Terminal: the underlying binding completed normally. MUST be the last frame.",
+          "properties": {
+            "kind": {
+              "const": "complete"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "error",
+          "type": "object",
+          "description": "Terminal: the underlying binding failed. MUST be the last frame. Carries a structured InvocationError.",
+          "properties": {
+            "kind": {
+              "const": "error"
+            },
+            "error": {
+              "$ref": "#/schemas/InvocationError"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "KindSummary": {
+      "type": "object",
+      "description": "One kind this implementation reads, with the operations it performs under it.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact, opaque kind as a source carries it."
+        },
+        "description": {
+          "type": "string",
+          "description": "A brief overview of the kind for a person choosing one."
+        },
+        "supports": {
+          "$ref": "#/schemas/Supports"
+        }
+      },
+      "required": [
+        "kind",
+        "supports"
+      ]
+    },
+    "Supports": {
+      "type": "array",
+      "description": "The operations this implementation performs under the kind, each named by its operation key, such as openbindings.binding-invoker.invokeBinding, openbindings.source-puller.pullSource or openbindings.kind-descriptor.checkSource. A kind is only ever supported for particular operations; listing a key is this implementation's claim for this kind and that operation, and absence of a key makes no claim. No key appears twice. An empty list describes a kind the implementation knows but performs nothing under.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "DataSchema": {
+      "type": [
+        "object",
+        "boolean"
+      ],
+      "description": "A JSON Schema 2020-12 schema of a kind's source data or binding data, written to be filled: titled oneOf branches for alternative forms, required for what must be given, description for what a value is and where it comes from, default and enum where they apply. An application renders it as prompts or hands it to an agent; a value the schema accepts is valid data for the kind."
+    },
+    "CheckDescription": {
+      "type": "object",
+      "description": "What this implementation's checkSource does for the kind, so an application can decide whether to run it and tell a person what will happen.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One sentence from the kind saying what its check does, such as which document it fetches or which process it starts."
+        },
+        "executes": {
+          "type": "boolean",
+          "description": "True when the check runs something the source data names, such as starting a command; false when it only reads. An application asks before running a check that executes."
+        }
+      },
+      "required": [
+        "description",
+        "executes"
+      ]
+    },
+    "PullDescription": {
+      "type": "object",
+      "description": "What this implementation's pullSource does for the kind, so an application can decide whether to run a pull and tell a person what will happen.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One sentence from the kind saying what its pull does, such as which document it fetches or which process it starts."
+        },
+        "executes": {
+          "type": "boolean",
+          "description": "True when the pull runs something the source data names, such as starting a command; false when it only reads. An application asks before running a pull that executes."
+        }
+      },
+      "required": [
+        "description",
+        "executes"
+      ]
+    },
+    "InvokeDescription": {
+      "type": "object",
+      "description": "What this implementation's invokeBinding does for the kind, so an application can decide whether to run a call and tell a person what will happen.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One sentence from the kind saying what a call does, such as which service it reaches or which process it starts."
+        },
+        "executes": {
+          "type": "boolean",
+          "description": "True when a call runs something the source or binding data names, such as starting a command; false when it only reaches a service. An application asks before running a call that executes."
+        }
+      },
+      "required": [
+        "description",
+        "executes"
+      ]
+    },
+    "KindDescription": {
+      "type": "object",
+      "description": "Everything an application needs to add a source of this kind and to bind to it: the kind's description, the operations this implementation performs under it, what its check, its pull and a call do, and the two shapes the kind reads. An absent sourceData means sources of this kind carry no data; an absent bindingData means its bindings carry none; an absent check means this implementation does not check source entries of this kind, and an absent pull that it does not pull sources of this kind; check is present exactly when supports names openbindings.kind-descriptor.checkSource, pull exactly when it names openbindings.source-puller.pullSource, and invoke exactly when it names openbindings.binding-invoker.invokeBinding.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The exact kind described."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A brief overview of the kind: what its sources are and how its operations arise. It may link the kind's written definition, if one exists."
+        },
+        "supports": {
+          "$ref": "#/schemas/Supports"
+        },
+        "check": {
+          "$ref": "#/schemas/CheckDescription"
+        },
+        "pull": {
+          "$ref": "#/schemas/PullDescription"
+        },
+        "invoke": {
+          "$ref": "#/schemas/InvokeDescription"
+        },
+        "sourceData": {
+          "$ref": "#/schemas/DataSchema",
+          "description": "The schema of a sources entry's data under this kind."
+        },
+        "bindingData": {
+          "$ref": "#/schemas/DataSchema",
+          "description": "The schema of a binding's data under this kind."
+        }
+      },
+      "required": [
+        "kind",
+        "description",
+        "supports"
+      ]
+    }
+  }
+}

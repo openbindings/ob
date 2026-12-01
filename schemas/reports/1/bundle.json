@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob bundle report, format version 1",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "document": {
+      "type": "string"
+    },
+    "change": {
+      "enum": [
+        "no-change",
+        "changed"
+      ]
+    },
+    "applied": {
+      "type": "boolean"
+    },
+    "patch": {
+      "$ref": "common.json#/$defs/patch"
+    },
+    "added": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
+    }
+  },
+  "required": [
+    "formatVersion",
+    "document",
+    "change",
+    "applied",
+    "patch",
+    "added",
+    "warnings"
+  ],
+  "additionalProperties": false
+}

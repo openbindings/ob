@@ -1,0 +1,126 @@
+//! Context belongs to the document path, source key, and exact kind/data pair.
+//! Source and service commands use the same credential store.
+use super::*;
+use crate::values;
+use openbindings_context::Context;
+
+/// The kind data `arg` gives as `option`.
+pub(super) fn read_value(arg: &str, option: &str) -> Result<JsonValue> {
+    values::one(arg, option, values::Takes::Object).map_err(|unread| {
+        let mut error = Error::usage(unread.message);
+        error.hints.extend(unread.hint);
+        error
+    })
+}
+/// The --context of this run, read as every command reads one.
+pub(super) fn supplied(m: &ArgMatches) -> Result<Option<Context>> {
+    let Some(given) = arg(m, "context") else {
+        return Ok(None);
+    };
+    let read = crate::service::context::supplied(given, "--context");
+    Ok(Some(runtime()?.block_on(read)?))
+}
+/// Where context for this entry would be kept, as the store's question names
+/// it (STYLE S4).
+pub(super) fn destination(path: &str, id: &str, source: JsonRef<'_>) -> Result<String> {
+    Ok(crate::service::store::Store::configured()?.destination(&key(path, id, source)?)?)
+}
+pub(super) fn same(a: Option<JsonRef<'_>>, b: Option<JsonRef<'_>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.to_owned().semantic_eq(&b.to_owned()) == Some(true),
+        _ => false,
+    }
+}
+fn key(path: &str, id: &str, source: JsonRef<'_>) -> Result<crate::service::store::Key> {
+    let kind = source
+        .get("kind")
+        .and_then(JsonRef::as_str)
+        .ok_or_else(|| Error::refuse("source has no exact kind"))?;
+    Ok(crate::service::store::Key::new(
+        path,
+        id,
+        kind,
+        source.get("data"),
+    )?)
+}
+
+pub(super) fn load(path: &str, id: &str, source: JsonRef<'_>) -> Result<Option<Context>> {
+    if path == "-" {
+        return Ok(None);
+    }
+    Ok(crate::service::store::Store::configured()?.get(&key(path, id, source)?)?)
+}
+/// A dry run's warning for each source of `keys` in `old` whose stored
+/// context the edit would remove, in the words every edit uses (STYLE S5).
+pub(super) fn would_remove(path: &str, old: &Document, keys: &[String]) -> Result<Vec<Warning>> {
+    let mut warnings = Vec::new();
+    for key in keys {
+        let source = old.value().get("sources").and_then(|s| s.get(key));
+        if let Some(source) = source
+            && load(path, key, source)?.is_some()
+        {
+            warnings.push(Warning::new(format!(
+                "the context stored for source {} would be removed; ob context list {} {} shows it",
+                text::visible(key),
+                hint_document(path),
+                text::shell(key)
+            )));
+        }
+    }
+    Ok(warnings)
+}
+/// What an edit does to stored context: the sources whose context goes with
+/// their old entry, and context acquired at a terminal to store against the
+/// entry written.
+pub(super) struct Changes<'a> {
+    pub forgotten: &'a [String],
+    pub stored: &'a [(String, Context)],
+}
+/// Publish an edit with its context changes; whether stored context was
+/// removed.
+pub(super) fn commit(
+    path: &str,
+    old: &Document,
+    next: &Document,
+    edit: Changes<'_>,
+    publish: impl FnOnce() -> crate::error::Result<()>,
+) -> Result<bool> {
+    let mut changes = Vec::new();
+    fn entry<'a>(doc: &'a Document, id: &str) -> Option<JsonRef<'a>> {
+        doc.value().get("sources").and_then(|s| s.get(id))
+    }
+    for id in edit.forgotten {
+        if let Some(source) = entry(old, id) {
+            changes.push((key(path, id, source)?, None));
+        }
+    }
+    for (id, ctx) in edit.stored {
+        if let Some(source) = entry(next, id) {
+            changes.push((key(path, id, source)?, Some(ctx.clone())));
+        }
+    }
+    if changes.is_empty() {
+        publish()?;
+        return Ok(false);
+    }
+    // The document's own write failure, such as a read-only file, keeps its
+    // status, as it does above and in every edit; a store failure refuses.
+    let write_failed = std::cell::Cell::new(false);
+    let removed = crate::service::store::Store::configured()?
+        .publish(&changes, || {
+            publish().inspect_err(|_| write_failed.set(true))
+        })
+        .map_err(|e| {
+            if write_failed.get() {
+                e.into()
+            } else {
+                Error {
+                    hints: e.hints,
+                    ..Error::refuse(e.message)
+                }
+            }
+        })?;
+    // The store reports a removal; only a forgotten entry is one.
+    Ok(removed && !edit.forgotten.is_empty())
+}

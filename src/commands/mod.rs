@@ -3,49 +3,116 @@
 // the helpers they call and assembles the root.
 mod documents;
 mod help;
-mod parts;
 mod service;
 mod sources;
 
-pub(crate) use help::{ROOT_HELP, summary};
+pub(crate) use help::{ROOT_HELP, described, root_summary};
 
-use clap::{Arg, ArgAction, Command};
+/// The summary `-h` prints for a command: the cut of its full page.
+pub(crate) fn page_summary(command: &Command) -> String {
+    // Rendered on its own, a command would gain clap's help subcommand,
+    // which the root turns off for the whole tree.
+    let mut page = command.clone().disable_help_subcommand(true);
+    help::summary(&page.render_long_help().to_string())
+}
 
-pub(crate) const NOTICE: &str = "COMMAND SURFACE ONLY: operational commands are not implemented.\nThe help below specifies intended behavior. No document, file, context\nstore, or service is read or changed. Accepted operational requests exit 3.";
+use clap::{Arg, ArgAction, Command, ValueHint};
 
-/// The help topics `ob help documents`, `ob help exit-codes` and `ob help output`.
-pub(crate) const TOPICS: [(&str, &str); 3] = [
-    ("documents", help::TOPIC_DOCUMENTS),
-    ("exit-codes", help::TOPIC_EXIT_CODES),
-    ("output", help::TOPIC_OUTPUT),
+const TOPICS: [(&str, &str); 5] = [
+    ("obi", include_str!("../install/help/obi.txt")),
+    ("documents", include_str!("../install/help/documents.txt")),
+    ("exit-codes", include_str!("../install/help/exit-codes.txt")),
+    ("output", include_str!("../install/help/output.txt")),
+    ("interfaces", include_str!("../install/help/interfaces.txt")),
 ];
+
+pub(crate) fn topic(name: &str) -> Option<&'static str> {
+    TOPICS
+        .iter()
+        .find_map(|(key, text)| (*key == name).then_some(*text))
+}
+
+/// Every word of `ob help` names a command or a topic, so a parser error
+/// anywhere below it shows the drafted usage.
+const HELP_USAGE: &str = "ob help [<command>...]";
+
+fn help_branch(command: &Command) -> Command {
+    // Model the help tree for shell generators without exposing topics as root commands.
+    let mut rendered = command.clone();
+    Command::new(command.get_name().to_owned())
+        .about(command.get_about().cloned().unwrap_or_default())
+        .override_usage(HELP_USAGE)
+        .override_help(rendered.render_long_help())
+        .subcommands(command.get_subcommands().map(help_branch))
+}
 
 pub(crate) fn root() -> Command {
     let mut commands: Vec<_> = documents::commands()
         .into_iter()
-        .chain(parts::commands())
         .chain(sources::commands())
         .chain(service::commands())
         .collect();
     commands.push(completion());
-    for (name, text) in TOPICS {
-        commands.push(
+    let help = Command::new("help")
+        .about("Print help for a command or a topic")
+        .override_usage(HELP_USAGE)
+        .override_help(include_str!("../install/help/help.txt").trim_end())
+        .subcommand(
+            Command::new("help")
+                .about("Print help for a command or a topic")
+                .override_usage(HELP_USAGE)
+                .override_help(include_str!("../install/help/help.txt").trim_end()),
+        )
+        .subcommands(commands.iter().map(help_branch))
+        .subcommands(TOPICS.map(|(name, text)| {
             Command::new(name)
                 .about("Help topic")
-                .hide(true)
-                .override_usage(format!("ob help {name}"))
-                .override_help(format!("{NOTICE}\n\n{text}")),
-        );
-    }
-    Command::new("ob")
-        .version(concat!(
-            env!("CARGO_PKG_VERSION"),
-            " (command surface only)"
-        ))
-        .about("Work with OpenBindings interface documents")
-        .override_usage("ob <command> [options]")
-        .override_help(format!("{NOTICE}\n\n{ROOT_HELP}"))
-        .subcommands(commands)
+                .override_usage(HELP_USAGE)
+                .override_help(text.trim_end())
+        }));
+    commands.push(help);
+    value_hints(
+        Command::new("ob")
+            .bin_name("ob")
+            .disable_help_subcommand(true)
+            .version(version())
+            .about("Work with OpenBindings interface documents")
+            .override_usage("ob <command> [options]")
+            .override_help(ROOT_HELP)
+            .subcommands(commands),
+    )
+}
+
+/// The version line `ob --version` prints after `ob`: this ob's version, and
+/// the OpenBindings release and revision it applies, so a CI log records
+/// which text the run was judged by (spine, section 3; choice 3).
+fn version() -> String {
+    format!(
+        "{} (OpenBindings {}, revision {})",
+        env!("CARGO_PKG_VERSION"),
+        openbindings::APPLIED_SPEC_RELEASE,
+        &openbindings::APPLIED_SPEC_REVISION[..7]
+    )
+}
+
+/// What a shell offers for each value, so completion never offers a file
+/// name where a name, a kind, a number or a JSON value belongs: files for
+/// the arguments that take a document or a path to write, and nothing
+/// else. Fixed choices are offered either way.
+fn value_hints(command: Command) -> Command {
+    command
+        .mut_args(|arg| {
+            if !arg.get_action().takes_values() {
+                return arg;
+            }
+            let hint = match arg.get_id().as_str() {
+                "obi" | "delegate-obi" | "before" | "after" | "shared-contract" | "from"
+                | "out" => ValueHint::FilePath,
+                _ => ValueHint::Other,
+            };
+            arg.value_hint(hint)
+        })
+        .mut_subcommands(value_hints)
 }
 
 /// A command whose `--help` is its drafted page, printed as written. Clap
@@ -59,7 +126,7 @@ fn page(
     Command::new(name)
         .about(summary)
         .override_usage(usage)
-        .override_help(format!("{NOTICE}\n\n{text}"))
+        .override_help(text)
 }
 
 fn leaf(
@@ -80,11 +147,9 @@ fn group(
     page(name, summary, text, usage)
 }
 
-fn positional(name: &'static str, help: &'static str, required: bool, repeated: bool) -> Arg {
-    let arg = Arg::new(name)
-        .value_name(name)
-        .help(help)
-        .required(required);
+// An argument's text is its page's row ([described]).
+fn positional(name: &'static str, required: bool, repeated: bool) -> Arg {
+    let arg = Arg::new(name).value_name(name).required(required);
     if repeated {
         arg.num_args(1..)
     } else {
@@ -92,40 +157,28 @@ fn positional(name: &'static str, help: &'static str, required: bool, repeated: 
     }
 }
 
-fn text(name: &'static str, help: &'static str) -> Arg {
-    Arg::new(name).long(name).help(help).action(ArgAction::Set)
+fn text(name: &'static str) -> Arg {
+    Arg::new(name).long(name).action(ArgAction::Set)
 }
 
-fn repeated(name: &'static str, help: &'static str) -> Arg {
-    text(name, help).action(ArgAction::Append)
+fn repeated(name: &'static str) -> Arg {
+    text(name).action(ArgAction::Append)
 }
 
-fn boolean(name: &'static str, help: &'static str) -> Arg {
-    text(name, help)
-        .num_args(0..=1)
-        .require_equals(true)
-        .default_missing_value("true")
-        .default_value("false")
-        .value_name("BOOL")
-        .hide_default_value(true)
-        .hide_possible_values(true)
-        .value_parser(clap::value_parser!(bool))
+/// A flag, which takes no value: `--dry-run`, never `--dry-run=false`
+/// (section 3, choice 79).
+fn boolean(name: &'static str) -> Arg {
+    Arg::new(name).long(name).action(ArgAction::SetTrue)
 }
 
-fn integer(name: &'static str, help: &'static str) -> Arg {
-    text(name, help)
-        .allow_negative_numbers(true)
-        .value_parser(clap::value_parser!(i64))
-}
-
-fn duration(name: &'static str, help: &'static str) -> Arg {
-    text(name, help)
+fn duration(name: &'static str) -> Arg {
+    text(name)
         .allow_negative_numbers(true)
         .value_parser(crate::syntax::duration)
 }
 
-fn choice(name: &'static str, help: &'static str, allowed: &'static [&'static str]) -> Arg {
-    text(name, help).value_parser(clap::builder::PossibleValuesParser::new(
+fn choice(name: &'static str, allowed: &'static [&'static str]) -> Arg {
+    text(name).value_parser(clap::builder::PossibleValuesParser::new(
         allowed.iter().copied(),
     ))
 }
@@ -133,10 +186,9 @@ fn choice(name: &'static str, help: &'static str, allowed: &'static [&'static st
 /// `--name` alone, or `--name=<value>`, repeatable: `--force` applies every
 /// proposal and `--force=<entry>` a named one. An empty value stands for
 /// "every"; the grammar refuses the two forms together.
-fn optional_value(name: &'static str, help: &'static str, value: &'static str) -> Arg {
+fn optional_value(name: &'static str, value: &'static str) -> Arg {
     Arg::new(name)
         .long(name)
-        .help(help)
         .value_name(value)
         .num_args(0..=1)
         .require_equals(true)
@@ -145,7 +197,7 @@ fn optional_value(name: &'static str, help: &'static str, value: &'static str) -
 }
 
 fn format(allowed: &'static [&'static str]) -> Arg {
-    text("format", "Output format")
+    text("format")
         .short('F')
         .value_parser(clap::builder::PossibleValuesParser::new(
             allowed.iter().copied(),
@@ -153,14 +205,18 @@ fn format(allowed: &'static [&'static str]) -> Arg {
         .default_value(allowed[0])
 }
 
+/// The shells `ob completion <shell>` prints a script for.
+const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
+
 fn completion() -> Command {
-    let mut command = Command::new("completion")
+    Command::new("completion")
         .about("Print a shell completion script")
-        .long_about("Print completion for command names, flags, and fixed choices.\nDocument-derived names await the operational implementation.\nRedirect stdout to save the script, then install it using your shell's instructions.");
-    for shell in ["bash", "fish", "powershell", "zsh"] {
-        command = command.subcommand(Command::new(shell).about("Print completion for this shell"));
-    }
-    command
+        .override_usage("ob completion <shell>")
+        .override_help(include_str!("../install/help/completion.txt").trim_end())
+        .arg(
+            positional("shell", true, false)
+                .value_parser(clap::builder::PossibleValuesParser::new(SHELLS)),
+        )
 }
 
 #[cfg(test)]

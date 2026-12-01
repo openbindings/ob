@@ -1,0 +1,3 @@
+# Byte offsets and help text in these fixtures are compared exactly.
+tests/fixtures/validate/** text eol=lf
+tests/fixtures/validate-page.txt text eol=lf

@@ -1,0 +1,14 @@
+warning: draft.obi.json is non-conformant (OBI-02, OBI-06, OBI-12); ob validate draft.obi.json lists the findings
+Task Manager, declares OpenBindings 0.2.0
+
+Operations
+  createTask   neither realized nor consumed
+
+Sources
+  httpApi   unreadable: draft.obi.json:23:16 (at /sources/httpApi)
+
+Bindings
+  createTask.http   createTsk   httpApi
+
+Schemas
+  Task   0 references

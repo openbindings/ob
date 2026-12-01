@@ -1,0 +1,3473 @@
+//! Service sessions using test-only transports and kind roles.
+use crate::{command_id, commands, service, syntax};
+#[path = "service_kind.rs"]
+mod kinds;
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+const TASKS: &str = include_str!("../fixtures/validate/tasks.obi.json");
+const CHALLENGE: &str = include_str!("../fixtures/service-challenge.json");
+const LIST: &str = "[{\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}]\n";
+#[test]
+fn service_driver() {
+    let Ok(args) = std::env::var("OB_SERVICE_FIXTURE_ARGS") else {
+        return;
+    };
+    let args: Vec<String> = serde_json::from_str(&args).unwrap();
+    let mut cmd = commands::root();
+    let mut matches = cmd
+        .try_get_matches_from_mut(std::iter::once("ob".to_owned()).chain(args))
+        .unwrap_or_else(|e| e.exit());
+    let mut path = String::from("ob");
+    while let Some((name, nested)) = matches.remove_subcommand() {
+        path.push(' ');
+        path.push_str(&name);
+        cmd = cmd.find_subcommand(&name).unwrap().clone();
+        matches = nested;
+    }
+    let id = command_id::CommandId::from_path(&path).unwrap();
+    if let Err(msg) = syntax::validate(id, &matches, &cmd) {
+        // As ob prints it, with the hint that follows.
+        let status = crate::usage_error(syntax::refusal(&path, msg)).unwrap();
+        std::process::exit(i32::from(status));
+    }
+    std::process::exit(i32::from(
+        service::run_using(
+            id,
+            &matches,
+            kinds::registry,
+            &crate::output::Warnings::default(),
+        )
+        .unwrap()
+        .unwrap(),
+    ));
+}
+/// Prints the object stored for the document and source the environment
+/// names, for a test that checks what was stored (ob prints none).
+#[test]
+fn stored_context_reader() {
+    let Ok(args) = std::env::var("OB_STORED_CONTEXT_ARGS") else {
+        return;
+    };
+    let [doc, source]: [String; 2] = serde_json::from_str(&args).unwrap();
+    match service::context::stored_text(&doc, &source) {
+        Some(text) => {
+            print!("{text}");
+            std::process::exit(0)
+        }
+        None => std::process::exit(2),
+    }
+}
+struct Dir(tempfile::TempDir);
+struct Run {
+    code: i32,
+    out: String,
+    err: String,
+}
+impl Dir {
+    fn new() -> Self {
+        let dir = Self(
+            tempfile::Builder::new()
+                .prefix("service-")
+                .tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target"))
+                .unwrap(),
+        );
+        fs::write(dir.0.path().join("tasks.obi.json"), TASKS).unwrap();
+        dir
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "service_cases::service_driver",
+            "--nocapture",
+            "--quiet",
+        ])
+        .current_dir(self.0.path())
+        .env(
+            "OB_SERVICE_FIXTURE_ARGS",
+            serde_json::to_string(args).unwrap(),
+        )
+        .env("OB_SERVICE_FIXTURE_HTTP", "1")
+        .env("OB_CONFIG_DIR", self.path("config"))
+        .env("TMPDIR", self.0.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        cmd
+    }
+    /// The object stored for `doc` and `source`, as stored, if any.
+    fn stored(&self, doc: &str, source: &str) -> Option<String> {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "service_cases::stored_context_reader",
+                "--nocapture",
+                "--quiet",
+            ])
+            .current_dir(self.0.path())
+            .env(
+                "OB_STORED_CONTEXT_ARGS",
+                serde_json::to_string(&[doc, source]).unwrap(),
+            )
+            .env("OB_CONFIG_DIR", self.path("config"))
+            .output()
+            .unwrap();
+        let run = Run::from_output(output);
+        (run.code == 0).then_some(run.out)
+    }
+    /// The stored object, read as JSON.
+    fn stored_json(&self, doc: &str, source: &str) -> serde_json::Value {
+        serde_json::from_str(&self.stored(doc, source).expect("context is stored")).unwrap()
+    }
+    fn run(&self, args: &[&str], stdin: &str) -> Run {
+        let mut child = self.command(args).spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        Run::from_output(child.wait_with_output().unwrap())
+    }
+    fn invoke(&self, extra: &[&str]) -> Run {
+        let mut args = vec!["invoke", "tasks.obi.json"];
+        args.extend(extra);
+        self.run(&args, "")
+    }
+    fn store(&self) {
+        self.run(
+            &["context", "set", "tasks.obi.json", "httpApi", "-"],
+            r#"{"apiKey":"fixture-key"}"#,
+        )
+        .exact(0, "", "stored context for tasks.obi.json httpApi\n");
+    }
+    fn echo(&self, mode: &str, kind: &str, schemas: &str) {
+        fs::write(self.path("echo"),format!(r#"{{"openbindings":"0.2.0","operations":{{"echo":{{{schemas}}}}},"sources":{{"s":{{"kind":"{kind}"}}}},"bindings":{{"b":{{"source":"s","operation":"echo","data":"{mode}"}}}}}}"#)).unwrap();
+    }
+}
+impl Run {
+    fn from_output(o: Output) -> Self {
+        let s = String::from_utf8(o.stdout).unwrap();
+        let out = s
+            .strip_prefix("\nrunning 1 test\n")
+            .unwrap_or_else(|| panic!("test harness: {s}"))
+            .to_owned();
+        crate::warnings::check(out.as_bytes(), &o.stderr);
+        Self {
+            code: o.status.code().unwrap_or(-1),
+            out,
+            err: String::from_utf8(o.stderr).unwrap(),
+        }
+    }
+    fn exact(&self, code: i32, out: &str, err: &str) {
+        assert_eq!(
+            (self.code, self.out.as_str(), self.err.as_str()),
+            (code, out, err)
+        );
+    }
+}
+#[test]
+fn j1_j30_discovery_and_direct_urls() {
+    let d = Dir::new();
+    // An origin is looked up at its well-known path, any other URL as given
+    // (R1); every command reads a URL, so ob invoke lists what it read.
+    for url in [
+        "https://api.example.com",
+        "https://contracts.example.com/acme/tasks-2.0.0.obi.json",
+    ] {
+        let r = d.run(&["invoke", url], "");
+        assert_eq!(r.code, 2, "{}", r.err);
+        assert!(
+            r.err.starts_with("error: ob invoke needs <operation>"),
+            "{}",
+            r.err
+        );
+    }
+    let none = d.run(&["invoke", "https://www.example.com", "listTasks"], "");
+    assert_eq!(none.code, 1, "{}", none.err);
+    assert!(
+        none.err.starts_with(
+            "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found"
+        ),
+        "{}",
+        none.err
+    );
+    // R1 and STYLE S13: an origin that publishes no OBI is the definite
+    // answer 1 for every command, the context commands too.
+    for args in [
+        &["context", "set", "https://www.example.com", "httpApi", "-"][..],
+        &["context", "list", "https://www.example.com"][..],
+        &["context", "remove", "https://www.example.com", "httpApi"][..],
+    ] {
+        let r = d.run(args, "{}");
+        assert_eq!(r.code, 1, "{args:?}: {}", r.err);
+        assert!(
+            r.err
+                .starts_with("error: no OBI is published at https://www.example.com")
+                && r.err.contains("(ERR_NO_OBI_PUBLISHED)"),
+            "{args:?}: {}",
+            r.err
+        );
+    }
+    let gated = d.run(&["invoke", "https://partners.example.com", "listTasks"], "");
+    assert_eq!(gated.code, 2, "{}", gated.err);
+    assert!(
+        gated.err.contains(
+            "asks for sign-in (401), which ob does not supply (ERR_DOCUMENT_UNREADABLE)\nhint: fetch it with a tool that holds the credential"
+        ),
+        "{}",
+        gated.err
+    );
+}
+#[test]
+fn j22_preflight_context_storage_replacement_and_masking() {
+    let d = Dir::new();
+    d.invoke(&["listTasks","--preflight"]).exact(3,&format!("{{\"binding\":\"listTasks.http\",\"source\":\"httpApi\",\"challenge\":{}}}\n",CHALLENGE.trim_end()),"error: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: supply it with ob context set tasks.obi.json httpApi - (an object the schema above describes), or for one call with --context @FILE\n");
+    d.invoke(&["listTasks"]).exact(3,"","using binding listTasks.http\nerror: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke tasks.obi.json listTasks --preflight prints what to supply; ob context set tasks.obi.json httpApi - stores it\n");
+    d.store();
+    d.invoke(&["acme.tasks.listTasks", "--preflight"]).exact(
+        0,
+        "{\"binding\":\"listTasks.http\",\"source\":\"httpApi\",\"challenge\":null}\n",
+        "",
+    );
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
+    d.run(&["context", "list"], "").exact(
+        0,
+        "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    no\n",
+        "",
+    );
+    // Given a document and a source, that one record (choice 71); a
+    // document or source with nothing stored lists none, exit 0, when ob
+    // can read the document and it has the source; one it cannot read is
+    // an error (choice 73).
+    let one =
+        "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    no\n";
+    d.run(&["context", "list", "tasks.obi.json", "httpApi"], "")
+        .exact(0, one, "");
+    d.run(&["context", "list", "tasks.obi.json"], "")
+        .exact(0, one, "");
+    let none = "DOCUMENT   SOURCE   MEMBERS   STALE\n";
+    d.run(&["context", "list", "tasks.obi.json", "mcpServer"], "")
+        .exact(0, none, "");
+    d.run(&["context", "list", "other.obi.json"], "").exact(
+        2,
+        "",
+        "error: other.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+    );
+    assert_eq!(
+        d.run(&["context", "show", "tasks.obi.json", "httpApi"], "")
+            .code,
+        2
+    );
+    let json = d.run(&["context", "list", "-F", "json"], "");
+    let report: serde_json::Value = serde_json::from_str(&json.out).unwrap();
+    assert_eq!(
+        report["contexts"][0]["context"],
+        serde_json::json!({"apiKey":{"masked":true}})
+    );
+    assert!(!json.out.contains("fixture-key"));
+    let unchanged = d.run(
+        &["context", "set", "tasks.obi.json", "httpApi", "-"],
+        r#"{ "apiKey" : "fixture-key" }"#,
+    );
+    unchanged.exact(0, "", "no change\n");
+    d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
+        .exact(
+            0,
+            "",
+            "removed the context stored for tasks.obi.json httpApi\n",
+        );
+    d.run(
+        &["invoke", "tasks.obi.json", "listTasks", "--context", "-"],
+        r#"{"apiKey":"one-call"}"#,
+    )
+    .exact(0, LIST, "using binding listTasks.http\n");
+    assert_eq!(d.invoke(&["listTasks", "--preflight"]).code, 3);
+}
+/// J21, then J23, which continues it, in the sessions' installation: this
+/// ob invokes example.openapi@1 built in and nothing else, so createTask's
+/// binding createTask.mcp, of kind example.mcp@1, is one it cannot invoke.
+#[test]
+fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
+    let d = Dir::new();
+    d.store();
+    let input = r#"{"title":"Plan"}"#;
+    // J21: the operation's only binding this ob can invoke carries the
+    // call; createTask.mcp is passed over without a word.
+    d.invoke(&["createTask", "--input", input]).exact(
+        0,
+        "{\"id\":\"t_2\",\"title\":\"Plan\",\"done\":false}\n",
+        "using binding createTask.http\n",
+    );
+    d.invoke(&["createTask","--binding","httpApi","--input",r#"{"title":"Review the plan"}"#,"--frames"]).exact(0,"{\"kind\":\"output\",\"value\":{\"id\":\"t_3\",\"title\":\"Review the plan\",\"done\":false}}\n{\"kind\":\"complete\"}\n","using binding createTask.http\n");
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "httpApi",
+        "--input",
+        r#"{"title":""}"#,
+    ])
+    .exact(
+        0,
+        "{\"problem\":\"title must not be empty\"}\n",
+        "using binding createTask.http\n",
+    );
+    d.invoke(&["createTask","--binding","httpApi","--input",r#"{"title":5}"#]).exact(3,"","error: input 1 fails the input schema of createTask; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /title: type: 5 is not a string\nhint: ob show tasks.obi.json createTask shows its input schema\n");
+    let r = d.invoke(&["listTasks"]);
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|v| v["title"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Plan the release", "Plan", "Review the plan"]
+    );
+    // J23: a source's key names the operation's one binding through that
+    // source (choice 65), and ob never falls back to one not named.
+    // The error names the binding and its kind, and its hint is the call
+    // through the binding this ob can invoke (STYLE S6).
+    d.invoke(&["createTask", "--binding", "mcpServer", "--input", input])
+        .exact(
+            2,
+            "",
+            "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\n",
+        );
+    // An ordered list passes over only bindings ob cannot invoke.
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "mcpServer",
+        "--binding",
+        "httpApi",
+        "--input",
+        input,
+    ])
+    .exact(
+        0,
+        "{\"id\":\"t_4\",\"title\":\"Plan\",\"done\":false}\n",
+        "using binding createTask.http\n",
+    );
+    d.invoke(&["createTask","--binding","createTask.htp","--input",input]).exact(2,"","error: createTask has no binding named \"createTask.htp\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean createTask.http?\n");
+    // Several bindings through the source named: ob lists them and stops.
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(d.path("tasks.obi.json")).unwrap()).unwrap();
+    doc["bindings"]["createTask.http2"] = doc["bindings"]["createTask.http"].clone();
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    d.invoke(&["createTask", "--binding", "httpApi", "--input", input]).exact(
+        3,
+        "",
+        "error: createTask has 2 bindings through source httpApi; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke tasks.obi.json createTask --binding createTask.http2 --input '{\"title\":\"Plan\"}'\n",
+    );
+}
+/// Several bindings ob can invoke, one through a delegate: without
+/// --binding ob lists them, the delegate named in its row, and stops; an
+/// ordered list uses the first it can invoke, though a later one could be
+/// invoked too; a source's key names its one binding. The delegate is a
+/// test-only registration this ob's delegate add refuses (choice 74), so
+/// the test stands for no session.
+#[test]
+fn several_invocable_bindings_are_listed_and_an_ordered_list_uses_the_first() {
+    let d = Dir::new();
+    fs::write(
+        d.path("two"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"s":{"kind":"fixture.echo"},"remote":{"kind":"fixture.delegate"}},"bindings":{"b":{"source":"s","operation":"echo","data":"echo"},"b.remote":{"source":"remote","operation":"echo","data":"echo","preference":3}}}"#,
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["invoke", "two", "echo"];
+        args.extend(extra);
+        args.extend(["--input", "1"]);
+        d.run(&args, "")
+    };
+    run(&[]).exact(
+        3,
+        "",
+        "error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  b          s        fixture.echo\n  b.remote   remote   fixture.delegate   preference 3, through delegate d_91c2\nhint: ob invoke two echo --binding b --input 1\nhint: ob invoke two echo --binding b.remote --input 1\n",
+    );
+    run(&["--binding", "b.remote", "--binding", "b"]).exact(0, "1\n", "using binding b.remote\n");
+    run(&["--binding", "remote", "--binding", "s"]).exact(0, "1\n", "using binding b.remote\n");
+    run(&["--binding", "s", "--binding", "remote"]).exact(0, "1\n", "using binding b\n");
+}
+#[test]
+fn j18_reachable_external_refuses_before_context_and_dispatch() {
+    let d = Dir::new();
+    let doc=TASKS.replace("\"done\": { \"type\": \"boolean\" }",r#""done": { "type": "boolean" }, "dueDate": {"$ref":"https://schemas.example.com/common/date.json"}"#);
+    assert_ne!(TASKS, doc);
+    fs::write(d.path("tasks.obi.json"), doc).unwrap();
+    let expected = "error: the output schema of listTasks references a schema tasks.obi.json does not contain, so nothing was sent (ERR_EXTERNAL_SCHEMA)\n  https://schemas.example.com/common/date.json, through #/schemas/Task (at /schemas/Task/properties/dueDate/$ref)\nhint: ob bundle tasks.obi.json embeds it\n";
+    d.invoke(&["listTasks"]).exact(3, "", expected);
+    d.invoke(&["listTasks", "--preflight"])
+        .exact(3, "", expected);
+    d.invoke(&["listTasks", "--frames"]).exact(
+        3,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_EXTERNAL_SCHEMA\"}}\n",
+        expected,
+    );
+}
+
+/// Every exit 1 of a call that had opened says, in ob's own sentence and
+/// before any words relayed, that the call may have taken effect: a failure
+/// the kind reports, the deadline and the binding's cancellation alike
+/// (choice 79).
+#[test]
+fn a_call_that_opened_and_did_not_complete_may_have_taken_effect() {
+    let d = Dir::new();
+    let call = |extra: &[&str]| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, "")
+    };
+    d.echo("fail", "fixture.echo", "");
+    call(&[]).exact(
+        1,
+        "",
+        "using binding b\nerror: b did not complete; the call may have taken effect (ERR_EXECUTION_FAILED)\n",
+    );
+    d.echo("wait", "fixture.echo", "");
+    call(&["--timeout", "300ms"]).exact(
+        1,
+        "",
+        "using binding b\nerror: the 300ms deadline for the call passed; the call may have taken effect (ERR_CANCELLED)\n",
+    );
+}
+
+/// A call through a deprecated operation or binding is warned of before
+/// it opens, where `using binding` prints (choice 79); preflight calls
+/// nothing and names the binding in its value.
+#[test]
+fn a_deprecated_operation_or_binding_is_warned_of_before_the_call() {
+    let d = Dir::new();
+    fs::write(
+        d.path("old"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{"deprecated":true}},"sources":{"s":{"kind":"fixture.echo"}},"bindings":{"echo.s":{"source":"s","operation":"echo","data":"echo","deprecated":true}}}"#,
+    )
+    .unwrap();
+    d.run(&["invoke", "old", "echo", "--input", "1"], "").exact(
+        0,
+        "1\n",
+        "warning: operation echo is deprecated\nwarning: binding echo.s is deprecated\nusing binding echo.s\n",
+    );
+    let preflight = d.run(&["invoke", "old", "echo", "--preflight"], "");
+    assert!(!preflight.err.contains("deprecated"), "{}", preflight.err);
+}
+
+#[test]
+fn streams_exchange_unary_many_empty_and_late_failures() {
+    let d = Dir::new();
+    d.echo(
+        "echo",
+        "fixture.echo",
+        r#""input":{"type":"integer"},"output":{"type":"integer"}"#,
+    );
+    let call = |args: &[&str], stdin: &str| {
+        let mut v = vec!["invoke", "echo", "echo"];
+        v.extend(args);
+        d.run(&v, stdin)
+    };
+    fs::write(d.path("values"), "3 4\n5").unwrap();
+    call(
+        &["--input", "1", "--input", "-", "--input", "@values"],
+        "2 ",
+    )
+    .exact(0, "1\n2\n3\n4\n5\n", "using binding b\n");
+    call(&["--frames"], "").exact(0, "{\"kind\":\"complete\"}\n", "using binding b\n");
+    let bad = call(&["--input", "-", "--frames"], "1 false");
+    assert_eq!(bad.code, 1);
+    assert!(bad.out.ends_with(
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n"
+    ));
+    d.echo(
+        "invalid-output",
+        "fixture.echo",
+        r#""output":{"type":"integer"}"#,
+    );
+    let bad = call(&[], "");
+    assert_eq!(bad.code, 1);
+    assert_eq!(bad.out, "1\n");
+    d.echo("late-refusal", "fixture.echo", "");
+    let refused = call(&["--frames"], "");
+    assert_eq!(refused.code, 3);
+    assert_eq!(
+        refused.out,
+        "{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"error\",\"error\":{\"code\":\"ERR_REFUSED\",\"data\":{\"reason\":\"closed\"}}}\n"
+    );
+    // The fixture waits forever; the deadline is long enough that it passes
+    // during the call, not while ob still reads the document on a slow runner.
+    d.echo("wait", "fixture.echo", "");
+    let timed = call(&["--timeout", "2s", "--frames"], "");
+    assert_eq!(timed.code, 1, "{}", timed.err);
+    assert!(timed.out.contains("ERR_CANCELLED"));
+}
+#[cfg(unix)]
+fn terminal(d: &Dir, args: &[&str], steps: &[(&str, &str)]) -> Run {
+    terminal_answering_after(d, 0.0, args, steps)
+}
+/// A person who takes `pause` seconds to answer each prompt.
+#[cfg(unix)]
+fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, &str)]) -> Run {
+    let out = Command::new("python3")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/service_terminal.py"))
+        .arg(std::env::current_exe().unwrap())
+        .current_dir(d.0.path())
+        .env(
+            "OB_SERVICE_FIXTURE_ARGS",
+            serde_json::to_string(args).unwrap(),
+        )
+        .env(
+            "OB_SERVICE_TTY_STEPS",
+            serde_json::to_string(steps).unwrap(),
+        )
+        // Relative, so a question that names it reads one way everywhere.
+        .env("OB_CONFIG_DIR", "config")
+        .env("TMPDIR", d.0.path())
+        .env("OB_SERVICE_TTY_PAUSE", pause.to_string())
+        .output()
+        .unwrap();
+    Run::from_output(out)
+}
+#[cfg(unix)]
+#[test]
+fn j18_j21_terminal_challenge_never_echoes_the_answer() {
+    let d = Dir::new();
+    let r = terminal(
+        &d,
+        &["invoke", "tasks.obi.json", "listTasks"],
+        &[
+            ("> ", "2"),
+            ("not echoed):", "private-fixture-key"),
+            ("[Y/n] ", "y"),
+        ],
+    );
+    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
+}
+#[cfg(unix)]
+#[test]
+fn terminal_oauth_branch_offers_browser_and_accepts_private_manual_token() {
+    let d = Dir::new();
+    let r = terminal(
+        &d,
+        &["invoke", "tasks.obi.json", "listTasks", "--preflight"],
+        &[
+            ("> ", "1"),
+            ("browser at auth.example.com for Access token? [y/N] ", "n"),
+            ("not echoed):", "private-fixture-token"),
+            ("[Y/n] ", "n"),
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(!r.err.contains("private-fixture-token"));
+    assert!(!d.path("config").exists());
+    assert_eq!(
+        r.out,
+        "{\"binding\":\"listTasks.http\",\"source\":\"httpApi\",\"challenge\":null}\n"
+    );
+}
+/// e2e5 consumer F4: an answer the person declines to store serves this
+/// attempt alone. --preflight, whose JSON and exit stay as documented, and
+/// a call say so alike, with the command that stores it; that command
+/// names what the store holds, since ob context set replaces it.
+#[cfg(unix)]
+#[test]
+fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
+    let d = Dir::new();
+    let steps = [
+        ("> ", "2"),
+        ("not echoed):", "private-fixture-key"),
+        ("[Y/n] ", "n"),
+    ];
+    let asked = "listTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] n\n";
+    let warning = "warning: the answer for source httpApi was not stored, so the next call needs it again\nhint: ob context set tasks.obi.json httpApi - stores it\n";
+    terminal(
+        &d,
+        &["invoke", "tasks.obi.json", "listTasks", "--preflight"],
+        &steps,
+    )
+    .exact(
+        0,
+        "{\"binding\":\"listTasks.http\",\"source\":\"httpApi\",\"challenge\":null}\n",
+        &format!("{asked}{warning}"),
+    );
+    terminal(&d, &["invoke", "tasks.obi.json", "listTasks"], &steps).exact(
+        0,
+        LIST,
+        &format!("using binding listTasks.http\n{asked}{warning}"),
+    );
+    assert!(!d.path("config").exists());
+    d.echo("region", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"apiKey":"private-kept"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[("region: ", "eu-west"), ("[Y/n] ", "n")],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
+    assert!(r.err.ends_with("[Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it in place of the stored object, which lacks region, and holds apiKey, a member this challenge does not ask for\n"), "{}", r.err);
+    // A member the challenge asked for is not named as one it does not ask
+    // for (choice 75); what it requires and the object lacks is.
+    d.echo("pin", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"pin":"private-old"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for echo s; added 1 member: pin; removed 1 member: apiKey\n",
+    );
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[
+            ("not echoed):", "private-new"),
+            ("count: ", "2"),
+            ("[Y/n] ", "n"),
+        ],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "2\n"), "{}", r.err);
+    assert!(
+        r.err
+            .ends_with("hint: ob context set echo s - stores it in place of the stored object, which lacks count\n"),
+        "{}",
+        r.err
+    );
+}
+
+#[test]
+fn context_matches_only_its_document_source_kind_and_exact_data() {
+    let d = Dir::new();
+    d.echo("context-keys", "fixture.echo", "");
+    let args = ["invoke", "echo", "echo"];
+    let set = ["context", "set", "echo", "s", "-"];
+    let secret = r#"{"kept":"private-fixture-key","nested":{"secret":"hidden"}}"#;
+    let original = fs::read_to_string(d.path("echo")).unwrap();
+    d.run(&set, secret)
+        .exact(0, "", "stored context for echo s\n");
+    d.run(&args, "")
+        .exact(0, "[\"kept\",\"nested\"]\n", "using binding b\n");
+    d.run(
+        &["invoke", "echo", "echo", "--context", "-"],
+        r#"{"new":"only"}"#,
+    )
+    .exact(0, "[\"new\"]\n", "using binding b\n");
+    d.run(&args, "")
+        .exact(0, "[\"kept\",\"nested\"]\n", "using binding b\n");
+    fs::write(d.path("other"), &original).unwrap();
+    d.run(&["invoke", "other", "echo"], "")
+        .exact(0, "[]\n", "using binding b\n");
+    d.run(&["invoke", "-", "echo"], &original)
+        .exact(0, "[]\n", "using binding b\n");
+    fs::write(
+        d.path("echo"),
+        original.replace(
+            "\"kind\":\"fixture.echo\"",
+            "\"kind\":\"fixture.echo\",\"description\":\"changed\"",
+        ),
+    )
+    .unwrap();
+    d.run(&args, "")
+        .exact(0, "[\"kept\",\"nested\"]\n", "using binding b\n");
+    let earlier = "; replaced the context stored when s had a different kind or data";
+    for data in [
+        "null",
+        "9007199254740992",
+        "9007199254740993",
+        r#"{"endpoint":"other"}"#,
+    ] {
+        fs::write(
+            d.path("echo"),
+            original.replace(
+                "\"kind\":\"fixture.echo\"",
+                &format!("\"kind\":\"fixture.echo\",\"data\":{data}"),
+            ),
+        )
+        .unwrap();
+        d.run(&args, "").exact(0, "[]\n", "using binding b\n");
+        d.run(&set, secret)
+            .exact(0, "", &format!("stored context for echo s{earlier}\n"));
+    }
+    fs::write(
+        d.path("echo"),
+        original.replace("fixture.echo", "fixture.delegate"),
+    )
+    .unwrap();
+    d.run(&set, secret)
+        .exact(0, "", &format!("stored context for echo s{earlier}\n"));
+    d.run(&["invoke", "echo", "echo", "--context", "-"], secret)
+        .exact(
+            0,
+            "[]\n",
+            "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\n",
+        );
+    d.run(&args, "").exact(0, "[]\n", "using binding b\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dir = d.path("config/contexts");
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+        for item in fs::read_dir(dir).unwrap() {
+            let f = item.unwrap();
+            assert_eq!(f.metadata().unwrap().mode() & 0o777, 0o600);
+            assert!(!f.file_name().to_string_lossy().contains("private"));
+        }
+    }
+}
+#[test]
+fn context_admission_atomicity_and_explicit_reveal() {
+    let d = Dir::new();
+    d.store();
+    let set = ["context", "set", "tasks.obi.json", "httpApi", "-"];
+    for bad in [
+        "12",
+        "null",
+        "not JSON",
+        "{} {}",
+        "{\"a\":[{\"secret\":1,\"secr\\u0065t\":2}]}",
+    ] {
+        let r = d.run(&set, bad);
+        assert_eq!(r.code, 2);
+        assert!(r.out.is_empty());
+        assert!(!r.err.contains("secret"));
+    }
+    assert_eq!(
+        d.stored_json("tasks.obi.json", "httpApi"),
+        serde_json::json!({"apiKey":"fixture-key"})
+    );
+    for args in [
+        vec!["context", "set", "-", "httpApi", "-"],
+        vec!["context", "set", "missing", "httpApi", "-"],
+        vec!["context", "set", "tasks.obi.json", "absent", "-"],
+        vec![
+            "context",
+            "set",
+            "tasks.obi.json",
+            "httpApi",
+            "{\"private\":1}",
+        ],
+    ] {
+        let r = d.run(&args, "");
+        assert_eq!(r.code, 2);
+        assert!(r.out.is_empty());
+        assert!(!r.err.contains("private"));
+    }
+    let typo = d.run(&["context", "set", "tasks.obi.json", "htpApi", "-"], "{}");
+    assert_eq!(typo.code, 2);
+    assert!(typo.err.contains("did you mean httpApi?"));
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
+}
+#[test]
+fn preflight_outcomes_execution_disclosure_and_frames() {
+    let d = Dir::new();
+    let run = |args: &[&str]| {
+        let mut v = vec!["invoke", "echo", "echo"];
+        v.extend(args);
+        d.run(&v, "")
+    };
+    for (mode, status, code) in [
+        ("preflight-error", 4, "ERR_EXECUTION_FAILED"),
+        ("preflight-refused", 3, "ERR_REFUSED"),
+    ] {
+        d.echo(mode, "fixture.echo", "");
+        let r = run(&["--preflight"]);
+        assert_eq!(r.code, status);
+        assert!(r.err.contains(code));
+        assert!(r.out.is_empty());
+    }
+    d.echo("echo", "fixture.exec", "");
+    let denied = run(&["--frames"]);
+    assert_eq!(denied.code, 3);
+    assert!(denied.err.contains("Runs the executable"));
+    assert!(denied.out.contains("ERR_REFUSED"));
+    run(&["--yes", "--input", "1"]).exact(
+        0,
+        "1\n",
+        "using binding b\nfixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n",
+    );
+    run(&["--preflight"]).exact(
+        0,
+        "{\"binding\":\"b\",\"source\":\"s\",\"challenge\":null}\n",
+        "",
+    );
+    d.echo("late-challenge", "fixture.delegate", "");
+    let refused = run(&["--frames"]);
+    assert_eq!(refused.code, 3);
+    assert!(refused.err.contains("delegate d_91c2"));
+    assert!(refused.err.contains("source s"));
+    assert_eq!(
+        refused.out,
+        format!(
+            "{{\"kind\":\"error\",\"error\":{{\"code\":\"CONTEXT_REQUIRED\",\"data\":{}}}}}\n",
+            CHALLENGE.trim_end()
+        )
+    );
+}
+#[test]
+fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
+    let d = Dir::new();
+    let invalid = d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.mcp",
+        "--binding",
+        "listTasks.http",
+    ]);
+    assert_eq!(invalid.code, 2);
+    assert!(invalid.err.contains("ERR_BINDING_NOT_FOUND"));
+    let unknown = d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.mcp",
+        "--binding",
+        "typo",
+    ]);
+    assert_eq!(unknown.code, 2);
+    // createTask.mcp's kind, example.mcp@1, is one this ob cannot invoke.
+    d.store();
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.mcp",
+        "--binding",
+        "createTask.http",
+        "--input",
+        r#"{"title":"ok"}"#,
+    ])
+    .exact(
+        0,
+        "{\"id\":\"t_2\",\"title\":\"ok\",\"done\":false}\n",
+        "using binding createTask.http\n",
+    );
+    d.invoke(&["createTask", "--binding", "createTask.mcp"]).exact(
+        2,
+        "",
+        "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http\n",
+    );
+}
+/// e2e8 (r8-sessions finding 4): one binding named is worded as one, and
+/// several as several, each listed with its source and kind; the hints are
+/// the calls through the operation's bindings this ob can invoke, or, when
+/// it can invoke none, ob kind.
+#[test]
+fn naming_bindings_this_ob_cannot_invoke_gives_the_calls_it_can_make() {
+    let d = Dir::new();
+    let mut doc: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    doc["sources"]["grpcApi"] = serde_json::json!({"kind": "example.grpc@1"});
+    doc["bindings"]["createTask.grpc"] =
+        serde_json::json!({"operation": "createTask", "source": "grpcApi"});
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    let call = "hint: ob invoke tasks.obi.json createTask --binding createTask.http\n";
+    // The same binding named twice, by its source and by its key, is one.
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "mcpServer",
+        "--binding",
+        "createTask.mcp",
+    ])
+    .exact(
+        2,
+        "",
+        &format!("error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\n{call}"),
+    );
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.grpc",
+        "--binding",
+        "mcpServer",
+    ])
+    .exact(
+        2,
+        "",
+        &format!("error: this ob cannot invoke any of the named bindings of createTask (ERR_BINDING_NOT_FOUND)\n  createTask.grpc   grpcApi     example.grpc@1\n  createTask.mcp    mcpServer   example.mcp@1\n{call}"),
+    );
+    // With no binding this ob can invoke, ob kind is the next step.
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("createTask.http");
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    d.invoke(&["createTask", "--binding", "mcpServer"]).exact(
+        2,
+        "",
+        "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob kind shows the kinds this ob supports, and for what\n",
+    );
+    // Nor with none named: each binding's kind is why (choice 77).
+    let kinds = "hint: ob kind shows the kinds this ob supports, and for what\n";
+    d.invoke(&["createTask"]).exact(
+        2,
+        "",
+        &format!("error: createTask has no binding this ob can invoke (ERR_BINDING_NOT_FOUND)\n  createTask.grpc   grpcApi     example.grpc@1\n  createTask.mcp    mcpServer   example.mcp@1\n{kinds}"),
+    );
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("createTask.grpc");
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    d.invoke(&["createTask"]).exact(
+        2,
+        "",
+        &format!("error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\n{kinds}"),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_late_challenge_replays_input_without_consuming_the_terminal_answer() {
+    let d = Dir::new();
+    d.echo("challenge-after-input", "fixture.echo", "");
+    fs::write(d.path("pending"), "{\"number\":9007199254740993}").unwrap();
+    for source in ["-", "@pending"] {
+        let mut steps = vec![];
+        if source == "-" {
+            steps.push(("", r#"{"number":9007199254740993}"#));
+        }
+        steps.extend([
+            ("> ", "2"),
+            ("not echoed):", "private-fixture-key"),
+            ("[Y/n] ", "n"),
+        ]);
+        let run = terminal(&d, &["invoke", "echo", "echo", "--input", source], &steps);
+        assert_eq!(run.code, 0, "{}", run.err);
+        assert_eq!(run.out, "{\"number\":9007199254740993}\n");
+        assert!(!run.err.contains("private-fixture-key"));
+        assert!(!d.path("config").exists());
+    }
+}
+
+fn next_output(child: &mut std::process::Child) -> std::io::BufReader<std::process::ChildStdout> {
+    use std::{
+        io::{BufRead, BufReader},
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        for expected in [
+            "\n",
+            "running 1 test\n",
+            "{\"kind\":\"output\",\"value\":1}\n",
+        ] {
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, expected);
+            line.clear();
+        }
+        let _ = tx.send(reader);
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|error| {
+            let _ = child.kill();
+            panic!("no live output: {error}")
+        })
+}
+
+#[test]
+fn duplex_output_arrives_while_the_input_pipe_is_still_open() {
+    use std::io::Read;
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", "");
+    let mut child = d
+        .command(&["invoke", "echo", "echo", "--input", "-", "--frames"])
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"1 ").unwrap();
+    let mut reader = next_output(&mut child);
+    child.stdin.take().unwrap().write_all(b"2 ").unwrap();
+    let mut rest = String::new();
+    reader.read_to_string(&mut rest).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(
+        rest,
+        "{\"kind\":\"output\",\"value\":2}\n{\"kind\":\"complete\"}\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
+    use std::io::Read;
+    let d = Dir::new();
+    d.echo("wait-after-output", "fixture.echo", "");
+    let mut child = d
+        .command(&["invoke", "echo", "echo", "--input", "-", "--frames"])
+        .spawn()
+        .unwrap();
+    // The first value, which ob reads before it opens the call (choice 75).
+    child.stdin.as_mut().unwrap().write_all(b"1 ").unwrap();
+    let mut reader = next_output(&mut child);
+    let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+    let mut rest = String::new();
+    reader.read_to_string(&mut rest).unwrap();
+    assert_eq!(
+        rest,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n"
+    );
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(130));
+    assert_eq!(
+        out.stderr,
+        b"using binding b\nerror: cancelled (ERR_CANCELLED)\n"
+    );
+}
+
+#[test]
+fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
+    let d = Dir::new();
+    d.echo("close", "fixture.echo", "");
+    let run = |extra: &[&str]| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, "")
+    };
+    // Nothing is sent under a deadline that has already passed.
+    for duration in ["0", "-1ms"] {
+        for extra in ["--frames", "--preflight"] {
+            run(&["--timeout", duration, extra]).exact(
+                2,
+                "",
+                "error: --timeout takes a positive duration, such as 30s\nhint: ob invoke --help shows the syntax\n",
+            );
+        }
+    }
+    assert_eq!(run(&["--preflight", "--frames"]).code, 2);
+    let closed = run(&["--frames", "--input", "@tasks.obi.json", "--input", "2"]);
+    assert_eq!(closed.code, 0);
+    assert_eq!(
+        closed.out,
+        "{\"kind\":\"input_closed\"}\n{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"complete\"}\n"
+    );
+    d.echo("echo", "fixture.echo", "");
+    // The call opened before the input proved unreadable: it may have taken effect.
+    let invalid_stream = d.run(
+        &["invoke", "echo", "echo", "--input", "-", "--frames"],
+        "1 [",
+    );
+    assert_eq!(invalid_stream.code, 1);
+    assert!(
+        invalid_stream
+            .out
+            .ends_with("{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n")
+    );
+    for extra in [
+        vec!["--input", "bad-json"],
+        vec!["--input", "@nonexistent"],
+        vec!["--context", r#"{"private":"fixture-secret"}"#],
+    ] {
+        let usage = run(&extra);
+        assert_eq!(usage.code, 2);
+        assert!(!usage.err.contains("fixture-secret"));
+    }
+}
+#[test]
+fn context_json_reports_validate_against_their_published_schemas() {
+    use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
+    use openbindings_json_schema_evaluator::DefaultEvaluator;
+    let d = Dir::new();
+    let check = |raw: &str, report: &Run| {
+        let uri = "https://report.example/1/report.json";
+        let common = include_str!("../../schemas/reports/1/common.json");
+        let schemas = ExternalSchemas::new(
+            [(uri, raw), ("https://report.example/1/common.json", common)].map(|(uri, schema)| {
+                ExternalSchema {
+                    uri: uri.into(),
+                    document: JsonValue::parse(schema).unwrap(),
+                }
+            }),
+        )
+        .unwrap();
+        let prepared = schemas.prepare(uri, &DefaultEvaluator::new()).unwrap();
+        assert_eq!(report.code, 0);
+        assert!(matches!(
+            prepared.evaluate(&JsonValue::parse(&report.out).unwrap()),
+            ValueOutcome::Satisfies
+        ));
+    };
+    const LIST_SCHEMA: &str = include_str!("../../schemas/reports/1/context-list.json");
+    check(LIST_SCHEMA, &d.run(&["context", "list", "-F", "json"], ""));
+    fs::write(
+        d.path("context.json"),
+        r#"{"integer":900719925474099312345,"text":"line\nbreak"}"#,
+    )
+    .unwrap();
+    d.run(
+        &[
+            "context",
+            "set",
+            "tasks.obi.json",
+            "httpApi",
+            "@context.json",
+        ],
+        "",
+    )
+    .exact(0, "", "stored context for tasks.obi.json httpApi\n");
+    check(LIST_SCHEMA, &d.run(&["context", "list", "-F", "json"], ""));
+    let one = ["context", "list", "tasks.obi.json", "httpApi", "-F", "json"];
+    let masked = d.run(&one, "");
+    check(LIST_SCHEMA, &masked);
+    assert!(!masked.out.contains("900719925474099312345"));
+    assert!(
+        d.stored("tasks.obi.json", "httpApi")
+            .unwrap()
+            .contains("900719925474099312345")
+    );
+    fs::remove_file(d.path("tasks.obi.json")).unwrap();
+    d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
+        .exact(
+            0,
+            "",
+            "removed the context stored for tasks.obi.json httpApi\n",
+        );
+    // The record outlived its document; with neither, ob reads the
+    // document to tell absent from mistyped, and says it does not exist
+    // (choice 73).
+    d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
+        .exact(
+            2,
+            "",
+            "error: tasks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+        );
+}
+
+/// A record ob cannot read is named with the command that removes it, and
+/// stops only what needs it: listing lists the rest, storing replaces it,
+/// and removing removes it (STYLE S4; R11 I2, B-P17).
+#[test]
+fn one_record_ob_cannot_read_is_named_and_stops_nothing_else() {
+    let d = Dir::new();
+    fs::write(d.path("other.obi.json"), TASKS).unwrap();
+    let set = |doc: &str, value: &str| {
+        let r = d.run(&["context", "set", doc, "httpApi", "-"], value);
+        r.exact(0, "", &format!("stored context for {doc} httpApi\n"));
+    };
+    set("other.obi.json", "{\"b\":1}");
+    set("tasks.obi.json", "{\"apiKey\":\"fixture-key\"}");
+    let record = fs::read_dir(d.path("config/contexts"))
+        .unwrap()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .find(|p| fs::read_to_string(p).is_ok_and(|s| s.contains("tasks.obi.json")))
+        .unwrap();
+    let whole = fs::read_to_string(&record).unwrap();
+    let id = record.file_name().unwrap().to_str().unwrap().to_owned();
+    let invalid = format!("{id} is not a valid context record");
+    let remove = "ob context remove tasks.obi.json httpApi removes it";
+    // Cut short after the source it was stored for, then beyond telling.
+    let cut = whole.find("fixture-key").unwrap();
+    for (bytes, known) in [
+        (&whole[..cut], true),
+        ("", false),
+        ("{private", false),
+        ("private", false),
+    ] {
+        fs::write(&record, bytes).unwrap();
+        let only = d.run(&["context", "list", "tasks.obi.json", "httpApi"], "");
+        assert_eq!(only.code, 0, "{}", only.err);
+        assert!(only.out.starts_with("DOCUMENT") && only.out.lines().count() == 1);
+        let all = d.run(&["context", "list"], "");
+        assert_eq!(all.code, 0, "{}", all.err);
+        assert!(all.out.lines().count() == 2 && all.out.contains("other.obi.json"));
+        let named = "warning: cannot read the context stored for tasks.obi.json httpApi: ";
+        let unnamed = "warning: cannot read a stored context record: ";
+        assert!(
+            all.err.starts_with(if known { named } else { unnamed })
+                && all.err.contains(&format!("{invalid}; "))
+                && all.err.lines().count() == 1,
+            "{}",
+            all.err
+        );
+        assert!(
+            all.err.ends_with(&if known {
+                format!("; {remove}\n")
+            } else {
+                format!("{id} removes it\n")
+            }),
+            "{}",
+            all.err
+        );
+        assert!(only.err.starts_with(named) && only.err.ends_with(&format!("; {remove}\n")));
+        // The JSON report holds the warning, which Dir::run checks.
+        let json = d.run(&["context", "list", "-F", "json"], "");
+        assert_eq!(json.code, 0);
+        let call = d.invoke(&["listTasks"]);
+        assert_eq!(call.code, 2, "{}", call.err);
+        assert!(
+            call.err.starts_with(
+                "using binding listTasks.http\nerror: cannot read the context stored for \
+                 tasks.obi.json httpApi: "
+            ) && call.err.ends_with(&format!("{invalid}\nhint: {remove}\n")),
+            "{}",
+            call.err
+        );
+        for r in [&only, &all, &json, &call] {
+            assert!(!r.err.contains("private") && !r.out.contains("fixture-key"));
+        }
+        // The other source's record is used as ever.
+        assert!(d.stored("other.obi.json", "httpApi").is_some());
+        // Storing replaces it; so does removing, then storing.
+        set("tasks.obi.json", "{\"apiKey\":\"fixture-key\"}");
+        assert_eq!(fs::read_to_string(&record).unwrap(), whole);
+        fs::write(&record, bytes).unwrap();
+        d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
+            .exact(
+                0,
+                "",
+                "removed the context stored for tasks.obi.json httpApi\n",
+            );
+        assert!(!record.exists());
+        set("tasks.obi.json", "{\"apiKey\":\"fixture-key\"}");
+    }
+}
+
+/// A record that other users could have written, or that is no file, is one
+/// ob cannot read like any other (STYLE S4; R14 I1, C-P9): it is named and
+/// removed, or replaced, unread, and the other sources' stay in use.
+#[cfg(unix)]
+#[test]
+fn a_record_open_to_others_or_that_is_no_file_stops_nothing_else() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Dir::new();
+    fs::write(d.path("other.obi.json"), TASKS).unwrap();
+    let set = |doc: &str, value: &str| {
+        let r = d.run(&["context", "set", doc, "httpApi", "-"], value);
+        r.exact(0, "", &format!("stored context for {doc} httpApi\n"));
+    };
+    set("other.obi.json", "{\"b\":1}");
+    set("tasks.obi.json", "{\"apiKey\":\"fixture-key\"}");
+    let record = fs::read_dir(d.path("config/contexts"))
+        .unwrap()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .find(|p| fs::read_to_string(p).is_ok_and(|s| s.contains("tasks.obi.json")))
+        .unwrap();
+    let whole = fs::read_to_string(&record).unwrap();
+    let shown = record.to_str().unwrap();
+    let elsewhere = d.path("elsewhere");
+    fs::write(&elsewhere, &whole).unwrap();
+    let remove = "ob context remove tasks.obi.json httpApi removes it";
+    let clear = || match fs::symlink_metadata(&record) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&record).unwrap(),
+        Ok(_) => fs::remove_file(&record).unwrap(),
+        Err(_) => (),
+    };
+    let open = |mode| {
+        fs::write(&record, &whole).unwrap();
+        fs::set_permissions(&record, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let spoils: [(&str, &str, &dyn Fn()); 6] = [
+        // Its members say whose it is, as its name confirms.
+        ("is open to other users", "open", &|| open(0o644)),
+        ("is open to other users", "open", &|| open(0o660)),
+        // A link is not followed, not even to say whose it is.
+        ("is not a regular file", "", &|| {
+            std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+        }),
+        // A pipe is not waited for.
+        ("is not a regular file", "", &|| {
+            let made = Command::new("mkfifo").arg(&record).status().unwrap();
+            assert!(made.success());
+        }),
+        ("is not a regular file", "directory", &|| {
+            fs::create_dir(&record).unwrap();
+            fs::write(record.join("kept"), "").unwrap();
+        }),
+        // A store of plain files never uses the system's.
+        (
+            "marks a record in the system credential store, which ob does not use under OB_CONFIG_DIR",
+            "",
+            &|| {
+                let marker = if cfg!(target_os = "macos") {
+                    "ob:macos-keychain:1\n"
+                } else {
+                    "ob:secret-service:1\n"
+                };
+                fs::write(&record, marker).unwrap();
+                fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+            },
+        ),
+    ];
+    for (what, how, spoil) in spoils {
+        let directory = how == "directory";
+        clear();
+        spoil();
+        let cause = format!("{shown} {what}");
+        let remedy = if directory {
+            format!("rm -r {shown} removes it")
+        } else {
+            remove.to_owned()
+        };
+        let named = format!("cannot read the context stored for tasks.obi.json httpApi: {cause}");
+        // Every listing lists the rest, and one of another document says
+        // nothing of a record that says whose it is.
+        for json in [false, true] {
+            let format = if json { &["-F", "json"][..] } else { &[] };
+            let only = [&["context", "list", "tasks.obi.json", "httpApi"], format].concat();
+            let only = d.run(&only, "");
+            assert_eq!(only.code, 0, "{}", only.err);
+            assert_eq!(only.err, format!("warning: {named}; {remedy}\n"));
+            let all = d.run(&[&["context", "list"], format].concat(), "");
+            assert_eq!(all.code, 0, "{}", all.err);
+            assert!(all.out.contains("other.obi.json"), "{}", all.out);
+            if how == "open" {
+                assert_eq!(all.err, only.err);
+            } else {
+                let rm = if directory { "rm -r" } else { "rm" };
+                assert_eq!(
+                    all.err,
+                    format!(
+                        "warning: cannot read a stored context record: {cause}; {rm} {shown} removes it\n"
+                    )
+                );
+            }
+            let other = [&["context", "list", "other.obi.json"], format].concat();
+            let other = d.run(&other, "");
+            assert_eq!(other.code, 0, "{}", other.err);
+            assert_eq!(other.err.is_empty(), how == "open", "{}", other.err);
+            for r in [&only, &all, &other] {
+                assert!(!r.err.contains("fixture-key") && !r.out.contains("apiKey"));
+            }
+        }
+        let call = d.invoke(&["listTasks"]);
+        call.exact(
+            2,
+            "",
+            &format!("using binding listTasks.http\nerror: {named}\nhint: {remedy}\n"),
+        );
+        // The other source's record is used, changed and removed as ever.
+        let other = ["context", "set", "other.obi.json", "httpApi", "-"];
+        d.run(&other, "{\"b\":2}").exact(
+            0,
+            "",
+            "stored context for other.obi.json httpApi; replaced 1 member: b\n",
+        );
+        assert!(d.stored("other.obi.json", "httpApi").is_some());
+        d.run(&["context", "remove", "other.obi.json", "httpApi"], "")
+            .exact(
+                0,
+                "",
+                "removed the context stored for other.obi.json httpApi\n",
+            );
+        let store = ["context", "set", "tasks.obi.json", "httpApi", "-"];
+        let removal = ["context", "remove", "tasks.obi.json", "httpApi"];
+        if directory {
+            // ob writes none there, and empties none.
+            for args in [&store[..], &removal[..]] {
+                d.run(args, "{\"apiKey\":\"fixture-key\"}").exact(
+                    2,
+                    "",
+                    &format!("error: {named}\nhint: {remedy}\n"),
+                );
+            }
+            assert!(record.join("kept").exists());
+        } else {
+            d.run(&store, "{\"apiKey\":\"fixture-key\"}").exact(
+                0,
+                "",
+                "stored context for tasks.obi.json httpApi\n",
+            );
+            let meta = fs::symlink_metadata(&record).unwrap();
+            assert!(meta.is_file() && meta.permissions().mode() & 0o777 == 0o600);
+            assert_eq!(fs::read_to_string(&record).unwrap(), whole);
+            d.invoke(&["listTasks"])
+                .exact(0, LIST, "using binding listTasks.http\n");
+            clear();
+            spoil();
+            d.run(&removal, "").exact(
+                0,
+                "",
+                "removed the context stored for tasks.obi.json httpApi\n",
+            );
+            assert!(fs::symlink_metadata(&record).is_err());
+        }
+        set("other.obi.json", "{\"b\":1}");
+    }
+    assert_eq!(fs::read_to_string(&elsewhere).unwrap(), whole);
+}
+
+#[test]
+fn concurrent_context_replacements_stay_whole() {
+    let d = Dir::new();
+    let set = ["context", "set", "tasks.obi.json", "httpApi", "-"];
+    let children: Vec<_> = (0..5)
+        .map(|i| {
+            let mut child = d.command(&set).spawn().unwrap();
+            write!(
+                child.stdin.take().unwrap(),
+                "{{\"first\":{i},\"second\":{i}}}"
+            )
+            .unwrap();
+            child
+        })
+        .collect();
+    for child in children {
+        assert!(child.wait_with_output().unwrap().status.success());
+    }
+    let stored = d.stored_json("tasks.obi.json", "httpApi");
+    assert_eq!(stored["first"], stored["second"]);
+    assert!((0..5).contains(&stored["first"].as_i64().unwrap()));
+}
+
+#[test]
+fn service_documents_share_the_version_conformance_and_source_boundaries() {
+    let d = Dir::new();
+    let deep = format!(
+        r#"{{"openbindings":"0.2.0","extra":{}0{}}}"#,
+        "[".repeat(10_001),
+        "]".repeat(10_001)
+    );
+    for (doc, code) in [
+        (
+            r#"{"openbindings":"0.2.0","operations":false}"#,
+            "ERR_DOCUMENT_NON_CONFORMANT",
+        ),
+        (
+            r#"{"openbindings":"0.2.0-rc.1","other":1,"other":2}"#,
+            "ERR_UNSUPPORTED_VERSION",
+        ),
+        (&deep, "ERR_DOCUMENT_UNDETERMINED"),
+    ] {
+        fs::write(d.path("example"), doc).unwrap();
+        let r = d.run(&["invoke", "example", "missing", "--frames"], "");
+        assert_eq!(r.code, 3, "{}", r.err);
+        assert_eq!(
+            r.out,
+            format!("{{\"kind\":\"error\",\"error\":{{\"code\":\"{code}\"}}}}\n")
+        );
+    }
+    let url = "https://api.example.com";
+    let direct = "https://api.example.com/.well-known/openbindings";
+    d.run(
+        &["context", "set", url, "httpApi", "-"],
+        r#"{"apiKey":"private"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for https://api.example.com httpApi\n",
+    );
+    d.run(&["invoke", url, "listTasks"], "")
+        .exact(0, LIST, "using binding listTasks.http\n");
+    let distinct = d.run(&["invoke", direct, "listTasks", "--preflight"], "");
+    assert_eq!(distinct.code, 3);
+    assert!(distinct.out.contains(CHALLENGE.trim_end()));
+    let one = d.run(&["context", "list", url, "httpApi", "-F", "json"], "");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&one.out).unwrap()["contexts"][0]["document"],
+        url
+    );
+    for (site, status) in [
+        ("https://www.example.com", 1),
+        ("https://test.example/missing", 2),
+        ("https://partners.example.com", 2),
+    ] {
+        assert_eq!(d.run(&["invoke", site, "listTasks"], "").code, status);
+    }
+    let typo = d.invoke(&["listTaks"]);
+    assert_eq!(typo.code, 2);
+    assert!(typo.err.contains("did you mean listTasks"));
+}
+
+/// e2e5 consumer F8: every failure ob invoke reports with a code ends its
+/// error line with it and, under --frames, prints the error frame that
+/// carries it (ob invoke --help, Errors): a document ob cannot read and an
+/// origin that publishes no OBI as well as a refused document and an
+/// unknown binding. A failure with no code, such as an input value that is
+/// not JSON, prints no frame.
+#[test]
+fn every_coded_invoke_failure_prints_its_error_frame() {
+    let d = Dir::new();
+    fs::create_dir(d.path("folder")).unwrap();
+    let hang = [
+        "https://test.example/hang",
+        "listTasks",
+        "--timeout",
+        "50ms",
+    ];
+    for (args, stdin, status, line, code) in [
+        (
+            &["missing.obi.json", "listTasks"][..],
+            "",
+            2,
+            "missing.obi.json does not exist",
+            "ERR_DOCUMENT_UNREADABLE",
+        ),
+        (
+            &["folder", "listTasks"],
+            "",
+            2,
+            "cannot read folder: it is a directory",
+            "ERR_DOCUMENT_UNREADABLE",
+        ),
+        (
+            &["https://test.example/missing", "listTasks"],
+            "",
+            2,
+            "https://test.example/missing does not exist",
+            "ERR_DOCUMENT_UNREADABLE",
+        ),
+        (
+            &hang,
+            "",
+            2,
+            "cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent",
+            "ERR_DOCUMENT_UNREADABLE",
+        ),
+        (
+            &["https://www.example.com", "listTasks"],
+            "",
+            1,
+            "no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so nothing was sent",
+            "ERR_NO_OBI_PUBLISHED",
+        ),
+        (
+            &["-", "listTasks"],
+            "not JSON",
+            3,
+            "<stdin> is non-conformant (OBI-01), so nothing was sent",
+            "ERR_DOCUMENT_NON_CONFORMANT",
+        ),
+        (
+            &["tasks.obi.json", "listTasks", "--binding", "zzz"],
+            "",
+            2,
+            "listTasks has no binding named \"zzz\"",
+            "ERR_BINDING_NOT_FOUND",
+        ),
+    ] {
+        for frames in [false, true] {
+            let mut argv = vec!["invoke"];
+            argv.extend(args);
+            if frames {
+                argv.push("--frames");
+            }
+            let r = d.run(&argv, stdin);
+            assert_eq!(r.code, status, "{argv:?}: {}", r.err);
+            assert_eq!(
+                r.err.lines().next(),
+                Some(format!("error: {line} ({code})").as_str()),
+                "{argv:?}"
+            );
+            let frame = format!("{{\"kind\":\"error\",\"error\":{{\"code\":\"{code}\"}}}}\n");
+            assert_eq!(r.out, if frames { frame.as_str() } else { "" }, "{argv:?}");
+        }
+    }
+    let uncoded = d.invoke(&["listTasks", "--input", "{", "--frames"]);
+    assert_eq!((uncoded.code, uncoded.out.as_str()), (2, ""));
+    assert!(uncoded.err.starts_with("error: --input is not JSON"));
+}
+
+#[test]
+fn only_reachable_references_block_calls_and_contained_cycles_terminate() {
+    let d = Dir::new();
+    let doc = r##"{
+        "openbindings":"0.2.0",
+        "operations":{"echo":{"input":{"$ref":"#/schemas/Node"}},"other":{"input":{"$ref":"https://absent.example/unrelated"}}},
+        "schemas":{"Node":{"type":"object","properties":{"child":{"$ref":"#/schemas/Node"},"id":{"$ref":"https://contained.example/id"}}},"Id":{"$id":"https://contained.example/id","type":"integer"}},
+        "sources":{"s":{"kind":"fixture.echo"}},"bindings":{"b":{"source":"s","operation":"echo"}}
+    }"##;
+    fs::write(d.path("echo"), doc).unwrap();
+    d.run(
+        &["invoke", "echo", "echo", "--input", r#"{"child":{"id":5}}"#],
+        "",
+    )
+    .exact(0, "{\"child\":{\"id\":5}}\n", "using binding b\n");
+    let missing = doc.replace(
+        "\"type\":\"integer\"",
+        r#""$ref":"https://absent.example/related#entry""#,
+    );
+    fs::write(d.path("echo"), missing).unwrap();
+    let r = d.run(&["invoke", "echo", "echo"], "");
+    assert_eq!(r.code, 3);
+    assert!(r.err.contains("https://absent.example/related#entry"));
+    assert!(!r.err.contains("unrelated"));
+    assert!(r.err.contains("ERR_EXTERNAL_SCHEMA"));
+}
+
+#[test]
+fn verification_occurs_on_the_side_that_actually_delivers_a_value() {
+    let d = Dir::new();
+    let args = ["invoke", "echo", "echo"];
+    for schema in [
+        r#""input":{"type":"string","pattern":"(?<=a)b"}"#,
+        r#""input":{"type":"string","pattern":"\\p{Foo}"}"#,
+    ] {
+        d.echo("echo", "fixture.echo", schema);
+        let inline = d.run(&[&args[..], &["--input", r#""b""#]].concat(), "");
+        assert_eq!(inline.code, 3);
+        assert!(inline.err.contains("ERR_SCHEMA_UNRESOLVED"));
+        let streamed = d.run(
+            &[&args[..], &["--input", "-", "--frames"]].concat(),
+            r#""b""#,
+        );
+        assert_eq!(streamed.code, 3);
+        assert!(streamed.out.contains("ERR_SCHEMA_UNRESOLVED"));
+        assert!(streamed.err.contains("input schema"));
+        d.run(&args, "").exact(0, "", "using binding b\n");
+    }
+    // A later streamed value gets its verdict, or none, during the call.
+    d.echo(
+        "echo",
+        "fixture.echo",
+        r#""input":{"type":["integer","string"],"pattern":"(?<=a)b"}"#,
+    );
+    let later = d.run(
+        &[&args[..], &["--input", "-", "--frames"]].concat(),
+        r#"1 "b""#,
+    );
+    assert_eq!(later.code, 1, "{}", later.err);
+    assert!(later.out.contains("ERR_SCHEMA_UNRESOLVED"));
+    assert!(
+        later.err.contains("input 2 gets no verdict"),
+        "{}",
+        later.err
+    );
+    d.echo("echo", "fixture.echo", "");
+    d.run(
+        &[&args[..], &["--input", "-1", "--input", "-2.500e+3"]].concat(),
+        "",
+    )
+    .exact(0, "-1\n-2.500e+3\n", "using binding b\n");
+    let exact = r#"[9007199254740993123456789,1.23000e+34,"\ud800","\n"]"#;
+    d.run(&[&args[..], &["--input", "-"]].concat(), exact)
+        .exact(0, &format!("{exact}\n"), "using binding b\n");
+    d.echo("cancelled", "fixture.echo", "");
+    assert_eq!(d.run(&args, "").code, 1);
+    d.echo("preflight-cancelled", "fixture.echo", "");
+    assert_eq!(d.run(&[&args[..], &["--preflight"]].concat(), "").code, 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
+    let d = Dir::new();
+    d.echo("late-challenge", "fixture.delegate", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"apiKey":"stored-fixture"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    fs::write(d.path("one-call"), r#"{"apiKey":"one-call-fixture"}"#).unwrap();
+    let run = terminal(
+        &d,
+        &[
+            "invoke",
+            "echo",
+            "echo",
+            "--context",
+            "@one-call",
+            "--input",
+            "1",
+        ],
+        &[("> ", "2"), ("not echoed):", "delegate-fixture")],
+    );
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(run.out, "1\n");
+    // The delegate's words are its own, and the answer goes to it once.
+    assert!(
+        run.err.contains(
+            "\nb needs context; delegate d_91c2 says: The Tasks API needs an access token or an API key.\n  what you enter for source s goes to delegate d_91c2, for this attempt only\n  1) Access token   2) API key\n> 2\n  delegate d_91c2 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\n"
+        ),
+        "{}",
+        run.err
+    );
+    for hidden in [
+        "Store this",
+        "stored-fixture",
+        "one-call-fixture",
+        "delegate-fixture",
+    ] {
+        assert!(!run.err.contains(hidden));
+    }
+    let later = d.run(&["invoke", "echo", "echo", "--frames"], "");
+    assert_eq!(later.code, 3);
+    assert!(later.out.contains("CONTEXT_REQUIRED"));
+    assert!(later.err.contains("delegate d_91c2"));
+    let stored = d.stored("echo", "s").unwrap();
+    assert!(stored.contains("stored-fixture"));
+    assert!(!stored.contains("delegate-fixture"));
+}
+
+/// --no-input asks nothing, even at a terminal: what a question would have
+/// supplied, context or the confirmation of a call that executes, is
+/// refused as where standard input is not a terminal, and --yes still
+/// confirms (choice 79). Without it, the same call waits for an answer.
+#[cfg(unix)]
+#[test]
+fn no_input_asks_nothing_at_a_terminal() {
+    let d = Dir::new();
+    let call = ["invoke", "tasks.obi.json", "listTasks", "--no-input"];
+    let unasked = d.invoke(&["listTasks"]);
+    assert_eq!(unasked.code, 3);
+    let refused = terminal(&d, &call, &[]);
+    assert_eq!((refused.code, refused.err), (3, unasked.err));
+    let preflight = terminal(&d, &[&call[..], &["--preflight"]].concat(), &[]);
+    assert_eq!(preflight.code, 3);
+    assert!(!preflight.err.contains("> "), "{}", preflight.err);
+    d.echo("echo", "fixture.exec", "");
+    let args = ["invoke", "echo", "echo", "--input", "1", "--no-input"];
+    let unconfirmed = terminal(&d, &args, &[]);
+    assert_eq!(unconfirmed.code, 3);
+    assert!(
+        unconfirmed.err.ends_with(
+            "error: execution was not confirmed; nothing was sent (ERR_REFUSED)\nhint: give --yes to confirm execution\n"
+        ) && !unconfirmed.err.contains("Run it?"),
+        "{}",
+        unconfirmed.err
+    );
+    let confirmed = terminal(&d, &[&args[..], &["--yes"]].concat(), &[]);
+    assert_eq!((confirmed.code, confirmed.out.as_str()), (0, "1\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_execution_prompt_requires_an_affirmative_answer() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.exec", "");
+    let args = ["invoke", "echo", "echo", "--input", "1"];
+    // The sentence is the kind's, and names whose job of which source it is.
+    let says = "using binding b\nfixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n";
+    let yes = terminal(&d, &args, &[("Run it? [y/N] ", "y")]);
+    yes.exact(0, "1\n", &format!("{says}Run it? [y/N] y\n"));
+    let no = terminal(&d, &args, &[("Run it? [y/N] ", "")]);
+    let refused = "error: execution was not confirmed; nothing was sent (ERR_REFUSED)\nhint: give --yes to confirm execution\n";
+    no.exact(3, "", &format!("{says}Run it? [y/N] \n{refused}"));
+    d.run(&args, "").exact(3, "", &format!("{says}{refused}"));
+    d.run(&[&args[..], &["--yes"]].concat(), "")
+        .exact(0, "1\n", says);
+}
+
+#[test]
+fn a_deadline_can_cancel_waiting_for_a_busy_context_store() {
+    let d = Dir::new();
+    d.store();
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(d.path("config/contexts/.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    // Release the fixture lock independently so a regression cannot hang the test.
+    let (done, wait) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _ = wait.recv_timeout(std::time::Duration::from_secs(10));
+        drop(lock);
+    });
+    // Long enough to pass while ob waits for the store, not while it still
+    // reads the document on a slow runner; short of the lock's release.
+    let r = d.invoke(&["listTasks", "--timeout", "2s", "--frames"]);
+    let _ = done.send(());
+    holder.join().unwrap();
+    assert_eq!(r.code, 1, "{}", r.err);
+    assert!(r.out.contains("ERR_CANCELLED"));
+}
+
+#[cfg(unix)]
+#[test]
+fn j18_invocation_succeeds_after_the_referenced_schema_was_embedded() {
+    let d = Dir::new();
+    let mut doc: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    let id = "https://schemas.example.com/common/date.json";
+    doc["schemas"]["Task"]["properties"]["dueDate"] = serde_json::json!({"$ref":id});
+    doc["schemas"]["date"] = serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$id":id,"type":"string","format":"date"});
+    fs::write(d.path("tasks.obi.json"), serde_json::to_vec(&doc).unwrap()).unwrap();
+    let r = terminal(
+        &d,
+        &["invoke", "tasks.obi.json", "listTasks"],
+        &[
+            ("> ", "2"),
+            ("not echoed):", "fixture-private"),
+            ("[Y/n] ", "y"),
+        ],
+    );
+    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
+    let d = Dir::new();
+    let secret = r#"{"apiKey":"never-echo-this-fixture"}"#;
+    let stored = terminal(
+        &d,
+        &["context", "set", "tasks.obi.json", "httpApi", "-"],
+        &[("<paste until EOF>", secret)],
+    );
+    // A wait for what a person types says what it reads (choice 77).
+    let reading = "reading the context object from the terminal, not echoed; end with Ctrl-D\n";
+    let stored_line = "stored context for tasks.obi.json httpApi\n";
+    stored.exact(0, "", &format!("{reading}\n{stored_line}"));
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
+    let one = terminal(
+        &d,
+        &["invoke", "tasks.obi.json", "listTasks", "--context", "-"],
+        &[("<paste until EOF>", secret)],
+    );
+    one.exact(
+        0,
+        LIST,
+        &format!("using binding listTasks.http\n{reading}\n"),
+    );
+    // Input values are echoed as they are typed; piped ones print no line.
+    d.echo("echo", "fixture.echo", "");
+    let args = ["invoke", "echo", "echo", "--input", "-"];
+    let said = "reading input values from the terminal; end with Ctrl-D\n";
+    let typed = terminal(&d, &args, &[("Ctrl-D", "1"), ("using binding b", "\u{4}")]);
+    assert_eq!(
+        (typed.code, typed.out.as_str()),
+        (0, "1\n"),
+        "{}",
+        typed.err
+    );
+    assert!(typed.err.starts_with(said), "{}", typed.err);
+    assert_eq!(typed.err.matches("reading ").count(), 1, "{}", typed.err);
+    d.run(&args, "1").exact(0, "1\n", "using binding b\n");
+    d.run(&["context", "set", "echo", "s", "-"], "{}")
+        .exact(0, "", "stored context for echo s\n");
+}
+
+// The same document and the same source entry find their stored context
+// however the path, URL or the data's whitespace is spelled.
+#[test]
+fn stored_context_survives_equivalent_spellings_of_the_same_entry() {
+    let d = Dir::new();
+    d.store();
+    let parent = d.0.path().file_name().unwrap().to_str().unwrap().to_owned();
+    let dotted = format!("../{parent}/./tasks.obi.json");
+    let r = d.run(&["context", "list", &dotted, "httpApi"], "");
+    assert_eq!(r.code, 0, "same file through ..: {}", r.err);
+    assert!(r.out.contains("tasks.obi.json   httpApi"), "{}", r.out);
+    // ob fmt-style whitespace inside the source's data changes no value.
+    let text = fs::read_to_string(d.path("tasks.obi.json")).unwrap();
+    let reformatted = text.replace(
+        "{ \"origin\": \"https://api.example.com/openapi.json\" }",
+        "{\"origin\":\"https://api.example.com/openapi.json\"}",
+    );
+    assert_ne!(text, reformatted);
+    fs::write(d.path("tasks.obi.json"), reformatted).unwrap();
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
+}
+#[test]
+fn stored_context_for_an_origin_matches_every_spelling_of_it() {
+    let d = Dir::new();
+    d.run(
+        &["context", "set", "https://api.example.com", "httpApi", "-"],
+        r#"{"apiKey":"fixture-key"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for https://api.example.com httpApi\n",
+    );
+    for url in [
+        "https://api.example.com/",
+        "HTTPS://API.Example.COM",
+        "https://api.example.com:443",
+    ] {
+        let r = d.run(&["invoke", url, "listTasks"], "");
+        assert_eq!(r.code, 0, "R1 reads {url} as the same origin: {}", r.err);
+    }
+}
+#[test]
+fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
+    let d = Dir::new();
+    d.store();
+    let text = fs::read_to_string(d.path("tasks.obi.json")).unwrap();
+    fs::write(
+        d.path("tasks.obi.json"),
+        text.replace(
+            "https://api.example.com/openapi.json",
+            "https://api.example.com/v2/openapi.json",
+        ),
+    )
+    .unwrap();
+    // Why the stored context was not used is a reason under the error, not
+    // a next step (consumer C5, STYLE S2).
+    let unused = "  the context stored for httpApi was acquired when httpApi had a different kind or data, so this call does not use it\n";
+    d.invoke(&["listTasks"]).exact(
+        3,
+        "",
+        &format!("using binding listTasks.http\nerror: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n{unused}hint: ob invoke tasks.obi.json listTasks --preflight prints what to supply; ob context set tasks.obi.json httpApi - stores it\n"),
+    );
+    let preflight = d.invoke(&["listTasks", "--preflight"]);
+    assert_eq!(preflight.code, 3);
+    assert_eq!(
+        preflight.err,
+        format!(
+            "error: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n{unused}hint: supply it with ob context set tasks.obi.json httpApi - (an object the schema above describes), or for one call with --context @FILE\n"
+        )
+    );
+    // One record, listed as list lists it: marked stale, since no call
+    // uses it, with the command that removes it (consumer F4, C9; choice
+    // 71). Its value stays masked.
+    let stale = "hint: ob context remove tasks.obi.json httpApi removes stale context, which no call uses\n";
+    d.run(&["context", "list", "tasks.obi.json", "httpApi"], "")
+        .exact(
+            0,
+            "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    yes\n",
+            stale,
+        );
+    let one = d.run(
+        &["context", "list", "tasks.obi.json", "httpApi", "-F", "json"],
+        "",
+    );
+    assert_eq!((one.code, one.err.as_str()), (0, stale));
+    let report: serde_json::Value = serde_json::from_str(&one.out).unwrap();
+    assert_eq!(
+        (
+            &report["contexts"][0]["context"],
+            &report["contexts"][0]["stale"]
+        ),
+        (
+            &serde_json::json!({"apiKey": {"masked": true}}),
+            &serde_json::json!(true)
+        )
+    );
+    // A document that no longer has the source: the record is listed, and
+    // the hint removes it.
+    fs::write(d.path("gone.obi.json"), TASKS).unwrap();
+    d.run(
+        &["context", "set", "gone.obi.json", "httpApi", "-"],
+        r#"{"apiKey":"k"}"#,
+    )
+    .exact(0, "", "stored context for gone.obi.json httpApi\n");
+    fs::write(
+        d.path("gone.obi.json"),
+        TASKS.replace("\"httpApi\"", "\"restApi\""),
+    )
+    .unwrap();
+    d.run(&["context", "list", "gone.obi.json", "httpApi"], "").exact(
+        0,
+        "DOCUMENT        SOURCE    MEMBERS   STALE\ngone.obi.json   httpApi   apiKey    yes\n",
+        "hint: ob context remove gone.obi.json httpApi removes stale context, which no call uses\n",
+    );
+    d.run(
+        &["context", "set", "tasks.obi.json", "httpApi", "-"],
+        r#"{"apiKey":"fixture-key"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for tasks.obi.json httpApi; replaced the context stored when httpApi had a different kind or data\n",
+    );
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
+}
+#[test]
+fn a_predicted_challenge_does_not_stop_a_call_without_a_terminal() {
+    let d = Dir::new();
+    // The binding's preflight predicts a challenge its live call never makes.
+    d.echo("advisory-challenge", "fixture.echo", "");
+    d.run(&["invoke", "echo", "echo", "--input", "1"], "")
+        .exact(0, "1\n", "using binding b\n");
+    d.run(&["invoke", "echo", "echo", "--input", "-", "--frames"], "2")
+        .exact(
+            0,
+            "{\"kind\":\"output\",\"value\":2}\n{\"kind\":\"complete\"}\n",
+            "using binding b\n",
+        );
+    let preflight = d.run(&["invoke", "echo", "echo", "--preflight"], "");
+    assert_eq!(preflight.code, 3);
+    assert!(preflight.out.contains(CHALLENGE.trim_end()));
+}
+#[cfg(unix)]
+#[test]
+fn only_a_write_only_value_is_typed_without_echo() {
+    let d = Dir::new();
+    d.echo("region", "fixture.echo", "");
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[("region: ", "eu-west"), ("[Y/n] ", "n")],
+    );
+    r.exact(
+        0,
+        "\"eu-west\"\n",
+        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in\n  region: eu-west\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+    );
+}
+/// A prompt names a member as its schema does: by the member's title, or
+/// the title of an object that has only that member, as the built-in kind's
+/// challenge has, with the member's name beside it. The producer's word on
+/// the value's form (no Bearer prefix) is shown before it, as the kind's.
+#[cfg(unix)]
+#[test]
+fn a_prompt_names_a_member_by_its_schema_title() {
+    let d = Dir::new();
+    d.echo("titled", "fixture.echo", "");
+    terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[("not echoed):", "private-fixture"), ("[Y/n] ", "n")],
+    )
+    .exact(
+        0,
+        "[\"bearerAuth\"]\n",
+        "using binding b\nb needs context; fixture.echo says: Sign in to the service.\n  Access token (bearerAuth; not echoed):\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+    );
+    d.echo("titled-members", "fixture.echo", "");
+    terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[
+            ("not echoed):", "private-fixture"),
+            ("region: ", "eu"),
+            ("[Y/n] ", "n"),
+        ],
+    )
+    .exact(
+        0,
+        "[\"token\",\"region\"]\n",
+        "using binding b\nb needs context; fixture.echo says: Sign in to the service.\n  fixture.echo says of token: The token alone, without the Bearer prefix\n  Personal token (token; not echoed):\n  region: eu\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+    );
+}
+/// An answer that fails the schema its challenge gives it, here an empty or
+/// short value under minLength reached through a reference, or a count that
+/// is not JSON or under its minimum, is asked for again and never stored.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
+    let d = Dir::new();
+    d.echo("pin", "fixture.echo", "");
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[
+            ("not echoed):", "12"),
+            ("not echoed):", ""),
+            ("not echoed):", "private-fixture-pin"),
+            ("count: ", "x"),
+            ("count: ", "0"),
+            ("count: ", "2"),
+            ("[Y/n] ", "y"),
+        ],
+    );
+    r.exact(
+        0,
+        "2\n",
+        "using binding b\nb needs context; fixture.echo says: Unlock the device.\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  count: x\n  count takes a JSON value; enter it again\n  count: 0\n  count fails the challenge's schema: the value is less than 1; enter it again\n  count: 2\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s\n",
+    );
+    assert_eq!(
+        d.stored_json("echo", "s"),
+        serde_json::json!({"pin": "private-fixture-pin", "count": 2})
+    );
+    // A schema with no properties: the whole object is asked for at once.
+    let d = Dir::new();
+    d.echo("whole", "fixture.echo", "");
+    terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[
+            ("not echoed):", "{}"),
+            ("not echoed):", "{\"private-fixture\""),
+            ("not echoed):", r#"{"token":"private-fixture"}"#),
+            ("[Y/n] ", "n"),
+        ],
+    )
+    .exact(
+        0,
+        "1\n",
+        "using binding b\nb needs context; fixture.echo says: Give the settings.\n  context (JSON object; not echoed):\n  the context fails the challenge's schema: the value has fewer than 1 member; enter it again\n  context (JSON object; not echoed):\n  context is not JSON: expected a colon after the member name at byte 18; enter it again\n  context (JSON object; not echoed):\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+    );
+}
+/// Storing at a prompt adds what was acquired to what is stored, saying which
+/// members it added, kept or replaced and never their values; a record for
+/// an earlier entry of the source is replaced whole. ob context set stores
+/// the whole object it is given and says which members that added and
+/// removed.
+#[cfg(unix)]
+#[test]
+fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
+    let d = Dir::new();
+    let reveal = |d: &Dir| d.stored_json("echo", "s");
+    d.echo("region", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"apiKey":"private-kept"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    let region = [("region: ", "eu-west"), ("[Y/n] ", "y")];
+    terminal(&d, &["invoke", "echo", "echo"], &region).exact(
+        0,
+        "\"eu-west\"\n",
+        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in\n  region: eu-west\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; added 1 member: region; kept 1 member: apiKey\n",
+    );
+    assert_eq!(
+        reveal(&d),
+        serde_json::json!({"apiKey": "private-kept", "region": "eu-west"})
+    );
+    // consumer C5: ob context set reaching the same end state from the same
+    // stored object says the same, computed against what was stored.
+    let set = |value: &str| d.run(&["context", "set", "echo", "s", "-"], value);
+    set(r#"{"apiKey":"private-kept"}"#).exact(
+        0,
+        "",
+        "stored context for echo s; kept 1 member: apiKey; removed 1 member: region\n",
+    );
+    set(r#"{"apiKey":"private-kept","region":"eu-west"}"#).exact(
+        0,
+        "",
+        "stored context for echo s; added 1 member: region; kept 1 member: apiKey\n",
+    );
+    d.echo("pin", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"pin":"private-old","extra":"x"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for echo s; added 2 members: extra, pin; removed 2 members: apiKey, region\n",
+    );
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[
+            ("not echoed):", "private-new"),
+            ("count: ", "2"),
+            ("[Y/n] ", "y"),
+        ],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "2\n"), "{}", r.err);
+    assert!(
+        r.err
+            .ends_with("stored context for echo s; replaced 1 member: pin; added 1 member: count; kept 1 member: extra\n")
+    );
+    assert!(!r.err.contains("private"));
+    assert_eq!(
+        reveal(&d),
+        serde_json::json!({"pin": "private-new", "extra": "x", "count": 2})
+    );
+    // The source's data changed: nothing stored for it before is kept.
+    fs::write(
+        d.path("echo"),
+        fs::read_to_string(d.path("echo"))
+            .unwrap()
+            .replace(
+                "\"kind\":\"fixture.echo\"",
+                "\"kind\":\"fixture.echo\",\"data\":2",
+            )
+            .replace("\"pin\"", "\"region\""),
+    )
+    .unwrap();
+    terminal(&d, &["invoke", "echo", "echo"], &region).exact(
+        0,
+        "\"eu-west\"\n",
+        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in\n  region: eu-west\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; replaced the context stored when s had a different kind or data\n",
+    );
+    assert_eq!(reveal(&d), serde_json::json!({"region": "eu-west"}));
+    terminal(&d, &["invoke", "echo", "echo"], &[]).exact(0, "\"eu-west\"\n", "using binding b\n");
+}
+/// The context reports are written by the report writer (STYLE S12): one
+/// member per line, a masked value or an array of scalars on one line, every
+/// name and token as spelled; the text table's columns hold whole cells.
+#[test]
+fn context_reports_use_the_report_layout() {
+    let d = Dir::new();
+    let long = "a-directory-name-long-enough-to-push-a-document-path-past-eighty-characters";
+    fs::create_dir(d.path(long)).unwrap();
+    let doc = format!("{long}/tasks.obi.json");
+    fs::write(d.path(&doc), TASKS).unwrap();
+    fs::write(
+        d.path("context.json"),
+        "{\"secr\\u0065t\": 900719925474099312345,\n \"scopes\": [\"a\",  \"b\"], \"nested\": {\"items\": [{\"x\": 1.50}], \"empty\": {}}}",
+    )
+    .unwrap();
+    d.run(&["context", "set", &doc, "httpApi", "@context.json"], "")
+        .exact(0, "", &format!("stored context for {doc} httpApi\n"));
+    // Stored as given, every token kept.
+    assert_eq!(
+        d.stored(&doc, "httpApi").unwrap(),
+        fs::read_to_string(d.path("context.json")).unwrap()
+    );
+    let absolute = d.path(&doc);
+    let path = absolute.to_str().unwrap();
+    d.run(&["context", "list", "-F", "json"], "").exact(
+        0,
+        &format!(
+            "{{\n  \"formatVersion\": 1,\n  \"contexts\": [\n    {{\n      \"document\": \"{path}\",\n      \"source\": \"httpApi\",\n      \"context\": {{\n        \"secr\\u0065t\": {{ \"masked\": true }},\n        \"scopes\": {{ \"masked\": true }},\n        \"nested\": {{ \"masked\": true }}\n      }},\n      \"stale\": false\n    }}\n  ],\n  \"warnings\": []\n}}\n"
+        ),
+        "",
+    );
+    let r = d.run(&["context", "list"], "");
+    let rows: Vec<_> = r.out.lines().collect();
+    assert_eq!(rows[0].find("SOURCE"), rows[1].find("httpApi"), "{}", r.out);
+    assert!(path.len() > 80);
+}
+/// Every record in the list says whether it is stale: one that no longer
+/// matches its source's entry, with the command that removes it, one that
+/// does, and one for a URL, which is not checked (consumer C12).
+#[test]
+fn context_list_marks_a_record_its_source_no_longer_matches() {
+    let d = Dir::new();
+    d.store();
+    fs::write(d.path("other.obi.json"), TASKS).unwrap();
+    d.run(
+        &["context", "set", "other.obi.json", "httpApi", "-"],
+        r#"{"apiKey":"k"}"#,
+    )
+    .exact(0, "", "stored context for other.obi.json httpApi\n");
+    d.run(
+        &["context", "set", "https://api.example.com", "httpApi", "-"],
+        r#"{"apiKey":"k"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for https://api.example.com httpApi\n",
+    );
+    fs::write(
+        d.path("tasks.obi.json"),
+        TASKS.replace(
+            "https://api.example.com/openapi.json",
+            "https://api.example.com/v2/openapi.json",
+        ),
+    )
+    .unwrap();
+    d.run(&["context", "list"], "").exact(
+        0,
+        "DOCUMENT                  SOURCE    MEMBERS   STALE\nother.obi.json            httpApi   apiKey    no\ntasks.obi.json            httpApi   apiKey    yes\nhttps://api.example.com   httpApi   apiKey    not checked\n",
+        "hint: ob context remove tasks.obi.json httpApi removes stale context, which no call uses\n",
+    );
+    let json = d.run(&["context", "list", "-F", "json"], "");
+    let report: serde_json::Value = serde_json::from_str(&json.out).unwrap();
+    let stale: Vec<_> = report["contexts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.get("stale").cloned())
+        .collect();
+    assert_eq!(
+        stale,
+        [Some(false.into()), Some(true.into()), None],
+        "{}",
+        json.out
+    );
+    fs::remove_file(d.path("other.obi.json")).unwrap();
+    let r = d.run(&["context", "list"], "");
+    assert!(
+        r.out
+            .contains("other.obi.json            httpApi   apiKey    yes\n"),
+        "{}",
+        r.out
+    );
+    // Each stale record gets its own command, with what ob knows of it
+    // (choice 79).
+    assert_eq!(
+        r.err,
+        "hint: ob context remove other.obi.json httpApi removes stale context, which no call uses\n\
+         hint: ob context remove tasks.obi.json httpApi removes stale context, which no call uses\n"
+    );
+}
+/// A document read from standard input cannot be read twice, so a command
+/// ob prints for copying names it by its placeholder, never - (STYLE S6).
+#[test]
+fn copyable_commands_name_standard_input_by_its_placeholder() {
+    let d = Dir::new();
+    let mut two: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    two["bindings"]["createTask.http2"] = two["bindings"]["createTask.http"].clone();
+    d.run(&["invoke", "-", "createTask", "--input", r#"{"title":"Plan"}"#], &two.to_string())
+        .exact(
+            3,
+            "",
+            "error: createTask has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke '<obi>' createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke '<obi>' createTask --binding createTask.http2 --input '{\"title\":\"Plan\"}'\n",
+        );
+    d.run(&["invoke", "-", "listTasks"], TASKS).exact(
+        3,
+        "",
+        "using binding listTasks.http\nerror: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke '<obi>' listTasks --preflight prints what to supply; give --context @FILE for this call\n",
+    );
+    d.run(
+        &["invoke", "-", "missing"],
+        r#"{"openbindings":"0.2.0","operations":false}"#,
+    )
+    .exact(
+        3,
+        "",
+        "error: <stdin> is non-conformant (OBI-02), so nothing was sent (ERR_DOCUMENT_NON_CONFORMANT)\nhint: ob validate '<obi>' lists the findings\n",
+    );
+}
+#[test]
+fn a_streamed_value_that_fails_says_which_value_and_where() {
+    let d = Dir::new();
+    d.echo(
+        "echo",
+        "fixture.echo",
+        r#""input":{"type":"integer"},"output":{"type":"integer"}"#,
+    );
+    let echo = |extra: &[&str], stdin: &str| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, stdin)
+    };
+    echo(&["--input", "0", "--input", "-"], "1 \"x\" 3").exact(
+        1,
+        "0\n1\n",
+        "using binding b\nerror: input 3 fails the input schema of echo and was not sent; the call had opened, so it may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n",
+    );
+    // newcomer C8: ob wrote the streamed value, so the problem is worded
+    // from it, as for the same value given inline, which is refused first;
+    // later in a stream too, past the values the SDK had already checked.
+    echo(&["--input", "-"], "1 2 3 4 5 6 \"x\" 8").exact(
+        1,
+        "1\n2\n3\n4\n5\n6\n",
+        "using binding b\nerror: input 7 fails the input schema of echo and was not sent; the call had opened, so it may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n",
+    );
+    echo(&["--input", "\"x\""], "").exact(
+        3,
+        "",
+        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n",
+    );
+    let syntax = echo(&["--input", "-", "--frames"], "1 2 {x");
+    assert_eq!(syntax.code, 1);
+    assert_eq!(
+        syntax.err,
+        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 5; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
+    );
+    assert!(
+        syntax
+            .out
+            .ends_with("{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n")
+    );
+    // A file's syntax is checked before the call opens: nothing is sent.
+    fs::write(d.path("values"), "1\n[2,,3]").unwrap();
+    echo(&["--input", "@values"], "").exact(
+        2,
+        "",
+        "error: --input file values is not JSON: expected a JSON value at byte 5\n",
+    );
+    d.echo(
+        "invalid-output",
+        "fixture.echo",
+        r#""output":{"type":"integer"}"#,
+    );
+    echo(&[], "").exact(
+        1,
+        "1\n",
+        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
+    );
+}
+/// The first value from -, a pipe or a device is read and checked before the
+/// call opens, as an inline value is (choice 75): one that is not JSON is
+/// bad input (exit 2), one that fails or gets no verdict is refused (exit 3),
+/// and nothing was sent. A later value is checked during the call (exit 1).
+#[test]
+fn the_first_streamed_value_is_checked_before_the_call_opens() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
+    let echo = |extra: &[&str], stdin: &str| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, stdin)
+    };
+    let fails = |n: usize| {
+        format!(
+            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n"
+        )
+    };
+    echo(&["--input", "-"], "\"x\" 1").exact(3, "", &fails(1));
+    echo(&["--input", "0", "--input", "-"], "\"x\"").exact(3, "", &fails(2));
+    echo(&["--input", "-", "--preflight"], "\"x\"").exact(3, "", &fails(1));
+    echo(&["--input", "-", "--frames"], "\"x\"").exact(
+        3,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n",
+        &fails(1),
+    );
+    // What is not JSON sends nothing either, and has no code or frame; a
+    // value the input ends inside is not JSON.
+    echo(&["--input", "-", "--frames"], " {x").exact(
+        2,
+        "",
+        "error: --input is not JSON: expected a quoted object member name at byte 2\n",
+    );
+    let ended = echo(&["--input", "-"], "[1,");
+    assert_eq!((ended.code, ended.out.as_str()), (2, ""), "{}", ended.err);
+    assert!(
+        ended.err.starts_with("error: --input is not JSON: "),
+        "{}",
+        ended.err
+    );
+    // With no value at all, the call opens and its input closes at once.
+    for nothing in ["", " \n\n"] {
+        echo(&["--input", "-"], nothing).exact(0, "", "using binding b\n");
+    }
+    // Every value is sent once, in order, whatever was read to find the
+    // first; a later one keeps its byte, from the start of the stream.
+    let spaces = " ".repeat(30_000);
+    echo(&["--input", "-"], &format!("{spaces}1 2\n{spaces}3")).exact(
+        0,
+        "1\n2\n3\n",
+        "using binding b\n",
+    );
+    let later = echo(&["--input", "-"], &format!("{spaces}1 {{x"));
+    assert_eq!(later.code, 1);
+    assert_eq!(
+        later.err,
+        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 30003; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
+    );
+    // A value too long for one read is found whole.
+    let long = format!("\"{}\"", "x".repeat(30_000));
+    echo(&["--input", "-"], &long).exact(3, "", &fails(1));
+    d.echo("echo", "fixture.echo", "");
+    echo(&["--input", "-"], &format!("{long} 2")).exact(
+        0,
+        &format!("{long}\n2\n"),
+        "using binding b\n",
+    );
+    // The deadline covers the wait for the first value.
+    let mut child = d
+        .command(&["invoke", "echo", "echo", "--input", "-", "--timeout", "1s"])
+        .spawn()
+        .unwrap();
+    let held = child.stdin.take();
+    Run::from_output(child.wait_with_output().unwrap()).exact(
+        1,
+        "",
+        "error: the 1s deadline for the call passed (ERR_CANCELLED)\n",
+    );
+    drop(held);
+    // Before the binding is asked what it needs: the value's failure is the
+    // answer, never the challenge.
+    d.echo("challenge", "fixture.echo", r#""input":{"type":"integer"}"#);
+    echo(&["--input", "-"], "\"x\"").exact(3, "", &fails(1));
+    #[cfg(unix)]
+    terminal(
+        &d,
+        &["invoke", "echo", "echo", "--input", "-"],
+        &[("Ctrl-D\r\n", "\"x\"")],
+    )
+    .exact(
+        3,
+        "",
+        &format!(
+            "reading input values from the terminal; end with Ctrl-D\n\"x\"\n{}",
+            fails(1)
+        ),
+    );
+}
+/// A pipe or a device given as @FILE is read as - is, its first value before
+/// the call opens; a stream that ends with no value leaves the first value to
+/// the next one.
+#[cfg(unix)]
+#[test]
+fn a_pipe_given_as_a_file_has_its_first_value_checked_before_the_call_opens() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
+    assert!(
+        Command::new("mkfifo")
+            .arg(d.path("pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let piped = |extra: &[&str], text: &'static str| {
+        let path = d.path("pipe");
+        let writer = std::thread::spawn(move || fs::write(path, text).unwrap());
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        let run = d.run(&args, "");
+        writer.join().unwrap();
+        run
+    };
+    let fails = |n: usize| {
+        format!(
+            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n"
+        )
+    };
+    piped(&["--input", "@pipe"], "\"x\"").exact(3, "", &fails(1));
+    piped(&["--input", "1", "--input", "@pipe"], "\"x\"").exact(3, "", &fails(2));
+    piped(&["--input", "@pipe"], "]").exact(
+        2,
+        "",
+        "error: --input file pipe is not JSON: expected a JSON value at byte 0\n",
+    );
+    piped(&["--input", "@pipe"], "1 2").exact(0, "1\n2\n", "using binding b\n");
+    piped(&["--input", "-", "--input", "@pipe"], "\"x\"").exact(3, "", &fails(1));
+    let later = piped(&["--input", "@pipe"], "1 \"x\"");
+    assert_eq!(
+        (later.code, later.out.as_str()),
+        (1, "1\n"),
+        "{}",
+        later.err
+    );
+    d.run(&["invoke", "echo", "echo", "--input", "@/dev/null"], "")
+        .exact(0, "", "using binding b\n");
+}
+/// A binding's failure names the binding and relays the kind's message after
+/// a colon (STYLE S4), with or without --frames; a refusal, which promises no
+/// effect, exits 3 rather than 1.
+#[test]
+fn a_failed_call_names_its_binding_and_relays_the_kinds_message() {
+    let d = Dir::new();
+    let call = |extra: &[&str]| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, "")
+    };
+    d.echo("kind-failure", "fixture.echo", "");
+    let failed = "error: b did not complete; the call may have taken effect: The request did not complete. (fixture.http)\n";
+    call(&[]).exact(1, "", &format!("using binding b\n{failed}"));
+    call(&["--frames"]).exact(
+        1,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"fixture.http\",\"data\":\"The request did not complete.\"}}\n",
+        &format!("using binding b\n{failed}"),
+    );
+    d.echo("refused-before-sending", "fixture.echo", "");
+    call(&[]).exact(
+        3,
+        "",
+        "using binding b\nerror: b refused the call: The connection to api.test:443 was refused. (ERR_REFUSED)\n",
+    );
+    d.echo("late-refusal", "fixture.echo", "");
+    call(&[]).exact(
+        3,
+        "1\n",
+        "using binding b\nerror: b refused the call (ERR_REFUSED)\n  {\"reason\":\"closed\"}\n",
+    );
+    d.echo("preflight-error", "fixture.echo", "");
+    call(&["--preflight"]).exact(
+        4,
+        "",
+        "error: b could not answer preflight (ERR_EXECUTION_FAILED)\n",
+    );
+    d.echo("preflight-refused", "fixture.echo", "");
+    call(&["--preflight"]).exact(3, "", "error: b would refuse the call (ERR_REFUSED)\n");
+}
+/// Values are numbered one way, "input N" among every value written to the
+/// call, as validate numbers them; an argument ob cannot read is named as
+/// given, and a file ob cannot read stops the call before anything is sent.
+#[test]
+fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
+    let echo = |extra: &[&str], stdin: &str| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, stdin)
+    };
+    fs::write(d.path("two.json"), "1 2\n").unwrap();
+    let late = "the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n";
+    echo(&["--input", "@two.json", "--input", r#""x""#], "").exact(
+        3,
+        "",
+        &format!("error: input 3 fails {late}"),
+    );
+    // After standard input the value's place is not known yet.
+    echo(&["--input", "-", "--input", r#""x""#], "1").exact(
+        3,
+        "",
+        &format!("error: --input 2 fails {late}"),
+    );
+    echo(&["--input", r#"{"x":"#], "").exact(
+        2,
+        "",
+        "error: --input is not JSON: expected a JSON value at byte 5\n",
+    );
+    echo(&["--input", "@nope.json"], "").exact(
+        2,
+        "",
+        "error: --input file nope.json does not exist\n",
+    );
+    fs::write(d.path("bad.json"), "1 {\"x\":}").unwrap();
+    echo(&["--input", "1", "--input", "@bad.json"], "").exact(
+        2,
+        "",
+        "error: --input file bad.json is not JSON: expected a JSON value at byte 7\n",
+    );
+    echo(&["--input", "@two.json", "--input", "3"], "").exact(0, "1\n2\n3\n", "using binding b\n");
+    // With no input schema, every value is read for its syntax alone.
+    d.echo("echo", "fixture.echo", "");
+    fs::write(d.path("glued.json"), "[1][2]").unwrap();
+    echo(&["--input", "@glued.json"], "").exact(
+        2,
+        "",
+        "error: --input file glued.json needs whitespace between its values, at byte 3\n",
+    );
+}
+/// ob reads a regular file given as @FILE before the call opens, so a value
+/// in it that fails the input schema, or gets no verdict, is refused like an
+/// inline one: nothing was sent, never "may have taken effect".
+#[test]
+fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
+    let echo = |extra: &[&str], stdin: &str| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, stdin)
+    };
+    fs::write(d.path("bad.json"), "1 \"x\" {").unwrap();
+    let fails = "fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n";
+    echo(&["--input", "@bad.json"], "").exact(3, "", &format!("error: input 2 {fails}"));
+    echo(&["--input", "0", "--input", "@bad.json"], "").exact(
+        3,
+        "",
+        &format!("error: input 3 {fails}"),
+    );
+    // After standard input, the value is named by its place in the file.
+    echo(&["--input", "-", "--input", "@bad.json"], "1").exact(
+        3,
+        "",
+        &format!("error: value 2 in bad.json {fails}"),
+    );
+    // provider F8, ci F18: an object where the whole input is one scalar
+    // hints the value itself, with a placeholder.
+    echo(&["--input", r#"{"id":"private-t1"}"#], "").exact(
+        3,
+        "",
+        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the object is not an integer\nhint: the input of echo is the integer itself, not an object holding it: --input '<integer>'\n",
+    );
+    d.echo(
+        "echo",
+        "fixture.echo",
+        r#""input":{"type":"string","pattern":"(?<=a)b"}"#,
+    );
+    fs::write(d.path("unresolved.json"), "\"b\"").unwrap();
+    let r = echo(&["--input", "@unresolved.json"], "");
+    assert_eq!((r.code, r.out.as_str()), (3, ""), "{}", r.err);
+    assert!(r.err.starts_with(
+        "error: input 1 gives no verdict against the input schema of echo; nothing was sent (ERR_SCHEMA_UNRESOLVED)\n"
+    ));
+}
+/// Choice 76: an input that fails before anything is sent, and a call given
+/// none that its binding refused, point to the operation's input schema, or,
+/// where the operation's input is only a reference to a schema of the
+/// document, to that one; unless another hint already says what to send.
+#[test]
+fn an_input_the_operation_does_not_take_points_to_its_input_schema() {
+    let d = Dir::new();
+    let call = |args: &[&str]| d.run(&[&["invoke", "echo"], args].concat(), "");
+    let doc = |mode: &str, input: &str| {
+        let input = if input.is_empty() {
+            String::new()
+        } else {
+            format!(r#","input":{input}"#)
+        };
+        let text = format!(
+            r##"{{"openbindings":"0.2.0","operations":{{"echo":{{"aliases":["acme.echo"]{input}}}}},"schemas":{{"Task":{{"type":"object","required":["title"]}}}},"sources":{{"s":{{"kind":"fixture.echo"}}}},"bindings":{{"b":{{"source":"s","operation":"echo","data":"{mode}"}}}}}}"##
+        );
+        fs::write(d.path("echo"), &text).unwrap();
+        text
+    };
+    let operation = "hint: ob show echo echo shows its input schema\n";
+    let schema = "hint: ob show echo schemas/Task shows the input schema of echo\n";
+    for (input, hint) in [
+        (r#"{"type":"object","required":["title"]}"#, operation),
+        (r##"{"$ref":"#/schemas/Task"}"##, schema),
+        // Not a reference alone, and not to a schema of the map.
+        (r##"{"$ref":"#/schemas/Task","title":"A task"}"##, operation),
+        (
+            r##"{"$ref":"#/operations/echo/input/$defs/T","$defs":{"T":{"required":["title"],"type":"object"}}}"##,
+            operation,
+        ),
+    ] {
+        doc("echo", input);
+        for args in [&["echo"][..], &["acme.echo"]] {
+            call(&[args, &["--input", "{}"]].concat()).exact(
+                3,
+                "",
+                &format!("error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: required: \"title\" is missing\n{hint}"),
+            );
+        }
+        // The binding's refusal, when the call gave nothing.
+        let text = doc("refused-before-sending", input);
+        let refused = "using binding b\nerror: b refused the call: The connection to api.test:443 was refused. (ERR_REFUSED)\n";
+        call(&["echo"]).exact(3, "", &format!("{refused}{hint}"));
+        call(&["echo", "--input", r#"{"title":"Plan"}"#]).exact(3, "", refused);
+        // A document that cannot be read again is its placeholder (STYLE S6).
+        let r = d.run(&["invoke", "-", "echo"], &text);
+        r.exact(
+            3,
+            "",
+            &format!("{refused}{}", hint.replace("show echo ", "show '<obi>' ")),
+        );
+    }
+    // Where the empty object satisfies the schema, gets no verdict, or there
+    // is no schema, the input was not shown to be what the call lacked
+    // (choice 77); and a preflight, which sends no input, is told of none.
+    for input in [
+        "",
+        "{}",
+        r#"{"type":"object","maxProperties":0}"#,
+        r#"{"type":"object","properties":{"title":{"type":"string"}}}"#,
+        r#"{"pattern":"(?=x)"}"#,
+    ] {
+        doc("refused-before-sending", input);
+        let r = call(&["echo"]);
+        assert_eq!(r.code, 3, "{}", r.err);
+        assert!(!r.err.contains("hint: "), "{input}: {}", r.err);
+    }
+    doc("preflight-refused", r##"{"$ref":"#/schemas/Task"}"##);
+    call(&["echo", "--preflight"]).exact(3, "", "error: b would refuse the call (ERR_REFUSED)\n");
+    // The hint that gives the value itself is the next step already.
+    doc("echo", r#"{"type":"string"}"#);
+    let r = call(&["echo", "--input", "{}"]);
+    assert!(
+        r.err.ends_with(
+            "\nhint: the input of echo is the string itself, not an object holding it: --input '\"<text>\"'\n"
+        ) && r.err.matches("hint: ").count() == 1,
+        "{}",
+        r.err
+    );
+}
+/// ERR_BINDING_NOT_FOUND has one status however it arises (STYLE S13): a
+/// name that identifies no binding of the operation, a binding of another
+/// operation, none ob can invoke, or none at all, which for an operation the
+/// document only consumes says so (§5.4).
+#[test]
+fn every_binding_not_found_exits_2_and_a_consumed_operation_says_so() {
+    let d = Dir::new();
+    d.invoke(&["notifications.send"]).exact(
+        2,
+        "",
+        "error: notifications.send has no bindings; the document only consumes it, through dependency assigneeNotifier (ERR_BINDING_NOT_FOUND)\n",
+    );
+    d.invoke(&["notifications.send", "--frames"]).exact(
+        2,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_BINDING_NOT_FOUND\"}}\n",
+        "error: notifications.send has no bindings; the document only consumes it, through dependency assigneeNotifier (ERR_BINDING_NOT_FOUND)\n",
+    );
+    fs::write(
+        d.path("unbound.obi.json"),
+        r#"{"openbindings":"0.2.0","operations":{"ping":{}}}"#,
+    )
+    .unwrap();
+    d.run(&["invoke", "unbound.obi.json", "ping"], "").exact(
+        2,
+        "",
+        "error: ping has no bindings (ERR_BINDING_NOT_FOUND)\n",
+    );
+    for args in [
+        &["createTask", "--binding", "listTasks.http"][..],
+        &["createTask", "--binding", "nope"],
+    ] {
+        let r = d.invoke(args);
+        assert_eq!(r.code, 2, "{}", r.err);
+        assert!(r.err.contains("(ERR_BINDING_NOT_FOUND)"), "{}", r.err);
+    }
+}
+/// A connection the built-in kind could not make sent nothing: ob reports it
+/// as the network failure it is, with the status ob show gives
+/// one (exit 2), never as a refusal. The code means this only under the
+/// kind that defines it.
+#[test]
+fn a_connection_the_kind_could_not_make_is_a_network_failure() {
+    let d = Dir::new();
+    fs::write(d.path("ctx.json"), r#"{"apiKey":"fixture-key"}"#).unwrap();
+    let call = |extra: &[&str]| {
+        let mut args = vec!["invoke", "echo", "echo", "--context", "@ctx.json"];
+        args.extend(extra);
+        d.run(&args, "")
+    };
+    d.echo("unreachable", "example.openapi@1", "");
+    let failed = "error: b could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n";
+    call(&[]).exact(2, "", &format!("using binding b\n{failed}"));
+    call(&["--frames"]).exact(
+        2,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"example.openapi.unreachable\",\"data\":\"Could not connect to api.test:443, so the request was not sent.\"}}\n",
+        &format!("using binding b\n{failed}"),
+    );
+    d.echo("unreachable", "fixture.echo", "");
+    call(&[]).exact(
+        1,
+        "",
+        "using binding b\nerror: b did not complete; the call may have taken effect: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n",
+    );
+}
+/// A deadline that passes while ob is still reading the document ends the
+/// command before any call opened: a read failure that says what was being
+/// read (exit 2, as fetch's timeout), never ERR_CANCELLED's possible effect.
+#[test]
+fn a_deadline_while_reading_the_document_is_a_read_failure() {
+    let d = Dir::new();
+    // The line ends with the code that --frames prints in its error frame.
+    let expected = "error: cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent (ERR_DOCUMENT_UNREADABLE)\n";
+    for (extra, out) in [
+        (&[][..], ""),
+        (&["--preflight"], ""),
+        (
+            &["--frames"],
+            "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_DOCUMENT_UNREADABLE\"}}\n",
+        ),
+    ] {
+        let mut args = vec![
+            "invoke",
+            "https://test.example/hang",
+            "listTasks",
+            "--timeout",
+            "200ms",
+        ];
+        args.extend(extra);
+        d.run(&args, "").exact(2, out, expected);
+    }
+}
+/// A context object that cannot be read is named by the argument that gave
+/// it, in the words every value argument uses (STYLE S4), and never quoted.
+/// tests/service.rs holds every command to them.
+#[test]
+fn an_unreadable_context_object_names_its_argument() {
+    let d = Dir::new();
+    let set = |value: &str, stdin: &str| {
+        d.run(
+            &["context", "set", "tasks.obi.json", "httpApi", value],
+            stdin,
+        )
+    };
+    set("@nope.json", "").exact(2, "", "error: <value> file nope.json does not exist\n");
+    set("-", r#"{"apiKey":"private-fixture","#).exact(
+        2,
+        "",
+        "error: <value> is not JSON: expected a quoted object member name at byte 28\n",
+    );
+    set("-", "12").exact(2, "", "error: <value> is not a JSON object\n");
+    set("-", r#"{"private":1,"private":2}"#).exact(
+        2,
+        "",
+        "error: <value> repeats a member name in one object\n",
+    );
+    d.invoke(&["listTasks", "--context", "@nope.json"]).exact(
+        2,
+        "",
+        "using binding listTasks.http\nerror: --context file nope.json does not exist\n",
+    );
+    assert!(!d.path("config/contexts").exists());
+}
+/// A name that identifies no operation and is close to none: the names
+/// there are what can be called, so the error lists them, marking one no
+/// binding realizes (item 49).
+#[test]
+fn an_unknown_operation_lists_the_operations_there_are() {
+    let d = Dir::new();
+    d.invoke(&["addNote"]).exact(
+        2,
+        "",
+        "error: no operation named \"addNote\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send (no binding)\n",
+    );
+    d.invoke(&["listTask"]).exact(
+        2,
+        "",
+        "error: no operation named \"listTask\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean listTasks?\n",
+    );
+}
+/// When no operation has a binding, no call can reach one: ob invoke's
+/// list says so and gives compat's two ways to bind them, a pull and the
+/// editor, in place of the command that calls one (choice 74).
+#[test]
+fn a_list_of_operations_none_of_which_has_a_binding_says_how_to_bind_them() {
+    let d = Dir::new();
+    fs::write(
+        d.path("bare.obi.json"),
+        r#"{"openbindings": "0.2.0", "operations": {"a": {}, "b": {}}}"#,
+    )
+    .unwrap();
+    d.run(&["invoke", "bare.obi.json"], "").exact(
+        2,
+        "",
+        "error: ob invoke needs <operation>; bare.obi.json has 2 operations\n  a (no binding)\n  b (no binding)\n\
+         hint: none can be called until it has a binding: ob source pull bare.obi.json binds each operation that has none when a source offers it under one of its names\n\
+         hint: or write a binding in your editor for each operation that has none; ob help obi shows the smallest binding\n",
+    );
+    fs::write(
+        d.path("one.obi.json"),
+        r#"{"openbindings": "0.2.0", "operations": {"a": {}}}"#,
+    )
+    .unwrap();
+    d.run(&["invoke", "one.obi.json"], "").exact(
+        2,
+        "",
+        "error: ob invoke needs <operation>; one.obi.json has 1 operation\n  a (no binding)\n\
+         hint: it cannot be called until it has a binding: ob source pull one.obi.json binds it when a source offers it under one of its names\n\
+         hint: or write a binding for a in your editor; ob help obi shows the smallest binding\n",
+    );
+}
+/// Item 32: a context value given as a word, neither - nor @FILE, keeps
+/// its error, and the hint says how to read a file without repeating the
+/// word, which may be the secret itself (R10). A JSON value names no file,
+/// so it gets the syntax hint every usage error without a more specific
+/// one ends with (STYLE S4; e2e8-consumer F12).
+#[test]
+fn a_context_word_without_an_at_sign_says_how_to_read_a_file() {
+    let d = Dir::new();
+    fs::write(d.path("ctx.json"), r#"{"apiKey":"k"}"#).unwrap();
+    let file = "hint: to read a file, put @ before its path\n";
+    for (word, syntax) in [
+        ("ctx.json", false),
+        (r#"{"apiKey":"s3cret-word"}"#, true),
+        ("null", true),
+        // An empty value names no file either (choice 75).
+        ("", true),
+    ] {
+        let hint = |command: &str| {
+            if syntax {
+                format!("hint: ob {command} --help shows the syntax\n")
+            } else {
+                file.to_owned()
+            }
+        };
+        d.invoke(&["listTasks", "--context", word]).exact(
+            2,
+            "",
+            &format!(
+                "error: --context takes @FILE or -; context values stay off the command line\n{}",
+                hint("invoke")
+            ),
+        );
+        d.run(&["context", "set", "tasks.obi.json", "httpApi", word], "")
+            .exact(
+                2,
+                "",
+                &format!(
+                    "error: <value> takes @FILE or -; context values stay off the command line\n{}",
+                    hint("context set")
+                ),
+            );
+    }
+    assert!(d.stored("tasks.obi.json", "httpApi").is_none());
+}
+#[test]
+fn context_given_for_a_delegate_binding_is_named_as_unused() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.delegate", "");
+    fs::write(d.path("one-call"), r#"{"apiKey":"one-call-fixture"}"#).unwrap();
+    d.run(
+        &[
+            "invoke",
+            "echo",
+            "echo",
+            "--context",
+            "@one-call",
+            "--input",
+            "1",
+        ],
+        "",
+    )
+    .exact(
+        0,
+        "1\n",
+        "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\n",
+    );
+}
+/// Ruling 4 (choice 73): a stored record is removed whatever the document
+/// now holds; when nothing is stored, ob reads the document, and a source
+/// it has is already absent (exit 0), while a document it cannot read or a
+/// key it lacks is exit 2 with the did-you-mean. ob context list draws the
+/// same line for the document and source it is given.
+#[test]
+fn removing_or_listing_what_is_not_stored_reads_the_document() {
+    let d = Dir::new();
+    let remove = |doc: &str, source: &str| d.run(&["context", "remove", doc, source], "");
+    let list = |doc: &str, source: Option<&str>| {
+        let mut args = vec!["context", "list", doc];
+        args.extend(source);
+        d.run(&args, "")
+    };
+    let mistyped =
+        "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n";
+    let missing = "error: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\n";
+    // A stored record.
+    d.store();
+    remove("tasks.obi.json", "httpApi").exact(
+        0,
+        "",
+        "removed the context stored for tasks.obi.json httpApi\n",
+    );
+    // A stale record, whose source the document no longer has.
+    d.store();
+    fs::write(
+        d.path("tasks.obi.json"),
+        TASKS.replace("\"httpApi\"", "\"restApi\""),
+    )
+    .unwrap();
+    list("tasks.obi.json", Some("httpApi")).exact(
+        0,
+        "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    yes\n",
+        "hint: ob context remove tasks.obi.json httpApi removes stale context, which no call uses\n",
+    );
+    remove("tasks.obi.json", "httpApi").exact(
+        0,
+        "",
+        "removed the context stored for tasks.obi.json httpApi\n",
+    );
+    fs::write(d.path("tasks.obi.json"), TASKS).unwrap();
+    // Nothing stored, for a source the document has.
+    remove("tasks.obi.json", "httpApi").exact(
+        0,
+        "",
+        "already absent: context for tasks.obi.json httpApi\n",
+    );
+    let empty = "DOCUMENT   SOURCE   MEMBERS   STALE\n";
+    list("tasks.obi.json", Some("httpApi")).exact(0, empty, "");
+    list("tasks.obi.json", None).exact(0, empty, "");
+    // A mistyped source.
+    remove("tasks.obi.json", "htpApi").exact(2, "", mistyped);
+    list("tasks.obi.json", Some("htpApi")).exact(2, "", mistyped);
+    // A missing file.
+    remove("nope.json", "api").exact(2, "", missing);
+    list("nope.json", Some("api")).exact(2, "", missing);
+    list("nope.json", None).exact(2, "", missing);
+    // A document ob cannot read, in the sentence and code every command
+    // gives one, given a source or not, and by ob context set too.
+    fs::write(d.path("bad.obi.json"), "{not json").unwrap();
+    let unreadable = "error: cannot read bad.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  \
+                      bad.obi.json:1:2: OBI-01: the text is not JSON: expected a quoted object member name\n\
+                      hint: ob validate bad.obi.json lists the findings\n";
+    remove("bad.obi.json", "api").exact(2, "", unreadable);
+    list("bad.obi.json", Some("api")).exact(2, "", unreadable);
+    list("bad.obi.json", None).exact(2, "", unreadable);
+    d.run(&["context", "set", "bad.obi.json", "api", "-"], "{}")
+        .exact(2, "", unreadable);
+    // A document of another OpenBindings line is refused, as every command
+    // but ob show refuses one (R2), and as the pages' exit 3 says.
+    fs::write(
+        d.path("future.obi.json"),
+        TASKS.replacen("\"0.2.0\"", "\"0.3.0\"", 1),
+    )
+    .unwrap();
+    for run in [
+        remove("future.obi.json", "httpApi"),
+        list("future.obi.json", Some("httpApi")),
+        list("future.obi.json", None),
+    ] {
+        run.exact(
+            3,
+            "",
+            "error: future.obi.json declares OpenBindings 0.3.0, outside the 0.2 line this ob reads, \
+             so it is not checked (ERR_UNSUPPORTED_VERSION)\n\
+             hint: ob help documents says which versions this ob reads\n",
+        );
+    }
+}
+#[test]
+fn service_errors_say_where_the_problem_is_and_what_to_do() {
+    let d = Dir::new();
+    let set = |doc: &str, source: &str| d.run(&["context", "set", doc, source, "-"], "{}");
+    set("missing.json", "httpApi").exact(
+        2,
+        "",
+        "error: missing.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+    );
+    set("tasks.obi.json", "htpApi").exact(
+        2,
+        "",
+        "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n",
+    );
+    // A name close to none: the sources there are to store context for.
+    let unknown = "error: no source named \"billing\" in tasks.obi.json; it has 2 sources\n  httpApi\n  mcpServer\n";
+    set("tasks.obi.json", "billing").exact(2, "", unknown);
+    // consumer F10, C1, C2: remove names a source as set does, and
+    // nothing stored for a source the document has is already absent
+    // (choice 73).
+    d.run(&["context", "remove", "tasks.obi.json", "billing"], "")
+        .exact(2, "", unknown);
+    d.run(&["context", "remove", "tasks.obi.json", "htpApi"], "")
+        .exact(
+            2,
+            "",
+            "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n",
+        );
+    d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
+        .exact(
+            0,
+            "",
+            "already absent: context for tasks.obi.json httpApi\n",
+        );
+    fs::write(
+        d.path("unbound.obi.json"),
+        r#"{"openbindings":"0.2.0","operations":{}}"#,
+    )
+    .unwrap();
+    set("unbound.obi.json", "billing").exact(
+        2,
+        "",
+        "error: no source named \"billing\" in unbound.obi.json; it has no sources\n",
+    );
+    // consumer C7: a binding of another operation gets the next step, the
+    // call through each of the operation's own bindings.
+    d.invoke(&["createTask", "--binding", "listTasks.http"]).exact(
+        2,
+        "",
+        "error: listTasks.http is a binding of listTasks, not of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http\n",
+    );
+    fs::write(d.path("ci-context.json"), r#"{"other":"fixture"}"#).unwrap();
+    d.invoke(&["listTasks", "--context", "@ci-context.json"]).exact(
+        3,
+        "",
+        "using binding listTasks.http\nerror: listTasks.http needs different context for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke tasks.obi.json listTasks --preflight prints what to supply; correct the object in ci-context.json\n",
+    );
+    let preflight = d.invoke(&["listTasks", "--context", "@ci-context.json", "--preflight"]);
+    assert_eq!(preflight.code, 3);
+    assert_eq!(
+        preflight.err,
+        "error: listTasks.http needs different context for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: the schema above describes the object to supply; correct the object in ci-context.json\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        d.store();
+        let store = d.path("config/contexts");
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+        let shown = store.to_str().unwrap();
+        d.invoke(&["listTasks"]).exact(
+            2,
+            "",
+            &format!("using binding listTasks.http\nerror: {shown} is open to other users; the context store must allow only its owner\nhint: chmod 700 {shown}\n"),
+        );
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+        d.invoke(&["listTasks"])
+            .exact(0, LIST, "using binding listTasks.http\n");
+    }
+}
+#[cfg(unix)]
+#[test]
+fn the_deadline_stops_while_a_person_answers() {
+    let d = Dir::new();
+    d.echo("region", "fixture.echo", "");
+    let r = terminal_answering_after(
+        &d,
+        0.6,
+        &["invoke", "echo", "echo", "--timeout", "300ms"],
+        &[("region: ", "eu-west"), ("[Y/n] ", "n")],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
+    // As above: a deadline that passes during the call, not during the read.
+    d.echo("wait", "fixture.echo", "");
+    let timed = d.run(&["invoke", "echo", "echo", "--timeout", "2s"], "");
+    assert_eq!(timed.code, 1, "{}", timed.err);
+}
+/// e2e3 consumer F6: an inline --input that is not JSON is a bad argument
+/// with a hint: the word as a JSON string, or @ before a file of that name.
+#[test]
+fn an_inline_input_that_is_not_json_hints_a_string_or_a_file() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", r#""input":{"type":"string"}"#);
+    fs::write(d.path("t1.json"), "\"t1\"").unwrap();
+    for (argument, hint) in [
+        ("t1", r#"--input '"<text>"' gives a JSON string"#),
+        ("t1.json", "--input @t1.json reads the file"),
+    ] {
+        d.run(&["invoke", "echo", "echo", "--input", argument], "")
+            .exact(
+                2,
+                "",
+                &format!(
+                    "error: --input is not JSON: expected true, false or null at byte 1\nhint: {hint}\n"
+                ),
+            );
+    }
+    // newcomer F11: given once, the option alone, since "--input 1" reads as
+    // the value 1; repeated, its place among the --input arguments.
+    d.run(
+        &["invoke", "echo", "echo", "--input", "\"a\"", "--input", "t1"],
+        "",
+    )
+    .exact(
+        2,
+        "",
+        "error: --input 2 is not JSON: expected true, false or null at byte 1\nhint: --input '\"<text>\"' gives a JSON string\n",
+    );
+}
+
+/// Two sources of one kind, written in an order that is not their keys'
+/// order, so document order (STYLE S12) shows.
+const TWO: &str = r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"zeta":{"kind":"fixture.echo"},"alpha":{"kind":"fixture.echo"}},"bindings":{"echo.zeta":{"operation":"echo","source":"zeta","data":"echo"},"echo.alpha":{"operation":"echo","source":"alpha","data":"echo"}}}"#;
+/// A key that names no binding of the operation lists the bindings, in
+/// document order, when none is close; a close one gets its did-you-mean;
+/// a source's key gets the operation's binding through that source
+/// (newcomer #25, consumer F1). The selection error lists them in document
+/// order too (consumer C10).
+#[test]
+fn a_binding_name_that_identifies_nothing_lists_suggests_or_maps_a_source() {
+    let d = Dir::new();
+    fs::write(d.path("two"), TWO).unwrap();
+    let call = |extra: &[&str]| {
+        let mut args = vec!["invoke", "two", "echo"];
+        args.extend(extra);
+        d.run(&args, "")
+    };
+    let rows = "  echo.zeta    zeta    fixture.echo\n  echo.alpha   alpha   fixture.echo\n";
+    call(&["--binding", "nope"]).exact(
+        2,
+        "",
+        &format!("error: echo has no binding named \"nope\" (ERR_BINDING_NOT_FOUND)\n{rows}"),
+    );
+    // A source's key names the operation's one binding through it (choice
+    // 65), where it used to get a did-you-mean naming that binding.
+    let alpha = call(&["--binding", "alpha"]);
+    assert_eq!(
+        (alpha.code, alpha.err.as_str()),
+        (0, "using binding echo.alpha\n")
+    );
+    call(&["--binding", "echo.zeat"]).exact(
+        2,
+        "",
+        "error: echo has no binding named \"echo.zeat\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean echo.zeta?\n",
+    );
+    // consumer F8: a source's key is a --binding too, so a misspelt one
+    // gets the close source key, not the list.
+    call(&["--binding", "zeat"]).exact(
+        2,
+        "",
+        "error: echo has no binding named \"zeat\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean zeta?\n",
+    );
+    call(&["--input", "1"]).exact(
+        3,
+        "",
+        &format!("error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n{rows}hint: ob invoke two echo --binding echo.zeta --input 1\nhint: ob invoke two echo --binding echo.alpha --input 1\n"),
+    );
+}
+/// A binding that could not reach its service sent nothing, so the hint
+/// gives the call through each other binding ob can invoke (consumer F14).
+#[test]
+fn an_unreachable_binding_names_the_operations_other_bindings() {
+    let d = Dir::new();
+    fs::write(d.path("ctx.json"), r#"{"apiKey":"fixture-key"}"#).unwrap();
+    fs::write(
+        d.path("two"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"example.openapi@1"},"local":{"kind":"fixture.echo"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unreachable"},"echo.local":{"operation":"echo","source":"local","data":"echo"}}}"#,
+    )
+    .unwrap();
+    d.run(
+        &[
+            "invoke", "two", "echo", "--binding", "echo.api", "--context", "@ctx.json", "--input",
+            "1",
+        ],
+        "",
+    )
+    .exact(
+        2,
+        "",
+        "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input 1 calls it through source local\n",
+    );
+    // consumer C8: --preflight prints the error: line the call would print,
+    // with the same next tries, each kept a preflight.
+    d.run(
+        &[
+            "invoke", "two", "echo", "--binding", "echo.api", "--context", "@ctx.json", "--input",
+            "1", "--preflight",
+        ],
+        "",
+    )
+    .exact(
+        2,
+        "",
+        "error: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input 1 --preflight checks it through source local\n",
+    );
+    // A binding through the same source keeps the context and the
+    // confirmation; one through another source gets neither, and every other
+    // option is kept as given (panel g9, S1).
+    fs::write(
+        d.path("two"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"example.openapi@1"},"local":{"kind":"fixture.echo"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unreachable"},"echo.api2":{"operation":"echo","source":"api","data":"unreachable"},"echo.local":{"operation":"echo","source":"local","data":"echo"}}}"#,
+    )
+    .unwrap();
+    d.run(
+        &[
+            "invoke", "two", "echo", "--binding", "echo.api", "--context", "@ctx.json", "--input",
+            "1", "--timeout", "1m30s", "--frames", "--yes",
+        ],
+        "",
+    )
+    .exact(
+        2,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"example.openapi.unreachable\",\"data\":\"Could not connect to api.test:443, so the request was not sent.\"}}\n",
+        "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.api2 --input 1 --context @ctx.json --yes --frames --timeout 1m30s calls it through source api\nhint: ob invoke two echo --binding echo.local --input 1 --frames --timeout 1m30s calls it through source local\n",
+    );
+}
+/// A hint that gives the call again with a binding chosen keeps every other
+/// option, so a preflight never becomes a call (STYLE S6; panel g9, S1). A
+/// selection refusal keeps the context and the confirmation; a hint through
+/// a source the command did not name leaves both out, since they were given
+/// for the source it named.
+#[test]
+fn a_hint_that_gives_the_call_again_keeps_its_options() {
+    let d = Dir::new();
+    fs::write(d.path("ctx.json"), r#"{"apiKey":"fixture-key"}"#).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    doc["bindings"]["createTask.http2"] = doc["bindings"]["createTask.http"].clone();
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    let hints = |operation: &str, extra: &[&str]| -> Vec<String> {
+        let mut args = vec![operation, "--input", r#"{"title":"Plan"}"#];
+        args.extend(["--context", "@ctx.json", "--timeout", "1s", "--yes"]);
+        args.extend(extra);
+        let run = d.invoke(&args);
+        run.err
+            .lines()
+            .filter_map(|line| line.strip_prefix("hint: ob invoke tasks.obi.json "))
+            .map(str::to_owned)
+            .collect()
+    };
+    let input = r#"--input '{"title":"Plan"}'"#;
+    // No binding named, and several through the source named.
+    for named in [&[][..], &["--binding", "httpApi"]] {
+        assert_eq!(
+            hints("createTask", &[named, &["--preflight"]].concat()),
+            ["createTask.http", "createTask.http2"].map(|binding| format!(
+                "createTask --binding {binding} {input} --context @ctx.json --yes --preflight --timeout 1s"
+            )),
+        );
+    }
+    // A binding this ob cannot invoke: the call goes through another source.
+    assert_eq!(
+        hints("createTask", &["--binding", "createTask.mcp", "--frames"]),
+        ["createTask.http", "createTask.http2"]
+            .map(|binding| format!("createTask --binding {binding} {input} --frames --timeout 1s")),
+    );
+    // Another operation's binding: the operation's own, through the same source.
+    assert_eq!(
+        hints("createTask", &["--binding", "listTasks.http"]),
+        ["createTask.http", "createTask.http2"].map(|binding| format!(
+            "createTask --binding {binding} {input} --context @ctx.json --yes --timeout 1s"
+        )),
+    );
+}
+/// ob context set replaces the stored object, so a hint that sends a call
+/// with stored context there says what that object lacks of what the
+/// challenge requires, and names the members it holds that the challenge
+/// does not ask for, as such, never as ones to keep (consumer F3, C8;
+/// panel g16 Opus 3).
+#[test]
+fn a_challenge_with_context_stored_names_the_members_set_would_drop() {
+    let d = Dir::new();
+    d.echo("region", "fixture.echo", "");
+    d.run(&["context", "set", "echo", "s", "-"], r#"{"apiKey":"k"}"#)
+        .exact(0, "", "stored context for echo s\n");
+    d.run(&["invoke", "echo", "echo"], "").exact(
+        3,
+        "",
+        "using binding b\nerror: b needs different context for s: Choose a region. (CONTEXT_REQUIRED)\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it in place of the stored object, which lacks region, and holds apiKey, a member this challenge does not ask for\n",
+    );
+    d.echo("challenge", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"region":"eu","zone":"a"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for echo s; added 2 members: region, zone; removed 1 member: apiKey\n",
+    );
+    let r = d.run(&["invoke", "echo", "echo", "--preflight"], "");
+    assert_eq!(r.code, 3, "{}", r.err);
+    assert!(r.err.ends_with(
+        "hint: supply it with ob context set echo s - (an object the schema above describes, in place of the stored object, which lacks accessToken or apiKey, and holds region and zone, members this challenge does not ask for), or for one call with --context @FILE\n"
+    ), "{}", r.err);
+    // A member the challenge's schema describes is asked for again, so it is
+    // not one to keep, whatever is stored for it (choice 75).
+    d.echo("pin", "fixture.echo", "");
+    for (stored, invoke, preflight) in [
+        (
+            r#"{"pin":null,"extra":"x"}"#,
+            ", which lacks count, and holds extra, a member this challenge does not ask for",
+            ", in place of the stored object, which lacks count, and holds extra, a member this challenge does not ask for",
+        ),
+        (
+            r#"{"pin":null}"#,
+            ", which lacks count",
+            ", in place of the stored object, which lacks count",
+        ),
+    ] {
+        let set = d.run(&["context", "set", "echo", "s", "-"], stored);
+        assert_eq!(set.code, 0, "{}", set.err);
+        d.run(&["invoke", "echo", "echo"], "").exact(
+            3,
+            "",
+            &format!("using binding b\nerror: b needs different context for s: Unlock the device. (CONTEXT_REQUIRED)\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it in place of the stored object{invoke}\n"),
+        );
+        let r = d.run(&["invoke", "echo", "echo", "--preflight"], "");
+        assert_eq!(r.code, 3, "{}", r.err);
+        assert!(r.err.ends_with(&format!(
+            "hint: supply it with ob context set echo s - (an object the schema above describes{preflight}), or for one call with --context @FILE\n"
+        )), "{}", r.err);
+    }
+    // Context given for the one call is not what set would replace.
+    d.echo("challenge", "fixture.echo", "");
+    fs::write(d.path("one.json"), r#"{"region":"eu"}"#).unwrap();
+    let r = d.run(&["invoke", "echo", "echo", "--context", "@one.json"], "");
+    assert!(!r.err.contains("stored object"), "{}", r.err);
+}
+/// An empty table cell is - (STYLE S8), also for a stored object with no
+/// members (consumer C11).
+#[test]
+fn context_list_shows_a_dash_for_an_object_with_no_members() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", "");
+    d.run(&["context", "set", "echo", "s", "-"], "{}")
+        .exact(0, "", "stored context for echo s\n");
+    d.run(&["context", "list"], "").exact(
+        0,
+        "DOCUMENT   SOURCE   MEMBERS   STALE\necho       s        -         no\n",
+        "",
+    );
+}
+/// An origin that publishes no OBI is a definite answer (R1, exit 1), and
+/// invoke says that nothing was sent, since its exit 1 otherwise means a
+/// call that may have taken effect (consumer F12, C14).
+#[test]
+fn invoke_of_an_origin_that_publishes_nothing_says_nothing_was_sent() {
+    let d = Dir::new();
+    d.run(&["invoke", "https://www.example.com", "listTasks"], "")
+        .exact(
+            1,
+            "",
+            "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so nothing was sent (ERR_NO_OBI_PUBLISHED)\n",
+        );
+}
+/// A context store ob cannot write or read is named in STYLE S4's form,
+/// with where its directory came from when OB_CONFIG_DIR chose it, as the
+/// delegate store says it (ci F7), never a bare "permission denied".
+#[cfg(unix)]
+#[test]
+fn a_context_store_ob_cannot_write_is_named_with_where_it_came_from() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Dir::new();
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let config = d.path("config");
+    let store = config.join("contexts");
+    fs::create_dir(&config).unwrap();
+    mode(&config, 0o555);
+    d.run(
+        &["context", "set", "tasks.obi.json", "httpApi", "-"],
+        r#"{"apiKey":"k"}"#,
+    )
+    .exact(
+        2,
+        "",
+        &format!(
+            "error: cannot write {}: permission denied\nhint: OB_CONFIG_DIR chose {}; point it at a directory ob can write\n",
+            store.display(),
+            config.display()
+        ),
+    );
+    mode(&config, 0o755);
+    d.store();
+    mode(&store, 0o000);
+    let r = d.run(&["context", "list"], "");
+    mode(&store, 0o700);
+    r.exact(
+        2,
+        "",
+        &format!(
+            "error: cannot read {}: permission denied\nhint: OB_CONFIG_DIR chose {}; point it at a directory ob can read\n",
+            store.display(),
+            config.display()
+        ),
+    );
+}

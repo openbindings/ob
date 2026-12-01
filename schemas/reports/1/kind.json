@@ -1,0 +1,387 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob kind report, format version 1",
+  "description": "The report of ob kind: with no kind, the kinds this ob supports; given a kind supported for something, its description with the provider ob would use for each job; given one nothing supports, the kind with nothing in its supports.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/listing"
+    },
+    {
+      "$ref": "#/$defs/description"
+    },
+    {
+      "$ref": "#/$defs/unsupported"
+    }
+  ],
+  "$defs": {
+    "listing": {
+      "type": "object",
+      "properties": {
+        "formatVersion": {
+          "const": 1
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "minLength": 1
+              },
+              "supports": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "provider": {
+                "type": "string",
+                "minLength": 1
+              },
+              "preview": {
+                "const": true
+              }
+            },
+            "required": [
+              "kind",
+              "supports",
+              "provider"
+            ]
+          }
+        },
+        "unasked": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "delegate": {
+                "type": "string",
+                "minLength": 1
+              },
+              "reason": {
+                "const": "delegate-unavailable"
+              },
+              "message": {
+                "$ref": "#/$defs/cause"
+              },
+              "code": {
+                "$ref": "#/$defs/code"
+              }
+            },
+            "required": [
+              "delegate",
+              "reason",
+              "message"
+            ]
+          }
+        },
+        "warnings": {
+          "$ref": "common.json#/$defs/warnings"
+        }
+      },
+      "required": [
+        "formatVersion",
+        "kinds",
+        "unasked",
+        "warnings"
+      ]
+    },
+    "description": {
+      "type": "object",
+      "properties": {
+        "formatVersion": {
+          "const": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "supports": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "check": {
+          "$ref": "#/$defs/disclosure"
+        },
+        "pull": {
+          "$ref": "#/$defs/disclosure"
+        },
+        "invoke": {
+          "$ref": "#/$defs/disclosure"
+        },
+        "sourceData": {
+          "type": [
+            "boolean",
+            "object"
+          ]
+        },
+        "bindingData": {
+          "type": [
+            "boolean",
+            "object"
+          ]
+        },
+        "preview": {
+          "const": true
+        },
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/job"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "warnings": {
+          "$ref": "common.json#/$defs/warnings"
+        }
+      },
+      "required": [
+        "formatVersion",
+        "kind",
+        "description",
+        "supports",
+        "provider",
+        "jobs",
+        "warnings"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "supports": {
+                "contains": {
+                  "const": "openbindings.kind-descriptor.checkSource"
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "check"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "check"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "supports": {
+                "contains": {
+                  "const": "openbindings.source-puller.pullSource"
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "pull"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "pull"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "supports": {
+                "contains": {
+                  "const": "openbindings.binding-invoker.invokeBinding"
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "invoke"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "invoke"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "unsupported": {
+      "type": "object",
+      "properties": {
+        "formatVersion": {
+          "const": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "supports": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "warnings": {
+          "$ref": "common.json#/$defs/warnings"
+        }
+      },
+      "required": [
+        "formatVersion",
+        "kind",
+        "supports",
+        "warnings"
+      ],
+      "additionalProperties": false
+    },
+    "disclosure": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "executes": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "description",
+        "executes"
+      ]
+    },
+    "job": {
+      "type": "object",
+      "properties": {
+        "job": {
+          "enum": [
+            "pull",
+            "invoke"
+          ]
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "enum": [
+            "only-supporter",
+            "higher-preference",
+            "built-in-at-tie",
+            "earlier-registration"
+          ]
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/candidate"
+          }
+        }
+      },
+      "required": [
+        "job",
+        "candidates"
+      ],
+      "dependentRequired": {
+        "provider": [
+          "reason"
+        ],
+        "reason": [
+          "provider"
+        ]
+      }
+    },
+    "cause": {
+      "description": "Why the delegate could not be asked: ob's sentence, with any words it relays.",
+      "type": "string",
+      "minLength": 1
+    },
+    "code": {
+      "description": "The code of the call that failed, an open string, where the failure has one.",
+      "type": "string",
+      "minLength": 1
+    },
+    "candidate": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "preference": {
+          "type": "number"
+        },
+        "supported": {
+          "type": "boolean"
+        },
+        "answered": {
+          "const": false
+        },
+        "reason": {
+          "const": "delegate-unavailable"
+        },
+        "message": {
+          "$ref": "#/$defs/cause"
+        },
+        "code": {
+          "$ref": "#/$defs/code"
+        }
+      },
+      "required": [
+        "provider",
+        "preference"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "supported"
+          ]
+        },
+        {
+          "required": [
+            "answered"
+          ]
+        }
+      ],
+      "dependentRequired": {
+        "answered": [
+          "reason",
+          "message"
+        ],
+        "reason": [
+          "answered"
+        ],
+        "message": [
+          "answered"
+        ],
+        "code": [
+          "answered"
+        ]
+      }
+    }
+  }
+}

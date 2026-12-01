@@ -18,7 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Windows is not supported yet (RELEASING.md); it joins when it is.
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -49,17 +50,18 @@ jobs:
         shell: bash
         run: |
           python - <<'PY'
-          import os, pathlib, subprocess, tomllib
+          import os, pathlib, subprocess, tempfile, tomllib
           with open('Cargo.toml', 'rb') as source:
               manifest = tomllib.load(source)
           assert manifest['package']['publish'] is False, 'Preview publication must remain disabled'
           binary = pathlib.Path('target/release') / ('ob.exe' if os.name == 'nt' else 'ob')
-          for args, expected in [(['--help'], 0), (['--version'], 0), (['show'], 2), (['init', 'absent.obi'], 3)]:
+          for args, expected in [(['--help'], 0), (['--version'], 0), (['show'], 2)]:
               result = subprocess.run([str(binary), *args], capture_output=True, text=True, timeout=10)
               assert result.returncode == expected, (args, result)
-              if expected == 3:
-                  assert not result.stdout and 'no operation ran' in result.stderr, result
-          assert not pathlib.Path('absent.obi').exists(), 'Placeholder unexpectedly created a document'
+          with tempfile.TemporaryDirectory() as directory:
+              doc = pathlib.Path(directory) / 'new.obi'
+              subprocess.run([binary, 'init', doc], check=True)
+              subprocess.run([binary, 'validate', doc], check=True)
           PY
 
   ci:

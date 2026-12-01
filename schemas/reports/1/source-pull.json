@@ -1,0 +1,762 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob source pull report, format version 1",
+  "allOf": [
+    {
+      "$ref": "source-edit.json"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "report": {
+                    "$ref": "#/$defs/PullReport"
+                  },
+                  "appliedProposals": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "appliedAdditions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "pruned": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "affected": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "operation": {
+                          "type": "string"
+                        },
+                        "entry": {
+                          "type": "string"
+                        },
+                        "bindings": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "dependencies": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "aliases": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "bound": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "operation",
+                        "entry",
+                        "bindings",
+                        "dependencies"
+                      ]
+                    }
+                  },
+                  "contested": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "entry": {
+                          "type": "string"
+                        },
+                        "sources": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "entry",
+                        "sources"
+                      ]
+                    }
+                  },
+                  "compatibility": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "entry": {
+                          "type": "string"
+                        },
+                        "operation": {
+                          "type": "string"
+                        },
+                        "checkedAs": {
+                          "type": "array",
+                          "items": {
+                            "enum": [
+                              "realized",
+                              "consumed"
+                            ]
+                          }
+                        },
+                        "verdict": {
+                          "enum": [
+                            "compatible",
+                            "incompatible",
+                            "indeterminate"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "entry",
+                        "operation",
+                        "checkedAs",
+                        "verdict"
+                      ]
+                    }
+                  },
+                  "droppedAnnotations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "entry": {
+                          "type": "string"
+                        },
+                        "pointer": {
+                          "type": "string"
+                        },
+                        "keyword": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "entry",
+                        "pointer",
+                        "keyword"
+                      ]
+                    }
+                  },
+                  "differs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "entry": {
+                          "type": "string"
+                        },
+                        "slots": {
+                          "type": "array",
+                          "items": {
+                            "enum": [
+                              "input",
+                              "output"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "entry",
+                        "slots"
+                      ]
+                    }
+                  },
+                  "reportAfterApply": {
+                    "$ref": "#/$defs/PullReport"
+                  }
+                },
+                "required": [
+                  "source",
+                  "kind",
+                  "report",
+                  "appliedProposals",
+                  "appliedAdditions",
+                  "pruned",
+                  "affected",
+                  "contested",
+                  "compatibility",
+                  "droppedAnnotations",
+                  "differs"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "skipped": {
+                    "enum": [
+                      "unsupported-kind",
+                      "delegate-unavailable",
+                      "unreadable",
+                      "context-required"
+                    ]
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "source",
+                  "kind",
+                  "skipped",
+                  "message"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "sources"
+      ]
+    }
+  ],
+  "$comment": "Role definitions are from source-puller/0.1.json at interfaces revision 8be6f683. References are local to this report schema.",
+  "$defs": {
+    "PullReport": {
+      "type": "object",
+      "properties": {
+        "exhaustive": {
+          "type": "boolean"
+        },
+        "limitation": {
+          "$ref": "#/$defs/PullLimitation"
+        },
+        "added": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullAddedEntry"
+          }
+        },
+        "existing": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullExistingEntry"
+          }
+        },
+        "omitted": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullOmittedEntry"
+          }
+        }
+      },
+      "required": [
+        "exhaustive",
+        "added"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "exhaustive": {
+              "const": true
+            },
+            "limitation": false
+          }
+        },
+        {
+          "properties": {
+            "exhaustive": {
+              "const": false
+            }
+          },
+          "required": [
+            "limitation"
+          ]
+        }
+      ]
+    },
+    "PullLimitation": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "PullAddedEntry": {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reused": {
+          "const": true
+        },
+        "uses": {
+          "$ref": "#/$defs/PullUses"
+        },
+        "lossy": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/PullLoss"
+          }
+        }
+      },
+      "required": [
+        "binding",
+        "operation"
+      ]
+    },
+    "PullUses": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "PullLoss": {
+      "type": "object",
+      "properties": {
+        "reasonCode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "reasonCode",
+        "message"
+      ]
+    },
+    "PullExistingEntry": {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "type": "string",
+          "minLength": 1
+        },
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "current",
+            "stale",
+            "unmatched",
+            "unassessed"
+          ]
+        },
+        "change": {
+          "type": "string",
+          "enum": [
+            "breaking",
+            "dangerous",
+            "non-breaking"
+          ]
+        },
+        "proposal": {},
+        "references": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "reasonCode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "binding"
+              ],
+              "properties": {
+                "schema": false,
+                "source": false,
+                "proposal": {
+                  "$ref": "#/$defs/PullBindingProposal"
+                }
+              }
+            },
+            {
+              "required": [
+                "schema"
+              ],
+              "properties": {
+                "binding": false,
+                "source": false,
+                "proposal": {
+                  "$ref": "#/$defs/PullSchemaProposal"
+                },
+                "references": false
+              }
+            },
+            {
+              "required": [
+                "source"
+              ],
+              "properties": {
+                "binding": false,
+                "schema": false,
+                "proposal": {
+                  "$ref": "#/$defs/PullSourceProposal"
+                },
+                "references": false
+              }
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "properties": {
+                "status": {
+                  "const": "current"
+                },
+                "proposal": false,
+                "change": false,
+                "reasonCode": false,
+                "message": false,
+                "details": false
+              }
+            },
+            {
+              "properties": {
+                "status": {
+                  "const": "stale"
+                }
+              },
+              "required": [
+                "proposal",
+                "change"
+              ]
+            },
+            {
+              "properties": {
+                "status": {
+                  "const": "unmatched"
+                },
+                "proposal": false,
+                "change": false
+              }
+            },
+            {
+              "properties": {
+                "status": {
+                  "const": "unassessed"
+                },
+                "proposal": false,
+                "change": false
+              },
+              "required": [
+                "reasonCode",
+                "message"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "PullBindingProposal": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "input": {
+          "$ref": "#/$defs/JSONSchemaValue"
+        },
+        "output": {
+          "$ref": "#/$defs/JSONSchemaValue"
+        },
+        "remove": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "data",
+              "input",
+              "output"
+            ]
+          }
+        },
+        "uses": {
+          "$ref": "#/$defs/PullUses"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "data"
+          ]
+        },
+        {
+          "required": [
+            "input"
+          ]
+        },
+        {
+          "required": [
+            "output"
+          ]
+        },
+        {
+          "required": [
+            "remove"
+          ]
+        }
+      ]
+    },
+    "JSONSchemaValue": {
+      "type": [
+        "object",
+        "boolean"
+      ]
+    },
+    "PullSchemaProposal": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "$ref": "#/$defs/JSONSchemaValue"
+        }
+      },
+      "required": [
+        "schema"
+      ]
+    },
+    "PullSourceProposal": {
+      "type": "object",
+      "properties": {
+        "data": {},
+        "remove": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "const": "data"
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "data"
+          ],
+          "properties": {
+            "remove": false
+          }
+        },
+        {
+          "required": [
+            "remove"
+          ],
+          "properties": {
+            "data": false
+          }
+        }
+      ]
+    },
+    "PullOmittedEntry": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "excluded",
+            "invalid",
+            "implementation-unsupported",
+            "conflict"
+          ]
+        },
+        "reasonCode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item": {
+          "type": "string",
+          "minLength": 1
+        },
+        "existing": {
+          "type": "string",
+          "minLength": 1
+        },
+        "alsoIdentifies": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "offered": {
+          "type": [
+            "object",
+            "boolean"
+          ]
+        },
+        "identifier": {
+          "type": "string",
+          "minLength": 1
+        },
+        "through": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "status",
+        "reasonCode",
+        "message"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "status": {
+              "const": "excluded"
+            },
+            "offered": false,
+            "through": false,
+            "identifier": false
+          },
+          "required": [
+            "rule"
+          ]
+        },
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "invalid",
+                "implementation-unsupported"
+              ]
+            },
+            "offered": false,
+            "through": false,
+            "identifier": false
+          }
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "conflict"
+            }
+          },
+          "required": [
+            "existing",
+            "offered"
+          ]
+        }
+      ]
+    }
+  },
+  "if": {
+    "not": {
+      "required": [
+        "patch"
+      ]
+    }
+  },
+  "then": {
+    "properties": {
+      "applied": {
+        "const": false
+      },
+      "change": false
+    }
+  },
+  "else": {
+    "required": [
+      "change"
+    ]
+  }
+}

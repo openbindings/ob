@@ -1,0 +1,32 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Task Manager",
+  "operations": {
+    "createTask": {
+      "summary": "Create a new task.",
+      "input": {
+        "type": "object",
+        "properties": { "title": { "type": "string" } },
+        "required": ["title"]
+      },
+      "output": { "$ref": "#/schemas/Tasks" }
+    }
+  },
+  "schemas": {
+    "Task": {
+      "type": "object",
+      "properties": { "id": { "type": "string" }, "title": { "type": "string" } },
+      "required": ["id", "title"]
+    }
+  },
+  "sources": {
+    "httpApi": "example.openapi@1"
+  },
+  "bindings": {
+    "createTask.http": {
+      "operation": "createTsk",
+      "source": "httpApi",
+      "data": { "target": "#/paths/~1tasks/post" }
+    }
+  }
+}

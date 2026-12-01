@@ -1,0 +1,517 @@
+use openbindings::JsonValue;
+use openbindings_context::ContextChallenge;
+use openbindings_internal_json::decimal::Decimal;
+use openbindings_invocation::{
+    BindingInvoker, BindingRequest, InvocationError, InvocationSupport, ProviderIo,
+};
+use openbindings_kind_description::{
+    CancellationToken, CheckFailure, CheckSourceRequest, CheckedSource, DescribeKindRequest,
+    KindDescription, KindDescriptor, KindSummary, SourceChecker,
+};
+use openbindings_source_pull::{PullFailure, PullRequest, PullResult, SourcePuller};
+use std::{future::Future, io, pin::Pin, rc::Rc};
+
+// SDK roles have borrowed associated futures and cannot be made into trait
+// objects. Erase only the callables internally. The public boundary uses the
+// SDK traits, including their checked blanket extensions, for every provider.
+type Job<T> = Pin<Box<dyn Future<Output = T>>>;
+type Call<A, T> = Rc<dyn Fn(A, CancellationToken) -> Job<T>>;
+type Result<T> = io::Result<T>;
+type Check = std::result::Result<CheckedSource, CheckFailure<io::Error>>;
+type Pull = std::result::Result<PullResult, PullFailure<io::Error>>;
+type Invoke<T> = std::result::Result<T, InvocationError>;
+
+type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
+type BindingRule = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> BindingCheck>;
+type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
+type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
+/// Why a delegate's operation cannot be called, None where it can.
+type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
+
+/// Where a call through a delegate failed before the delegate could answer
+/// it: the delegate's own binding, which ob calls it through, and that
+/// binding's kind, whose definition governs the failure's code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Carrier {
+    /// The binding and the delegate it belongs to, in ob's words, such as
+    /// `binding invokeBinding.http of delegate d_0001 (Mini Invoker)`.
+    pub subject: String,
+    /// The kind of that binding's source; empty when no binding was chosen.
+    pub kind: String,
+    /// What is wrong with the delegate's answer, when that ended the call,
+    /// in ob's words, said after ob's sentence about the call.
+    pub why: Option<String>,
+    /// The lines below that sentence: each problem of the answer.
+    pub details: Vec<String>,
+    /// That the delegate could not be asked, and why, as ob's whole sentence
+    /// about the call, when the kind carrying it asked for context, which ob
+    /// never sends a delegate.
+    pub unasked: Option<String>,
+}
+
+/// Binding data that breaks a rule of its kind the descriptor's schema
+/// cannot state, such as a target its source's document does not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingProblem {
+    /// A JSON Pointer into the binding's data.
+    pub at: &'static str,
+    /// What is wrong, in ob's words: lowercase, no final period.
+    pub message: String,
+}
+
+/// A kind's answer for binding data against its rule beyond the
+/// descriptor's schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindingCheck {
+    /// The data meets the rule, or the kind states no such rule.
+    Met,
+    /// The data breaks it.
+    Problem(BindingProblem),
+    /// The kind could not tell without reading what the check does not
+    /// read, such as a document its source references rather than embeds.
+    NotChecked(Unchecked),
+}
+
+/// What a binding check left unchecked, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unchecked {
+    /// A JSON Pointer into the binding's data, at what was not checked.
+    pub at: &'static str,
+    /// What was not checked, in ob's words, such as `target`.
+    pub what: &'static str,
+    /// Why, in ob's words, said of the binding's source: lowercase, no
+    /// final period, such as `references its OpenAPI document instead of
+    /// embedding it`.
+    pub why: &'static str,
+}
+
+impl Unchecked {
+    /// The sentence about `subject`, such as `binding getNote.http's
+    /// target`, with source `source`: lowercase, no final period.
+    pub fn sentence(&self, subject: &str, source: &str) -> String {
+        format!("{subject} was not checked: source {source} {}", self.why)
+    }
+}
+
+#[derive(Clone)]
+pub struct Provider {
+    kind: String,
+    origin: String,
+    advertised: Option<KindSummary>,
+    list: Call<(), Result<Vec<KindSummary>>>,
+    describe: Call<DescribeKindRequest, Result<KindDescription>>,
+    check: Option<Call<CheckSourceRequest, Check>>,
+    pull: Option<(Decimal, Call<PullRequest, Pull>)>,
+    invoke: Option<(Decimal, InvokeCall)>,
+    preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
+    binding_check: Option<BindingRule>,
+    target_input: Option<TargetInput>,
+    carrier: Option<CarrierOf>,
+    unrouted: Option<Unrouted>,
+    preview: bool,
+    one_value: bool,
+    own_errors: bool,
+}
+
+pub trait ProviderError {
+    fn into_io(self) -> io::Error;
+}
+impl ProviderError for io::Error {
+    fn into_io(self) -> io::Error {
+        self
+    }
+}
+/// A delegate's failure stays whole inside the `io::Error`, so a caller can
+/// still say what the call reported: see [invocation_error].
+impl ProviderError for InvocationError {
+    fn into_io(self) -> io::Error {
+        io::Error::other(self)
+    }
+}
+
+/// The failure a provider's call through a delegate completed with, its
+/// code and data as the binding carrying the call reported them, when the
+/// error came from such a call.
+pub fn invocation_error(error: &io::Error) -> Option<&InvocationError> {
+    error.get_ref()?.downcast_ref()
+}
+
+/// A built-in kind's unsuccessful completion: a message a person can read
+/// and the code the kind defines for it (Kind Descriptor, checkSource).
+/// The error's text is the message alone; ob relays the code after it, as
+/// the final parenthesis of its error line (S4).
+#[derive(Debug)]
+pub struct KindFailure {
+    code: &'static str,
+    message: String,
+}
+
+impl KindFailure {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+}
+
+impl std::fmt::Display for KindFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for KindFailure {}
+
+/// The code a built-in kind gave the failure `error` carries, if any.
+pub fn kind_code(error: &io::Error) -> Option<&'static str> {
+    Some(error.get_ref()?.downcast_ref::<KindFailure>()?.code())
+}
+impl Provider {
+    pub fn new<D>(kind: &str, origin: &str, descriptor: Rc<D>) -> Self
+    where
+        D: KindDescriptor + 'static,
+        D::Error: ProviderError,
+    {
+        let list = descriptor.clone();
+        let describe = descriptor;
+        Self {
+            kind: kind.into(),
+            origin: origin.into(),
+            advertised: None,
+            list: Rc::new(move |(), control| {
+                let d = list.clone();
+                Box::pin(async move {
+                    d.handle_list_kinds(control)
+                        .await
+                        .map_err(ProviderError::into_io)
+                })
+            }),
+            describe: Rc::new(move |req, control| {
+                let d = describe.clone();
+                Box::pin(async move {
+                    d.handle_describe_kind(req, control)
+                        .await
+                        .map_err(ProviderError::into_io)
+                })
+            }),
+            check: None,
+            pull: None,
+            invoke: None,
+            preflight: None,
+            binding_check: None,
+            target_input: None,
+            carrier: None,
+            unrouted: None,
+            preview: false,
+            one_value: false,
+            own_errors: false,
+        }
+    }
+
+    /// Mark built-in support whose design may still change. ob says so
+    /// wherever it lists or describes the kind.
+    #[must_use]
+    pub(super) fn marked_preview(mut self) -> Self {
+        self.preview = true;
+        self
+    }
+
+    /// Whether this is built-in support marked as a preview. A delegate's
+    /// provider never is: no interface carries the mark.
+    pub fn preview(&self) -> bool {
+        self.preview
+    }
+
+    /// Mark built-in support whose calls carry one value each way: one
+    /// input value and one output value, never a stream of either.
+    #[must_use]
+    pub(super) fn marked_one_value(mut self) -> Self {
+        self.one_value = true;
+        self
+    }
+
+    /// Whether ob knows a call under this kind carries one value each way.
+    /// Only built-in support can say so: no interface carries the mark, so
+    /// for a delegate's kind ob cannot judge it.
+    pub fn one_value_per_call(&self) -> bool {
+        self.one_value
+    }
+
+    /// Mark built-in support whose calls end only in errors of the kind's
+    /// own: it carries no error of the operation a call reaches, such as a
+    /// delegate's own CONTEXT_REQUIRED.
+    #[must_use]
+    pub(super) fn marked_own_errors(mut self) -> Self {
+        self.own_errors = true;
+        self
+    }
+
+    /// Whether ob knows that an error a call under this kind ends with is
+    /// always the kind's own. Only built-in support can say so: no
+    /// interface carries the mark, so for a delegate's kind ob cannot judge
+    /// it.
+    pub fn errors_are_its_own(&self) -> bool {
+        self.own_errors
+    }
+
+    /// Attach what says, for a failed call, where a delegate's own binding
+    /// failed to carry it (installation code, for a delegate's provider).
+    #[must_use]
+    pub fn with_carrier(mut self, carrier: CarrierOf) -> Self {
+        self.carrier = Some(carrier);
+        self
+    }
+
+    /// The delegate's own binding that failed to carry this call, when the
+    /// failure arose there rather than in the delegate's answer.
+    pub fn carrier(&self, error: &InvocationError) -> Option<Carrier> {
+        self.carrier.as_ref().and_then(|c| c(error))
+    }
+
+    /// Attach what says why one of a delegate's operations cannot be called,
+    /// calling nothing (installation code, for a delegate's provider).
+    #[must_use]
+    pub fn with_route(mut self, unrouted: Unrouted) -> Self {
+        self.unrouted = Some(unrouted);
+        self
+    }
+
+    /// Why a delegate's operation `op` cannot be called, found without calling
+    /// it: a kind it lists for a job is no promise that its OBI carries every
+    /// operation it advertises. None for built-in support.
+    pub async fn unrouted(&self, op: &'static str) -> Option<super::Cause> {
+        match &self.unrouted {
+            Some(unrouted) => unrouted(op).await,
+            None => None,
+        }
+    }
+
+    /// Attach the check of a built-in kind's binding data against its
+    /// source. No interface carries one, so a delegate's provider has none.
+    #[must_use]
+    pub(super) fn with_binding_check(mut self, check: BindingRule) -> Self {
+        self.binding_check = Some(check);
+        self
+    }
+
+    /// The kind's rule for binding data beyond its descriptor's schema,
+    /// given the data of the binding's source: met, a problem, or not
+    /// checked and why. A provider with no such rule, as a delegate's is,
+    /// answers met: its interface carries no further check.
+    pub fn check_binding(&self, source_data: Option<&JsonValue>, data: &JsonValue) -> BindingCheck {
+        self.binding_check
+            .as_ref()
+            .map_or(BindingCheck::Met, |check| check(source_data, data))
+    }
+
+    /// Attach what a built-in kind's binding target takes as input, given
+    /// the data of the binding's source. No interface carries it either.
+    #[must_use]
+    pub(super) fn with_target_input(mut self, takes: TargetInput) -> Self {
+        self.target_input = Some(takes);
+        self
+    }
+
+    /// The operation's declared input against what the binding's target
+    /// takes, when the provider can say what that is without reading
+    /// anything: a mismatch means no call can succeed, since no input
+    /// satisfies both. None when they share a type or either does not say.
+    pub fn input_mismatch(
+        &self,
+        source_data: Option<&JsonValue>,
+        data: &JsonValue,
+        document: openbindings::JsonRef<'_>,
+        operation: &str,
+    ) -> Option<super::InputMismatch> {
+        let takes = self.target_input.as_ref()?(source_data, data)?;
+        super::input::mismatch(takes, document, operation)
+    }
+
+    #[must_use]
+    pub fn with_checker<C: SourceChecker + 'static>(mut self, checker: Rc<C>) -> Self
+    where
+        C::Error: ProviderError,
+    {
+        self.check = Some(Rc::new(move |request, control| {
+            let checker = checker.clone();
+            Box::pin(async move {
+                checker
+                    .handle_check_source(request, control)
+                    .await
+                    .map_err(|e| e.map_error(ProviderError::into_io))
+            })
+        }));
+        self
+    }
+
+    #[must_use]
+    pub fn with_puller<P: SourcePuller + 'static>(self, p: Rc<P>, preference: i64) -> Self
+    where
+        P::Error: ProviderError,
+    {
+        self.with_pull_rank(p, Decimal::parse(&preference.to_string()))
+    }
+    pub fn with_pull_rank<P: SourcePuller + 'static>(
+        mut self,
+        p: Rc<P>,
+        preference: Decimal,
+    ) -> Self
+    where
+        P::Error: ProviderError,
+    {
+        self.pull = Some((
+            preference,
+            Rc::new(move |req, control| {
+                let p = p.clone();
+                Box::pin(async move {
+                    p.handle_pull_source(req, control)
+                        .await
+                        .map_err(|e| e.map_error(ProviderError::into_io))
+                })
+            }),
+        ));
+        self
+    }
+
+    #[must_use]
+    pub fn with_invoker<I: BindingInvoker + 'static>(self, i: Rc<I>, preference: i64) -> Self {
+        self.with_invoke_rank(i, Decimal::parse(&preference.to_string()))
+    }
+    pub fn with_invoke_rank<I: BindingInvoker + 'static>(
+        mut self,
+        i: Rc<I>,
+        preference: Decimal,
+    ) -> Self {
+        let advisory = i.clone();
+        self.preflight = Some(Rc::new(move |req, control| {
+            let i = advisory.clone();
+            Box::pin(async move { i.handle_preflight(req, control).await })
+        }));
+        self.invoke = Some((
+            preference,
+            Rc::new(move |(req, io), control| {
+                let i = i.clone();
+                Box::pin(async move { i.handle_invoke(req, io, control).await })
+            }),
+        ));
+        self
+    }
+
+    pub fn advertised(mut self, summary: KindSummary) -> Self {
+        self.advertised = Some(summary);
+        self
+    }
+    pub fn summary(&self) -> Option<&KindSummary> {
+        self.advertised.as_ref()
+    }
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+    pub fn descriptor(
+        &self,
+    ) -> &(impl KindDescriptor<Error = io::Error> + SourceChecker<Error = io::Error>) {
+        self
+    }
+    pub fn puller(&self) -> Option<&impl SourcePuller<Error = io::Error>> {
+        self.pull.as_ref().map(|_| self)
+    }
+    pub fn invoker(&self) -> Option<&(impl BindingInvoker + InvocationSupport)> {
+        self.invoke.as_ref().map(|_| self)
+    }
+    /// Its preference for `role`, when it has the role. No preference ranks
+    /// the providers that only describe a kind.
+    pub(super) fn preference(&self, role: super::Role) -> Option<Option<&Decimal>> {
+        match role {
+            super::Role::Pull => self.pull.as_ref().map(|p| Some(&p.0)),
+            super::Role::Invoke => self.invoke.as_ref().map(|i| Some(&i.0)),
+            super::Role::Describe => Some(None),
+        }
+    }
+    pub(super) fn drop_role(&mut self, role: super::Role) {
+        match role {
+            super::Role::Pull => self.pull = None,
+            super::Role::Invoke => {
+                self.invoke = None;
+                self.preflight = None;
+            }
+            super::Role::Describe => {}
+        }
+    }
+}
+
+impl KindDescriptor for Provider {
+    type Error = io::Error;
+    type List<'a> = Job<Result<Vec<KindSummary>>>;
+    type Describe<'a> = Job<Result<KindDescription>>;
+    fn handle_list_kinds(&self, c: CancellationToken) -> Self::List<'_> {
+        (self.list)((), c)
+    }
+    fn handle_describe_kind(
+        &self,
+        r: DescribeKindRequest,
+        c: CancellationToken,
+    ) -> Self::Describe<'_> {
+        (self.describe)(r, c)
+    }
+}
+impl SourceChecker for Provider {
+    type Error = io::Error;
+    type Check<'a> = Job<Check>;
+    fn handle_check_source(&self, r: CheckSourceRequest, c: CancellationToken) -> Self::Check<'_> {
+        match &self.check {
+            Some(check) => check(r, c),
+            None => Box::pin(async {
+                Err(CheckFailure::Operational(io::Error::other(
+                    "provider does not check sources",
+                )))
+            }),
+        }
+    }
+}
+impl SourcePuller for Provider {
+    type Error = io::Error;
+    type Pull<'a> = Job<Pull>;
+    fn handle_pull_source(&self, r: PullRequest, c: CancellationToken) -> Self::Pull<'_> {
+        match &self.pull {
+            Some((_, pull)) => pull(r, c),
+            None => Box::pin(async {
+                Err(PullFailure::Operational(io::Error::other(
+                    "provider does not pull",
+                )))
+            }),
+        }
+    }
+}
+impl BindingInvoker for Provider {
+    type Invoke<'a> = Job<Invoke<()>>;
+    type Preflight<'a> = Job<Invoke<Option<ContextChallenge>>>;
+    fn handle_invoke(
+        &self,
+        r: BindingRequest,
+        io: ProviderIo,
+        c: CancellationToken,
+    ) -> Self::Invoke<'_> {
+        match &self.invoke {
+            Some((_, invoke)) => invoke((r, io), c),
+            None => Box::pin(async { Err(InvocationError::refused()) }),
+        }
+    }
+    fn handle_preflight(&self, r: BindingRequest, c: CancellationToken) -> Self::Preflight<'_> {
+        match &self.preflight {
+            Some(preflight) => preflight(r, c),
+            None => Box::pin(async { Err(InvocationError::refused()) }),
+        }
+    }
+}
+impl InvocationSupport for Provider {
+    fn can_invoke(&self, kind: &str) -> bool {
+        self.kind == kind && self.invoke.is_some()
+    }
+}

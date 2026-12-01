@@ -1,0 +1,396 @@
+//! Reading a document argument (spine, R1 and R2): a path, `-` for standard
+//! input, or a URL, judged by the SDK's document validation. A URL is read
+//! by ob's one network policy (`network`): an origin at its well-known path,
+//! any other URL as given.
+use crate::{exit::Status, json::Json, network, output::Warnings, text};
+use openbindings::{DocumentValidation, JsonLimits, VersionRefusal, validate_document};
+use std::{
+    io::{self, Read},
+    sync::Arc,
+};
+
+/// A document read and judged.
+pub(crate) struct Loaded {
+    /// The argument as given, or `<stdin>`.
+    pub(crate) name: String,
+    /// The bytes judged, for character columns.
+    pub(crate) text: Arc<[u8]>,
+    pub(crate) validation: DocumentValidation,
+    /// For a document selected inside the file it was read from (ob validate
+    /// --at), where its text lies there: its places are the file's
+    /// ([`Loaded::place`]).
+    pub(crate) within: Option<crate::findings::Within>,
+}
+
+/// Why ob could not read a document, as a JSON error's `reason` says it
+/// (section 5, choice 77): told by what failed, never by its sentence.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Unread {
+    /// Nothing is there: no such file, a URL that answered 404, or a pointer
+    /// (ob validate --at) that reaches no value.
+    NotFound,
+    /// A server answered 401 or 403.
+    SignIn,
+    /// A server answered another status that gives no document.
+    HttpStatus,
+    /// A server redirected to a URL ob does not go to.
+    Redirect,
+    /// The connection could not be made, or broke off.
+    Unreachable,
+    /// No answer within ob's deadline.
+    Deadline,
+    /// Not a URL ob can fetch.
+    NotAUrl,
+    /// What is there cannot be read: a file ob may not open, a directory, or
+    /// bytes that hold no document.
+    NotReadable,
+}
+impl Unread {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFound => "not-found",
+            Self::SignIn => "sign-in",
+            Self::HttpStatus => "http-status",
+            Self::Redirect => "redirect",
+            Self::Unreachable => "unreachable",
+            Self::Deadline => "deadline",
+            Self::NotAUrl => "not-a-url",
+            Self::NotReadable => "not-readable",
+        }
+    }
+}
+
+/// Why a document was not judged, or a check of it was not made.
+#[derive(Debug)]
+pub(crate) struct Problem {
+    pub(crate) status: Status,
+    /// The failure's code, an interface's or ob's for the class (spine,
+    /// R7), which its text ends with as its JSON carries it; empty for a
+    /// failure no class covers.
+    pub(crate) code: &'static str,
+    /// The error's sentence, which is all a JSON report carries.
+    pub(crate) message: String,
+    /// Detail lines under the `error:` line (STYLE S2), bare and visible:
+    /// text only.
+    pub(crate) details: Vec<String>,
+    pub(crate) hints: Vec<String>,
+    /// For a document ob could not read, why, and the HTTP status when a
+    /// server answered: a JSON report's alone.
+    pub(crate) unread: Option<(Unread, Option<u16>)>,
+}
+
+/// A document ob could not read (STYLE S4): `message` as the text says it,
+/// and why, with the HTTP status when a server answered, as its JSON does.
+pub(crate) fn unread(why: Unread, status: Option<u16>, message: String) -> Problem {
+    Problem {
+        unread: Some((why, status)),
+        ..Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message)
+    }
+}
+
+impl Problem {
+    pub(crate) fn new(status: Status, code: &'static str, message: String) -> Self {
+        Self {
+            status,
+            code,
+            message,
+            details: Vec::new(),
+            hints: Vec::new(),
+            unread: None,
+        }
+    }
+
+    /// The `error` of a report's entry: its code, where it has one, its
+    /// sentence, its detail lines, and for a document ob could not read, why
+    /// (section 5; choice 79).
+    pub(crate) fn json(&self) -> Json {
+        let mut members = Vec::new();
+        if !self.code.is_empty() {
+            members.push(("code", Json::string(self.code)));
+        }
+        members.push(("message", Json::string(&self.message)));
+        let details = self.details.iter().map(Json::string).collect();
+        members.push(("details", Json::Array(details)));
+        if let Some((why, status)) = self.unread {
+            members.push(("reason", Json::string(why.as_str())));
+            members.extend(status.map(|status| ("status", Json::Number(status.into()))));
+        }
+        Json::Line(members)
+    }
+
+    pub(crate) fn hint(mut self, hint: String) -> Self {
+        self.hints.push(hint);
+        self
+    }
+
+    /// The `error:` line's own text, ending with the code (R7).
+    pub(crate) fn line(&self) -> String {
+        crate::output::error_line(&self.message, self.code)
+    }
+
+    /// The `error:` line's text, then its detail lines, each indented two
+    /// spaces.
+    pub(crate) fn text(&self) -> String {
+        let mut text = self.line();
+        for detail in &self.details {
+            text.push_str("\n  ");
+            text.push_str(detail);
+        }
+        text
+    }
+
+    /// [Problem::text], then a `hint:` line for each hint: everything a
+    /// command prints after `error: `.
+    pub(crate) fn printed(&self) -> String {
+        let mut text = self.text();
+        for hint in &self.hints {
+            text.push_str("\nhint: ");
+            text.push_str(hint);
+        }
+        text
+    }
+}
+
+/// The name findings and reports use for an argument (spine, R7).
+pub(crate) fn name(argument: &str) -> &str {
+    if argument == "-" { "<stdin>" } else { argument }
+}
+
+/// Admitted source bytes are retained even when the declared version is refused.
+pub(crate) struct Versioned {
+    pub(crate) text: Arc<[u8]>,
+    pub(crate) validation: Result<DocumentValidation, VersionRefusal>,
+}
+
+impl Versioned {
+    pub(crate) fn from_bytes(bytes: Vec<u8>) -> Self {
+        let validation = validate_document(&bytes);
+        Self {
+            text: bytes.into(),
+            validation,
+        }
+    }
+
+    pub(crate) fn loaded(self, argument: &str) -> Result<Loaded, Problem> {
+        judge(argument, self.text, self.validation)
+    }
+}
+
+/// A document argument that is a path or `-`, read without fetching.
+pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
+    Ok(Versioned::from_bytes(local_bytes(argument)?))
+}
+
+fn local_bytes(argument: &str) -> Result<Vec<u8>, Problem> {
+    if argument == "-" {
+        admitted(io::stdin().lock())
+    } else {
+        std::fs::File::open(argument).and_then(admitted)
+    }
+    .map_err(|error| unreadable(argument, &error))
+}
+
+/// Reads document arguments; the network session starts with the first URL.
+/// A discovery read that warns does so as it reads.
+pub(crate) struct Reader<'a> {
+    network: network::Session,
+    warnings: &'a Warnings,
+}
+
+impl<'a> Reader<'a> {
+    pub(crate) fn new(warnings: &'a Warnings) -> Self {
+        Self {
+            network: network::Session::default(),
+            warnings,
+        }
+    }
+
+    pub(crate) fn read(&mut self, argument: &str) -> Result<Loaded, Problem> {
+        self.versioned(argument)?.loaded(argument)
+    }
+
+    pub(crate) fn versioned(&mut self, argument: &str) -> Result<Versioned, Problem> {
+        if !is_url(argument) {
+            return local(argument);
+        }
+        let served = self.network.document(argument)?;
+        for warning in served.warnings() {
+            self.warnings.warn(warning);
+        }
+        Ok(Versioned {
+            text: served.bytes,
+            validation: served.validation,
+        })
+    }
+
+    /// The bytes an argument holds, read once and not judged, for the value
+    /// ob validate --at selects in them: a file's or standard input's under
+    /// the admission limit a document is read under, a URL's as served, and
+    /// for an origin the document its well-known path serves (R1).
+    pub(crate) fn bytes(&mut self, argument: &str) -> Result<Vec<u8>, Problem> {
+        if !is_url(argument) {
+            return local_bytes(argument);
+        }
+        if network::is_origin(argument) {
+            return Ok(self.versioned(argument)?.text.to_vec());
+        }
+        let (bytes, moved) = self.network.document_bytes(argument)?;
+        if let Some(warning) = moved {
+            self.warnings.warn(warning);
+        }
+        Ok(bytes)
+    }
+}
+
+/// The name messages give an argument: a URL without its query or fragment,
+/// which can hold a secret such as a presigned signature, `<stdin>` for
+/// standard input, a path as given.
+pub(crate) fn shown_name(argument: &str) -> std::borrow::Cow<'_, str> {
+    if is_url(argument) {
+        text::public_url(argument)
+    } else {
+        std::borrow::Cow::Borrowed(name(argument))
+    }
+}
+
+/// [shown_name] as text prints it (STYLE S3): controls escaped, so every
+/// message that names a document argument names it alike.
+pub(crate) fn label(argument: &str) -> std::borrow::Cow<'_, str> {
+    if is_url(argument) {
+        text::public_url(argument)
+    } else {
+        text::name(name(argument))
+    }
+}
+
+/// A judged document, or the refusal of one from another line, which is
+/// never judged by 0.2's rules (spine, R2).
+pub(crate) fn judge(
+    argument: &str,
+    text: Arc<[u8]>,
+    validation: Result<DocumentValidation, VersionRefusal>,
+) -> Result<Loaded, Problem> {
+    let name = shown_name(argument);
+    match validation {
+        Ok(validation) => Ok(Loaded {
+            name: name.into_owned(),
+            text,
+            validation,
+            within: None,
+        }),
+        Err(refusal) => Err(unsupported(&text::name(&name), &refusal)),
+    }
+}
+
+/// The refusal of a document from another line, which `shown` names as
+/// text shows it (STYLE S3).
+pub(crate) fn unsupported(shown: &str, refusal: &VersionRefusal) -> Problem {
+    Problem::new(
+        Status::Refused,
+        "ERR_UNSUPPORTED_VERSION",
+        format!(
+            "{shown} declares OpenBindings {}, outside the 0.2 line this ob reads, so it is not checked",
+            text::visible(refusal.declared())
+        ),
+    )
+    .hint("ob help documents says which versions this ob reads".to_owned())
+}
+
+pub(crate) fn gated(requested: &str, status: u16) -> Problem {
+    gated_with_hint(requested, status, "fetch it with a tool that holds the credential, then give ob the file or the document on standard input".to_owned())
+}
+
+pub(crate) fn gated_with_hint(requested: &str, status: u16, hint: String) -> Problem {
+    unread(
+        Unread::SignIn,
+        Some(status),
+        format!(
+            "{} asks for sign-in ({status}), which ob does not supply",
+            text::public_url(requested)
+        ),
+    )
+    .hint(hint)
+}
+
+pub(crate) fn is_url(argument: &str) -> bool {
+    let lower = argument.get(..8).unwrap_or(argument).to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+/// Read at most one byte past the SDK's default admission limit: the SDK
+/// judges a longer text by that byte (byte-limit) without the rest.
+pub(crate) fn admitted(reader: impl Read) -> io::Result<Vec<u8>> {
+    let limit = JsonLimits::default().max_bytes as u64;
+    let mut text = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut text)?;
+    Ok(text)
+}
+
+/// A document argument ob could not read (STYLE S4).
+pub(crate) fn unreadable(argument: &str, error: &io::Error) -> Problem {
+    if error.kind() == io::ErrorKind::NotFound && argument != "-" {
+        return missing(argument);
+    }
+    let source = if argument == "-" {
+        "standard input"
+    } else {
+        argument
+    };
+    let message = format!("cannot read {}: {}", text::name(source), reason(error));
+    unread(Unread::NotReadable, None, message)
+}
+
+/// A document argument that names no file, which reads one way in every
+/// command (J19, STYLE S4), also where ob finds it before the command runs.
+pub(crate) fn missing(path: &str) -> Problem {
+    unread(
+        Unread::NotFound,
+        None,
+        format!("{} does not exist", text::name(path)),
+    )
+}
+
+/// Why a file could not be read, in a few words (STYLE S4): the system's
+/// own description otherwise, without its "(os error N)", which would read
+/// as a code in the final parenthesis.
+pub(crate) fn reason(error: &io::Error) -> String {
+    match error.kind() {
+        // Its own sentence, whatever the cause it gives.
+        _ if crate::output::unwritten(error) => error.to_string(),
+        io::ErrorKind::NotFound => "no such file".to_owned(),
+        io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
+        io::ErrorKind::IsADirectory => "it is a directory".to_owned(),
+        _ => {
+            let text = error.to_string();
+            let Some(code) = error.raw_os_error() else {
+                return text;
+            };
+            // The system's sentence starts with a capital: ob's text does not.
+            let text = text
+                .strip_suffix(&format!(" (os error {code})"))
+                .unwrap_or(&text);
+            let mut chars = text.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_lowercase().chain(chars).collect()
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gated_hint_hands_off_to_a_tool_that_holds_the_credential() {
+        let problem = gated("https://example.invalid/.well-known/openbindings", 401);
+        assert_eq!(problem.status.code(), 2);
+        assert!(problem.message.contains("asks for sign-in (401)"));
+        assert_eq!(
+            problem.hints,
+            [
+                "fetch it with a tool that holds the credential, then give ob the file or the document on standard input"
+            ]
+        );
+    }
+}

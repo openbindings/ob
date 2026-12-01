@@ -1,0 +1,3 @@
+JOB      PROVIDER               REASON
+pull     none                   nothing supports the kind
+invoke   d_4e07 (gRPC Bridge)   the only one that supports the kind

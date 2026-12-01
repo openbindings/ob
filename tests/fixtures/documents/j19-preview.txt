@@ -1,0 +1,9 @@
+--- billing.obi.json
++++ billing.obi.json
+@@ -1 +1,5 @@
+-{"openbindings":"0.2.0","name":"Billing","operations":{}}
++{
++  "openbindings": "0.2.0",
++  "name": "Billing",
++  "operations": {}
++}

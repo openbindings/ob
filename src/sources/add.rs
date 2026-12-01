@@ -1,0 +1,711 @@
+use super::*;
+use edit::{Finish, Plan};
+use openbindings_context::Context;
+use openbindings_invocation::INVOKE_BINDING;
+use openbindings_kind_description::{
+    CHECK_SOURCE, CheckFailure, CheckSourceRequest, CheckedSource, SourceCheckerExt,
+};
+
+pub(super) fn run(
+    loaded: &Loaded,
+    doc: &Document,
+    m: &ArgMatches,
+    registry: &Registry,
+    io: &mut Output,
+    warnings: &Warnings,
+) -> Result<Status> {
+    let key = one(m, "key");
+    grammar(loaded, key)?;
+    let rt = runtime()?;
+    let provider = select(m, registry, &rt)?;
+    let desc = describe(provider, &rt)?;
+    let Some(check) = desc.check() else {
+        return Err(no_check(provider, &desc, registry, &rt));
+    };
+    let data = proposed_data(provider, desc.source_data(), m)?;
+    let old = doc.value().get("sources").and_then(|s| s.get(key));
+    // Without --replace or a terminal to confirm at, a source already under
+    // the key is replaced by nothing: an identical one is no change, and any
+    // other is refused. The same kind and data as given is identical without
+    // asking the kind. Otherwise the kind's check says
+    // what entry the data stands for (data that fetches a document is
+    // stored as the document), and only a check that runs nothing is asked:
+    // for one that executes, the refusal comes first, so nothing runs for
+    // an entry that will be refused.
+    let quiet = old.is_some() && !flag(m, "replace") && !prompt::terminal();
+    if let Some(old) = old
+        && quiet
+    {
+        if old.get("kind").and_then(JsonRef::as_str) == Some(provider.kind())
+            && context::same(old.get("data"), data.as_ref().map(JsonValue::view))
+        {
+            let result = Finish::new(
+                vec![
+                    ("replaced", strings([] as [&str; 0])),
+                    ("locations", Json::Array(vec![])),
+                    ("provider", Json::string(provider.origin())),
+                ],
+                "no change".into(),
+            );
+            edit::finish(
+                "source add",
+                loaded,
+                m,
+                Plan::new(doc),
+                result,
+                io,
+                warnings,
+            )?;
+            return Ok(Status::Done);
+        }
+        if check.executes() {
+            return Err(taken(key));
+        }
+    }
+    if let Some(cause) = rt.block_on(provider.unrouted(CHECK_SOURCE)) {
+        return Err(if quiet {
+            taken(key)
+        } else {
+            unrouted(provider, &cause)
+        });
+    }
+    let ctx = check_context(m, provider, old, data.as_ref(), warnings)?;
+    if check.executes() {
+        let execution = prompt::Execution {
+            provider,
+            job: "check",
+            source: key,
+            sentence: check.description().as_str().unwrap_or("the check executes"),
+        };
+        if !prompt::confirmed(&execution, m)? {
+            return Err(prompt::unconfirmed());
+        }
+    }
+    let (checked, acquired) = checked(provider, &rt, data, ctx, m).map_err(|e| {
+        // A check that could not say what the data stands for cannot show
+        // the entry identical; the key stays taken.
+        if quiet && e.status != Status::Cancelled {
+            taken(key)
+        } else {
+            e
+        }
+    })?;
+    let kept = old.and_then(|old| custom_description(old, &checked, provider, &rt, m));
+    write_checked(
+        loaded,
+        doc,
+        m,
+        Checked {
+            source: checked,
+            description: kept,
+            provider,
+            schema: desc.source_data(),
+        },
+        acquired.filter(|_| provider.origin() == "built-in"),
+        io,
+        warnings,
+    )
+}
+/// A key that breaks the name grammar is refused before anything is asked,
+/// fetched or run, where the guard would refuse it after: in a document that
+/// meets OBI-04. One that already breaks the rule may take another such key,
+/// written with the guard's warning (R3).
+fn grammar(loaded: &Loaded, key: &str) -> Result<()> {
+    let met = loaded.validation.report().evidence.get("OBI-04") == Some(&Evidence::Met);
+    if !met || openbindings::is_valid_name(key) {
+        return Ok(());
+    }
+    Err(Error::refuse(format!(
+        "{} breaks the name grammar (OBI-04); nothing was written",
+        json::quoted(key)
+    ))
+    .hint("a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens"))
+}
+/// A checked entry, the description an author wrote for the entry it
+/// replaces, kept in place of the kind's, and the provider that checked it,
+/// with the schema of source data it describes the kind with.
+struct Checked<'a> {
+    source: CheckedSource,
+    description: Option<String>,
+    provider: &'a Provider,
+    schema: Option<JsonValue>,
+}
+/// The description of the replaced entry, when the author wrote it: one the
+/// kind did not derive from that entry's data. A replace keeps it; a
+/// description the kind derived gives way to the one it derives now. ob
+/// asks the kind for the old data's description, quietly and only for a
+/// check that runs nothing, under the same kind; when that cannot be told,
+/// the kind's new description stands.
+fn custom_description(
+    old: JsonRef<'_>,
+    checked: &CheckedSource,
+    provider: &Provider,
+    rt: &tokio::runtime::Runtime,
+    m: &ArgMatches,
+) -> Option<String> {
+    let written = old.get("description")?.as_str()?;
+    let new = checked.value().value().view();
+    let derived_now = new.get("description").and_then(JsonRef::as_str);
+    if derived_now == Some(written) || old.get("kind")?.as_str()? != provider.kind() {
+        return None;
+    }
+    let derived_then = if context::same(old.get("data"), new.get("data")) {
+        derived_now.map(str::to_owned)
+    } else {
+        derived(old, provider, rt, m)?
+    };
+    (derived_then.as_deref() != Some(written)).then(|| written.to_owned())
+}
+/// The description the kind derives for an entry's data, asked without a
+/// prompt: Some(None) when it derives none, None when it cannot be told.
+fn derived(
+    old: JsonRef<'_>,
+    provider: &Provider,
+    rt: &tokio::runtime::Runtime,
+    m: &ArgMatches,
+) -> Option<Option<String>> {
+    let description = describe(provider, rt).ok()?;
+    if description.check()?.executes() {
+        return None;
+    }
+    let ctx = if provider.origin() == "built-in" {
+        context::load(one(m, "obi"), one(m, "key"), old).ok()?
+    } else {
+        None
+    };
+    let request =
+        CheckSourceRequest::new(provider.kind(), old.get("data").map(JsonRef::to_owned), ctx)
+            .ok()?;
+    let answer = crate::install::answer::Answer::check(provider.origin(), &request, None).ok()?;
+    let source = rt
+        .block_on(crate::install::answer::run(
+            answer,
+            provider
+                .descriptor()
+                .check_source(request, CancellationToken::new()),
+        ))
+        .ok()?;
+    Some(
+        source
+            .value()
+            .value()
+            .view()
+            .get("description")
+            .and_then(JsonRef::as_str)
+            .map(str::to_owned),
+    )
+}
+/// What this ob supports a kind for that it cannot check, each operation from
+/// the provider ob would use for it: pull from the one `desc` is the
+/// description of, and invoke from the one it invokes the kind with, as ob
+/// kind attributes them.
+fn support(
+    registry: &Registry,
+    kind: &str,
+    desc: &KindDescription,
+    rt: &tokio::runtime::Runtime,
+) -> Vec<String> {
+    let described = registry.get(kind);
+    let invokes = registry.for_invoke(kind).is_some_and(|invoker| {
+        if described.is_some_and(|p| std::ptr::eq(p, invoker)) {
+            return desc.invoke().is_some();
+        }
+        listed(invoker, rt)
+            .is_ok_and(|listing| listing.supports().any(|op| op.eq_str(INVOKE_BINDING)))
+    });
+    [("pull", desc.pull().is_some()), ("invoke", invokes)]
+        .into_iter()
+        .filter(|(_, supported)| *supported)
+        .map(|(word, _)| word.to_owned())
+        .collect()
+}
+
+/// The refusal for a kind this ob supports, but whose check it cannot run:
+/// adding a source needs the check (draft J13). A delegate answers for itself
+/// alone, so its refusal names it. The hint gives the way that needs no check:
+/// the entry written in the editor, unchecked, and then ob validate --kinds,
+/// which checks its data where it can. Where another provider checks the
+/// kind, it is the choice of provider that keeps ob from its check, which ob
+/// kind shows.
+fn no_check(
+    provider: &Provider,
+    desc: &KindDescription,
+    registry: &Registry,
+    rt: &tokio::runtime::Runtime,
+) -> Error {
+    let kind = provider.kind();
+    let shown = text::visible(kind);
+    let id = provider.origin();
+    let what = if id != "built-in" {
+        format!(
+            "delegate {}, whose descriptor ob consults for {shown}, does not check it, but adding a source needs the kind's check",
+            text::visible(id)
+        )
+    } else {
+        match support(registry, kind, desc, rt).as_slice() {
+            [] => format!(
+                "adding a source needs the kind's check, which this ob cannot run for {shown}"
+            ),
+            supported => format!(
+                "this ob supports {shown} only for {}, but adding a source needs the kind's check",
+                edit::series(supported)
+            ),
+        }
+    };
+    let checked = registry
+        .iter()
+        .filter(|p| p.kind() == kind && p.origin() != id)
+        .any(|p| listed(p, rt).is_ok_and(|s| s.supports().any(|op| op.eq_str(CHECK_SOURCE))));
+    let refusal = Error::refuse(format!("{what}; nothing was written"));
+    if checked {
+        refusal.hint(format!("ob kind {} shows why", text::shell(kind)))
+    } else {
+        refusal.hint("write it in your editor, unchecked; ob validate --kinds checks its data")
+    }
+}
+/// The refusal of a check ob found no way to call the delegate for, which was
+/// not called.
+fn unrouted(delegate: &Provider, cause: &crate::kinds::Cause) -> Error {
+    let id = delegate.origin();
+    Error::refuse(format!(
+        "delegate {} cannot check {}: {}; nothing was written",
+        text::visible(id),
+        text::visible(delegate.kind()),
+        cause.message()
+    ))
+    .hint(crate::install::bridge::registration_hint(id))
+}
+/// The command that makes this attempt again, as given (STYLE S6): the
+/// data inline or as @FILE, as typed, and `'<data>'` for data read from
+/// standard input, which cannot be read twice, or `data` in its place; and
+/// each option that decides what the attempt writes.
+fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>) -> String {
+    let mut command = format!(
+        "ob source add {} {} --kind {}",
+        hint_document(one(m, "obi")),
+        text::shell(one(m, "key")),
+        text::shell(kind)
+    );
+    let given = arg(m, "data").map(|given| match given {
+        "-" => "'<data>'".into(),
+        given => text::shell(given),
+    });
+    if let Some(data) = data.map(text::shell).or(given) {
+        command.push_str(&format!(" --data {data}"));
+    }
+    for option in ["replace", "yes", "dry-run"] {
+        if flag(m, option) {
+            command.push_str(&format!(" --{option}"));
+        }
+    }
+    if arg(m, "format").is_some_and(|format| format == "json") {
+        command.push_str(" -F json");
+    }
+    command
+}
+/// The refusal of an add without a terminal to ask for `option`, with what
+/// finishes the job in a script: the kind and any data it takes, and where
+/// ob shows what each kind takes.
+fn unprompted(option: &str, m: &ArgMatches, kind: Option<&str>) -> Error {
+    let (data, qualifier, shows) = match kind {
+        Some(kind) => (
+            Some("<data>"),
+            "",
+            format!("ob kind {} shows the data its sources take", text::shell(kind)),
+        ),
+        None if arg(m, "data").is_none() => (
+            None,
+            " for a kind whose sources carry no data",
+            "ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'".to_owned(),
+        ),
+        None => (
+            None,
+            "",
+            "ob kind shows the kinds this ob supports and for what, and ob kind '<kind>' the data its sources take".to_owned(),
+        ),
+    };
+    let add = with_context(attempt(m, kind.unwrap_or("<kind>"), data), m);
+    Error::usage(format!("{option} is required without a terminal"))
+        .hint(format!("{add} runs without a terminal{qualifier}"))
+        .hint(shows)
+}
+fn taken(key: &str) -> Error {
+    Error::refuse(format!(
+        "source {} already exists; give --replace to replace it",
+        text::visible(key)
+    ))
+}
+fn proposed_data(
+    provider: &Provider,
+    schema: Option<JsonValue>,
+    m: &ArgMatches,
+) -> Result<Option<JsonValue>> {
+    Ok(match (schema, arg(m, "data")) {
+        (None, None) => None,
+        (None, Some(_)) => {
+            return Err(Error::usage(
+                "this kind's sources carry no data; omit --data",
+            ));
+        }
+        (Some(schema), input) => {
+            if input.is_none() && !prompt::terminal() {
+                return Err(unprompted("--data", m, Some(provider.kind())));
+            }
+            let prepared = prompt::prepare(provider, &schema)?;
+            let value = match input {
+                Some(input) => context::read_value(input, "--data")?,
+                None => prompt::data(&schema)?,
+            };
+            prompt::validate(provider, &prepared, &value, embedding(provider, &value, m))?;
+            Some(value)
+        }
+    })
+}
+/// The attempt again with its data embedded, as the hint of data that is an
+/// OpenAPI description itself, where the built-in kind takes it embedded: the
+/// route ob gives for such a document wherever it reads one. The description
+/// is the file given, or `<file>` where none was.
+fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<String> {
+    let kind = provider.kind();
+    if provider.origin() != "built-in" || kind != crate::kinds::OPENAPI {
+        return None;
+    }
+    let file = arg(m, "data").and_then(|data| data.strip_prefix('@'));
+    let add = with_context(attempt(m, kind, Some("-")), m);
+    crate::service::openapi_embedding(data.view(), file, &add)
+}
+/// The attempt with the --context it was given, a file for standard input,
+/// which the attempt's data or document may need.
+fn with_context(mut add: String, m: &ArgMatches) -> String {
+    match arg(m, "context") {
+        Some("-") => add.push_str(" --context @FILE"),
+        Some(context) => add.push_str(&format!(" --context {}", text::shell(context))),
+        None => {}
+    }
+    add
+}
+
+fn check_context(
+    m: &ArgMatches,
+    provider: &Provider,
+    old: Option<JsonRef<'_>>,
+    data: Option<&JsonValue>,
+    warnings: &Warnings,
+) -> Result<Option<Context>> {
+    let explicit = context::supplied(m)?;
+    Ok(if provider.origin() != "built-in" {
+        if explicit.is_some() {
+            warnings.warn(crate::install::bridge::context_unsent(provider.origin()));
+        }
+        None
+    } else if explicit.is_some() {
+        explicit
+    } else if let Some(old) = old
+        && old.get("kind").and_then(JsonRef::as_str) == Some(provider.kind())
+        && context::same(old.get("data"), data.map(JsonValue::view))
+    {
+        context::load(one(m, "obi"), one(m, "key"), old)?
+    } else {
+        None
+    })
+}
+
+fn write_checked(
+    loaded: &Loaded,
+    doc: &Document,
+    m: &ArgMatches,
+    checked: Checked<'_>,
+    acquired: Option<Context>,
+    io: &mut Output,
+    warnings: &Warnings,
+) -> Result<Status> {
+    let path = one(m, "obi");
+    let key = one(m, "key");
+    let old = doc
+        .value()
+        .get("sources")
+        .and_then(|sources| sources.get(key));
+    let mut source = Document::from_json(checked.source.value().value().clone());
+    if let Some(desc) = checked.description.as_deref() {
+        source = source
+            .set("/description", &string(desc)?)
+            .map_err(|e| Error::usage(e.to_string()))?;
+    }
+    let identical = old.is_some_and(|old| old.to_owned().semantic_eq(source.value()) == Some(true));
+    if !identical
+        && old.is_some()
+        && !flag(m, "replace")
+        && !prompt::yes(&format!("Replace source {}?", text::visible(key)))?
+    {
+        return Err(taken(key));
+    }
+    let mut plan = Plan::new(doc);
+    plan.ensure_maps(["sources".into()])?;
+    let entry = label("sources", key);
+    plan.batch(vec![(entry.clone(), Some(source.value().clone()))])?;
+    let verb = if old.is_none() {
+        crate::output::ADD
+    } else {
+        crate::output::REPLACE
+    };
+    let (keys, written) = if identical {
+        (vec![], vec![])
+    } else {
+        (vec![key], vec![entry])
+    };
+    let mut result = Finish::new(
+        vec![
+            (verb.1, strings(keys)),
+            ("locations", edit::locations(&plan.doc, &written)?),
+            ("provider", Json::string(checked.provider.origin())),
+        ],
+        if identical {
+            "no change".into()
+        } else {
+            let tense = crate::output::Tense::of(flag(m, "dry-run"));
+            summary(
+                &tense.verb(verb),
+                key,
+                source.value().view(),
+                checked.provider,
+            )
+        },
+    );
+    // Kind data is outside conformance, and the Kind Descriptor does not
+    // promise that what a check returns satisfies the schema the same
+    // provider gives, so what it rejects gets a warning, never a refusal.
+    if !identical
+        && let Some(schema) = checked.schema
+        && let Ok(schema) = crate::kind_data::prepare(schema)
+    {
+        result.warnings.extend(rejected_data(
+            &plan.doc,
+            loaded,
+            m,
+            &format!("sources/{key}"),
+            checked.provider.kind(),
+            &schema,
+            "source add",
+        ));
+    }
+    // A kept description that differs from the one the kind derives now may
+    // be the author's or the kind's from earlier data, such as a version a
+    // live description has since moved past: ob cannot tell the two apart,
+    // so it keeps it and says so, naming both (choice 79).
+    if let Some(kept) = checked.description.as_deref()
+        && let Some(now) = checked
+            .source
+            .value()
+            .value()
+            .view()
+            .get("description")
+            .and_then(JsonRef::as_str)
+    {
+        let keeps = if flag(m, "dry-run") {
+            "would keep"
+        } else {
+            "keeps"
+        };
+        result.warnings.push(
+            Warning::new(format!(
+                "source {} {keeps} its description {}, though {} now derives {}",
+                text::visible(key),
+                json::quoted(kept),
+                text::visible(checked.provider.kind()),
+                json::quoted(now)
+            ))
+            .hints(vec![format!(
+                "to take the kind's, remove the description of source {} in your editor and run the add again",
+                text::visible(key)
+            )]),
+        );
+    }
+    if old.is_some_and(|o| {
+        !context::same(o.get("data"), source.value().get("data"))
+            || !context::same(o.get("kind"), source.value().get("kind"))
+    }) {
+        result.forgotten.push(key.into());
+    }
+    if acquired.is_some()
+        && path != "-"
+        && !flag(m, "dry-run")
+        && prompt::yes(&format!(
+            "Store this for {} in {}?",
+            text::visible(key),
+            context::destination(path, key, source.value().view())?
+        ))?
+    {
+        result.stored.extend(acquired.map(|c| (key.into(), c)));
+    }
+    // The document gains a source and nothing it offers: one hint names the
+    // next step (STYLE S6, the next-step policy every add follows).
+    if !identical {
+        result.hints.push(format!(
+            "ob source pull {} {} pulls in what it offers",
+            hint_document(path),
+            text::shell(key)
+        ));
+    }
+    edit::finish("source add", loaded, m, plan, result, io, warnings)?;
+    Ok(Status::Done)
+}
+/// What the add wrote, in one line: the entry's kind, description and size,
+/// and the delegate that checked it, if one did.
+fn summary(verb: &str, key: &str, source: JsonRef<'_>, provider: &Provider) -> String {
+    let mut parts = vec![
+        text::visible(
+            source
+                .get("kind")
+                .and_then(JsonRef::as_str)
+                .unwrap_or_default(),
+        )
+        .into_owned(),
+    ];
+    if let Some(desc) = source.get("description").and_then(JsonRef::as_str) {
+        parts.push(text::visible(desc).into_owned());
+    }
+    if let Some(data) = source.get("data") {
+        let size = data.text().len();
+        parts.push(if size >= 1000 {
+            format!("{} KB", (size + 500) / 1000)
+        } else {
+            format!("{size} bytes")
+        });
+    }
+    let id = provider.origin();
+    if id != "built-in" {
+        parts.push(format!("checked by delegate {}", text::visible(id)));
+    }
+    format!(
+        "{verb} source {} ({})",
+        text::visible(key),
+        parts.join(", ")
+    )
+}
+fn select<'a>(
+    m: &ArgMatches,
+    registry: &'a Registry,
+    rt: &tokio::runtime::Runtime,
+) -> Result<&'a Provider> {
+    if let Some(kind) = arg(m, "kind") {
+        return registry.get(kind).ok_or_else(|| {
+            // A delegate that could not be asked may know the kind.
+            let unasked = unestablished(registry, kind, "check");
+            let close = crate::names::closest_kind(kind, registry.iter().map(|p| p.kind()))
+                .map(|similar| format!("did you mean {}?", text::visible(similar)));
+            let way = match &unasked {
+                Some(_) => Some(SHOWS_REGISTRATIONS),
+                None if close.is_some() => None,
+                None => {
+                    Some("write the entry in your editor, unchecked; this ob cannot check its data")
+                }
+            };
+            let mut e = Error::refuse(match unasked {
+                Some(cause) => format!("{cause}, so nothing was written"),
+                None => format!(
+                    "this ob supports no kind named {}; nothing was written",
+                    json::quoted(kind)
+                ),
+            });
+            e.hints.extend(close);
+            e.hints.extend(way.map(str::to_owned));
+            e
+        });
+    }
+    if !prompt::terminal() {
+        return Err(unprompted("--kind", m, None));
+    }
+    let mut providers = Vec::new();
+    for p in registry.iter() {
+        if listed(p, rt)?
+            .supports()
+            .any(|op| op.eq_str(openbindings_kind_description::CHECK_SOURCE))
+        {
+            providers.push(p);
+        }
+    }
+    if providers.is_empty() {
+        return Err(Error::refuse("this ob supports no kinds for check").hint(SHOWS_KINDS));
+    }
+    let names = providers.iter().map(|p| p.kind()).collect::<Vec<_>>();
+    Ok(providers[prompt::choose(&names, "Choose a kind:")?])
+}
+fn checked(
+    provider: &Provider,
+    rt: &tokio::runtime::Runtime,
+    data: Option<JsonValue>,
+    context: Option<Context>,
+    m: &ArgMatches,
+) -> Result<(CheckedSource, Option<Context>)> {
+    let kind = provider.kind();
+    let key = one(m, "key");
+    let call = |ctx: Option<Context>, prompted: bool| -> Result<_> {
+        let request = CheckSourceRequest::new(kind, data.clone(), ctx.clone())
+            .map_err(|e| Error::usage(e.to_string()))?;
+        let answer = crate::install::answer::Answer::check(
+            provider.origin(),
+            &request,
+            ctx.as_ref().filter(|_| prompted),
+        )
+        .map_err(|e| Error::refuse(e.to_string()))?;
+        Ok(rt.block_on(crate::install::answer::run(
+            answer,
+            provider
+                .descriptor()
+                .check_source(request, CancellationToken::new()),
+        )))
+    };
+    let failure = format!("{} could not check the source", text::visible(kind));
+    // An answer that is not what checkSource returns (choice 73).
+    let unusable =
+        |why: &str| super::unusable(&failure, provider, CHECK_SOURCE, "check result", why);
+    let mut result = call(context, false)?;
+    let mut acquired = None;
+    loop {
+        match result {
+            Ok(source) => return Ok((source, acquired)),
+            Err(KindError::Provider(CheckFailure::ContextRequired(c))) => {
+                let hint = if provider.origin() == "built-in" {
+                    format!(
+                        "to supply context for this attempt:\n    {} --context @FILE",
+                        attempt(m, kind, None)
+                    )
+                } else {
+                    format!(
+                        "configure context on delegate {}",
+                        text::visible(provider.origin())
+                    )
+                };
+                let ctx = prompt::challenge(&c, provider, key, hint)?;
+                result = call(Some(ctx.clone()), true)?;
+                acquired = Some(ctx);
+            }
+            Err(KindError::Cancelled | KindError::Provider(CheckFailure::Cancelled)) => {
+                return Err(Error::cancelled());
+            }
+            // The kind's words follow ob's sentence after a colon, and its
+            // code closes the line (STYLE S4).
+            Err(KindError::Provider(CheckFailure::Rejected(r))) => {
+                let message = r.message();
+                let reason = message
+                    .as_str()
+                    .filter(|m| !m.trim().is_empty())
+                    .map(|m| format!(": {}", text::visible(m)))
+                    .unwrap_or_default();
+                return Err(Error::usage(format!(
+                    "{} rejected the source{reason}",
+                    text::visible(kind)
+                ))
+                .coded(r.code().as_str().unwrap_or("rejected")));
+            }
+            Err(KindError::Provider(CheckFailure::Operational(e))) => {
+                return Err(failed(failure, &e, provider, CHECK_SOURCE));
+            }
+            Err(KindError::KindMismatch) => return Err(unusable("names another kind")),
+            Err(KindError::LimitExceeded(resource)) => {
+                return Err(unusable(&format!("exceeds ob's {resource} limit")));
+            }
+            Err(_) => return Err(unusable("is not a check result ob can use")),
+        }
+    }
+}

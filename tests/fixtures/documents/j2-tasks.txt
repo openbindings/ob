@@ -1,0 +1,25 @@
+Task Manager, version 1.4.0, declares OpenBindings 0.2.0
+  Create, list and complete tasks.
+
+Operations
+  createTask (acme.tasks.createTask)   realized through createTask.http, createTask.mcp
+  listTasks (acme.tasks.listTasks)     realized through listTasks.http
+  completeTask                         realized through completeTask.http
+  notifications.send                   consumed by assigneeNotifier
+
+Sources
+  httpApi     example.openapi@1   3 bindings
+  mcpServer   example.mcp@1       1 binding
+
+Bindings
+  createTask.http     createTask     httpApi     idempotent false, preference 10
+  createTask.mcp      createTask     mcpServer
+  listTasks.http      listTasks      httpApi     idempotent true
+  completeTask.http   completeTask   httpApi     idempotent true
+
+Dependencies
+  assigneeNotifier   notifications.send   kinds example.grpc@1
+
+Schemas
+  Task      3 references
+  Problem   3 references

@@ -1,16 +1,10 @@
 # OpenBindings CLI (`ob`)
 
-Rust is the maintained CLI implementation on `release/0.2`, the repository
-default and integration branch. It currently implements the designed command
-surface only.
-**Help, argument parsing, version output, and shell completion generation work.
-The 44 operational commands are placeholders.** They exit **3**, print an
-explicit message to stderr, and perform no operation.
+This Rust build checks, compares, pulls into and invokes OpenBindings interface documents (OBIs). It includes the built-in `example.openapi@1` kind, a preview, and can register other tools for jobs with `ob delegate add`. `ob --version` prints the build's version with the OpenBindings release and revision it applies, and `ob kind` lists the kinds this installation supports.
 
-This is a source preview, not a released CLI or a working replacement for the
-Go implementation. It does not yet parse OBI documents, invoke operations,
-manage credentials, or start servers. Installing the existing Homebrew or Go
-release does not install this Rust preview.
+ob does what needs OpenBindings, and you edit the file: ob has no command that adds, renames or removes a part of a document. Write a document in your editor, or change it from a script with `jq`, and `ob validate` checks the result, naming each reference left behind with its line and column. `ob help obi` shows the smallest operation, example, binding and dependency, and how to rename a part by hand.
+
+`ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full.
 
 ## Try the surface
 
@@ -22,36 +16,39 @@ cargo run --locked -- source add --help
 cargo run --locked -- source pull -h
 cargo run --locked -- invoke --help
 cargo run --locked -- completion zsh
+cargo run --locked -- validate tests/fixtures/validate/draft.obi.json
 ```
 
-`rust-toolchain.toml` pins the toolchain. Go and sibling SDK checkouts are not
-needed to build the Rust binary. To run it directly:
+`rust-toolchain.toml` pins the toolchain. The SDK and the OpenAPI client, whose native companion is the built-in transport, are dependencies at pinned Git revisions. ob builds and is tested on Linux and macOS; Windows is not supported yet (see `RELEASING.md`).
 
 ```sh
 cargo build --locked --release
 ./target/release/ob --help
 ```
 
-For example, `./target/release/ob init tasks.obi.json --name Tasks` checks the
-command syntax and exits 3; it does **not** create `tasks.obi.json`.
+To start a document, write it and check it, run
+
+```sh
+./target/release/ob init tasks.obi.json --name Tasks
+# add "createTask": {} under operations in your editor
+./target/release/ob validate tasks.obi.json
+./target/release/ob show tasks.obi.json createTask
+```
 
 ## Command families
 
 | Area | Commands |
 | --- | --- |
-| Documents | `init`, `show`, `validate`, `diff`, `compat`, `merge`, `patch`, `fmt` |
-| Parts of a document | `operation` (`list`, `show`, `rename`, `remove`), `binding` (`list`, `show`, `add`), `dependency` (`list`, `show`), `schema` (`list`, `show`, `rename`, `remove`, `bundle`) |
-| Sources | `source` (`list`, `show`, `add`, `pull`, `rename`, `remove`) |
-| Using a service | `fetch`, `invoke`, `context` (`set`, `list`, `show`, `remove`) |
-| This installation | `kind` (`list`, `describe`), `delegate` (`jobs`, `add`, `set`, `remove`, `list`, `show`, `resolve`), `describe` |
-| Shell and help | `completion`; `ob help documents`, `ob help exit-codes`, `ob help output` |
+| Documents | `init`, `show`, `validate`, `compat`, `merge`, `bundle`, `fmt` |
+| Sources | `source` (`add`, `pull`) |
+| Using a service | `invoke`, `context` (`set`, `list`, `remove`) |
+| This installation | `kind`, `delegate` (`add`, `list`, `remove`) |
+| Shell and help | `completion`, `ob help obi`, `ob help documents`, `ob help exit-codes`, `ob help output`, `ob help interfaces` |
 
 Use `ob <command> -h` for a summary and `ob help <command>` or
 `ob <command> --help` for the full page: the intended workflow, options,
-examples and exit status. Descriptions of operational behavior are the design
-target; they are not implementation claims. Commands the design removed, such
-as `ob synthesize` and `ob kind check`, print the hint that names their
-replacement.
+examples and exit status. Removed commands such as `ob operation add`,
+`ob patch` and `ob schema bundle` print a hint naming their replacement.
 
 ## Development
 

@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob fmt report, format version 1",
+  "description": "The report of ob fmt: one entry per document, in the order given, as ob validate's. It holds no patch, since formatting changes no value.",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/formatted"
+          },
+          {
+            "$ref": "#/$defs/notFormatted"
+          }
+        ]
+      }
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
+    }
+  },
+  "required": [
+    "formatVersion",
+    "documents",
+    "warnings"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "formatted": {
+      "description": "A document fmt judged: whether formatting changes its bytes, what it changes, and whether fmt wrote it.",
+      "type": "object",
+      "properties": {
+        "document": {
+          "description": "The argument as given.",
+          "type": "string"
+        },
+        "change": {
+          "enum": [
+            "changed",
+            "no-change"
+          ]
+        },
+        "formatChanges": {
+          "description": "What formatting changes: field-order when it moves a member, whitespace when it changes any byte outside the members' order (indentation, line endings, where a line breaks); both, in that order, or neither, which is empty for no-change.",
+          "type": "array",
+          "items": {
+            "enum": [
+              "field-order",
+              "whitespace"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "applied": {
+          "description": "Whether fmt wrote the document: false with --check or --dry-run, and for no-change.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "document",
+        "change",
+        "formatChanges",
+        "applied"
+      ],
+      "additionalProperties": false
+    },
+    "notFormatted": {
+      "description": "A document fmt could not format, with its error.",
+      "type": "object",
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "description": "ob's code for the error where it has one, an open string.",
+              "type": "string",
+              "examples": [
+                "ERR_DOCUMENT_NON_CONFORMANT",
+                "ERR_UNSUPPORTED_VERSION",
+                "ERR_DOCUMENT_UNREADABLE",
+                "ERR_DOCUMENT_CHANGED"
+              ]
+            },
+            "message": {
+              "type": "string"
+            },
+            "details": {
+              "$ref": "common.json#/$defs/errorDetails"
+            },
+            "reason": {
+              "$ref": "common.json#/$defs/unreadReason"
+            },
+            "status": {
+              "$ref": "common.json#/$defs/unreadStatus"
+            }
+          },
+          "required": [
+            "message",
+            "details"
+          ],
+          "additionalProperties": false,
+          "dependentRequired": {
+            "reason": [
+              "code"
+            ],
+            "status": [
+              "reason"
+            ]
+          }
+        }
+      },
+      "required": [
+        "document",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

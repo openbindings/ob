@@ -1,0 +1,117 @@
+Documents
+
+Commands that read a document take it as <obi>:
+
+  a path        tasks.obi.json, ./api/tasks.json (any name; ob never
+                looks for a document by name)
+  -             standard input, read to its end
+  a URL         https://api.example.com/tasks.obi.json, fetched as given
+  an origin     https://api.example.com (a path of / or none, and no
+                query or fragment), looked up at
+                /.well-known/openbindings (HTTP Discovery)
+
+Commands that change a document take a path, or - to read standard input
+and write the result to standard output. To keep a copy of a published
+document, save its bytes to a new file: ob show <url> -F json > <file>
+(the shell empties the file before ob runs, so a failed fetch would
+empty a copy you kept).
+
+A path that starts with -, such as -h.obi.json, is written
+./-h.obi.json, or given after --, so that ob does not read it as an
+option: ob validate -- -h.obi.json.
+
+Sign-in: ob fetches with no credentials of its own. A URL that answers
+401 or 403 is one ob cannot read (exit 2): fetch it with a tool that
+holds the credential and give ob the result as a file or on standard
+input. Context is for bindings, acquired through a kind's challenge and
+stored per document and source entry (ob context --help); a document
+read from standard input has no path, so no stored context applies to
+it, and ob invoke, ob source add and ob source pull take --context
+instead.
+
+URLs: ob fetches https and http, follows redirects (never from https to
+http), gives up on a retrieval that has not finished within 30 seconds
+(exit 2), and refuses no address by range or name: it runs as the user,
+on the user's network. A document that another host or port served
+after a redirect gets a warning naming the URL that answered; an
+upgrade from http to https on the same host does not. Its fetches use
+the proxy the environment names (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY,
+NO_PROXY, or in lowercase). ob refuses a value that names no http or
+https proxy before it sends anything (exit 2), rather than connecting
+directly, and names a proxy that refuses the connection. What a kind
+sends follows the kind.
+
+Limits: ob admits a document, from a file, standard input or a URL, up
+to the SDK's default admission limits, 32 MiB (33,554,432 bytes),
+1,000,000 JSON values and 10,000 levels of nesting, and reads no
+further. ob validate finds a larger document's conformance
+undetermined (exit 4); a command that needs a conformant document stops
+as it does for any undetermined one, and the others cannot read it
+(exit 2). Within those limits, ob follows the references of a document
+of up to 100,000 schemas and subschemas; a larger one is still validated
+and shown, and what needs its references says so and stops.
+
+Stored context lives in the OS keychain where there is one, otherwise in
+files under ob's per-user config directory, readable only by you. That
+directory holds all of ob's per-user state (context and delegate
+registrations): %APPDATA%\ob on Windows; elsewhere, macOS included,
+$XDG_CONFIG_HOME/ob, or ~/.config/ob when XDG_CONFIG_HOME is not set.
+OB_CONFIG_DIR points ob at another directory for all of it, kept there
+as plain files.
+
+Versions: this ob reads OpenBindings 0.2. A document declaring another line,
+or a prerelease such as 0.2.0-rc.1, is never checked against 0.2's rules:
+ob show -F json prints its bytes, unchanged, and every other command
+refuses it (exit 3).
+
+Changing a document: ob init, ob merge, ob bundle, ob fmt, ob source add
+and ob source pull change one. They write it in place (or filter - to
+standard output), keep every byte they do not change, lay out what they
+insert in the document's own whitespace, as ob fmt lays out a whole
+document (ob init writes two spaces; into a document on one line they
+insert on that line), and refuse to break a rule the document met (exit
+3); a further violation of a rule it already breaks is written, with a
+warning. A refusal's finding at a value the change left as it was gives
+the file's line and column; one inside what the change wrote reads <doc>
+after the change, with its pointer. They refuse a file that declares no
+OpenBindings version, such as a package.json (exit 3): ob changes OBIs
+only, and ob init writes a new one. A draft that declares a version may
+break any other rule and still be changed. They warn, without refusing,
+when they make an example fail that passed before, or add one that
+fails. They refuse a file that changed after ob read it (exit 3,
+ERR_DOCUMENT_CHANGED), which is the last thing they check before they
+replace it; the same command run again starts from the file as it is
+now. They never replace a read-only file in place (exit 2); --force on
+ob init does. All but ob init take --dry-run and -F json: --dry-run
+prints the change instead of writing it, a unified diff, or with -F json
+a report holding the RFC 6902 patch. An applied change prints nothing on
+standard output in text; with -F json it prints that report after
+writing, holding the patch it applied, and refuses -F json when it reads
+- (exit 2), since standard output then carries the document. ob fmt's
+report holds no patch, since formatting changes no value. Each also
+prints a one-line summary of what changed on standard error, or no
+change; with --dry-run, of what would change (would add operation
+acme.tasks.deleteTask). An interrupted change removes the temporary file
+(.ob- and a suffix) it was writing beside the document; a killed one can
+leave it.
+
+Everything else in a document is written in your editor, and ob validate
+checks it (ob help obi).
+
+Names: a name that identifies no part of the document gets a did-you-mean
+when one is close: a typo, within a third of the name's length in edits
+and at most three; the last dotted segments of one key alone, such as get
+for openbindings.document-store.get; a part of another map, such as
+schemas/Token for Token or #/schemas/Token; the one binding of an
+operation, such as createTask.httpApi for createTask where a binding is
+named; or, where a command takes an operation's name, the operation that
+a part's or a reference's spelling names, such as health for
+operations/health. ob suggests these and never takes them as given. Otherwise the
+error says how many of that part the document has and lists their keys,
+up to 20, or points to ob show.
+
+Conformance: commands that display a document answer from any document they
+can read and warn when it does not conform. Commands that rely on what a
+document means (checking values or examples, compat, merge, source pull,
+invoke, delegate add) need a conformant document. Commands that change a
+document never break a rule the document met.

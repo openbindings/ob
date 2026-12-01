@@ -1,11 +1,51 @@
 mod command_id;
 mod commands;
+mod compare;
+mod documents;
+mod error;
+mod exit;
+mod findings;
+mod install;
+#[cfg(test)]
+#[path = "../tests/support/install_kind.rs"]
+mod install_fake;
+mod installed_kinds;
+mod json;
+use openbindings_cli::kinds;
+#[path = "kinds/commands.rs"]
+mod kind_commands;
+mod kind_data;
+mod names;
+mod network;
+mod obi;
+mod output;
+mod parts;
+mod schema;
+mod service;
+#[cfg(test)]
+#[path = "../tests/support/service_cases.rs"]
+mod service_cases;
+mod signals;
+#[cfg(test)]
+#[path = "../tests/support/source_cases.rs"]
+mod source_cases;
+mod sources;
+mod storage;
 mod syntax;
+mod terminal;
+mod text;
+mod validate;
+mod values;
+#[cfg(test)]
+#[path = "../tests/support/warnings.rs"]
+mod warnings;
 
 use clap::error::ErrorKind;
 use command_id::CommandId;
+use exit::Status;
 use std::{
-    io::{self, Write},
+    borrow::Cow,
+    io::{self, IsTerminal, Write},
     process::ExitCode,
 };
 
@@ -14,63 +54,160 @@ use std::{
 const REMOVED: &[(&str, &str)] = &[
     (
         "set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
     ),
     (
         "edit",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
-    ),
-    (
-        "operation add",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
-    ),
-    (
-        "operation set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
-    ),
-    (
-        "operation example",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
     ),
     (
         "source set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
     ),
     (
-        "schema add",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "operation list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "schema set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "operation show",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "dependency add",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "operation example list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "dependency set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "operation example show",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "dependency rename",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "binding list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "dependency remove",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "binding show",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "binding set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "dependency list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "binding rename",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "dependency show",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "binding remove",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "schema list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
+    ),
+    (
+        "schema show",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
+    ),
+    (
+        "schema bundle",
+        "ob bundle embeds the external schemas a document references",
+    ),
+    (
+        "operation",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "binding",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "dependency",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "schema",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "patch",
+        "edit the document, or change it with jq, then run ob fmt and ob validate",
+    ),
+    (
+        "source list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
+    ),
+    (
+        "source show",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
+    ),
+    (
+        "source rename",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "source remove",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "context show",
+        "ob context list <obi> <source> shows one record, masked",
+    ),
+    (
+        "context get",
+        "ob context list <obi> <source> shows one record, masked",
+    ),
+    (
+        "context rm",
+        "ob context remove <obi> <source> removes what is stored for a source",
+    ),
+    // The verbs people carry from other CLIs, where the group has the
+    // command they mean (panel g16 item 8).
+    (
+        "context delete",
+        "ob context remove <obi> <source> removes what is stored for a source",
+    ),
+    ("context ls", "ob context list shows what is stored, masked"),
+    (
+        "context update",
+        "ob context set <obi> <source> <value> replaces what is stored for a source",
+    ),
+    // Verbs ob never had, which a person or an agent may guess. Each row
+    // comes before any spelling guess, so `ob delete` is never answered
+    // with `delegate` (choice 74).
+    (
+        "add",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "delete",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "remove",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "rm",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "rename",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    ("lint", "ob validate <obi> checks a document"),
+    ("check", "ob validate <obi> checks a document"),
+    (
+        "list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
+    ),
+    (
+        "pull",
+        "ob source pull <obi> pulls what its sources offer into the document",
+    ),
+    ("call", "ob invoke <obi> <operation> calls an operation"),
+    (
+        "fetch",
+        "ob show <url> -F json > <file> keeps a copy; every command reads a URL",
+    ),
+    (
+        "describe",
+        "ob --version prints the version; ob help interfaces lists what ob follows",
     ),
     (
         "synthesize",
@@ -82,7 +219,7 @@ const REMOVED: &[(&str, &str)] = &[
     ),
     (
         "source inspect",
-        "ob source pull --dry-run shows what a pull would add; ob kind describe shows what a kind reads",
+        "ob source pull --dry-run shows what a pull would add; ob kind <kind> shows what a kind reads",
     ),
     (
         "status",
@@ -93,77 +230,122 @@ const REMOVED: &[(&str, &str)] = &[
         "ob source pull --check checks a document against its sources",
     ),
     (
-        "kind check",
-        "ob kind list --supports <op> lists what this ob supports; ob kind describe describes a kind",
+        "kind list",
+        "ob kind lists the kinds; ob kind <kind> describes one",
     ),
     (
+        "kind describe",
+        "ob kind lists the kinds; ob kind <kind> describes one",
+    ),
+    (
+        "kind check",
+        "ob kind lists what this ob supports; ob kind <kind> describes a kind",
+    ),
+    (
+        "delegate jobs",
+        "ob delegate --help states each job's rule; ob kind <kind> shows which provider ob would use",
+    ),
+    (
+        "delegate resolve",
+        "ob delegate --help states each job's rule; ob kind <kind> shows which provider ob would use",
+    ),
+    (
+        "delegate set",
+        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+    ),
+    (
+        "delegate show",
+        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+    ),
+    (
+        "delegate update",
+        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+    ),
+    (
+        "delegate get",
+        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+    ),
+    (
+        "delegate rm",
+        "ob delegate remove <id> removes a registration",
+    ),
+    (
+        "delegate delete",
+        "ob delegate remove <id> removes a registration",
+    ),
+    ("delegate ls", "ob delegate list shows the registrations"),
+    (
         "delegate roles",
-        "ob delegate jobs lists the jobs and their rule",
+        "ob delegate --help states the jobs and their rule",
     ),
     (
         "version",
-        "ob --version prints the version; ob describe describes this ob",
+        "ob --version prints ob's version and the OpenBindings release it applies",
+    ),
+    (
+        "diff",
+        "git diff shows what changed; ob compat shows whether it matters to callers",
     ),
 ];
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(code) => ExitCode::from(code),
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        Err(error) => {
-            let _ = writeln!(io::stderr(), "ob: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    service::no_core_dumps();
+    let failure = match run() {
+        Ok(code) => match output::finish() {
+            Err(error) if error.kind() != io::ErrorKind::BrokenPipe => error,
+            _ => return ExitCode::from(code),
+        },
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return ExitCode::SUCCESS,
+        Err(error) => error,
+    };
+    let _ = output::diagnostic(&mut output::stderr(), "error", obi::reason(&failure));
+    ExitCode::from(Status::Trouble.code())
 }
 
 fn run() -> io::Result<u8> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some((path, hint)) = removed_command(&args) {
-        writeln!(
-            io::stderr(),
-            "error: ob has no {path} command\nhint: {hint}"
-        )?;
-        return Ok(2);
+    let args = syntax::end_of_help_options(std::env::args_os().collect());
+    // Only the preliminary command-name scan needs Unicode. Clap gets the original bytes.
+    let words: Vec<_> = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy())
+        .collect();
+    if let Some((path, hint)) = fixed_hint(&words) {
+        return usage_error(syntax::Usage {
+            message: format!("ob has no {path} command"),
+            hint: Some(hint.into_owned()),
+        });
     }
     let mut command = commands::root();
-    if let Some(text) = short_help(&command, &args) {
-        write!(io::stdout(), "{text}")?;
-        return Ok(0);
+    if let Some(usage) = syntax::misread_dash(&command, &words) {
+        return usage_error(usage);
     }
-    let matches = match command.try_get_matches_from_mut(std::env::args_os()) {
+    let short = short_help(&command, &words);
+    let matches = match command.try_get_matches_from_mut(json_value_arguments(args.clone())) {
         Ok(matches) => matches,
         Err(error) => {
-            let code = if matches!(
-                error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
-            ) {
-                0
-            } else {
-                2
-            };
-            if error.use_stderr() {
-                write!(io::stderr(), "{error}")?;
-            } else {
-                write!(io::stdout(), "{error}")?;
+            if error.kind() == ErrorKind::DisplayHelp
+                && let Some(text) = short
+            {
+                return print(text);
             }
-            return Ok(code);
+            if error.use_stderr() {
+                return usage_error(syntax::parser_error(&command, &words, &error));
+            }
+            if error.kind() == ErrorKind::DisplayVersion
+                && let Some(usage) = syntax::version_with(&words)
+            {
+                return usage_error(usage);
+            }
+            return print(error);
         }
     };
     if let Some(("completion", sub)) = matches.subcommand()
-        && let Some((shell, _)) = sub.subcommand()
+        && let Some(shell) = sub.get_one::<String>("shell")
     {
-        let shell = match shell {
-            "bash" => clap_complete::Shell::Bash,
-            "fish" => clap_complete::Shell::Fish,
-            "powershell" => clap_complete::Shell::PowerShell,
-            "zsh" => clap_complete::Shell::Zsh,
-            _ => unreachable!("parser limits completion shells"),
-        };
-        // Generate to memory so writing a closed pipe is handled without a generator panic.
-        let mut output = Vec::new();
-        clap_complete::generate(shell, &mut command, "ob", &mut output);
-        io::stdout().write_all(&output)?;
+        let mut out = output::stdout();
+        install::completion::write(shell, &mut command, &mut out)?;
+        out.flush()?;
         return Ok(0);
     }
 
@@ -178,68 +360,166 @@ fn run() -> io::Result<u8> {
             .find_subcommand_mut(name)
             .expect("parsed command exists");
     }
+    if path == "ob help" {
+        return print(command.render_long_help());
+    }
     let Some(id) = CommandId::from_path(&path) else {
         // A group named without a subcommand, or a help topic: print its page.
-        definition.print_long_help()?;
-        writeln!(io::stdout())?;
-        return Ok(0);
+        return print(definition.render_long_help());
     };
     if let Err(message) = syntax::validate(id, leaf, definition) {
-        writeln!(
-            io::stderr(),
-            "ob: {message}\nRun '{path} --help' for the intended syntax."
-        )?;
-        return Ok(2);
+        return usage_error(syntax::refusal(&path, message));
     }
-    // This is the only domain dispatch boundary. Future handlers receive validated
-    // command input here; parsing/help must remain independent of SDK or host setup.
-    writeln!(
-        io::stderr(),
-        "ob: '{path}' is not implemented in this Rust command-surface build; no operation ran."
+    let on_disk = |path: &str| std::path::Path::new(path).exists();
+    let a_file = |path: &str| std::path::Path::new(path).is_file();
+    if let Some(usage) = syntax::swapped_document(&command, &words, on_disk, a_file) {
+        return usage_error(usage);
+    }
+    let quiet = leaf.try_get_one::<bool>("quiet").ok().flatten();
+    let warnings = output::Warnings::new(quiet == Some(&true), io::stdout().is_terminal());
+    let status = dispatch(id, &path, leaf, &warnings);
+    // A run that stopped before it printed a warning it took, such as at a
+    // closed standard output, prints it here.
+    let _ = warnings.print(&mut output::stderr());
+    status
+}
+
+/// This is the only domain dispatch boundary. Handlers receive validated
+/// command input here; parsing/help must remain independent of SDK or host setup.
+fn dispatch(
+    id: CommandId,
+    path: &str,
+    leaf: &clap::ArgMatches,
+    warnings: &output::Warnings,
+) -> io::Result<u8> {
+    if id == CommandId::Bundle {
+        return schema::bundle(leaf, warnings);
+    }
+    if sources::handles(id) {
+        return sources::run(id, leaf, warnings);
+    }
+    if let Some(status) = service::run(id, leaf, warnings) {
+        return status;
+    }
+    if let Some(result) = install::dispatch(id, leaf, warnings) {
+        return result;
+    }
+    if matches!(id, CommandId::Init | CommandId::Show | CommandId::Fmt) {
+        return documents::run(id, leaf, warnings);
+    }
+    if id == CommandId::Validate {
+        return validate::run(leaf, warnings);
+    }
+    if matches!(id, CommandId::Compat | CommandId::Merge) {
+        return compare::run(id, leaf, warnings);
+    }
+    if id == CommandId::Kind {
+        return kind_commands::run(leaf, warnings);
+    }
+    output::diagnostic(
+        &mut output::stderr(),
+        "error",
+        format_args!("{path} is not implemented in this build; no operation ran"),
     )?;
     Ok(3)
 }
 
-/// A removed command typed as the leading words of the command line.
-fn removed_command(args: &[String]) -> Option<(&'static str, &'static str)> {
-    REMOVED.iter().copied().find(|(path, _)| {
+/// A usage error: ob's `error:` line and its hint, exit 2 (STYLE S4).
+fn usage_error(usage: syntax::Usage) -> io::Result<u8> {
+    let hints: Vec<String> = usage.hint.into_iter().collect();
+    output::message(&mut output::stderr(), "error", usage.message, &[], &hints)?;
+    Ok(2)
+}
+
+/// A page, a topic or the version line, all the run prints.
+fn print(text: impl std::fmt::Display) -> io::Result<u8> {
+    let mut out = output::stdout();
+    out.write_all(text.to_string().as_bytes())?;
+    out.flush()?;
+    Ok(0)
+}
+
+/// Clap's negative-number grammar omits signed exponents. Attach an admitted negative
+/// JSON token to its value option without making unrelated flags valid as operands.
+fn json_value_arguments(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    if !args.get(1).is_some_and(|arg| arg == "validate") {
+        return args;
+    }
+    let mut words = args.into_iter().peekable();
+    let mut normalized = Vec::with_capacity(words.len());
+    while let Some(mut word) = words.next() {
+        if word == "--" {
+            normalized.push(word);
+            normalized.extend(words);
+            break;
+        }
+        if matches!(word.to_str(), Some("--input" | "--output"))
+            && let Some(value) = words.next_if(|word| word.to_str().is_some_and(is_negative_json))
+        {
+            word.push("=");
+            word.push(value);
+        }
+        normalized.push(word);
+    }
+    normalized
+}
+
+fn is_negative_json(value: &str) -> bool {
+    value.as_bytes().starts_with(b"-")
+        && value.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+        && openbindings::JsonValue::parse(value).is_ok()
+}
+
+/// Leading words of the command line that name no command and have a fixed
+/// hint: a command the surface removed or never had, or a help topic typed
+/// as a command, whose hint names it.
+fn fixed_hint<'a>(args: &'a [Cow<'_, str>]) -> Option<(&'a str, Cow<'static, str>)> {
+    let removed = REMOVED.iter().find(|(path, _)| {
         let words: Vec<_> = path.split(' ').collect();
         args.len() >= words.len() && args.iter().zip(&words).all(|(a, w)| a == w)
-    })
+    });
+    if let Some(&(path, hint)) = removed {
+        return Some((path, hint.into()));
+    }
+    let topic = args.first()?;
+    commands::topic(topic)?;
+    Some((
+        topic,
+        format!("ob help {topic} prints that help topic").into(),
+    ))
 }
 
 /// `-h` prints the summary cut from the command's page (usage, first
-/// paragraph, commands, options, examples, exit status); `--help` and
+/// paragraph, commands, arguments, options, examples); `--help` and
 /// `ob help <command>` print the whole page.
-fn short_help(root: &clap::Command, args: &[String]) -> Option<String> {
-    let mut words = args.iter();
-    let mut path = String::from("ob");
-    let mut current = root;
-    let mut seen = false;
-    for word in words.by_ref() {
-        if word == "-h" {
-            seen = true;
-            break;
-        }
-        if word == "--" {
-            return None;
-        }
-        match current.find_subcommand(word) {
-            Some(sub) if !word.starts_with('-') => {
-                path.push(' ');
-                path.push_str(word);
-                current = sub;
-            }
-            _ => break,
-        }
-    }
-    if !seen && !words.any(|word| word == "-h") {
+fn short_help(root: &clap::Command, args: &[Cow<'_, str>]) -> Option<String> {
+    if !args.iter().take_while(|s| *s != "--").any(|s| s == "-h") {
         return None;
     }
-    let text = if path == "ob" {
-        commands::ROOT_HELP
+    let mut words = args.iter().map(|word| word.as_ref()).peekable();
+    let mut current = root;
+    if words.peek() == Some(&"help") {
+        words.next();
+        match words.peek() {
+            Some(&"-h") => {
+                let help = root.find_subcommand("help").expect("ob help exists");
+                return Some(commands::page_summary(help));
+            }
+            Some(topic) if commands::topic(topic).is_some() => {
+                return commands::topic(topic).map(str::to_owned);
+            }
+            _ => (),
+        }
+    }
+    for word in words {
+        let Some(sub) = current.find_subcommand(word) else {
+            break;
+        };
+        current = sub;
+    }
+    Some(if std::ptr::eq(current, root) {
+        commands::root_summary()
     } else {
-        commands::summary(&path)?
-    };
-    Some(format!("{}\n\n{text}", commands::NOTICE))
+        commands::page_summary(current)
+    })
 }

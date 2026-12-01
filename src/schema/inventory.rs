@@ -1,0 +1,228 @@
+use super::{Error, Result};
+use crate::findings::Place;
+use openbindings::{
+    Document, Edit, JsonValue, Pointer, Reference, ReferenceReport, ReferenceResolution,
+    SchemaOrigin, SourceLocation,
+};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// An index of SDK observations in document order.
+pub(super) struct Inventory {
+    sites: Vec<Site>,
+    missing: HashMap<String, Vec<usize>>,
+    pub uris: Vec<String>,
+}
+
+pub(super) struct Site {
+    pub reference: Reference,
+    pub place: Place,
+    /// The addressed resource when its fragment failed to identify a schema.
+    resource: Option<SchemaOrigin>,
+}
+
+impl Site {
+    /// The external schema the reference names, in ob validate's reading
+    /// (choices 66, 72): one neither the document nor ob holds. A JSON Schema
+    /// meta-schema ob holds is not one, so bundle never fetches it.
+    fn external_uri(&self) -> Option<&str> {
+        crate::validate::external(&self.reference).map(|external| external.resource)
+    }
+}
+
+/// The reference's target in the document. A target in a meta-schema ob
+/// holds has a pointer into that meta-schema, not into the document.
+fn target_in_document(reference: &Reference) -> Option<&Pointer> {
+    match &reference.resolution {
+        ReferenceResolution::Located { target, .. } if target.retrieval_uri.is_none() => {
+            Some(&target.pointer)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn named_key(pointer: &str) -> Option<String> {
+    let escaped = pointer.strip_prefix("/schemas/")?.split('/').next()?;
+    Some(escaped.replace("~1", "/").replace("~0", "~"))
+}
+
+/// The key of the named schema that the reference reaches, or reaches into.
+pub(crate) fn reached(reference: &Reference) -> Option<String> {
+    named_key(target_in_document(reference)?.as_str()?)
+}
+
+impl Inventory {
+    pub fn read(doc: &Document) -> Result<Self> {
+        let references = observe(doc)?;
+        let mut resources = addressed_resources(doc, &references)?;
+        let mut located = Vec::with_capacity(references.len());
+        for reference in references {
+            let at = doc
+                .value()
+                .locate(&reference.location.pointer)
+                .ok_or_else(|| Error::trouble("cannot locate a schema reference"))?;
+            located.push((at, reference));
+        }
+        located.sort_by_key(|(at, _)| at.byte_offset);
+        let mut sites: Vec<Site> = Vec::with_capacity(located.len());
+        for (at, reference) in located {
+            let place = place_after(doc, &at, sites.last().map(|s| &s.place));
+            let resource = resources.remove(&reference.location.pointer);
+            sites.push(Site {
+                reference,
+                place,
+                resource,
+            });
+        }
+        let mut index = Self {
+            sites,
+            missing: HashMap::new(),
+            uris: Vec::new(),
+        };
+        for (i, site) in index.sites.iter().enumerate() {
+            if let Some(uri) = site.external_uri() {
+                index
+                    .missing
+                    .entry(uri.to_owned())
+                    .or_insert_with(|| {
+                        index.uris.push(uri.to_owned());
+                        Vec::new()
+                    })
+                    .push(i);
+            }
+        }
+        Ok(index)
+    }
+
+    /// References that address the resource under `key` and whose fragment
+    /// identifies nothing in it.
+    pub fn failed_into(&self, key: &str) -> impl Iterator<Item = &Site> {
+        self.sites.iter().filter(move |site| {
+            site.resource
+                .as_ref()
+                .filter(|r| r.retrieval_uri.is_none())
+                .and_then(|r| r.pointer.as_str())
+                .and_then(named_key)
+                .as_deref()
+                == Some(key)
+        })
+    }
+
+    pub fn has_external(&self, uri: &str) -> bool {
+        self.missing.contains_key(uri)
+    }
+
+    /// The references to the external schema `uri`, in document order.
+    pub fn references_to(&self, uri: &str) -> impl Iterator<Item = &Site> {
+        self.missing
+            .get(uri)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.sites[i])
+    }
+}
+
+fn observe(doc: &Document) -> Result<Vec<Reference>> {
+    match doc.references() {
+        ReferenceReport::Complete { references } => Ok(references),
+        ReferenceReport::Incomplete { limitation, .. } => {
+            Err(Error::trouble(super::references_unread(&limitation)))
+        }
+    }
+}
+
+/// A failed anchor/pointer lookup does not say which resource it entered.
+/// Ask the SDK the separate, fragmentless URI question at those same sites in
+/// an immutable draft snapshot. Only the SDK interprets bases, IDs and aliases.
+/// The user's stored references and their original target results stay intact.
+fn addressed_resources(
+    doc: &Document,
+    sites: &[Reference],
+) -> Result<HashMap<Pointer, SchemaOrigin>> {
+    let mut queries = Vec::new();
+    let mut pointers = HashSet::new();
+    for site in sites {
+        let ReferenceResolution::Unresolved { detail } = &site.resolution else {
+            continue;
+        };
+        if detail.resource_uri.is_some() {
+            continue;
+        }
+        let Some(uri) = site
+            .spelling
+            .as_deref()
+            .and_then(|s| fluent_uri::UriRef::parse(s).ok())
+        else {
+            continue;
+        };
+        let resource = uri.strip_fragment();
+        if uri.fragment().is_none() || resource.as_str().is_empty() {
+            continue;
+        }
+        let value =
+            JsonValue::string(resource.as_str()).map_err(|e| Error::trouble(e.to_string()))?;
+        pointers.insert(&site.location.pointer);
+        queries.push(Edit::set_at(&site.location.pointer, value));
+    }
+    if queries.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let lookup = doc
+        .edit(&queries)
+        .map_err(|e| Error::trouble(e.to_string()))?;
+    Ok(observe(&lookup)?
+        .into_iter()
+        .filter(|site| pointers.contains(&site.location.pointer))
+        .filter_map(|site| match site.resolution {
+            ReferenceResolution::Located { target, .. } => Some((site.location.pointer, target)),
+            _ => None,
+        })
+        .collect())
+}
+
+/// References on one minified line share a prefix. Count its scalar values once.
+fn place_after(doc: &Document, at: &SourceLocation, previous: Option<&Place>) -> Place {
+    if let Some(prev) = previous.filter(|p| p.line == at.line) {
+        let between = &doc.as_bytes()[prev.offset..at.byte_offset];
+        return Place {
+            line: at.line,
+            offset: at.byte_offset,
+            pointer: at.pointer.clone(),
+            column: prev.column + String::from_utf8_lossy(between).chars().count(),
+        };
+    }
+    Place::new(doc.as_bytes(), at)
+}
+
+impl Inventory {
+    /// External identities reachable from a set of newly embedded copies. Follow
+    /// SDK targets into existing resources too. Index by source bytes so recursive
+    /// references and overlapping target subtrees visit each site only once.
+    pub fn dependencies(&self, doc: &Document, keys: &[String]) -> HashSet<&str> {
+        if keys.is_empty() {
+            return HashSet::new();
+        }
+        let mut unseen: BTreeSet<usize> = (0..self.sites.len()).collect();
+        let mut roots: Vec<_> = keys
+            .iter()
+            .filter_map(|k| doc.value().get("schemas")?.get(k))
+            .collect();
+        let mut missing = HashSet::new();
+        while let Some(schema) = roots.pop() {
+            let range = super::edit::range(schema);
+            let start = self.sites.partition_point(|s| s.place.offset < range.start);
+            let stop = self.sites.partition_point(|s| s.place.offset < range.end);
+            while let Some(i) = unseen.range(start..stop).next().copied() {
+                unseen.remove(&i);
+                let site = &self.sites[i];
+                if let Some(uri) = site.external_uri() {
+                    missing.insert(uri);
+                } else if let Some(value) = target_in_document(&site.reference)
+                    .and_then(|pointer| doc.value().at_pointer(pointer))
+                {
+                    roots.push(value);
+                }
+            }
+        }
+        missing
+    }
+}
