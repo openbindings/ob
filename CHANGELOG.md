@@ -88,6 +88,12 @@ preserved on
   another origin or scheme are kept, and any other member, such as one the
   schema closes, is replaced whole. The storing summary says a member added
   to that way was updated.
+- A challenge that what ob holds for the source answers completely, with
+  what the schema fixes, is answered without asking, with or without a
+  terminal, and nothing is offered for storing; at a terminal ob asks only
+  for what is left. Held values that answer several alternatives are not
+  chosen between, and an answer an attempt of the call already carried is
+  not sent again unasked.
 
 ### Removed
 

@@ -380,5 +380,5 @@ pub(super) fn challenge(
         .ok()
         .and_then(|v| v.conformant())
         .ok_or_else(|| Error::refuse("cannot check the answers"))?;
-    ask(answers::acquire(challenge, &origin, &document)).map(|answer| answer.value)
+    ask(answers::acquire(challenge, &origin, &document, None)).map(|answer| answer.value)
 }

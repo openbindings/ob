@@ -165,7 +165,8 @@ fn constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu() {
 /// hidden, since either declaration may make it a secret (I02);
 /// alternatives only some of which have a title are no menu, so the whole
 /// object is asked for, hidden, and any alternative can be given (I04).
-/// A constant object is the answer, and nothing is asked (I03).
+/// A constant object is the answer, and nothing is asked (I03), nor
+/// offered for storing, with or without a terminal.
 #[cfg(unix)]
 #[test]
 fn what_ob_cannot_walk_is_asked_for_privately_and_a_constant_is_not_asked() {
@@ -201,11 +202,9 @@ fn what_ob_cannot_walk_is_asked_for_privately_and_a_constant_is_not_asked() {
         ),
     );
     d.echo("constant", "fixture.echo", "");
-    terminal(&d, &["invoke", "echo", "echo"], &[("[Y/n] ", "n")]).exact(
-        0,
-        "[\"region\"]\n",
-        &format!("using binding b\nb needs context; fixture.echo says: Sign in.\n{declined}"),
-    );
+    terminal(&d, &["invoke", "echo", "echo"], &[]).exact(0, "[\"region\"]\n", "using binding b\n");
+    d.run(&["invoke", "echo", "echo"], "")
+        .exact(0, "[\"region\"]\n", "using binding b\n");
 }
 
 /// C2: an answer is added to what is stored as the challenge's schema
@@ -285,4 +284,148 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
         serde_json::json!({"baseUrl": "https://own.test"})
     );
     assert_eq!(d.run(&["invoke", "api", "call"], "").code, 0);
+}
+
+/// Panel-ob ruling 3: when what ob holds for the source makes exactly one
+/// complete answer to a challenge, ob answers with it and asks nothing,
+/// with or without a terminal, and offers to store nothing it did not
+/// newly acquire. Two operations with different security alternatives,
+/// called in turn by a script with no terminal, both succeed, though the
+/// stored security set names only one of them; --preflight, which then
+/// predicts nothing missing, says so. Values that answer two alternatives
+/// are no one answer, so ob does not choose between them.
+#[test]
+fn what_ob_holds_answers_a_challenge_without_asking() {
+    let d = Dir::new();
+    d.api(&[
+        ("key", "secured:api_key"),
+        ("token", "secured:bearer"),
+        ("either", "secured:api_key|bearer"),
+    ]);
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"security":["api_key"],"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
+    )
+    .exact(0, "", "stored context for api s\n");
+    for operation in ["token", "key", "token", "key"] {
+        let r = d.run(&["invoke", "api", operation], "");
+        assert_eq!(r.err, format!("using binding {operation}\n"));
+        let scheme = if operation == "key" {
+            "api_key"
+        } else {
+            "bearer"
+        };
+        assert_eq!(r.value()["security"], serde_json::json!([scheme]));
+    }
+    d.run(&["invoke", "api", "token", "--preflight"], "").exact(
+        0,
+        "{\"binding\":\"token\",\"source\":\"s\",\"challenge\":null}\n",
+        "",
+    );
+    // What was stored is as it was: nothing was acquired.
+    assert_eq!(
+        d.stored_json("api", "s")["security"],
+        serde_json::json!(["api_key"])
+    );
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for api s; kept 1 member: credentials; removed 1 member: security\n",
+    );
+    let r = d.run(&["invoke", "api", "either"], "");
+    assert_eq!(r.code, 3, "{}", r.err);
+    assert!(
+        r.err.starts_with("using binding either\nerror: either needs different context for s: Credentials for this destination satisfy several of the operation's security alternatives; choose one for https://api.test. (CONTEXT_REQUIRED)\n"),
+        "{}",
+        r.err
+    );
+}
+
+/// Panel-ob ruling 3 at a terminal: nothing is asked or offered for
+/// storing when what ob holds answers the challenge; when it answers only
+/// part of it, ob asks for the rest, here the alternative held values
+/// cannot choose and a count, and the value it holds goes into the answer
+/// unasked.
+#[cfg(unix)]
+#[test]
+fn a_terminal_asks_only_for_what_ob_does_not_hold() {
+    let d = Dir::new();
+    d.api(&[
+        ("key", "secured:api_key"),
+        ("either", "secured:api_key|bearer"),
+    ]);
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"security":["bearer"],"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
+    )
+    .exact(0, "", "stored context for api s\n");
+    let r = terminal(&d, &["invoke", "api", "key"], &[]);
+    assert_eq!((r.code, r.err.as_str()), (0, "using binding key\n"));
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for api s; kept 1 member: credentials; removed 1 member: security\n",
+    );
+    let r = terminal(
+        &d,
+        &["invoke", "api", "either"],
+        &[("> ", "2"), ("[Y/n] ", "y")],
+    );
+    assert_eq!(
+        r.value()["security"],
+        serde_json::json!(["bearer"]),
+        "{}",
+        r.err
+    );
+    assert!(
+        r.err.ends_with("  1) api_key   2) bearer\n> 2\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; added 1 member: security; kept 1 member: credentials\n"),
+        "{}",
+        r.err
+    );
+    let r = d.run(&["invoke", "api", "either"], "");
+    assert_eq!(r.value()["security"], serde_json::json!(["bearer"]));
+    d.echo("pin", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"pin":"private-held"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[("count: ", "2"), ("[Y/n] ", "y")],
+    )
+    .exact(
+        0,
+        "2\n",
+        "using binding b\nb needs context; fixture.echo says: Unlock the device.\n  count: 2\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; added 1 member: count; kept 1 member: pin\n",
+    );
+}
+
+/// Panel-ob ruling 3 never loops: an answer made of what ob holds that the
+/// binding was already given is not given again unasked. Without a
+/// terminal the call stops with the challenge; at one, ob asks for
+/// everything the challenge does not fix, using nothing it holds
+/// (a_terminal_says_the_server_rejected_the_credentials_before_asking_again).
+#[test]
+fn an_answer_ob_already_gave_is_not_given_again_unasked() {
+    let d = Dir::new();
+    d.echo("rejected", "fixture.echo", "");
+    d.run(&["context", "set", "echo", "s", "-"], r#"{"apiKey":"bad"}"#)
+        .exact(0, "", "stored context for echo s\n");
+    let r = d.run(&["invoke", "echo", "echo"], "");
+    assert_eq!(r.code, 3, "{}", r.err);
+    assert!(
+        r.err.contains("error: b needs different context for s: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n"),
+        "{}",
+        r.err
+    );
 }
