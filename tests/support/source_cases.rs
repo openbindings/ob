@@ -2043,6 +2043,30 @@ fn a_kinds_operational_failure_says_why() {
         r.stderr,
         "error: test@1 could not check the source: no route\\u001b[2J\nhint: ob kind test@1 shows what the kind reads\n"
     );
+    // A built-in kind's code can be one it computes, such as its prefix
+    // and a code its implementation gives, and ends the error line (S4).
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "n",
+            "--kind",
+            "test@1",
+            "--data",
+            r#"{"fail":"the description is too large","code":"source-limit"}"#,
+        ])
+        .code(2);
+    assert_eq!(
+        r.stderr,
+        "error: test@1 could not check the source: the description is too large (test.source-limit)\nhint: ob kind test@1 shows what the kind reads\n"
+    );
+    let coded = json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"test@1","data":{"fail":"the index moved","code":"moved"}}}});
+    s.put("doc", &coded.to_string());
+    let r = s.cmd(&["pull", "doc", "s"]).code(2);
+    assert_eq!(
+        r.stderr,
+        "error: test@1 could not read source s: the index moved (test.moved)\nhint: ob kind test@1 shows what the kind reads\n"
+    );
 }
 
 #[test]

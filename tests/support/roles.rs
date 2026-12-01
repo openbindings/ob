@@ -66,6 +66,18 @@ pub(super) fn providers() -> Vec<Provider> {
 fn exact(v: &Value) -> JsonValue {
     JsonValue::parse(v.to_string()).expect("test carrier")
 }
+/// An operational failure for `reason`, with the code the kind computes
+/// from its data's `code`, qualified by the kind's own prefix, when the
+/// data names one, as the built-in kinds give their codes.
+fn failure(reason: String, data: Option<JsonRef<'_>>) -> std::io::Error {
+    match data.and_then(|d| d.get("code")?.as_str()) {
+        Some(code) => std::io::Error::other(crate::kinds::KindFailure::new(
+            format!("test.{code}"),
+            reason,
+        )),
+        None => std::io::Error::other(reason),
+    }
+}
 fn challenge(kind: &str) -> ContextChallenge {
     let mut schema = json!({"type":"object","properties":{"token":{"type":"string","writeOnly":true}},"required":["token"]});
     if kind == "alts@1" {
@@ -198,8 +210,9 @@ impl SourceChecker for Roles {
             .data()
             .and_then(|v| v.get("fail")?.as_str().map(str::to_owned))
         {
-            return ready(Err(CheckFailure::Operational(std::io::Error::other(
+            return ready(Err(CheckFailure::Operational(failure(
                 reason,
+                r.data().as_ref().map(JsonValue::view),
             ))));
         }
         if r.data().is_some_and(|v| v.get("reject").is_some()) {
@@ -265,7 +278,10 @@ impl SourcePuller for Roles {
             .as_ref()
             .and_then(|v| v.get("fail")?.as_str().map(str::to_owned))
         {
-            return ready(Err(PullFailure::Operational(std::io::Error::other(reason))));
+            return ready(Err(PullFailure::Operational(failure(
+                reason,
+                data.as_ref().map(JsonValue::view),
+            ))));
         }
         let result = if let Some(result) = data.as_ref().and_then(|d| d.get("result")) {
             result.to_owned()

@@ -9,7 +9,7 @@ use openbindings_kind_description::{
     KindDescription, KindDescriptor, KindSummary, SourceChecker,
 };
 use openbindings_source_pull::{PullFailure, PullRequest, PullResult, SourcePuller};
-use std::{future::Future, io, pin::Pin, rc::Rc};
+use std::{borrow::Cow, future::Future, io, pin::Pin, rc::Rc};
 
 // SDK roles have borrowed associated futures and cannot be made into trait
 // objects. Erase only the callables internally. The public boundary uses the
@@ -139,22 +139,24 @@ pub fn invocation_error(error: &io::Error) -> Option<&InvocationError> {
 /// A built-in kind's unsuccessful completion: a message a person can read
 /// and the code the kind defines for it (Kind Descriptor, checkSource).
 /// The error's text is the message alone; ob relays the code after it, as
-/// the final parenthesis of its error line (S4).
+/// the final parenthesis of its error line (S4). The code is the kind's,
+/// fixed or computed, such as its prefix before a code its implementation
+/// reports.
 #[derive(Debug)]
 pub struct KindFailure {
-    code: &'static str,
+    code: Cow<'static, str>,
     message: String,
 }
 
 impl KindFailure {
-    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(code: impl Into<Cow<'static, str>>, message: impl Into<String>) -> Self {
         Self {
-            code,
+            code: code.into(),
             message: message.into(),
         }
     }
-    pub fn code(&self) -> &'static str {
-        self.code
+    pub fn code(&self) -> &str {
+        &self.code
     }
 }
 
@@ -167,7 +169,7 @@ impl std::fmt::Display for KindFailure {
 impl std::error::Error for KindFailure {}
 
 /// The code a built-in kind gave the failure `error` carries, if any.
-pub fn kind_code(error: &io::Error) -> Option<&'static str> {
+pub fn kind_code(error: &io::Error) -> Option<&str> {
     Some(error.get_ref()?.downcast_ref::<KindFailure>()?.code())
 }
 impl Provider {
