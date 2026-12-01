@@ -1,4 +1,4 @@
-use openbindings::JsonValue;
+use openbindings::{ConformantDocument, JsonValue};
 use openbindings_context::ContextChallenge;
 use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::{
@@ -22,7 +22,7 @@ type Pull = std::result::Result<PullResult, PullFailure<io::Error>>;
 type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
-type BindingRule = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> BindingCheck>;
+type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
 /// Why a delegate's operation cannot be called, None where it can.
@@ -300,14 +300,16 @@ impl Provider {
         self
     }
 
-    /// The kind's rule for binding data beyond its descriptor's schema,
-    /// given the data of the binding's source: met, a problem, or not
-    /// checked and why. A provider with no such rule, as a delegate's is,
-    /// answers met: its interface carries no further check.
-    pub fn check_binding(&self, source_data: Option<&JsonValue>, data: &JsonValue) -> BindingCheck {
+    /// The kind's rule for binding data beyond its descriptor's schema, for
+    /// the binding `binding` of the conformant `document`, which a call
+    /// would be given too, so a kind can prepare what a call of it would to
+    /// judge it: met, a problem, or not checked and why. A provider with no
+    /// such rule, as a delegate's is, answers met: its interface carries no
+    /// further check.
+    pub fn check_binding(&self, document: &ConformantDocument, binding: &str) -> BindingCheck {
         self.binding_check
             .as_ref()
-            .map_or(BindingCheck::Met, |check| check(source_data, data))
+            .map_or(BindingCheck::Met, |check| check(document, binding))
     }
 
     /// Attach what a built-in kind's binding target takes as input, given

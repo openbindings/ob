@@ -105,9 +105,25 @@ fn bound(targets: &[&str]) -> Value {
 fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
     let registry = kinds::registry();
     let provider = registry.get(KIND).unwrap();
-    let problem = |source: Value, target: &str| match provider
-        .check_binding(Some(&value(&source)), &value(&json!({"target":target})))
-    {
+    // The rule is given the conformant document and the binding's key, as
+    // a call is, and reads the binding and its source there.
+    let check = |source: Option<Value>, target: &str| {
+        let mut doc = json!({
+            "openbindings": "0.2.0",
+            "operations": {"op": {}},
+            "sources": {"httpApi": {"kind": KIND}},
+            "bindings": {"b": {"operation": "op", "source": "httpApi", "data": {"target": target}}}
+        });
+        if let Some(source) = source {
+            doc["sources"]["httpApi"]["data"] = source;
+        }
+        let doc = openbindings::validate_document(doc.to_string().as_bytes())
+            .unwrap()
+            .conformant()
+            .unwrap();
+        provider.check_binding(&doc, "b")
+    };
+    let problem = |source: Value, target: &str| match check(Some(source), target) {
         kinds::BindingCheck::Problem(p) => Some((p.at, p.message)),
         _ => None,
     };
@@ -125,12 +141,6 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
             "the embedded OpenAPI document has no PUT operation at /tasks".to_owned()
         ))
     );
-    let check = |source: Option<Value>, target: &str| {
-        provider.check_binding(
-            source.as_ref().map(value).as_ref(),
-            &value(&json!({"target":target})),
-        )
-    };
     assert_eq!(
         check(Some(data()), "#/paths/~1tasks/get"),
         kinds::BindingCheck::Met

@@ -219,9 +219,7 @@ impl Checks {
                     ValueOutcome::Satisfies => {
                         let provider = registry.get(&kind);
                         let check = match (provider, &source_data) {
-                            (Some(provider), Some((_, source))) => {
-                                provider.check_binding(source.as_ref(), &data.to_owned())
-                            }
+                            (Some(provider), Some(_)) => provider.check_binding(doc, key),
                             _ => BindingCheck::Met,
                         };
                         let at = |pointer: &str| {
