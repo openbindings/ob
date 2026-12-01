@@ -81,16 +81,10 @@ pub(super) fn run(
             return Err(prompt::unconfirmed());
         }
     }
-    let planned = if is_r3(provider) {
-        data.as_ref()
-            .map(|data| plan_r3(doc, key, provider.kind(), data, old))
-            .transpose()?
-    } else {
-        None
+    let data = match data {
+        Some(data) if is_r3(provider) => Some(as_written(doc, key, provider.kind(), &data)?),
+        data => data,
     };
-    let data = planned
-        .as_ref()
-        .map_or(data, |(_, data)| Some(data.clone()));
     let (checked, acquired) = checked(provider, &rt, data, ctx, m).map_err(|e| {
         // A check that could not say what the data stands for cannot show
         // the entry identical; the key stays taken.
@@ -110,7 +104,6 @@ pub(super) fn run(
             description: kept,
             provider,
             schema: desc.source_data(),
-            plan: planned.map(|(plan, _)| plan),
         },
         acquired.filter(|_| provider.origin() == "built-in"),
         io,
@@ -140,39 +133,63 @@ struct Checked<'a> {
     description: Option<String>,
     provider: &'a Provider,
     schema: Option<JsonValue>,
-    plan: Option<Plan>,
 }
 
-/// The pinned r3 checker returns its kind and data unchanged, without a
-/// generated description. Check the actual text the plan will write, so
-/// whitespace in the destination OBI counts the same at add and at pull.
-fn plan_r3(
-    doc: &Document,
-    key: &str,
-    kind: &str,
-    data: &JsonValue,
-    old: Option<JsonRef<'_>>,
-) -> Result<(Plan, JsonValue)> {
+/// The data as source add will write it, laid out in the destination OBI,
+/// so the r3 checker's size limits count the bytes pull will read back
+/// (S15). The writer lays a value out by its place alone, so the entry
+/// written after the check, with any description kept, holds these bytes.
+fn as_written(doc: &Document, key: &str, kind: &str, data: &JsonValue) -> Result<JsonValue> {
     let kind_value = JsonValue::string(kind).map_err(|e| Error::usage(e.to_string()))?;
-    let mut fields =
-        std::collections::BTreeMap::from([("data", data.clone()), ("kind", kind_value)]);
-    if let Some(old) = old
-        && old.get("kind").and_then(JsonRef::as_str) == Some(kind)
-        && let Some(description) = old.get("description")
-    {
-        fields.insert("description", description.to_owned());
-    }
+    let fields = std::collections::BTreeMap::from([("data", data.clone()), ("kind", kind_value)]);
     let source = JsonValue::from_serializable(&fields).map_err(|e| Error::usage(e.to_string()))?;
     let entry = label("sources", key);
     let plan = place(doc, &entry, &source)?;
-    let data = plan
-        .doc
+    plan.doc
         .value()
         .at(&entry)
         .and_then(|source| source.get("data"))
-        .ok_or_else(|| Error::refuse("cannot locate the written source data"))?
-        .to_owned();
-    Ok((plan, data))
+        .map(|data| data.to_owned())
+        .ok_or_else(|| Error::refuse("cannot locate the written source data"))
+}
+
+/// An r3 source over one of the adapter's byte limits, said of what the
+/// person controls: the data as this OBI lays it out (S15), which can exceed
+/// a limit its compact spelling met. `None` when the limit the adapter met
+/// is not that size, such as its count of values.
+fn too_large(
+    provider: &Provider,
+    error: &std::io::Error,
+    data: Option<&JsonValue>,
+) -> Option<Error> {
+    if !is_r3(provider) {
+        return None;
+    }
+    let code = crate::kinds::kind_code(error)?;
+    let data = data?;
+    let options = openbindings_openapi::Options::default();
+    let (what, size, limit) = match code.strip_prefix("openbindings.openapi.")? {
+        "document-limit" => {
+            let document = data.view().get("document")?;
+            let size = document.as_str().map_or(document.text().len(), str::len);
+            (
+                "the embedded OpenAPI document",
+                size,
+                options.limits.document_bytes,
+            )
+        }
+        "source-limit" => ("the source data", data.text().len(), options.source_bytes),
+        _ => return None,
+    };
+    (size > limit).then(|| {
+        Error::usage(format!(
+            "{what} would take {} bytes in this OBI, over the {} bytes {} reads",
+            crate::findings::grouped(size),
+            crate::findings::grouped(limit),
+            text::visible(provider.kind())
+        ))
+        .coded(code)
+    })
 }
 
 fn place(doc: &Document, entry: &str, source: &JsonValue) -> Result<Plan> {
@@ -506,10 +523,7 @@ fn write_checked(
         return Err(taken(key));
     }
     let entry = label("sources", key);
-    let plan = match checked.plan {
-        Some(plan) => plan,
-        None => place(doc, &entry, source.value())?,
-    };
+    let plan = place(doc, &entry, source.value())?;
     let verb = if old.is_none() {
         crate::output::ADD
     } else {
@@ -770,7 +784,8 @@ fn checked(
                 .coded(r.code().as_str().unwrap_or("rejected")));
             }
             Err(KindError::Provider(CheckFailure::Operational(e))) => {
-                return Err(failed(failure, &e, provider, CHECK_SOURCE));
+                return Err(too_large(provider, &e, data.as_ref())
+                    .unwrap_or_else(|| failed(failure, &e, provider, CHECK_SOURCE)));
             }
             Err(KindError::KindMismatch) => return Err(unusable("names another kind")),
             Err(KindError::LimitExceeded(resource)) => {
