@@ -5,6 +5,17 @@
 //! call's context held them. No interface carries it: a kind supplies it
 //! through [super::Provider::with_exchange].
 
+use std::{cell::RefCell, future::Future};
+
+tokio::task_local! {
+    static CURRENT: Record;
+}
+
+struct Record {
+    exchange: RefCell<Exchange>,
+    may_ask: bool,
+}
+
 /// One request of a call: the first, or one a redirect led to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hop {
@@ -44,6 +55,46 @@ pub struct Exchange {
 }
 
 impl Exchange {
+    /// Scope a new record to polling one call. Independent calls may be
+    /// interleaved on the same runtime, including delegate queries.
+    pub async fn observe<F: Future>(may_ask: bool, call: F) -> F::Output {
+        CURRENT
+            .scope(
+                Record {
+                    exchange: RefCell::default(),
+                    may_ask,
+                },
+                call,
+            )
+            .await
+    }
+
+    pub fn current() -> Option<Self> {
+        CURRENT
+            .try_with(|record| record.exchange.borrow().clone())
+            .ok()
+    }
+
+    pub fn is_observed() -> bool {
+        CURRENT.try_with(|_| ()).is_ok()
+    }
+
+    pub fn may_ask() -> bool {
+        CURRENT.try_with(|record| record.may_ask).unwrap_or(true)
+    }
+
+    pub fn redirected_from(origin: &str) -> Option<String> {
+        CURRENT.with(|record| {
+            let exchange = record.exchange.borrow();
+            let previous = exchange.hops.last()?;
+            (previous.origin != origin).then(|| previous.origin.clone())
+        })
+    }
+
+    pub fn record(hop: Hop) {
+        CURRENT.with(|record| record.exchange.borrow_mut().hops.push(hop));
+    }
+
     /// The last request, when the call made requests and none of them was
     /// dispatched or answered: nothing was sent. After a request that
     /// reached a server, such as one a server redirected, something was.

@@ -156,7 +156,13 @@ impl Checks {
         doc: &ConformantDocument,
         loaded: &Loaded,
     ) -> io::Result<Self> {
-        Self::check(argument, doc, loaded, None, &crate::kinds::registry())
+        Self::check(
+            argument,
+            doc,
+            loaded,
+            None,
+            &crate::installed_kinds::builtins(),
+        )
     }
 
     /// The check, listing each result on `listing` when given.
@@ -263,7 +269,8 @@ impl Checks {
                             ));
                             // ob source pull reads a whole document, so an
                             // OBI inside a file gets no command (choice 74).
-                            let pulls = loaded.within.is_none()
+                            let pulls = unchecked.pull_checks
+                                && loaded.within.is_none()
                                 && provider.is_some_and(|p| p.puller().is_some());
                             match unread.iter_mut().find(|u| u.source == *source) {
                                 Some(group) => group.bindings.push((key.to_owned(), pointer)),

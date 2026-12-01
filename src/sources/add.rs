@@ -591,7 +591,7 @@ fn select<'a>(
         return registry.get(kind).ok_or_else(|| {
             // A delegate that could not be asked may know the kind.
             let unasked = unestablished(registry, kind, "check");
-            let close = registry.suggest(kind);
+            let close = crate::names::close_kinds(kind, registry.iter().map(Provider::kind));
             let way = match &unasked {
                 Some(_) => Some(SHOWS_REGISTRATIONS),
                 None if !close.is_empty() => None,

@@ -23,7 +23,7 @@ type Pull = std::result::Result<PullResult, PullFailure<io::Error>>;
 type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
-type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
+pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
 type RefusalReason = Rc<dyn Fn(&BindingRequest, Option<&JsonValue>) -> Option<String>>;
 type ExchangeOf = Rc<dyn Fn() -> Option<Exchange>>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
@@ -180,7 +180,9 @@ pub struct Unchecked {
     /// Why, in ob's words, said of the binding's source: lowercase, no
     /// final period, such as `references its OpenAPI document instead of
     /// embedding it`.
-    pub why: &'static str,
+    pub why: String,
+    /// Whether pull could check what validate left unchecked.
+    pub pull_checks: bool,
 }
 
 impl Unchecked {
@@ -650,7 +652,15 @@ impl BindingInvoker for Provider {
         c: CancellationToken,
     ) -> Self::Invoke<'_> {
         match &self.invoke {
-            Some((_, invoke)) => invoke((r, io), c),
+            Some((_, invoke)) => {
+                let call = invoke((r, io), c);
+                if self.exchange.is_some() && !Exchange::is_observed() {
+                    // Direct SDK callers also get a record for redirect decisions.
+                    Box::pin(Exchange::observe(true, call))
+                } else {
+                    call
+                }
+            }
             None => Box::pin(async { Err(InvocationError::refused()) }),
         }
     }

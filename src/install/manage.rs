@@ -122,7 +122,7 @@ fn admit(
 /// ob's own built-in support (choice 74). Then warn when ob could never ask
 /// it to describe a kind all the same.
 fn reachability(document: &ConformantDocument, jobs: &BTreeSet<String>) -> Result<Vec<Warning>> {
-    reach(document, jobs, Rc::new(crate::kinds::registry()))
+    reach(document, jobs, Rc::new(crate::installed_kinds::builtins()))
 }
 /// [reachability] with `builtins` as ob's built-in support: each job by
 /// [jobs::callable], then a warning when describeKind has no binding ob

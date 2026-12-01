@@ -147,11 +147,12 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
     );
     // A document at a URL is not read to check a binding: its target is
     // not checked, and the check says why, as for a document it cannot read.
-    let unchecked = |why| {
+    let unchecked = |why: &str| {
         kinds::BindingCheck::NotChecked(kinds::Unchecked {
             at: "/target",
             what: "target",
-            why,
+            why: why.into(),
+            pull_checks: true,
         })
     };
     for (source, why) in [

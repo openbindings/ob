@@ -37,6 +37,7 @@ mod exchange;
 mod input;
 mod invoke;
 mod openapi;
+mod openapi_r3;
 mod provider;
 
 pub use exchange::{Carried, Exchange, Hop};
@@ -142,6 +143,15 @@ pub fn registry() -> Registry {
     registry
 }
 
+/// The CLI's built-ins, with its host policy for the OpenAPI adapter.
+pub fn registry_with_openapi<T: openbindings_openapi::Transport + 'static>(
+    transport: T,
+) -> Registry {
+    let mut registry = registry();
+    openapi_r3::register(&mut registry, transport);
+    registry
+}
+
 /// Whether `code`, from a failure of `kind`, is the built-in kind's for a
 /// connection that could not be made, so nothing was sent
 /// (docs/kinds/example.openapi@1.md). A kind's code means what that kind
@@ -159,10 +169,6 @@ pub fn responded(code: &str) -> bool {
 }
 
 impl Registry {
-    pub fn suggest(&self, typed: &str) -> Vec<&str> {
-        crate::names::close_kinds(typed, self.iter().map(Provider::kind))
-    }
-
     pub fn register(&mut self, provider: Provider) {
         self.providers.push(provider);
     }

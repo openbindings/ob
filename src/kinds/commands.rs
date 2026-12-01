@@ -5,7 +5,7 @@ use crate::{
         resolve::{self, Choice},
     },
     json::{self, Json},
-    kinds::Registry,
+    kinds::{Provider, Registry},
     output::Warnings,
     text::{self, visible},
 };
@@ -310,7 +310,7 @@ async fn describe(
         } else {
             writeln!(out, "{}\n\nSupports   none", visible(kind))?;
         }
-        for close in registry.suggest(kind) {
+        for close in crate::names::close_kinds(kind, registry.iter().map(Provider::kind)) {
             crate::output::diagnostic(
                 err,
                 "hint",
