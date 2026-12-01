@@ -309,7 +309,26 @@ _ob_at_files() {
 /// being completed or the one before it; bash 3 keeps the word whole, and
 /// readline replaces only what follows the `=`. clap's completer takes
 /// `prev` for the option, so `--format=` offered file names.
-const ATTACHED_VALUE: &str = r#"    if [[ ${COMP_WORDS[COMP_CWORD]} == = && ${prev} == -?* ]]; then
+const ATTACHED_VALUE: &str = r#"    # bash 4 and later split an @ from the word after it (COMP_WORDBREAKS),
+    # though $2 is the whole @FILE value: join the @ back to its value, or,
+    # for an attached =@, part it from the = as a value of its own.
+    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+        if [[ ${COMP_WORDS[COMP_CWORD]} == =@ ]]; then
+            COMP_WORDS=("${COMP_WORDS[@]:0:COMP_CWORD}" "=" "@" "${COMP_WORDS[@]:COMP_CWORD+1}")
+            COMP_CWORD=$((COMP_CWORD + 1))
+            prev="="
+        elif [[ $2 == @* && ${COMP_WORDS[COMP_CWORD]} != @* && ${COMP_WORDS[COMP_CWORD-1]} == *@ ]]; then
+            COMP_WORDS[COMP_CWORD]="@${COMP_WORDS[COMP_CWORD]}"
+            if [[ ${COMP_WORDS[COMP_CWORD-1]} == @ ]]; then
+                COMP_WORDS=("${COMP_WORDS[@]:0:COMP_CWORD-1}" "${COMP_WORDS[@]:COMP_CWORD}")
+                COMP_CWORD=$((COMP_CWORD - 1))
+            else
+                COMP_WORDS[COMP_CWORD-1]="${COMP_WORDS[COMP_CWORD-1]%@}"
+            fi
+            prev="${COMP_WORDS[COMP_CWORD-1]}"
+        fi
+    fi
+    if [[ ${COMP_WORDS[COMP_CWORD]} == = && ${prev} == -?* ]]; then
         cur=""
     elif [[ ${prev} == = && ${COMP_CWORD} -ge 2 && ${COMP_WORDS[COMP_CWORD-2]} == -?* ]]; then
         prev="${COMP_WORDS[COMP_CWORD-2]}"
