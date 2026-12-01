@@ -96,13 +96,16 @@ pub(super) async fn terminal_chunk() -> Result<Vec<u8>> {
     TERMINAL.lock().await.next().await
 }
 pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
+    // Concurrent calls, such as a delegate's queries, may each ask. Holding
+    // the terminal from the question to its answer keeps every answer with
+    // the question it follows, and echo hidden only for its own question.
+    let mut reader = TERMINAL.lock().await;
     let _echo = hidden(hide)?;
     {
         let mut err = crate::output::stderr();
         write!(err, "{question}")?;
         err.flush()?;
     }
-    let mut reader = TERMINAL.lock().await;
     let mut line = vec![];
     loop {
         let mut chunk = reader.next().await?;
