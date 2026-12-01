@@ -426,13 +426,19 @@ fn proposed_data(
 /// route ob gives for such a document wherever it reads one. The description
 /// is the file given, or `<file>` where none was.
 fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<String> {
-    let kind = provider.kind();
-    if provider.origin() != "built-in" || kind != crate::kinds::OPENAPI {
+    if provider.origin() != "built-in" {
         return None;
     }
     let file = arg(m, "data").and_then(|data| data.strip_prefix('@'));
-    let add = with_context(attempt(m, kind, Some("-")), m);
-    crate::service::openapi_embedding(data.view(), file, &add)
+    let add = |kind| with_context(attempt(m, kind, Some("-")), m);
+    if is_r3(provider) {
+        let edition = openbindings_openapi::kind_for(data.text())?;
+        return Some(crate::service::openapi_r3_embedding(file, &add(edition)));
+    }
+    let kind = provider.kind();
+    (kind == crate::kinds::OPENAPI)
+        .then(|| crate::service::openapi_embedding(data.view(), file, &add(kind)))
+        .flatten()
 }
 /// The attempt with the --context it was given, a file for standard input,
 /// which the attempt's data or document may need.

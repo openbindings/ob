@@ -90,32 +90,35 @@ pub(super) fn unsupported(name: &str, version: &str) -> Error {
         ),
     )
 }
-/// For a response that is an OpenAPI description rather than an OBI, the
-/// route that describes it in an OBI: a source of the built-in kind, which
-/// reads OpenAPI descriptions (docs/kinds/example.openapi@1.md). `name` is
-/// the document as given: the kind fetches a URL, and a file or standard
-/// input is embedded as ob source add's help embeds one, so ob show and
-/// ob validate give the same route for what they read (e2e4-newcomer F4).
+/// When show or validate reads a raw description, give the command to
+/// embed it under the private edition that reads the description's version.
 pub(crate) fn openapi_route(v: &openbindings::DocumentValidation, name: &str) -> Option<String> {
     let root = v.document()?.value().view();
-    let kind = crate::kinds::OPENAPI;
-    let add = format!("ob source add '<obi>' '<key>' --kind {kind} --data");
-    if !obi::is_url(name) {
-        let file = (name != "-").then_some(name);
-        return openapi_embedding(root, file, &format!("{add} -"));
-    }
-    is_openapi(root).then(|| {
+    let kind = openbindings_openapi::kind_for(root.text())?;
+    let add = format!("ob source add '<obi>' '<key>' --kind {kind} --data -");
+    let command = if obi::is_url(name) {
         // A URL whose query was left out of messages is a placeholder here.
         let url = if text::public_url(name) == name {
-            quoted(name)
+            text::shell(name)
         } else {
-            "\"<url>\"".into()
+            "'<url>'".into()
         };
-        stands_for(&format!(
-            "{add} {}",
-            text::shell(&format!("{{\"fetch\":{url}}}"))
-        ))
-    })
+        format!(
+            "curl -fsS {url} | jq --arg location {url} '{{document: ., location: $location}}' | {add}"
+        )
+    } else {
+        embed_r3((name != "-").then_some(name), &add)
+    };
+    Some(stands_for(&command))
+}
+
+pub(crate) fn openapi_r3_embedding(file: Option<&str>, add: &str) -> String {
+    stands_for(&embed_r3(file, add))
+}
+
+fn embed_r3(file: Option<&str>, add: &str) -> String {
+    let file = file.map_or("'<file>'".into(), text::document_argument);
+    format!("jq '{{document: .}}' {file} | {add}")
 }
 /// For `value`, the content of `file`, that is an OpenAPI description, the
 /// route that embeds it: `add`, the ob source add command that takes the data
