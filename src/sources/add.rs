@@ -426,7 +426,7 @@ fn command(m: &ArgMatches, kind: Option<&str>, given: &str) -> String {
         command.push_str(&format!(" --kind {}", text::shell(kind)));
     }
     command.push_str(given);
-    for option in ["replace", "yes", "dry-run"] {
+    for option in ["replace", "keep-context", "yes", "dry-run"] {
         if flag(m, option) {
             command.push_str(&format!(" --{option}"));
         }
@@ -668,11 +668,30 @@ fn write_checked(
             )]),
         );
     }
-    if old.is_some_and(|o| {
-        !context::same(o.get("data"), source.value().get("data"))
-            || !context::same(o.get("kind"), source.value().get("kind"))
-    }) {
-        result.forgotten.push(key.into());
+    // Context is stored for an exact entry, so a replaced entry's goes with
+    // it, unless it is kept for the new one (Decision 3).
+    if let Some(o) = old
+        && (!context::same(o.get("data"), source.value().get("data"))
+            || !context::same(o.get("kind"), source.value().get("kind")))
+    {
+        let same_kind = context::same(o.get("kind"), source.value().get("kind"));
+        match kept(m, key, o, same_kind)? {
+            Some(context) => {
+                let dry = flag(m, "dry-run");
+                result.fields.push(("contextKept", Json::Bool(true)));
+                result.summary.push_str(if dry {
+                    "; would keep its stored context"
+                } else {
+                    "; kept its stored context"
+                });
+                // Stored under the new entry's digest, the record replaces
+                // the old one's; a dry run moves nothing.
+                if !dry {
+                    result.stored.push((key.into(), context));
+                }
+            }
+            None => result.forgotten.push(key.into()),
+        }
     }
     if acquired.is_some()
         && path != "-"
@@ -696,6 +715,28 @@ fn write_checked(
     }
     edit::finish("source add", loaded, m, plan, result, io, warnings)?;
     Ok(Status::Done)
+}
+/// The context stored for `old`, the entry a replacement of the same kind
+/// replaces, when it is kept for the new entry (Decision 3): with
+/// --keep-context, or when the answer at a terminal is yes. A dry run asks
+/// nothing. Under the OpenAPI kinds credentials are keyed by origin, so a
+/// newer description cannot carry one to a server it did not name, and a
+/// stored server or security choice it no longer offers is asked again.
+fn kept(m: &ArgMatches, key: &str, old: JsonRef<'_>, same_kind: bool) -> Result<Option<Context>> {
+    let path = one(m, "obi");
+    if !same_kind || path == "-" {
+        return Ok(None);
+    }
+    let Some(context) = context::load(path, key, old)? else {
+        return Ok(None);
+    };
+    let keep = flag(m, "keep-context")
+        || (!flag(m, "dry-run")
+            && prompt::yes(&format!(
+                "Keep the context stored for source {} for the new entry?",
+                text::visible(key)
+            ))?);
+    Ok(keep.then_some(context))
 }
 /// What the add wrote, in one line: the entry's kind, description and size,
 /// and the delegate that checked it, if one did.

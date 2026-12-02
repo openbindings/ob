@@ -72,6 +72,7 @@ pub(super) fn cmd_source_add() -> Command {
     .arg(text("from").value_name("URL|FILE|-"))
     .arg(text("location").value_name("URI"))
     .arg(boolean("replace"))
+    .arg(boolean("keep-context"))
     .arg(boolean("yes"))
     .arg(text("context").value_name("@FILE|-"))
     .arg(boolean("dry-run"))
@@ -142,10 +143,11 @@ warning naming both: remove it in your editor and add again to take the
 kind's. Replacing a source is how a document takes a newer API
 description: ob reads nothing behind an embedded document on its own, so
 bringing a new version in is your act, and ob source pull then pulls what
-it offers. Context stored for the source is kept only when the new entry
-has the same kind and data. A newer API description is new data, so the
-context stored for the old entry is removed with it, and the summary says
-so; whoever calls through the source acquires it again.
+it offers. Context stored for the source belongs to its exact entry, so a
+newer API description, which is new data, removes it, and the summary says
+so; whoever calls through the source acquires it again. Replacing a source
+with one of the same kind, ob asks at a terminal whether to keep it for
+the new entry instead; --keep-context says yes in a script.
 
 The form of the data decides what ob source pull --check compares the
 bindings with. With example.openapi@1, a source in the form "Reference
@@ -178,7 +180,8 @@ source httpApi), and removes no stored context: it warns about the context
 the change would remove. With -F json, the report adds the array added
 (the source's key), or replaced when a source was replaced, and locations
 (where the entry is); contextRemoved is true when stored context went with
-the replaced entry, or, with --dry-run, would go.
+the replaced entry, or, with --dry-run, would go, and contextKept when it
+was kept for the new entry, or would be.
 
 Arguments:
   <obi>    The document to change: a path, or - for standard input
@@ -194,6 +197,8 @@ Options:
       --location <URI>         Where the description --from reads from a
                                file or - is served: its base URL
       --replace                Replace a source already under <key>
+      --keep-context           Keep the context stored for a replaced
+                               source of the same kind, without asking
       --yes                    Run a check that executes something without
                                asking
       --context <@FILE|->      Context for the kind's check, a JSON
