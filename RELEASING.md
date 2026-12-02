@@ -8,8 +8,8 @@ creating a release tag, updating Homebrew, or replacing an installed binary.
 
 `Cargo.toml` keeps `publish = false`. The active tree has no release workflow
 or GoReleaser configuration. The historical GitHub Release workflow is disabled
-at the repository level as well, so a tag on the archived Go code does not
-silently resume automatic publication. Existing release tags and assets remain
+at the repository level as well, so a new tag does not silently resume
+automatic publication. Existing release tags and assets remain
 unchanged.
 
 ## Before the first Rust release
@@ -38,7 +38,3 @@ Released entries remain immutable.
 The build's current preview version is declared in `Cargo.toml` and printed by
 `ob --version`, with the OpenBindings release and revision the build applies.
 CLI package versions do not by themselves assert specification support.
-
-The [legacy preservation record](docs/legacy-go.md) links the exact prior Go
-release instructions for historical reference. Those instructions are not the
-current release process.
