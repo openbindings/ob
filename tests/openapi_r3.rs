@@ -1366,6 +1366,37 @@ fn a_location_only_source_is_refused_with_the_way_to_embed_it() {
     );
 }
 
+/// AL-018: a call through a location-only source, and validate --kinds,
+/// which cannot check its bindings' targets, give the add that embeds its
+/// description, as add and pull do; a document read from standard input,
+/// which no add can write, gets none.
+#[test]
+fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
+    let work = Work::new();
+    let location = json!({"location": "https://api.example.test/openapi.json"});
+    let doc = document(KIND_31, location, json!({"path":"/read","method":"get"}));
+    work.file("doc.obi.json", doc.to_string());
+    let fetch = "hint: --from fetches the description at the location and embeds it:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.json --replace\n";
+    let called = work.run(&["invoke", "doc.obi.json", "read"], 3);
+    assert!(
+        notes(&called).contains(&format!(
+            "refused the call: document-retrieval-unimplemented (ERR_REFUSED)\n{fetch}"
+        )),
+        "{}",
+        notes(&called)
+    );
+    let validated = work.run(&["validate", "doc.obi.json", "--kinds"], 0);
+    assert!(
+        notes(&validated).contains(&format!(
+            "(openbindings.openapi.document-retrieval-unimplemented)\n{fetch}"
+        )),
+        "{}",
+        notes(&validated)
+    );
+    let piped = work.filter(&["invoke", "-", "read"], doc.to_string().as_bytes(), 3);
+    assert!(!notes(&piped).contains("--from"), "{}", notes(&piped));
+}
+
 /// A passing check re-adds a source that holds a location from the
 /// description there, which --from fetches again, a location whose query
 /// messages hide as the placeholder; one with no location keeps the data's

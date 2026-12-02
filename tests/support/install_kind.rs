@@ -2,7 +2,7 @@
 // Its source data supplies its advertised kind and the operations it supports.
 use crate::{
     install::bridge::Task,
-    kinds::{Exchange, Hop, Provider, Registry},
+    kinds::{Exchange, Hop, KindRefusal, Provider, Registry},
 };
 use openbindings::JsonValue;
 use openbindings_invocation::{
@@ -89,14 +89,15 @@ fn hop(status: Option<u16>) -> Hop {
 /// Why the built-in kind refused a call through a delegate's binding whose
 /// data is `refused`, which its error carries nothing of: what a kind says
 /// through ob's hook, given the one value the call sent, or none.
-fn refusal(request: &BindingRequest, sent: Option<&JsonValue>) -> Option<String> {
+fn refusal(request: &BindingRequest, sent: Option<&JsonValue>) -> Option<KindRefusal> {
     let binding = request.interface.binding(&request.binding)?;
-    (binding.data()?.view().as_str()? == "refused").then(|| {
-        match sent {
+    (binding.data()?.view().as_str()? == "refused").then(|| KindRefusal {
+        code: "test.refused".into(),
+        words: match sent {
             Some(_) => "the test transport carries no value",
             None => "the test transport carries no call without a value",
         }
-        .to_owned()
+        .to_owned(),
     })
 }
 fn exact(v: Value) -> JsonValue {

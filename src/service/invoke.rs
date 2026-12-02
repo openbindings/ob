@@ -582,6 +582,7 @@ async fn execute(
                         err.hints.push(LONGER.into());
                     }
                     err.hints.extend(call.elsewhere(explanation.as_ref()));
+                    err.hints.extend(call.fetched(explanation.as_ref()));
                     return Err(call.other_bindings(err, unsent, &op, registry));
                 }
             }
@@ -978,6 +979,32 @@ impl Call<'_> {
             }
         };
         Some(format!("if the service is elsewhere, give {words}: {how}"))
+    }
+    /// The way on after the kind refused a call because its source holds
+    /// only a location, which the OpenAPI kinds read by dereferencing it
+    /// (OA31-011) and this adapter never does: the add with --from that
+    /// embeds the description, as ob source add and pull give it. None for
+    /// a document ob source add cannot write, read from standard input or
+    /// a URL.
+    fn fetched(&self, explanation: Option<&kinds::Explanation>) -> Option<String> {
+        let refusal = explanation?.refusal.as_ref()?;
+        if self.opts.doc == "-" || obi::is_url(self.opts.doc) {
+            return None;
+        }
+        let source = self.binding.source();
+        let data = source.data();
+        crate::sources::unfetched(
+            source.kind(),
+            &refusal.code,
+            data.as_ref().map(JsonValue::view),
+            |from| {
+                format!(
+                    "ob source add {} {}{from} --replace",
+                    text::hint_document(self.opts.doc),
+                    text::shell(self.binding.source_key())
+                )
+            },
+        )
     }
     fn request(&self, context: Option<Context>) -> OperationRequest {
         let mut request =

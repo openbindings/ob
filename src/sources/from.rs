@@ -146,7 +146,7 @@ const UNFETCHED: &str = "openbindings.openapi.document-retrieval-unimplemented";
 /// the URL that served it as its location. `add` makes the `ob source add`
 /// command from the `--from` it is given. None for another kind or
 /// failure, or a location `--from` would not fetch.
-pub(super) fn unfetched(
+pub(crate) fn unfetched(
     kind: &str,
     code: &str,
     data: Option<JsonRef<'_>>,

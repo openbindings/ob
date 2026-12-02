@@ -251,7 +251,7 @@ impl Checks {
                             checks.warnings.push(Warning::new(text::visible(&warning)));
                             warnings.push((at(uncallable.at), uncallable.sentence("the data")));
                         } else if listing.is_some()
-                            && let (BindingCheck::NotChecked(unchecked), Some((source, _))) =
+                            && let (BindingCheck::NotChecked(unchecked), Some((source, held))) =
                                 (check, &source_data)
                         {
                             // Satisfies, as far as the kind could check: one
@@ -272,12 +272,34 @@ impl Checks {
                             let pulls = unchecked.pull_checks
                                 && loaded.within.is_none()
                                 && provider.is_some_and(|p| p.puller().is_some());
+                            // A source that holds only a location gets the
+                            // add that embeds its description, as ob source
+                            // add and pull give it, where ob can write it.
+                            let writes = loaded.within.is_none() && !obi::is_url(argument);
+                            let fetch =
+                                (unchecked.code.as_deref())
+                                    .filter(|_| writes)
+                                    .and_then(|code| {
+                                        crate::sources::unfetched(
+                                            &kind,
+                                            code,
+                                            held.as_ref().map(openbindings::JsonValue::view),
+                                            |from| {
+                                                format!(
+                                                    "ob source add {} {}{from} --replace",
+                                                    text::hint_document(argument),
+                                                    text::shell(source)
+                                                )
+                                            },
+                                        )
+                                    });
                             match unread.iter_mut().find(|u| u.source == *source) {
                                 Some(group) => group.bindings.push((key.to_owned(), pointer)),
                                 None => unread.push(Unread {
                                     source: source.clone(),
                                     unchecked,
                                     pulls,
+                                    fetch,
                                     bindings: vec![(key.to_owned(), pointer)],
                                 }),
                             }
@@ -486,6 +508,9 @@ struct Unread {
     source: String,
     unchecked: Unchecked,
     pulls: bool,
+    /// The add that embeds the source's description, for one that holds
+    /// only a location.
+    fetch: Option<String>,
     bindings: Vec<(String, String)>,
 }
 
@@ -507,7 +532,7 @@ impl Unread {
                 warning.detail(format!("binding {} (at {pointer})", text::visible(key)));
             }
         }
-        warning
+        warning.hints(self.fetch.iter().cloned().collect())
     }
 }
 

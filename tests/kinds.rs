@@ -160,6 +160,7 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
             what: "target",
             why: why.into(),
             pull_checks: true,
+            code: None,
         })
     };
     for (source, why) in [

@@ -12,7 +12,7 @@ use std::{
     pin::Pin,
 };
 
-use crate::kinds::{Carried, Exchange, Hop, Provider, Registry};
+use crate::kinds::{Carried, Exchange, Hop, KindRefusal, Provider, Registry};
 /// A test kind, and what its transport recorded of the requests of the
 /// last call it carried.
 struct Fixture(&'static str, std::cell::RefCell<Exchange>);
@@ -64,12 +64,15 @@ fn reelected(_: Option<&JsonValue>, carried: &JsonValue, answer: &JsonValue) -> 
 /// The fixture's reason for refusing a call of `req`'s binding with `input`
 /// as its one value, which a refusal whose error carries nothing says
 /// instead of ob's bare sentence, as a built-in kind gives one.
-fn refusal(req: &BindingRequest, input: Option<&JsonValue>) -> Option<String> {
+fn refusal(req: &BindingRequest, input: Option<&JsonValue>) -> Option<KindRefusal> {
     match behavior(req).as_str() {
         "refused-quietly" | "refused-before-sending" | "late-refusal" | "preflight-refused" => {
-            Some(match input {
-                Some(value) => format!("the fixture does not take {}", value.text()),
-                None => "the fixture takes one value".to_owned(),
+            Some(KindRefusal {
+                code: "fixture.refused".into(),
+                words: match input {
+                    Some(value) => format!("the fixture does not take {}", value.text()),
+                    None => "the fixture takes one value".to_owned(),
+                },
             })
         }
         _ => None,

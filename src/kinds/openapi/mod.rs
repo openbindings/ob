@@ -107,6 +107,7 @@ fn binding_problem(
             what: "target",
             why: why.into(),
             pull_checks: true,
+            code: None,
         });
     };
     absent.map_or(Met, |what| {

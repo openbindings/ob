@@ -24,7 +24,7 @@ type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
-type RefusalReason = Rc<dyn Fn(&BindingRequest, Option<&JsonValue>) -> Option<String>>;
+type RefusalReason = Rc<dyn Fn(&BindingRequest, Option<&JsonValue>) -> Option<KindRefusal>>;
 type ExchangeOf = Rc<dyn Fn() -> Option<Exchange>>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
@@ -58,6 +58,15 @@ pub struct Carrier {
     pub explanation: Option<Explanation>,
 }
 
+/// A built-in kind's reason for refusing a call, which its ERR_REFUSED
+/// carries nothing of: the code the kind gives the reason, qualified as its
+/// codes are, and its words, the code and what failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindRefusal {
+    pub code: String,
+    pub words: String,
+}
+
 /// What a built-in kind tells ob of a call that failed, beyond the call's
 /// error, through its ob-only hooks: why it refused
 /// ([Provider::refusal_reason]), and what the call's requests showed
@@ -65,8 +74,8 @@ pub struct Carrier {
 /// call has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Explanation {
-    /// The kind's reason for refusing the call, in its own words.
-    pub refusal: Option<String>,
+    /// The kind's reason for refusing the call.
+    pub refusal: Option<KindRefusal>,
     /// What the call's requests showed.
     pub exchange: Option<Exchange>,
 }
@@ -81,7 +90,7 @@ impl Explanation {
             return None;
         }
         let refusal = match error.code() {
-            "ERR_REFUSED" => self.refusal.clone(),
+            "ERR_REFUSED" => self.refusal.as_ref().map(|r| r.words.clone()),
             _ => None,
         };
         refusal.or_else(|| self.exchange.as_ref()?.said())
@@ -186,6 +195,9 @@ pub struct Unchecked {
     pub why: String,
     /// Whether pull could check what validate left unchecked.
     pub pull_checks: bool,
+    /// The code the kind gave for why, when it gave one, such as
+    /// `openbindings.openapi.document-retrieval-unimplemented`.
+    pub code: Option<String>,
 }
 
 impl Unchecked {
@@ -436,16 +448,16 @@ impl Provider {
     }
 
     /// The kind's reason for refusing a call of `request`'s binding with
-    /// `input` as the call's one input value, or with none, in its own
-    /// words; None where it gives none, as a provider without the hook
-    /// does. A reason is about one value at most, so ob asks after a call
-    /// that sent no more than one and ended with an ERR_REFUSED that
-    /// carries nothing of the kind's own.
+    /// `input` as the call's one input value, or with none; None where it
+    /// gives none, as a provider without the hook does. A reason is about
+    /// one value at most, so ob asks after a call that sent no more than
+    /// one and ended with an ERR_REFUSED that carries nothing of the kind's
+    /// own.
     pub fn refusal_reason(
         &self,
         request: &BindingRequest,
         input: Option<&JsonValue>,
-    ) -> Option<String> {
+    ) -> Option<KindRefusal> {
         self.refusal_reason.as_ref()?(request, input)
     }
 

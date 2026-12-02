@@ -1,7 +1,7 @@
 //! The private OpenAPI editions, over the adapter's shared SDK roles.
 mod validation;
 
-use super::{Exchange, KindFailure, Provider, ProviderError, Registry, Takes};
+use super::{Exchange, KindFailure, KindRefusal, Provider, ProviderError, Registry, Takes};
 use openbindings::{JsonRef, JsonValue};
 use openbindings_openapi::{Error, KIND_30, KIND_31, OpenApi, Options, PreRequest, Transport};
 use std::{collections::BTreeSet, io, rc::Rc};
@@ -133,7 +133,10 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             }))
             .with_refusal_reason(Rc::new(move |request, input| {
                 match explain.pre_request(request, input) {
-                    Ok(PreRequest::Refused(reason)) => Some(reason.to_string()),
+                    Ok(PreRequest::Refused(reason)) => Some(KindRefusal {
+                        code: qualified(reason.code()),
+                        words: reason.to_string(),
+                    }),
                     _ => None,
                 }
             }))
