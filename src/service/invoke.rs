@@ -1270,10 +1270,17 @@ impl Call<'_> {
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
                     None => self.set_stores(self.replaced(ch)),
                 };
-                format!(
-                    "{} --preflight prints what to supply; {supply}",
-                    self.opts.command(b_arg)
-                )
+                // Preflight answers from the context the call would get, so
+                // after the server rejected it, preflight finds nothing
+                // missing: the detail line says what to replace instead.
+                if rejected.is_some() {
+                    supply
+                } else {
+                    format!(
+                        "{} --preflight prints what to supply; {supply}",
+                        self.opts.command(b_arg)
+                    )
+                }
             }
         };
         let mut err = Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, provided));

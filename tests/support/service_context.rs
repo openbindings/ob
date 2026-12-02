@@ -488,7 +488,7 @@ fn an_attempt_after_a_challenge_carries_only_the_answer() {
     d.run(&["invoke", "api", "key"], "").exact(
         3,
         "",
-        "using binding key\nerror: key needs different context for s: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  the server at https://api.test rejected the credentials for api_key, answering 401\nhint: ob invoke api key --preflight prints what to supply; ob context set api s - stores it in place of the stored object, which holds note, a member this challenge does not ask for\n",
+        "using binding key\nerror: key needs different context for s: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  the server at https://api.test rejected the credentials for api_key, answering 401\nhint: ob context set api s - stores it in place of the stored object, which holds note, a member this challenge does not ask for\n",
     );
 }
 

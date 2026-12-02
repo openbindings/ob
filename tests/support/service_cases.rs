@@ -2976,7 +2976,7 @@ fn a_challenge_after_a_request_that_carried_credentials_says_they_were_rejected(
             3,
             "",
             &format!(
-                "using binding b\nerror: b needs different context for s: {message}\n{rejected}hint: ob invoke echo echo --preflight prints what to supply; correct the object in bad.json\n"
+                "using binding b\nerror: b needs different context for s: {message}\n{rejected}hint: correct the object in bad.json\n"
             ),
         );
     d.run(&["invoke", "echo", "echo"], "").exact(

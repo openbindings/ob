@@ -920,25 +920,27 @@ async fn property(
         .filter(|v| v.kind() == openbindings::JsonKind::Object)
     {
         // The question names the hosts the annotation gives, so the person
-        // knows where the sign-in goes before saying yes (choice 79).
+        // knows where the sign-in goes before saying yes (choice 79). It is
+        // asked only where the annotation gives what a browser sign-in
+        // needs: a client-credentials server, say, takes no browser.
         let read: Option<serde_json::Value> = serde_json::from_str(ann.text()).ok();
-        let hosts = read.as_ref().map(oauth::hosts).unwrap_or_default();
-        let at = match hosts.as_slice() {
-            [] => String::new(),
-            hosts => format!(" at {}", text::visible(&text::series(hosts, "and"))),
-        };
-        if confirm(
-            &format!("Sign in through your browser{at} for {shown}? [y/N] "),
-            false,
-        )
-        .await?
-        {
-            let annotation =
-                read.ok_or_else(|| Error::usage("cannot read the OAuth annotation"))?;
-            if let Some(token) = oauth::acquire(&annotation).await? {
+        if let Some(annotation) = read.filter(oauth::offers_sign_in) {
+            let hosts = oauth::hosts(&annotation);
+            let at = match hosts.as_slice() {
+                [] => String::new(),
+                hosts => format!(" at {}", text::visible(&text::series(hosts, "and"))),
+            };
+            if confirm(
+                &format!("Sign in through your browser{at} for {shown}? [y/N] "),
+                false,
+            )
+            .await?
+                && let Some(token) = oauth::acquire(&annotation).await?
+            {
                 return Ok(Some(quoted(&token)));
             }
-            // The browser did not finish: the token can still be typed.
+            // Declined, or the browser did not finish: the token can still
+            // be typed.
         }
     }
     if let Some(described) = described {
