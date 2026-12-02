@@ -1408,6 +1408,95 @@ fn a_passing_check_re_adds_a_located_source_from_its_location() {
     }
 }
 
+/// What many additions lose alike is one warning naming each binding, as
+/// many as text shows, with a count of the rest; the JSON report lists
+/// every one, and one binding keeps its own line. So is what a pull leaves
+/// out alike.
+#[test]
+fn alike_losses_are_one_warning_with_the_bindings_below_it() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let headed = |n: usize| {
+        let mut paths = serde_json::Map::new();
+        for i in 0..n {
+            paths.insert(
+                format!("/r{i:02}"),
+                json!({"get":{"operationId":format!("r{i:02}"),"responses":{"200":{
+                    "description":"Done",
+                    "headers":{"ETag":{"schema":{"type":"string"}}}
+                }}}}),
+            );
+        }
+        work.file(
+            "api.json",
+            api("3.1.0", "https://api.example.test", Value::Object(paths)).to_string(),
+        );
+    };
+    let lost = "The success responses declare headers, which the operation's output does not carry. (openbindings.openapi.response-headers-not-projected)";
+    headed(12);
+    let args = [
+        "source",
+        "add",
+        "doc.obi.json",
+        "api",
+        "--from",
+        "api.json",
+        "--pull",
+        "--dry-run",
+    ];
+    let said = notes(&work.run(&args, 0)).to_owned();
+    let mut expected = format!("\nwarning: api: 12 bindings: {lost}\n");
+    for i in 0..10 {
+        expected.push_str(&format!("  bindings/r{i:02}.api\n"));
+    }
+    expected.push_str("  and 2 more; -F json lists them all\n");
+    assert!(said.contains(&expected), "{said}");
+    let report: Value =
+        serde_json::from_slice(&work.run(&[&args[..], &["-F", "json"]].concat(), 0).stdout)
+            .unwrap();
+    let warning = report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["message"] == format!("api: 12 bindings: {lost}"))
+        .expect("the grouped warning");
+    assert_eq!(warning["details"].as_array().unwrap().len(), 12);
+    assert_eq!(warning["details"][11], "bindings/r11.api");
+    headed(1);
+    let said = notes(&work.run(&args, 0)).to_owned();
+    assert!(
+        said.contains(&format!("\nwarning: api: bindings/r00.api: {lost}\n")),
+        "{said}"
+    );
+    // What the pull leaves out alike is one warning too, naming each item.
+    let mut paths = serde_json::Map::new();
+    for i in 0..6 {
+        for name in ["a", "b"] {
+            paths.insert(
+                format!("/p{i}/{{{name}}}"),
+                json!({"get":{
+                    "operationId": format!("g{i}{name}"),
+                    "parameters":[{"name":name,"in":"path","required":true,"schema":{"type":"string"}}],
+                    "responses":{"204":{"description":"Done"}}
+                }}),
+            );
+        }
+    }
+    work.file(
+        "api.json",
+        api("3.1.0", "https://api.example.test", Value::Object(paths)).to_string(),
+    );
+    let said = notes(&work.run(&args, 0)).to_owned();
+    assert!(
+        said.contains("\nwarning: api: implementation-unsupported 12 items: Another Paths key equals this one once template names are disregarded, so both are unusable (OA31-027).\n  operations/g0a\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("\n  and 2 more; -F json lists them all\n"),
+        "{said}"
+    );
+}
+
 #[test]
 fn pull_with_add_writes_once_and_reports_both() {
     let work = Work::new();

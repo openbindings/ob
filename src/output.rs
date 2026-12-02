@@ -184,6 +184,9 @@ pub(crate) fn error_line(message: &str, code: &str) -> String {
     }
 }
 
+/// The most detail lines a capped warning shows in text.
+const SHOWN: usize = 10;
+
 /// A warning (STYLE S5): its sentence, the detail lines that belong to it
 /// and the hints that explain it, none with its prefix or indent.
 #[derive(Clone, Debug)]
@@ -191,6 +194,8 @@ pub(crate) struct Warning {
     message: String,
     details: Vec<String>,
     hints: Vec<String>,
+    /// Whether text shows only the first [SHOWN] details.
+    capped: bool,
 }
 impl Warning {
     pub(crate) fn new(message: impl Into<String>) -> Self {
@@ -198,6 +203,7 @@ impl Warning {
             message: message.into(),
             details: Vec::new(),
             hints: Vec::new(),
+            capped: false,
         }
     }
     pub(crate) fn detail(&mut self, line: impl Into<String>) {
@@ -207,9 +213,28 @@ impl Warning {
         self.hints = hints;
         self
     }
-    /// The `warning:` line, its details and its hints (STYLE S2).
+    /// Text shows the first [SHOWN] details, then a line counting the rest
+    /// and naming where they all are: the JSON report, which lists every
+    /// one. For a warning whose details can run to hundreds of the same
+    /// kind, in a command that takes -F json.
+    pub(crate) fn capped(mut self) -> Self {
+        self.capped = true;
+        self
+    }
+    /// The `warning:` line, its details and its hints (STYLE S2). A line
+    /// counting one more detail would take the place of that detail, so
+    /// it shows instead.
     fn print(&self, err: &mut impl Write) -> io::Result<()> {
-        message(err, "warning", &self.message, &self.details, &self.hints)
+        let mut details = std::borrow::Cow::Borrowed(&self.details[..]);
+        if self.capped && self.details.len() > SHOWN + 1 {
+            let mut shown = self.details[..SHOWN].to_vec();
+            shown.push(format!(
+                "and {} more; -F json lists them all",
+                self.details.len() - SHOWN
+            ));
+            details = std::borrow::Cow::Owned(shown);
+        }
+        message(err, "warning", &self.message, &details, &self.hints)
     }
     /// Its entry in a report, which has no hints (section 5).
     fn json(&self) -> Json {
@@ -456,6 +481,28 @@ mod tests {
         let warnings = Warnings::new(false, false);
         assert_eq!(shown(&warnings, "\u{202e}"), "\u{202e}");
         assert_eq!(printed(&warnings), "");
+    }
+
+    /// A capped warning shows its first details and counts the rest; its
+    /// report lists every one.
+    #[test]
+    fn a_capped_warning_counts_what_text_leaves_out() {
+        let warning = |n: usize| {
+            let mut warning = Warning::new("many").capped();
+            for i in 0..n {
+                warning.detail(format!("d{i}"));
+            }
+            warning
+        };
+        // One more than shown is shown, not counted.
+        assert_eq!(lines(&[warning(SHOWN + 1)]).len(), SHOWN + 2);
+        let shown = lines(&[warning(SHOWN + 5)]);
+        assert_eq!(shown.len(), SHOWN + 2);
+        assert_eq!(shown[SHOWN], "  d9");
+        assert_eq!(shown[SHOWN + 1], "  and 5 more; -F json lists them all");
+        let warnings = Warnings::default();
+        warnings.add(warning(SHOWN + 5));
+        assert!(report(&warnings).contains("\"d14\""));
     }
 
     #[test]

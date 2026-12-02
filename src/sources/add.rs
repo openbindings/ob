@@ -772,9 +772,10 @@ fn write_checked(
 /// against the entry the add writes into `written`, such as one whose path
 /// the new description no longer has: the check ob validate --kinds runs,
 /// each binding a line in its finding form, located in the document the
-/// add writes, as a rejected entry's data is. A call through such a binding
-/// is refused. None when every one passes, or the document does not
-/// conform, which the add then refuses.
+/// add writes, as a rejected entry's data is, as many as text shows, since
+/// a description whose paths all moved fails every one. A call through
+/// such a binding is refused. None when every one passes, or the document
+/// does not conform, which the add then refuses.
 fn unbound(
     written: &Document,
     loaded: &Loaded,
@@ -830,7 +831,8 @@ fn unbound(
         text::visible(key),
         text::visible(provider.kind()),
         if failing.len() == 1 { "it" } else { "one" },
-    ));
+    ))
+    .capped();
     for line in failing {
         warning.detail(line);
     }

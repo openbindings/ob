@@ -406,7 +406,7 @@ impl Side {
 /// The SDK's verdict on a value, in one wording for one situation (STYLE
 /// S4): each problem worded from `value`, the value checked, when ob holds
 /// it; otherwise, as for an output value the SDK withheld during a call,
-/// a problem names it only as "the value".
+/// a problem names it only as "the value". Problems are in [pointer_order].
 pub(crate) fn judged(
     outcome: &ValueOutcome,
     value: Option<&JsonValue>,
@@ -414,8 +414,8 @@ pub(crate) fn judged(
 ) -> Outcome {
     match outcome {
         ValueOutcome::Satisfies => Outcome::Satisfies,
-        ValueOutcome::Fails { problems, .. } => Outcome::Fails(
-            problems
+        ValueOutcome::Fails { problems, .. } => {
+            let mut problems: Vec<Problem> = problems
                 .iter()
                 .map(|p| match value {
                     Some(value) => problem(p, value, document),
@@ -430,11 +430,43 @@ pub(crate) fn judged(
                         scalar: None,
                     },
                 })
-                .collect(),
-        ),
+                .collect();
+            // Stable, so problems at one place keep the SDK's order.
+            problems.sort_by(|a, b| pointer_order(&a.pointer, &b.pointer));
+            Outcome::Fails(problems)
+        }
         ValueOutcome::Undefined { detail } => undefined(detail.clone()),
         ValueOutcome::NoVerdict { detail } => no_verdict(detail, document),
     }
+}
+
+/// Pointers in the order a reader looks for them: token by token, array
+/// indexes as numbers, so `/items/2` comes before `/items/10`, and other
+/// tokens by their UTF-16 units, as the SDK orders whole pointers; a
+/// pointer before the pointers within it. The SDK orders pointers as text,
+/// which puts `/items/10` first.
+fn pointer_order(a: &Pointer, b: &Pointer) -> std::cmp::Ordering {
+    let (a, b): (Vec<u16>, Vec<u16>) = (a.utf16_units().collect(), b.utf16_units().collect());
+    let slash = u16::from(b'/');
+    let index = |token: &[u16]| {
+        token
+            .iter()
+            .all(|u| (u16::from(b'0')..=u16::from(b'9')).contains(u))
+            && (token.len() == 1 || token.first() != Some(&u16::from(b'0')))
+    };
+    let mut tokens = a.split(|u| *u == slash).zip(b.split(|u| *u == slash));
+    let unequal = tokens.find_map(|(a, b)| {
+        let order = if !a.is_empty() && !b.is_empty() && index(a) && index(b) {
+            a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+        } else {
+            a.cmp(b)
+        };
+        order.is_ne().then_some(order)
+    });
+    unequal.unwrap_or_else(|| {
+        let count = |units: &[u16]| units.iter().filter(|u| **u == slash).count();
+        count(&a).cmp(&count(&b))
+    })
 }
 
 /// How many example values of a conformant document fail their schemas.
@@ -847,6 +879,56 @@ mod tests {
             words(side.check(&value, &document)),
             words(judged(&prepared.explain(&value), None, &document)),
         )
+    }
+
+    /// Problems in an array come in the order of its indexes, as numbers,
+    /// each before the problems within it; with the value at hand or not.
+    #[test]
+    fn problems_follow_array_indexes_as_numbers() {
+        let schema = r#"{"type":"array","items":{"type":"object","required":["a"],"properties":{"b":{"type":"string"}}}}"#;
+        let items: Vec<String> = (0..12).map(|_| r#"{"b":1}"#.to_owned()).collect();
+        let value = format!("[{}]", items.join(","));
+        let text =
+            format!(r#"{{"openbindings":"0.2.0","operations":{{"o":{{"input":{schema}}}}}}}"#);
+        let loaded = crate::obi::Versioned::from_bytes(text.into_bytes())
+            .loaded("doc")
+            .expect("a 0.2 document");
+        let document = loaded.validation.conformant().expect("conformant");
+        let side = Side::input(&document.operations()[0]);
+        let value = JsonValue::parse(&value).unwrap();
+        let Some(Ok(prepared)) = &side.0 else {
+            panic!("prepared")
+        };
+        let pointers = |outcome| match outcome {
+            Outcome::Fails(problems) => problems
+                .into_iter()
+                .map(|p: Problem| crate::text::at(&p.pointer))
+                .collect::<Vec<_>>(),
+            _ => panic!("the value fails"),
+        };
+        let mut expected = Vec::new();
+        for i in 0..12 {
+            expected.push(format!("/{i}"));
+            expected.push(format!("/{i}/b"));
+        }
+        assert_eq!(pointers(side.check(&value, &document)), expected);
+        assert_eq!(
+            pointers(judged(&prepared.explain(&value), None, &document)),
+            expected
+        );
+        let order = |a: &str, b: &str| {
+            let pointer =
+                |text: &str| Pointer::from_utf16(&text.encode_utf16().collect::<Vec<_>>()).unwrap();
+            pointer_order(&pointer(a), &pointer(b))
+        };
+        assert!(order("/2", "/10").is_lt());
+        assert!(order("", "/0").is_lt());
+        assert!(order("/a/9", "/a/10/x").is_lt());
+        // A token that is no index, such as one with a leading zero or a
+        // member name, keeps the SDK's order.
+        assert!(order("/01", "/1").is_lt());
+        assert!(order("/b", "/a").is_gt());
+        assert!(order("/10", "/a").is_lt());
     }
 
     // e2e3 consumer F7: a member a false schema rules out is named, with a
