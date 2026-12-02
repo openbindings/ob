@@ -126,6 +126,10 @@ and is not kept.
   says what happened, such as `https://api.test answered with status 404;
   the call did not succeed (openbindings.openapi.status)`, and no longer
   that the call may have taken effect. Its exit status is unchanged.
+- What ob shows of a response's content also masks every value of eight
+  characters or more that the call sent in a header, cookie or query
+  parameter, as sent and as decoded, such as a key a description declares
+  as a header parameter; body values are shown as the server echoed them.
 - `--apply=` with an empty value is a usage error, distinct from `--apply`.
 - `ob source add --replace` keeps a source's `x-` extensions and a
   description its author wrote, across a change of kind too, and says when

@@ -24,15 +24,21 @@ struct Record {
     /// context held, such as a header's whole value. Never part of the
     /// [Exchange] ob reads.
     withheld: RefCell<Vec<String>>,
+    /// What the call's requests sent in a header, cookie or query
+    /// parameter, which a response can echo as it echoes a credential.
+    /// Never part of the [Exchange] ob reads.
+    sent: RefCell<Vec<String>>,
 }
 
 impl Record {
     /// Every credential the call held or its requests carried: each string
     /// the held context has at `held`, where the kind keeps credentials, or
     /// where a request's credential came from, and what the requests
-    /// carried whole.
+    /// carried whole; and each value they sent in a header, cookie or
+    /// query parameter ([Exchange::sent]).
     fn credentials(&self, held: Option<&str>) -> Vec<String> {
         let mut values = self.withheld.borrow().clone();
+        values.extend(self.sent.borrow().iter().cloned());
         if let Some(context) = self.held.borrow().as_ref() {
             let exchange = self.exchange.borrow();
             let carried = (exchange.hops.iter())
@@ -210,6 +216,7 @@ impl Exchange {
                     may_ask,
                     held: RefCell::default(),
                     withheld: RefCell::default(),
+                    sent: RefCell::default(),
                 },
                 call,
             )
@@ -229,13 +236,29 @@ impl Exchange {
         let _ = CURRENT.try_with(|record| record.withheld.borrow_mut().extend(values));
     }
 
+    /// Note values a request of the call sent in a header, cookie or query
+    /// parameter, so what ob keeps of a response never shows them: a key a
+    /// description declares as a parameter is input, not a credential, and
+    /// a server can echo it as it echoes one (the kinds' section 13). A
+    /// value shorter than [diagnosed::SHORTEST_MASKED] characters is left
+    /// out, so the content stays readable. Body values are never noted:
+    /// they are what an error message usefully repeats. Nothing outside a
+    /// record.
+    pub fn sent(values: impl IntoIterator<Item = String>) {
+        let long = values
+            .into_iter()
+            .filter(|value| value.chars().count() >= diagnosed::SHORTEST_MASKED);
+        let _ = CURRENT.try_with(|record| record.sent.borrow_mut().extend(long));
+    }
+
     /// Keep the diagnostics of the response the call ends on, masked and
     /// cut as ob shows them: every credential the call held or its
     /// requests carried, in the context where the kind keeps credentials
-    /// or a request's came from, or carried whole, is masked in each form
-    /// a response repeats it in, and at most [CONTENT_SHOWN] bytes of
-    /// content and [FIELD_SHOWN] of `Retry-After` are kept. Nothing
-    /// outside a record.
+    /// or a request's came from, or carried whole, and every value they
+    /// sent in a header, cookie or query parameter ([Exchange::sent]), is
+    /// masked in each form a response repeats it in, and at most
+    /// [CONTENT_SHOWN] bytes of content and [FIELD_SHOWN] of `Retry-After`
+    /// are kept. Nothing outside a record.
     pub fn diagnose(response: Response<'_>) {
         let _ = CURRENT.try_with(|record| {
             let forms: Vec<String> = record
