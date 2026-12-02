@@ -2122,7 +2122,7 @@ fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
     r.exact(
         0,
         "2\n",
-        "using binding b\nb needs context; fixture.echo says: Unlock the device.\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  count: x\n  count takes a JSON value; enter it again\n  count: 0\n  count fails the challenge's schema: the value is less than 1; enter it again\n  count: 2\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s\n",
+        "using binding b\nb needs context; fixture.echo says: Unlock the device.\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  pin needs a value; enter it, or press Enter again to stop\n  pin (not echoed):\n  count: x\n  count takes a JSON value; enter it again\n  count: 0\n  count fails the challenge's schema: the value is less than 1; enter it again\n  count: 2\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s\n",
     );
     assert_eq!(
         d.stored_json("echo", "s"),
@@ -3156,6 +3156,47 @@ fn a_terminal_says_the_server_rejected_the_credentials_before_asking_again() {
         r.err
     );
     assert!(!r.err.contains("good"), "{}", r.err);
+}
+/// A service that rejects every answer is asked at most three times in one
+/// call: then ob stops with the challenge and how to store what it asks
+/// for, rather than send a request for every answer without end.
+#[cfg(unix)]
+#[test]
+fn a_service_that_rejects_every_answer_is_asked_three_times() {
+    let d = Dir::new();
+    d.echo("rejected", "fixture.echo", "");
+    d.run(&["context", "set", "echo", "s", "-"], r#"{"apiKey":"bad"}"#)
+        .exact(0, "", "stored context for echo s\n");
+    let round = [("> ", "2"), ("not echoed):", "worse"), ("[Y/n] ", "n")];
+    let r = terminal(&d, &["invoke", "echo", "echo"], &round.repeat(3));
+    assert_eq!((r.code, r.out.as_str()), (3, ""), "{}", r.err);
+    assert_eq!(r.err.matches("API key (apiKey; not echoed):").count(), 3);
+    assert!(
+        r.err.ends_with("error: b needs different context for s: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n  the server at https://api.test rejected the credentials for api_key, answering 401\n  ob asked 3 times in this call and asks no more\nhint: ob context set echo s - stores it in place of the stored object\n"),
+        "{}",
+        r.err
+    );
+    assert!(!r.err.contains("worse"), "{}", r.err);
+}
+/// An empty answer is no value, a credential least of all: asked again
+/// once, a second ends the call with the challenge, and nothing is sent or
+/// stored.
+#[cfg(unix)]
+#[test]
+fn an_empty_answer_is_asked_again_once_and_never_sent() {
+    let d = Dir::new();
+    d.echo("rejected", "fixture.echo", "");
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[("> ", "2"), ("not echoed):", ""), ("not echoed):", "")],
+    );
+    r.exact(
+        3,
+        "",
+        "using binding b\nb needs context; fixture.echo says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  fixture.echo says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\n  API key needs a value; enter it, or press Enter again to stop\n  API key (apiKey; not echoed):\nerror: b needs context that is not stored for s: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n  no value was given for API key\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it\n",
+    );
+    assert_eq!(d.stored("echo", "s"), None);
 }
 /// A deadline that passes while ob is still reading the document ends the
 /// command before any call opened: a read failure that says what was being

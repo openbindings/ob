@@ -202,6 +202,27 @@ pub(crate) fn held(
 /// JSON its type needs, is never used or stored: ob says why, without the
 /// value, and asks for it again. What the schema says of a value is
 /// `from`'s ([speaker]).
+/// The code of the error [acquire] ends with when a person gives no value
+/// for one the challenge requires: the challenge's own, since it is still
+/// unmet.
+pub(crate) const UNANSWERED: &str = "CONTEXT_REQUIRED";
+/// No value was given for `shown`: an empty answer, once it was asked for
+/// again. It is no value, a credential least of all, so nothing is sent.
+fn unanswered(shown: &str) -> Error {
+    Error::new(3, UNANSWERED, format!("no value was given for {shown}"))
+}
+/// An empty answer to a question that requires one: said and asked again
+/// the first time, and the end of the asking, as [unanswered], the second.
+fn empty(shown: &str, again: &mut bool) -> Result<()> {
+    if std::mem::replace(again, true) {
+        return Err(unanswered(shown));
+    }
+    writeln!(
+        crate::output::stderr(),
+        "  {shown} needs a value; enter it, or press Enter again to stop"
+    )?;
+    Ok(())
+}
 pub(crate) async fn acquire(
     challenge: &ContextChallenge,
     from: &str,
@@ -301,8 +322,13 @@ impl<'a> Walk<'a> {
         {
             return Ok(asked);
         }
+        let mut again = false;
         loop {
             let answer = line("  context (JSON object; not echoed):", true).await?;
+            if answer.is_empty() {
+                empty("the context", &mut again)?;
+                continue;
+            }
             match context::parse(answer.as_bytes()) {
                 Ok(_) => match self.answers.problems("", &answer, self.document) {
                     None => return Ok(Asked::typed(answer)),
@@ -972,10 +998,15 @@ async fn property(
             .collect(),
         None => vec![],
     };
+    let mut again = false;
     loop {
         let answer = line(&format!("  {shown}{note}:{space}"), secret).await?;
         if answer.is_empty() && !required {
             return Ok(None);
+        }
+        if answer.is_empty() {
+            empty(&shown, &mut again)?;
+            continue;
         }
         // What was typed is the string itself, or JSON for any other type
         // the schema names; with no type, the string unless only its JSON

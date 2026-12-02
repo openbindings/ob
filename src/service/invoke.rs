@@ -491,6 +491,7 @@ async fn execute(
         other_entry: Default::default(),
         stored: Default::default(),
         replaced: Default::default(),
+        asked: Default::default(),
     };
     if !opts.preflight {
         // A deprecated operation or binding is warned of before the call
@@ -881,7 +882,14 @@ struct Call<'a> {
     /// ob has said that an answer it gave from what it holds replaced a
     /// choice the context made.
     replaced: Cell<bool>,
+    /// How many times ob has asked a person for context in this call.
+    asked: Cell<usize>,
 }
+/// The most times ob asks a person for context in one call. A service that
+/// rejects every answer would otherwise be asked, and sent a request,
+/// without end, and a real one may lock the account; ob then stops with
+/// the challenge and how to supply what it asks for.
+const ASKS: usize = 3;
 /// What a call holds for its source across its attempts: the context
 /// stored for it or given by --context, with each answer added as its
 /// challenge describes it ([context::merged]). An attempt after a challenge
@@ -1516,6 +1524,14 @@ impl Call<'_> {
         if !self.opts.may_ask() {
             return Err(self.missing(ch, context, rejected));
         }
+        if self.asked.get() >= ASKS {
+            let mut err = self.missing(ch, context, rejected);
+            err.details.push(format!(
+                "ob asked {ASKS} times in this call and asks no more"
+            ));
+            return Err(err);
+        }
+        self.asked.set(self.asked.get() + 1);
         let _asking = self.deadline.hold();
         let from = prompt::speaker(self.provider);
         let b = text::visible(self.binding.key());
@@ -1527,7 +1543,7 @@ impl Call<'_> {
             )?,
             None => writeln!(crate::output::stderr(), "{b} needs context")?,
         }
-        if let Some(rejected) = rejected {
+        if let Some(rejected) = &rejected {
             writeln!(crate::output::stderr(), "  {rejected}")?;
         }
         // A delegate gets the answer itself, and once (ob delegate --help).
@@ -1541,7 +1557,16 @@ impl Call<'_> {
         // An answer made of what ob holds that the binding was given and
         // asked again for is wanted otherwise: nothing ob holds is used.
         let reused = held.values.as_ref().filter(|_| !given);
-        let answer = prompt::acquire(ch, &from, self.binding.document(), reused).await?;
+        let answer = match prompt::acquire(ch, &from, self.binding.document(), reused).await {
+            // No value was given: nothing is sent or stored, and the call
+            // stops with the challenge and how to supply it.
+            Err(unanswered) if unanswered.code == prompt::UNANSWERED => {
+                let mut err = self.missing(ch, context, rejected);
+                err.details.insert(0, unanswered.message);
+                return Err(err);
+            }
+            answer => answer?,
+        };
         if answer.acquired
             && let Some(key) = self.key()?
         {
