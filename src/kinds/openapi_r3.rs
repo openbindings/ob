@@ -31,6 +31,12 @@ pub fn options() -> Options {
     options
 }
 
+/// The context that sends a call to a base URL of the caller's own in place
+/// of the servers the description declares (OA31-088, OA31-126), which a
+/// call that could not connect may need: one sole declared server can be
+/// wrong or a placeholder, and the kind asks for nothing then.
+const DESTINATION: &str = r#"its base URL as the context member server.baseUrl, such as {"server":{"baseUrl":"https://api.example.com"}}"#;
+
 /// The adapter over ob's options, which are constants the adapter accepts
 /// (a unit test holds them to it).
 pub(crate) fn adapter() -> OpenApi {
@@ -64,7 +70,8 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                         _ => None,
                     }
                 }))
-                .with_exchange(Rc::new(Exchange::current)),
+                .with_exchange(Rc::new(Exchange::current))
+                .with_destination(DESTINATION),
         );
     }
 }

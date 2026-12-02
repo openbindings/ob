@@ -17,6 +17,10 @@ struct Record {
     may_ask: bool,
 }
 
+/// The native transport's words for a connection, TLS included, that could
+/// not be made, so nothing was sent.
+pub const CONNECT_FAILED: &str = "connection or TLS establishment failed";
+
 /// One request of a call: the first, or one a redirect led to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hop {
@@ -36,6 +40,15 @@ pub struct Hop {
     pub bound: Option<Bound>,
     /// The credentials it carried.
     pub credentials: Vec<Carried>,
+}
+
+impl Hop {
+    /// Whether no connection to its origin could be made, TLS included,
+    /// within ob's limit or at all: the service may be elsewhere.
+    pub fn unconnected(&self) -> bool {
+        self.failure.as_deref() == Some(CONNECT_FAILED)
+            || matches!(self.bound, Some(Bound::Connect(_)))
+    }
 }
 
 /// A limit ob keeps on one request of a built-in kind, its host policy
@@ -229,7 +242,7 @@ mod tests {
             credentials: Vec::new(),
         }
     }
-    const CONNECT: &str = "connection or TLS establishment failed";
+    const CONNECT: &str = CONNECT_FAILED;
 
     #[tokio::test]
     async fn two_interleaved_calls_keep_separate_records() {

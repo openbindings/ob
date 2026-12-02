@@ -21,7 +21,8 @@ struct Fixture(&'static str, std::cell::RefCell<Exchange>);
 /// provider), beside the test-only fixture kinds. fixture.delegate is
 /// invoked through delegate d_91c2, a registration an earlier ob wrote and
 /// this ob's delegate add refuses (choice 74): it tests ob's handling of an
-/// invoke delegate and stands for no session.
+/// invoke delegate and stands for no session. fixture.located is
+/// fixture.echo with words for the context that sends a call elsewhere.
 pub(super) fn registry() -> Registry {
     let mut registry = Registry::default();
     for kind in [
@@ -29,6 +30,7 @@ pub(super) fn registry() -> Registry {
         "fixture.echo",
         "fixture.exec",
         "fixture.delegate",
+        "fixture.located",
     ] {
         let origin = if kind == "fixture.delegate" {
             "d_91c2"
@@ -41,6 +43,9 @@ pub(super) fn registry() -> Registry {
             provider = provider
                 .with_refusal_reason(std::rc::Rc::new(refusal))
                 .with_exchange(std::rc::Rc::new(move || Some(role.1.borrow().clone())));
+        }
+        if kind == "fixture.located" {
+            provider = provider.with_destination("its host as the context member host");
         }
         registry.register(provider);
     }

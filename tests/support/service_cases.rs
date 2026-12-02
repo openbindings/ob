@@ -2902,6 +2902,61 @@ fn a_connection_the_kind_could_not_make_is_a_network_failure() {
         "using binding b\nerror: b did not complete; the call may have taken effect: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n",
     );
 }
+/// A call that could make no connection gets its kind's words for the
+/// context that sends it elsewhere, since a sole declared destination can
+/// be wrong or a placeholder, with how to give that context: stored, in
+/// place of what is stored, which the hint names, or for one call.
+#[test]
+fn a_call_that_could_not_connect_hints_the_context_that_sends_it_elsewhere() {
+    let d = Dir::new();
+    fs::write(
+        d.path("far"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.located"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unsent"}}}"#,
+    )
+    .unwrap();
+    let failed = "using binding echo.api
+error: echo.api could not reach its service: nothing was sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)
+hint: if the service is elsewhere, give its host as the context member host: ";
+    let one_call = "or --context @FILE gives it for one call
+";
+    d.run(&["invoke", "far", "echo"], "").exact(
+        2,
+        "",
+        &format!("{failed}ob context set far api - stores it, {one_call}"),
+    );
+    d.run(&["context", "set", "far", "api", "-"], r#"{"token":"t"}"#)
+        .exact(
+            0,
+            "",
+            "stored context for far api
+",
+        );
+    d.run(&["invoke", "far", "echo"], "").exact(
+        2,
+        "",
+        &format!(
+            "{failed}ob context set far api - stores it in place of the stored object, which holds token, {one_call}"
+        ),
+    );
+    fs::write(d.path("ctx.json"), "{}").unwrap();
+    d.run(&["invoke", "far", "echo", "--context", "@ctx.json"], "")
+        .exact(
+            2,
+            "",
+            &format!(
+                "{failed}add it to the object in ctx.json
+"
+            ),
+        );
+    // A request that reached a server is no failure to connect.
+    fs::write(
+        d.path("far"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.located"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"redirected-unsent"}}}"#,
+    )
+    .unwrap();
+    let run = d.run(&["invoke", "far", "echo"], "");
+    assert!(!run.err.contains("hint:"), "{}", run.err);
+}
 /// What a built-in kind's transport recorded of a call's requests says
 /// what an error carrying nothing does not. A call none of whose requests
 /// was sent could not reach its service (exit 2, nothing sent), with the

@@ -574,6 +574,7 @@ async fn execute(
                     {
                         err.hints.push(LONGER.into());
                     }
+                    err.hints.extend(call.elsewhere(explanation.as_ref()));
                     return Err(call.other_bindings(err, unsent, &op, registry));
                 }
             }
@@ -934,6 +935,39 @@ impl Call<'_> {
                 }),
         );
         err
+    }
+    /// Where a call that could make no connection may go instead: the
+    /// kind's words for the context that names another destination, and
+    /// how to give it. The one server a description declares can be wrong
+    /// or a placeholder, and its kind asks for nothing then. ob context set
+    /// replaces the stored object, so the hint names what it holds.
+    fn elsewhere(&self, explanation: Option<&kinds::Explanation>) -> Option<String> {
+        let hop = explanation?.unsent()?;
+        let words = self.provider.destination().filter(|_| hop.unconnected())?;
+        let how = match self.one_call() {
+            Some(given) => format!("add it to {given}"),
+            None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
+            None => {
+                let held: Vec<String> = (self.stored.get().map(context::members))
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|(name, _)| text::visible(name).into_owned())
+                    .collect();
+                let replaced = match held.is_empty() {
+                    true => String::new(),
+                    false => format!(
+                        " in place of the stored object, which holds {}",
+                        text::series(&held, "and")
+                    ),
+                };
+                format!(
+                    "ob context set {} {} - stores it{replaced}, or --context @FILE gives it for one call",
+                    copyable(self.opts.doc),
+                    text::shell(self.binding.source_key())
+                )
+            }
+        };
+        Some(format!("if the service is elsewhere, give {words}: {how}"))
     }
     fn request(&self, context: Option<Context>) -> OperationRequest {
         let mut request =

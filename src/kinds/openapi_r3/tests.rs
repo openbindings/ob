@@ -139,3 +139,15 @@ fn the_adapter_accepts_obs_options_and_they_hold_an_obi_worth() {
     assert_eq!(options.limits.body_bytes, obi);
     assert_eq!((options.source_bytes, options.result_bytes), (obi, obi));
 }
+
+/// A call that could make no connection is offered the context member
+/// that sends it to a base URL of the caller's own (OA31-126), in the
+/// form the member takes.
+#[test]
+fn the_destination_words_name_the_base_url_member_in_its_form() {
+    let words = provider().destination().unwrap();
+    let example = words.split_once("such as ").unwrap().1;
+    let value: serde_json::Value = serde_json::from_str(example).unwrap();
+    assert!(words.contains("the context member server.baseUrl"));
+    assert!(value["server"]["baseUrl"].is_string());
+}

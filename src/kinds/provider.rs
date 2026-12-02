@@ -210,6 +210,7 @@ pub struct Provider {
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
     unrouted: Option<Unrouted>,
+    destination: Option<&'static str>,
     preview: bool,
     one_value: bool,
     own_errors: bool,
@@ -313,6 +314,7 @@ impl Provider {
             target_input: None,
             carrier: None,
             unrouted: None,
+            destination: None,
             preview: false,
             one_value: false,
             own_errors: false,
@@ -459,6 +461,23 @@ impl Provider {
     /// preflight, which sends nothing.
     pub fn exchange(&self) -> Option<Exchange> {
         self.exchange.as_ref()?()
+    }
+
+    /// Attach a built-in kind's words for the context that sends a call to
+    /// another destination, such as `its base URL as the context member
+    /// server.baseUrl`, which ob offers when a call could make no
+    /// connection. Context members are the kind's, and no interface carries
+    /// them, so installation code attaches none to a delegate's provider.
+    #[must_use]
+    pub fn with_destination(mut self, words: &'static str) -> Self {
+        self.destination = Some(words);
+        self
+    }
+
+    /// The kind's words for the context that sends a call elsewhere, when
+    /// it gave any ([Provider::with_destination]).
+    pub fn destination(&self) -> Option<&'static str> {
+        self.destination
     }
 
     /// Attach what a built-in kind's binding target takes as input, given

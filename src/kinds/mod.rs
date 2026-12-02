@@ -40,7 +40,7 @@ mod openapi;
 mod openapi_r3;
 mod provider;
 
-pub use exchange::{Bound, Carried, Exchange, Hop};
+pub use exchange::{Bound, CONNECT_FAILED, Carried, Exchange, Hop};
 pub use input::{InputMismatch, Takes};
 pub use openapi_r3::options as openapi_options;
 pub use provider::{

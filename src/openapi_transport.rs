@@ -16,7 +16,6 @@ use reqwest::Url;
 use std::{cell::RefCell, collections::HashMap, future::Future, pin::Pin, time::Duration};
 use tokio::time::Instant;
 
-const CONNECT_FAILED: &str = "connection or TLS establishment failed";
 /// The client's words for a request that passed a deadline before its
 /// response, and for a response body that did.
 const REQUEST_DEADLINE: &str = "request deadline exceeded";
@@ -173,8 +172,6 @@ fn unsent(failure: String, cancellation: &Cancellation) -> Outcome {
 }
 
 fn hop(request: &PreparedRequest, origin: String, outcome: &Outcome, bound: Option<Bound>) -> Hop {
-    let failure = outcome.host_error_detail();
-    let unconnected = failure == Some(CONNECT_FAILED) || matches!(bound, Some(Bound::Connect(_)));
     let escape = |token: &str| token.replace('~', "~0").replace('/', "~1");
     let credentials = request
         .credential_schemes()
@@ -188,14 +185,17 @@ fn hop(request: &PreparedRequest, origin: String, outcome: &Outcome, bound: Opti
             )),
         })
         .collect();
-    Hop {
+    let mut hop = Hop {
         origin,
         status: outcome.status(),
-        dispatched: outcome.dispatch() == DispatchEvidence::Dispatched && !unconnected,
-        failure: failure.map(str::to_owned),
+        dispatched: outcome.dispatch() == DispatchEvidence::Dispatched,
+        failure: outcome.host_error_detail().map(str::to_owned),
         bound,
         credentials,
-    }
+    };
+    // A request that made no connection sent nothing.
+    hop.dispatched &= !hop.unconnected();
+    hop
 }
 
 async fn confirm_redirect(previous: &str, origin: &str) -> Option<String> {
@@ -281,7 +281,7 @@ mod tests {
         };
         let deadline = ended(Some(REQUEST_DEADLINE), BodyState::Complete).await;
         let late_body = ended(Some(BODY_DEADLINE), BodyState::Complete).await;
-        let refused = ended(Some(CONNECT_FAILED), BodyState::Complete).await;
+        let refused = ended(Some(crate::kinds::CONNECT_FAILED), BodyState::Complete).await;
         let cut = ended(None, BodyState::Truncated).await;
         let whole = ended(None, BodyState::Complete).await;
         let connect = Some(Bound::Connect(s(10)));
