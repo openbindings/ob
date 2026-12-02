@@ -270,15 +270,48 @@ fn verdict_name(verdict: openbindings_schema_comparison::Verdict) -> &'static st
 }
 /// How a source was read: in full, or in part; through which delegate, if
 /// one pulled it; and the kind's words for what may be missing, which follow
-/// ob's after a colon (STYLE S4).
+/// ob's after a colon (STYLE S4), or ob's own for files the description
+/// refers to that the source does not hold.
 pub(super) fn completeness(report: &PullReport, through: &str) -> String {
-    match report.limitation() {
-        None => format!("read in full{through}"),
-        Some(l) => format!(
-            "read in part{through}: {}",
-            text::visible(&word(l.message()))
+    let Some(l) = report.limitation() else {
+        return format!("read in full{through}");
+    };
+    let why = match unread(report).len() {
+        0 => text::visible(&word(l.message())).into_owned(),
+        n => format!(
+            "the description refers to {} ob was not given, so what {} is left out",
+            crate::documents::count(n, "file"),
+            if n == 1 { "it holds" } else { "they hold" }
         ),
+    };
+    format!("read in part{through}: {why}")
+}
+/// The files the description refers to that the pull could not read, as
+/// the built-in OpenAPI kinds' limitation names them (inventory-incomplete,
+/// whose requiredResources lists each URI), without the query or fragment
+/// messages hide; none for another kind's limitation.
+fn unread(report: &PullReport) -> Vec<String> {
+    let Some(details) = report
+        .limitation()
+        .filter(|l| l.code().as_str() == Some("openbindings.openapi.inventory-incomplete"))
+        .and_then(|l| l.details())
+    else {
+        return vec![];
+    };
+    let uris = details
+        .get("inventory")
+        .and_then(|inventory| inventory.get("requiredResources"))
+        .and_then(|resources| resources.elements())
+        .into_iter()
+        .flatten()
+        .filter_map(|uri| uri.as_str().map(|uri| text::public_url(uri).into_owned()));
+    let mut files: Vec<String> = Vec::new();
+    for uri in uris {
+        if !files.contains(&uri) {
+            files.push(uri);
+        }
     }
+    files
 }
 /// The additions of the pull and of a pull run again after applying.
 fn additions(p: &Pulled) -> impl Iterator<Item = &Additions> {
@@ -1113,6 +1146,22 @@ fn warnings(
                 items,
             ),
         });
+    }
+    // The files the description refers to that ob was not given, which a
+    // bundled description holds.
+    let files = unread(&p.report);
+    if !files.is_empty() {
+        let location = match &p.re_add {
+            Some(ReAdd::From(location)) => Some(location.as_str()),
+            _ => None,
+        };
+        let hint = super::from::bundle(one(m, "obi"), &row.key, location);
+        let head = format!(
+            "{key}: {} the description refers to {} not given to ob",
+            crate::documents::count(files.len(), "file"),
+            if files.len() == 1 { "was" } else { "were" }
+        );
+        notes.warn(alike(head, files).hints(vec![hint]));
     }
     let mut lost = Alike::default();
     for (a, _) in added(p) {

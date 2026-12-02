@@ -80,7 +80,8 @@ pub(super) fn ingest(m: &ArgMatches, warnings: &Warnings) -> Result<Option<Inges
     if location.is_none() && needs_base(&description) {
         notes.push(relative(key));
     }
-    notes.extend(unheld(&description));
+    let hint = bundle(one(m, "obi"), key, location.as_deref());
+    notes.extend(unheld(&description).map(|warning| warning.hints(vec![hint])));
     Ok(Some(Ingested {
         kind,
         data,
@@ -602,14 +603,33 @@ fn unheld(description: &OpenApi) -> Option<Warning> {
     let mut warning = Warning::new(format!(
         "the description refers to {noun} it does not hold, so the operations that use {} cannot be called",
         if named.len() == 1 { "it" } else { "them" }
-    ))
-    .hints(vec![
-        "bundle the description into one document, then add it again".into(),
-    ]);
+    ));
     for uri in named {
         warning.detail(uri);
     }
     Some(warning)
+}
+
+/// The hint after a description that refers to files a source does not
+/// hold, which the OpenAPI kinds leave out and the adapter never fetches
+/// (OA31-021): bundle them into one file with a widely used OpenAPI tool,
+/// Redocly CLI, which publishers of split descriptions bundle them with
+/// (Lichess's, in the adoption round), then add that file with the same
+/// location, where relative servers still resolve. The location is shown
+/// as a hint repeats a URL.
+pub(super) fn bundle(obi: &str, key: &str, location: Option<&str>) -> String {
+    let (same, location) = match location {
+        Some(location) => (
+            " with the same location",
+            format!(" --location {}", text::hint_url(location)),
+        ),
+        None => ("", String::new()),
+    };
+    format!(
+        "bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file{same}:\n    ob source add {} {} --from '<file>'{location} --replace",
+        hint_document(obi),
+        text::shell(key)
+    )
 }
 
 #[cfg(test)]

@@ -1497,6 +1497,41 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
     );
 }
 
+/// A description that refers to files the source does not hold is read in
+/// part: the pull says so plainly, lists each file and, as the add does,
+/// names a bundler and the add that takes the bundled file with the same
+/// location.
+#[test]
+fn files_a_description_refers_to_are_named_with_a_way_to_bundle_them() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let mut text = tasks_yaml("3.1.0", Some("https://api.example.test/v1"));
+    text.push_str("  /pets:\n    $ref: 'pets.yaml'\n");
+    work.file("api.yaml", text);
+    let mut args = add_from("doc.obi.json", "api", "api.yaml");
+    args.extend([
+        "--location".into(),
+        "https://api.example.test/v1/openapi.yaml".into(),
+    ]);
+    let bundle = "hint: bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file with the same location:\n    ob source add doc.obi.json api --from '<file>' --location https://api.example.test/v1/openapi.yaml --replace\n";
+    let said = notes(&run_owned(&work, &args, 0)).to_owned();
+    assert!(
+        said.contains(&format!(
+            "\n  https://api.example.test/v1/pets.yaml\n{bundle}"
+        )),
+        "{said}"
+    );
+    let said = notes(&work.run(&["source", "pull", "doc.obi.json", "api"], 0)).to_owned();
+    assert!(
+        said.starts_with("api   local.openapi-3.1.r3   read in part: the description refers to 1 file ob was not given, so what it holds is left out\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("\nwarning: api: 1 file the description refers to was not given to ob\n  https://api.example.test/v1/pets.yaml\n{bundle}")),
+        "{said}"
+    );
+}
+
 #[test]
 fn pull_with_add_writes_once_and_reports_both() {
     let work = Work::new();
