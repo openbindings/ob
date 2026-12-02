@@ -751,6 +751,38 @@ fn write_checked(
     {
         let same_kind =
             context::same(o.get("kind"), source.value().get("kind")) && is_r3(checked.provider);
+        let dry = flag(m, "dry-run");
+        if flag(m, "keep-context")
+            && !same_kind
+            && path != "-"
+            && matches!(context::load(path, key, o), Ok(Some(_)))
+        {
+            // --keep-context keeps context for one kind's entries only: a
+            // kind reads its context by its own definition. Said, never
+            // set aside in silence.
+            let goes = if dry {
+                "would be removed"
+            } else {
+                "is removed"
+            };
+            result.warnings.push(
+                Warning::new(format!(
+                    "--keep-context keeps context only for a source whose kind stays the same, and source {} changes from {} to {}, so its stored context {goes}",
+                    text::visible(key),
+                    text::visible(o.get("kind").and_then(JsonRef::as_str).unwrap_or_default()),
+                    text::visible(checked.provider.kind()),
+                ))
+                .hints(vec![format!(
+                    "ob context set {} {} - stores context for the new entry",
+                    hint_document(path),
+                    text::shell(key)
+                )]),
+            );
+        } else if same_kind && !flag(m, "keep-context") {
+            result.keeps = Some(
+                "--keep-context keeps a replaced source's stored context for its new entry".into(),
+            );
+        }
         match kept(m, key, o, same_kind)? {
             Some(context) => {
                 let dry = flag(m, "dry-run");

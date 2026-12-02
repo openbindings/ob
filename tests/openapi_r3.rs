@@ -1773,14 +1773,22 @@ fn keep_context_carries_the_stored_record_and_without_it_the_record_goes() {
         }
     };
     listed(Some(false));
-    let replace = |version: &str, extra: &[&str], code| {
+    let replace_said = |version: &str, extra: &[&str], code| {
         work.file("api.yaml", tasks_yaml(version, server));
         let mut args = add_from("doc.obi.json", "api", "api.yaml");
         args.extend(["--replace", "-F", "json"].map(str::to_owned));
         args.extend(extra.iter().map(|s| (*s).to_owned()));
         let output = run_owned(&work, &args, code);
-        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        let report = serde_json::from_slice::<Value>(&output.stdout).unwrap();
+        (report, notes(&output).to_owned())
     };
+    let replace = |version: &str, extra: &[&str], code| replace_said(version, extra, code).0;
+    // What would remove the record says how to keep it.
+    let (_, said) = replace_said("3.1.1", &["--dry-run"], 0);
+    assert!(
+        said.contains("would be removed; ob context list doc.obi.json api shows it\nhint: --keep-context keeps a replaced source's stored context for its new entry\n"),
+        "{said}"
+    );
     // A dry run says the record would be kept, and moves nothing.
     let report = replace("3.1.1", &["--keep-context", "--dry-run"], 0);
     assert_eq!(report["contextKept"], true, "{report}");
@@ -1791,10 +1799,26 @@ fn keep_context_carries_the_stored_record_and_without_it_the_record_goes() {
     assert_eq!(report["contextKept"], true, "{report}");
     assert!(report.get("contextRemoved").is_none(), "{report}");
     listed(Some(false));
-    // Without --keep-context and a terminal, today's rule: it goes.
-    let report = replace("3.1.2", &[], 0);
+    // A change of kind sets --keep-context aside, and says so.
+    let (report, said) = replace_said("3.0.4", &["--keep-context"], 0);
+    assert_eq!(report["contextRemoved"], true, "{report}");
+    assert!(
+        said.contains("warning: --keep-context keeps context only for a source whose kind stays the same, and source api changes from local.openapi-3.1.r3 to local.openapi-3.0.r3, so its stored context is removed\nhint: ob context set doc.obi.json api - stores context for the new entry\n"),
+        "{said}"
+    );
+    listed(None);
+    work.run(&["context", "set", "doc.obi.json", "api", "@held.json"], 0);
+    // Without --keep-context and a terminal, today's rule: it goes, and the
+    // hint says how to keep it.
+    let (report, said) = replace_said("3.0.3", &[], 0);
     assert_eq!(report["contextRemoved"], true, "{report}");
     assert!(report.get("contextKept").is_none(), "{report}");
+    assert!(
+        said.contains(
+            "hint: --keep-context keeps a replaced source's stored context for its new entry\n"
+        ),
+        "{said}"
+    );
     listed(None);
 }
 
