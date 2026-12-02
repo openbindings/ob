@@ -281,19 +281,9 @@ fn dispatch(
     }
     let loaded = document::read(arg)?;
     if id == SourcePull
-        && let Some(reason) = diagnosis(&loaded)
+        && let Some(refusal) = unpulled(&loaded, arg)
     {
-        let hint = format!("ob validate {} lists the findings", hint_document(arg));
-        let code = if loaded.validation.report().conclusion == Conformance::Undetermined {
-            "ERR_DOCUMENT_UNDETERMINED"
-        } else {
-            "ERR_DOCUMENT_NON_CONFORMANT"
-        };
-        return Err(
-            Error::refuse(format!("{reason}, so its sources cannot be pulled"))
-                .coded(code)
-                .hint(hint),
-        );
+        return Err(refusal);
     }
     let doc = readable(&loaded, arg)?;
     // source add consults the kind it names, or offers every kind at a
@@ -331,6 +321,22 @@ fn syntax(id: CommandId) -> String {
     };
     format!("ob source {name} --help shows the syntax")
 }
+/// The refusal to pull the sources of a document that does not conform,
+/// `arg` as given: ob source pull's, and ob source add --pull's.
+fn unpulled(loaded: &Loaded, arg: &str) -> Option<Error> {
+    let reason = diagnosis(loaded)?;
+    let hint = format!("ob validate {} lists the findings", hint_document(arg));
+    let code = if loaded.validation.report().conclusion == Conformance::Undetermined {
+        "ERR_DOCUMENT_UNDETERMINED"
+    } else {
+        "ERR_DOCUMENT_NON_CONFORMANT"
+    };
+    Some(
+        Error::refuse(format!("{reason}, so its sources cannot be pulled"))
+            .coded(code)
+            .hint(hint),
+    )
+}
 fn diagnosis(loaded: &Loaded) -> Option<String> {
     let report = loaded.validation.report();
     let label = match report.conclusion {
@@ -362,8 +368,12 @@ fn one<'a>(m: &'a ArgMatches, k: &str) -> &'a str {
 fn flag(m: &ArgMatches, k: &str) -> bool {
     m.try_get_one::<bool>(k).ok().flatten() == Some(&true)
 }
+/// The values of `k`, none when the command has no such option: ob source
+/// add --pull reads its options as ob source pull does.
 fn many<'a>(m: &'a ArgMatches, k: &str) -> Vec<&'a str> {
-    m.get_many::<String>(k)
+    m.try_get_many::<String>(k)
+        .ok()
+        .flatten()
         .into_iter()
         .flatten()
         .map(String::as_str)

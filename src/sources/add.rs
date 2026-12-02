@@ -16,6 +16,12 @@ pub(super) fn run(
 ) -> Result<Status> {
     let key = one(m, "key");
     grammar(loaded, key)?;
+    let pull = flag(m, "pull");
+    // --pull pulls only from a document that conforms, as ob source pull
+    // does, and is refused before anything is read or run.
+    if pull && let Some(refusal) = unpulled(loaded, one(m, "obi")) {
+        return Err(refusal);
+    }
     // A description --from gives is read first: its edition names the kind,
     // the one kind the registry is asked about.
     let from = from::ingest(m, warnings)?;
@@ -27,6 +33,10 @@ pub(super) fn run(
     let Some(check) = desc.check() else {
         return Err(no_check(provider, &desc, registry, &rt));
     };
+    // --pull runs the pull of the provider ob would pull the kind with.
+    if pull && (provider.puller().is_none() || desc.pull().is_none()) {
+        return Err(pull::unpullable(registry, provider.kind(), key));
+    }
     let (data, noted) = match from {
         Some(from) => {
             let schema = desc.source_data();
@@ -51,7 +61,9 @@ pub(super) fn run(
     if let Some(old) = old
         && quiet
     {
-        if old.get("kind").and_then(JsonRef::as_str) == Some(provider.kind())
+        // With --pull, an identical source is still pulled, after its check.
+        if !pull
+            && old.get("kind").and_then(JsonRef::as_str) == Some(provider.kind())
             && context::same(old.get("data"), data.as_ref().map(JsonValue::view))
         {
             let mut result = Finish::new(
@@ -85,7 +97,8 @@ pub(super) fn run(
             unrouted(provider, &cause)
         });
     }
-    let ctx = check_context(m, provider, old, data.as_ref(), warnings)?;
+    let explicit = context::supplied(m)?;
+    let ctx = check_context(m, explicit.clone(), provider, old, data.as_ref(), warnings)?;
     if check.executes() {
         let execution = prompt::Execution {
             provider,
@@ -121,6 +134,8 @@ pub(super) fn run(
             provider,
             schema: desc.source_data(),
             noted,
+            registry,
+            explicit,
         },
         acquired.filter(|_| provider.origin() == "built-in"),
         io,
@@ -152,6 +167,10 @@ struct Checked<'a> {
     schema: Option<JsonValue>,
     /// What reading a description for --from warns of.
     noted: Vec<Warning>,
+    /// The kinds this ob supports, which --pull pulls with.
+    registry: &'a Registry,
+    /// The --context given, which --pull pulls with too.
+    explicit: Option<Context>,
 }
 
 /// The data as source add will write it, laid out in the destination OBI,
@@ -534,12 +553,12 @@ fn with_context(mut add: String, m: &ArgMatches) -> String {
 
 fn check_context(
     m: &ArgMatches,
+    explicit: Option<Context>,
     provider: &Provider,
     old: Option<JsonRef<'_>>,
     data: Option<&JsonValue>,
     warnings: &Warnings,
 ) -> Result<Option<Context>> {
-    let explicit = context::supplied(m)?;
     Ok(if provider.origin() != "built-in" {
         if explicit.is_some() {
             warnings.warn(crate::install::bridge::context_unsent(provider.origin()));
@@ -670,6 +689,7 @@ fn write_checked(
     }
     // Context is stored for an exact entry, so a replaced entry's goes with
     // it, unless it is kept for the new one (Decision 3).
+    let mut kept_context = None;
     if let Some(o) = old
         && (!context::same(o.get("data"), source.value().get("data"))
             || !context::same(o.get("kind"), source.value().get("kind")))
@@ -687,12 +707,21 @@ fn write_checked(
                 // Stored under the new entry's digest, the record replaces
                 // the old one's; a dry run moves nothing.
                 if !dry {
-                    result.stored.push((key.into(), context));
+                    result.stored.push((key.into(), context.clone()));
                 }
+                kept_context = Some(context);
             }
             None => result.forgotten.push(key.into()),
         }
     }
+    // The pull reads the new entry with the context --context gave, or the
+    // context the add kept or acquired for it; without any, what is stored
+    // for the entry.
+    let pulling = checked
+        .explicit
+        .take()
+        .or(kept_context)
+        .or_else(|| acquired.clone());
     if acquired.is_some()
         && path != "-"
         && !flag(m, "dry-run")
@@ -705,15 +734,48 @@ fn write_checked(
         result.stored.extend(acquired.map(|c| (key.into(), c)));
     }
     // The document gains a source and nothing it offers: one hint names the
-    // next step (STYLE S6, the next-step policy every add follows).
-    if !identical {
+    // next step (STYLE S6, the next-step policy every add follows), unless
+    // --pull pulls it in the same write (Decision 8).
+    if !identical && !flag(m, "pull") {
         result.hints.push(format!(
             "ob source pull {} {} pulls in what it offers",
             hint_document(path),
             text::shell(key)
         ));
     }
-    edit::finish("source add", loaded, m, plan, result, io, warnings)?;
+    if !flag(m, "pull") {
+        edit::finish("source add", loaded, m, plan, result, io, warnings)?;
+        return Ok(Status::Done);
+    }
+    let pull::AfterAdd {
+        plan,
+        rendered,
+        report,
+        summary,
+        warnings: noted,
+        hints,
+    } = pull::after_add(
+        loaded,
+        plan,
+        key,
+        pulling.as_ref(),
+        m,
+        checked.registry,
+        warnings,
+        &mut result,
+    )?;
+    result.fields.push(("pull", report));
+    result.summary = format!("{}; pull: {summary}", result.summary);
+    result.warnings.extend(noted);
+    // The pull's report, then the add's summary, warnings and hints, as
+    // ob source pull orders its own (STYLE S2).
+    let mut edit = Output::default();
+    edit::finish("source add", loaded, m, plan, result, &mut edit, warnings)?;
+    let (out, err) = edit.split();
+    io.append(out);
+    io.append(rendered);
+    io.append(err);
+    hints.write(io)?;
     Ok(Status::Done)
 }
 /// The context stored for `old`, the entry a replacement of the same kind

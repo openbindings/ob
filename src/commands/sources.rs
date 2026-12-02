@@ -73,6 +73,7 @@ pub(super) fn cmd_source_add() -> Command {
     .arg(text("location").value_name("URI"))
     .arg(boolean("replace"))
     .arg(boolean("keep-context"))
+    .arg(boolean("pull"))
     .arg(boolean("yes"))
     .arg(text("context").value_name("@FILE|-"))
     .arg(boolean("dry-run"))
@@ -171,6 +172,14 @@ to one this ob supports keeps its did-you-mean. The kind built into this
 ob, example.openapi@1, is a preview: how its operations take input,
 report error responses and use credentials may change.
 
+--pull runs ob source pull's plain pull of the source in the same write,
+once its check passes: additions are written, conflicts left out and
+reported, and proposals listed for ob source pull --apply. A refused pull
+writes nothing, not even the source, and a kind this ob cannot pull
+refuses --pull before anything runs. --dry-run shows both changes in one
+diff, --context and --yes serve both steps, and -F json adds the pull's
+report as pull.
+
 Like every command that changes a document, it changes <obi> in place, or
 filters - to standard output, keeps the bytes it does not change, refuses
 a result that breaks a rule the document met, and warns about an example
@@ -199,6 +208,8 @@ Options:
       --replace                Replace a source already under <key>
       --keep-context           Keep the context stored for a replaced
                                source of the same kind, without asking
+      --pull                   Pull what the source offers in the same
+                               write
       --yes                    Run a check that executes something without
                                asking
       --context <@FILE|->      Context for the kind's check, a JSON
@@ -228,10 +239,9 @@ Examples:
     ob source add tasks.obi.json httpApi --from - \
       --location https://internal.example.com/openapi.json
 
-  # Take a newer description, then pull what changed
+  # Take a newer description and the operations it adds in one write
   ob source add tasks.obi.json httpApi \
-      --from https://api.example.com/openapi.yaml --replace
-  ob source pull tasks.obi.json httpApi
+      --from https://api.example.com/openapi.yaml --replace --pull
 
 Exit status:
   0    the source was added or replaced, or an identical one was there

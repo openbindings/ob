@@ -177,98 +177,20 @@ pub(super) fn run(
     let keys = source_keys(doc, m)?;
     let all = !m.contains_id("key");
     let explicit = context::supplied(m)?;
-    // The delegates a warning has said --context is not sent to.
-    let mut unsent = HashSet::new();
-    let mut remaining = PullLimits::default().max_relationship_allocation_bytes;
-    let mut rows = Vec::new();
-    let mut plan = Plan::new(doc);
-    let mut status = Status::Done;
-    let original = loaded
-        .validation
-        .conformant()
-        .ok_or_else(|| Error::refuse("source pull requires a conformant document"))?;
-    let mut proof = original.clone();
-    let rt = runtime()?;
-    let command = Command {
-        loaded,
-        registry,
-        m,
-        rt: &rt,
-    };
-    for key in keys {
-        let source = entry(doc, m, key)?;
-        let kind = source
-            .get("kind")
-            .and_then(JsonRef::as_str)
-            .ok_or_else(|| Error::refuse("source has no kind"))?;
-        let mut row = Row {
-            key: key.into(),
-            kind: kind.into(),
-            provider: registry
-                .get(kind)
-                .filter(|p| p.puller().is_some())
-                .map(|p| p.origin().to_owned()),
-            pulled: None,
-            skipped: None,
-        };
-        if explicit.is_some()
-            && let Some(id) = row.provider.as_deref().filter(|id| *id != "built-in")
-            && unsent.insert(id.to_owned())
-        {
-            warnings.warn(crate::install::bridge::context_unsent(id));
-        }
-        match command.observe(kind, key, &proof, Run::First(explicit.as_ref())) {
-            Ok(observed) => {
-                let mut pulled = stage(key, observed, m, plan.changed(), &mut remaining)?;
-                if flag(m, "check") {
-                    status = status.and(verdict(&pulled.report));
-                } else {
-                    pulled.additions.apply(&mut plan)?;
-                    if pulled.additions.counts(false) != [0, 0, 0] {
-                        proof = conformant(&plan.doc)?;
-                    }
-                }
-                row.pulled = Some(pulled);
-            }
-            Err(skip)
-                if all && skip.error.status != Status::Cancelled && skip.reason != "refused" =>
-            {
-                row.skipped = Some(skip.row());
-                status = status.and(Status::NoVerdict);
-            }
-            Err(skip) => return Err(skip.error()),
-        }
-        rows.push(row);
-    }
-    // A later source may have added another realizer of an earlier proposal's
-    // operation, or another operation that reaches what a proposal writes.
-    let proposed = rows
-        .iter()
-        .filter_map(|row| row.pulled.as_ref())
-        .any(|pull| !pull.proposals.is_empty());
-    let reach = if proposed {
-        Reach::of(&plan.doc)?
-    } else {
-        Reach::default()
-    };
-    for row in &mut rows {
-        let Some(pull) = row.pulled.as_mut() else {
-            continue;
-        };
-        if pull.proposals.is_empty() {
-            continue;
-        }
-        let binds = proposal::binds(pull).collect();
-        let pulled = pull.additions.read_into(&plan.doc);
-        for p in &mut pull.proposals {
-            p.find_affected(&plan.doc, &reach, &row.key, &binds, &mut remaining)?;
-            p.judge(&plan.doc, &pulled);
-        }
-    }
-    proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
     let mut result = Finish::new(vec![], String::new());
-    apply(&mut rows, &mut plan, &original, m, &mut result)?;
-    repull(&mut rows, &mut plan, command, &mut remaining)?;
+    let Pulling { rows, plan, status } = pulling(
+        Pull {
+            loaded,
+            keys,
+            all,
+            explicit: explicit.as_ref(),
+            m,
+            registry,
+            warnings,
+        },
+        Plan::new(doc),
+        &mut result,
+    )?;
     // -q, which only a check takes, answers through the exit status (R11).
     if flag(m, "quiet") {
         return Ok(status);
@@ -321,6 +243,212 @@ pub(super) fn run(
     }
     notes.write(io)?;
     Ok(status)
+}
+/// What a pull of some sources is made with: the document as it reads it,
+/// the sources, whether they are every source of it, the --context given,
+/// and the command's options, providers and warnings.
+struct Pull<'a> {
+    loaded: &'a Loaded,
+    keys: Vec<&'a str>,
+    all: bool,
+    explicit: Option<&'a Context>,
+    m: &'a ArgMatches,
+    registry: &'a Registry,
+    warnings: &'a Warnings,
+}
+/// What a pull made of the document: a row for each source, the plan with
+/// its changes, and the exit status.
+struct Pulling {
+    rows: Vec<Row>,
+    plan: Plan,
+    status: Status,
+}
+/// Pull the sources into `plan`, whose document is the one `loaded` reads,
+/// and apply what the options ask for, recording in `result` the context
+/// the run forgets or stores.
+fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pulling> {
+    let Pull {
+        loaded,
+        keys,
+        all,
+        explicit,
+        m,
+        registry,
+        warnings,
+    } = pull;
+    let doc = plan.doc.clone();
+    // The delegates a warning has said --context is not sent to.
+    let mut unsent = HashSet::new();
+    let mut remaining = PullLimits::default().max_relationship_allocation_bytes;
+    let mut rows = Vec::new();
+    let mut status = Status::Done;
+    let original = loaded
+        .validation
+        .conformant()
+        .ok_or_else(|| Error::refuse("source pull requires a conformant document"))?;
+    let mut proof = original.clone();
+    let rt = runtime()?;
+    let command = Command {
+        loaded,
+        registry,
+        m,
+        rt: &rt,
+    };
+    for key in keys {
+        let source = entry(&doc, m, key)?;
+        let kind = source
+            .get("kind")
+            .and_then(JsonRef::as_str)
+            .ok_or_else(|| Error::refuse("source has no kind"))?;
+        let mut row = Row {
+            key: key.into(),
+            kind: kind.into(),
+            provider: registry
+                .get(kind)
+                .filter(|p| p.puller().is_some())
+                .map(|p| p.origin().to_owned()),
+            pulled: None,
+            skipped: None,
+        };
+        if explicit.is_some()
+            && let Some(id) = row.provider.as_deref().filter(|id| *id != "built-in")
+            && unsent.insert(id.to_owned())
+        {
+            warnings.warn(crate::install::bridge::context_unsent(id));
+        }
+        match command.observe(kind, key, &proof, Run::First(explicit)) {
+            Ok(observed) => {
+                let mut pulled = stage(key, observed, m, plan.changed(), &mut remaining)?;
+                if flag(m, "check") {
+                    status = status.and(verdict(&pulled.report));
+                } else {
+                    pulled.additions.apply(&mut plan)?;
+                    if pulled.additions.counts(false) != [0, 0, 0] {
+                        proof = conformant(&plan.doc)?;
+                    }
+                }
+                row.pulled = Some(pulled);
+            }
+            Err(skip)
+                if all && skip.error.status != Status::Cancelled && skip.reason != "refused" =>
+            {
+                row.skipped = Some(skip.row());
+                status = status.and(Status::NoVerdict);
+            }
+            Err(skip) => return Err(skip.error()),
+        }
+        rows.push(row);
+    }
+    // A later source may have added another realizer of an earlier proposal's
+    // operation, or another operation that reaches what a proposal writes.
+    let proposed = rows
+        .iter()
+        .filter_map(|row| row.pulled.as_ref())
+        .any(|pull| !pull.proposals.is_empty());
+    let reach = if proposed {
+        Reach::of(&plan.doc)?
+    } else {
+        Reach::default()
+    };
+    for row in &mut rows {
+        let Some(pull) = row.pulled.as_mut() else {
+            continue;
+        };
+        if pull.proposals.is_empty() {
+            continue;
+        }
+        let binds = proposal::binds(pull).collect();
+        let pulled = pull.additions.read_into(&plan.doc);
+        for p in &mut pull.proposals {
+            p.find_affected(&plan.doc, &reach, &row.key, &binds, &mut remaining)?;
+            p.judge(&plan.doc, &pulled);
+        }
+    }
+    proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
+    apply(&mut rows, &mut plan, &original, m, result)?;
+    repull(&mut rows, &mut plan, command, &mut remaining)?;
+    Ok(Pulling { rows, plan, status })
+}
+/// The plain pull ob source add --pull runs once source `key` is checked
+/// (Decision 8): of that one source, against `plan`'s document, the one the
+/// add writes, in the same write. Its additions are written, its conflicts
+/// left out and reported, its proposals listed; a refused pull fails the add,
+/// which writes nothing. `context` is what the add's --context gave, or the
+/// context the add kept or acquired for the new entry.
+pub(super) struct AfterAdd {
+    /// The plan with the add's change and the pull's.
+    pub plan: Plan,
+    /// The pull's report, which the add prints before its summary.
+    pub rendered: Output,
+    /// The pull's JSON report: its sources, as ob source pull reports them.
+    pub report: Json,
+    /// The pull's closing line.
+    pub summary: String,
+    /// The pull's warnings, after the add's.
+    pub warnings: Vec<Warning>,
+    /// The pull's hints, after everything the add prints.
+    pub hints: Hints,
+}
+/// The next steps a pull leaves.
+pub(super) struct Hints(report::Notes);
+impl Hints {
+    pub fn write(self, io: &mut Output) -> Result<()> {
+        self.0.write(io)
+    }
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn after_add(
+    loaded: &Loaded,
+    plan: Plan,
+    key: &str,
+    context: Option<&Context>,
+    m: &ArgMatches,
+    registry: &Registry,
+    warnings: &Warnings,
+    result: &mut Finish,
+) -> Result<AfterAdd> {
+    // The document as the add leaves it, which the pull reads.
+    let validation = plan
+        .doc
+        .validate()
+        .map_err(|_| Error::refuse("the added source leaves a document ob cannot read"))?;
+    let added = Loaded {
+        name: loaded.name.clone(),
+        text: plan.doc.as_bytes().into(),
+        validation,
+        within: None,
+    };
+    let doc = plan.doc.clone();
+    let Pulling { rows, plan, .. } = pulling(
+        Pull {
+            loaded: &added,
+            keys: vec![key],
+            all: false,
+            explicit: context,
+            m,
+            registry,
+            warnings,
+        },
+        plan,
+        result,
+    )?;
+    let mut rendered = Output::default();
+    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered)?;
+    unreferenced::warn(&doc, &plan.doc, &rows, m, &mut notes);
+    data::warn(&rows, &plan.doc, &added, m, &mut notes);
+    Ok(AfterAdd {
+        plan,
+        rendered,
+        report: Json::Object(vec![("sources", fields)]),
+        summary,
+        warnings: std::mem::take(&mut notes.warnings),
+        hints: Hints(notes),
+    })
+}
+/// The refusal of --pull on ob source add for a kind this ob cannot pull,
+/// given before anything runs, in the words a pull of the source gives.
+pub(super) fn unpullable(registry: &Registry, kind: &str, key: &str) -> Error {
+    unsupported(registry, kind, key).error()
 }
 fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>> {
     let keys = many(m, "key");
