@@ -8,6 +8,17 @@ pub(crate) fn public_url(url: &str) -> Cow<'_, str> {
     visible(url.split(['?', '#']).next().unwrap_or(url))
 }
 
+/// A URL in a command a hint gives: quoted for the shell, or the
+/// placeholder `'<url>'` for one whose query or fragment messages hide, as
+/// every hint that repeats a URL has it.
+pub(crate) fn hint_url(url: &str) -> Cow<'_, str> {
+    if public_url(url) == url {
+        shell(url)
+    } else {
+        Cow::Borrowed("'<url>'")
+    }
+}
+
 /// An argument quoted where it needs it, for the shell a person types ob's
 /// suggestions into: a POSIX shell, and on Windows PowerShell, the shell
 /// it opens and one `ob completion` serves.

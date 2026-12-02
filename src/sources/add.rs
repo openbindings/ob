@@ -636,6 +636,14 @@ fn write_checked(
             "source add",
         ));
     }
+    // A replaced entry may no longer hold what its bindings name, such as a
+    // path a newer description dropped: each is checked as ob validate
+    // --kinds checks it.
+    if !identical && old.is_some() {
+        result
+            .warnings
+            .extend(unbound(&plan.doc, loaded, m, key, checked.provider));
+    }
     // A kept description that differs from the one the kind derives now may
     // be the author's or the kind's from earlier data, such as a version a
     // live description has since moved past: ob cannot tell the two apart,
@@ -759,6 +767,76 @@ fn write_checked(
     io.append(err);
     hints.write(io)?;
     Ok(Status::Done)
+}
+/// The warning for the bindings of source `key` that fail its kind's check
+/// against the entry the add writes into `written`, such as one whose path
+/// the new description no longer has: the check ob validate --kinds runs,
+/// each binding a line in its finding form, located in the document the
+/// add writes, as a rejected entry's data is, as many as text shows, since
+/// a description whose paths all moved fails every one. A call through
+/// such a binding is refused. None when every one passes, or the document
+/// does not conform, which the add then refuses.
+fn unbound(
+    written: &Document,
+    loaded: &Loaded,
+    m: &ArgMatches,
+    key: &str,
+    provider: &Provider,
+) -> Option<Warning> {
+    let doc = written.validate().ok()?.conformant()?;
+    let dry = flag(m, "dry-run");
+    let mut failing = Vec::new();
+    for (binding, entry) in entries(written.value().view(), "bindings") {
+        if entry.get("source").and_then(JsonRef::as_str) != Some(key) {
+            continue;
+        }
+        let crate::kinds::BindingCheck::Problem(problem) = provider.check_binding(&doc, binding)
+        else {
+            continue;
+        };
+        let data = entry.get("data");
+        let node = problem
+            .at
+            .parse::<openbindings::Pointer>()
+            .ok()
+            .and_then(|at| data?.at_pointer(&at))
+            .or(data)
+            .unwrap_or(entry);
+        let place = findings::Place::new(written.as_bytes(), &node.location());
+        let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
+        // No document holds the lines of a dry run's result.
+        let within = if dry {
+            String::new()
+        } else {
+            format!(
+                "{}:{}:{}: ",
+                text::name(&loaded.name),
+                place.line,
+                place.column
+            )
+        };
+        failing.push(format!(
+            "{within}binding {}: {} (at {pointer})",
+            text::visible(binding),
+            text::visible(&problem.message)
+        ));
+    }
+    if failing.is_empty() {
+        return None;
+    }
+    let mut warning = Warning::new(format!(
+        "the source add {} {} of source {} failing {}'s check, so a call through {} is refused",
+        if dry { "would leave" } else { "left" },
+        crate::documents::count(failing.len(), "binding"),
+        text::visible(key),
+        text::visible(provider.kind()),
+        if failing.len() == 1 { "it" } else { "one" },
+    ))
+    .capped();
+    for line in failing {
+        warning.detail(line);
+    }
+    Some(warning)
 }
 /// The context stored for `old`, the entry a replacement of the same
 /// OpenAPI kind replaces, when it is kept for the new entry (Decision 3):
@@ -938,11 +1016,18 @@ fn checked(
                     .filter(|m| !m.trim().is_empty())
                     .map(|m| format!(": {}", text::visible(m)))
                     .unwrap_or_default();
-                return Err(Error::usage(format!(
+                let code = r.code().as_str().unwrap_or("rejected").to_owned();
+                let fetch =
+                    from::unfetched(kind, &code, data.as_ref().map(JsonValue::view), |from| {
+                        with_context(command(m, None, from), m)
+                    });
+                let mut error = Error::usage(format!(
                     "{} rejected the source{reason}",
                     text::visible(kind)
                 ))
-                .coded(r.code().as_str().unwrap_or("rejected")));
+                .coded(code);
+                error.hints.extend(fetch);
+                return Err(error);
             }
             Err(KindError::Provider(CheckFailure::Operational(e))) => {
                 return Err(failed(failure, &e, provider, CHECK_SOURCE));

@@ -49,34 +49,78 @@ pub(super) fn ingest(m: &ArgMatches, warnings: &Warnings) -> Result<Option<Inges
         return Err(not_ingested(kind));
     }
     let what = shown(from);
-    let read = if obi::is_url(from) {
-        fetch(from, m, warnings)?
+    let (read, moved) = if obi::is_url(from) {
+        fetch(from, m)?
     } else {
-        local(from)?
+        (local(from)?, None)
     };
+    let read = match read_description(&what, read, m) {
+        Ok(read) => read,
+        Err(error) => {
+            // Where the description came from still explains why it could
+            // not be read.
+            if let Some(moved) = moved {
+                warnings.warn(moved);
+            }
+            return Err(error);
+        }
+    };
+    let Described {
+        kind,
+        data,
+        description,
+        location,
+    } = read;
+    let key = one(m, "key");
+    let mut notes: Vec<Warning> = moved
+        .map(|moved| redirected(moved, from, location.as_deref(), &description, m))
+        .into_iter()
+        .collect();
+    notes.extend(query(key, location.as_deref()));
+    if location.is_none() && needs_base(&description) {
+        notes.push(relative(key));
+    }
+    let hint = bundle(one(m, "obi"), key, location.as_deref());
+    notes.extend(unheld(&description).map(|warning| warning.hints(vec![hint])));
+    Ok(Some(Ingested {
+        kind,
+        data,
+        warnings: notes,
+    }))
+}
+
+/// A description read: the kind its edition selects, the source data, the
+/// description itself and its location.
+struct Described {
+    kind: &'static str,
+    data: JsonValue,
+    description: OpenApi,
+    location: Option<String>,
+}
+
+/// The bytes `--from` gave, read as the kind reads a description: what `what`
+/// names, within the kinds' document limit, of an edition this ob has a kind
+/// for, and made into source data with its location: the URL that served
+/// it, or `--location`.
+fn read_description(what: &str, read: Bytes, m: &ArgMatches) -> Result<Described> {
     let limit = network::description_limit();
     if read.bytes.len() > limit {
-        return Err(too_large(&what, read.size, limit));
+        return Err(too_large(what, read.size, limit));
     }
     let location = read
         .location
         .or_else(|| arg(m, "location").map(str::to_owned));
     let options = crate::kinds::openapi_options();
     let description = parse(&read.bytes, location.as_deref(), &options)
-        .map_err(|d| unreadable(&what, &d, &read.bytes))?;
-    let kind = kind(&what, &description, arg(m, "kind"))?;
+        .map_err(|d| unreadable(what, &d, &read.bytes))?;
+    let kind = kind(what, &description, arg(m, "kind"))?;
     let data = data(&description, location.as_deref())?;
-    let key = one(m, "key");
-    let mut notes: Vec<Warning> = query(key, location.as_deref()).into_iter().collect();
-    if location.is_none() && needs_base(&description) {
-        notes.push(relative(key));
-    }
-    notes.extend(unheld(&description));
-    Ok(Some(Ingested {
+    Ok(Described {
         kind,
         data,
-        warnings: notes,
-    }))
+        description,
+        location,
+    })
 }
 
 /// How messages name what `--from` gives (STYLE S4): a URL without its
@@ -90,6 +134,35 @@ fn shown(from: &str) -> String {
     } else {
         text::name(from).into_owned()
     }
+}
+
+/// The code the built-in OpenAPI kinds refuse a source with whose data holds
+/// a `location` and no `document`: the kinds read such a source by
+/// dereferencing the location (OA31-011), which the adapter never does.
+const UNFETCHED: &str = "openbindings.openapi.document-retrieval-unimplemented";
+
+/// The way on after the OpenAPI kinds refuse a source that holds only a
+/// location: `--from` fetches the description there and embeds it, with
+/// the URL that served it as its location. `add` makes the `ob source add`
+/// command from the `--from` it is given. None for another kind or
+/// failure, or a location `--from` would not fetch.
+pub(super) fn unfetched(
+    kind: &str,
+    code: &str,
+    data: Option<JsonRef<'_>>,
+    add: impl FnOnce(&str) -> String,
+) -> Option<String> {
+    if !KINDS.contains(&kind) || code != UNFETCHED {
+        return None;
+    }
+    let location = data?.get("location")?.as_str()?;
+    if !obi::is_url(location) {
+        return None;
+    }
+    let command = add(&format!(" --from {}", text::hint_url(location)));
+    Some(format!(
+        "--from fetches the description at the location and embeds it:\n    {command}"
+    ))
 }
 
 /// The refusal of `--from` for a kind without ingestion, before anything is
@@ -111,9 +184,11 @@ fn not_ingested(kind: &str) -> Error {
 }
 
 /// A description by URL, read as the OpenAPI kinds retrieve one (OA31-014,
-/// OA31-015). One behind sign-in is fetched by a tool that can sign in and
-/// given on standard input with its URL as its location.
-fn fetch(url: &str, m: &ArgMatches, warnings: &Warnings) -> Result<Bytes> {
+/// OA31-015), and the warning that another host or port served it, which
+/// waits for the description: its servers say what that moves. One behind
+/// sign-in is fetched by a tool that can sign in and given on standard
+/// input with its URL as its location.
+fn fetch(url: &str, m: &ArgMatches) -> Result<(Bytes, Option<String>)> {
     let read = network::Session::default()
         .description(url)
         .map_err(|failure| match &failure.reason {
@@ -122,38 +197,77 @@ fn fetch(url: &str, m: &ArgMatches, warnings: &Warnings) -> Result<Bytes> {
             }
             _ => Error::from(obi::Problem::from(failure)),
         })?;
-    if let Some(moved) = read.moved {
-        warnings.warn(moved);
-    }
-    Ok(Bytes {
+    let bytes = Bytes {
         bytes: read.fetched.bytes,
         size: read.length,
         location: Some(read.fetched.uri),
-    })
+    };
+    Ok((bytes, read.moved))
 }
 
 /// The hint after a description URL that asks for sign-in: the pipeline that
 /// fetches it with a tool that can sign in and adds it from standard input,
-/// with its URL as its location. A URL whose query messages hide is a
-/// placeholder, as every hint that repeats one has it.
+/// with its URL as its location.
 fn signed_in(url: &str, m: &ArgMatches) -> String {
-    let url = if text::public_url(url) == url {
-        text::shell(url).into_owned()
+    // A token in the environment is $env:TOKEN in PowerShell.
+    let token = if cfg!(windows) {
+        "$env:TOKEN"
     } else {
-        "'<url>'".into()
+        "$TOKEN"
     };
+    let header = format!(" -H \"Authorization: Bearer {token}\"");
+    format!(
+        "fetch it with a tool that can sign in, and give it on standard input with its URL:\n    {}",
+        piped(url, &header, m)
+    )
+}
+
+/// The pipeline that fetches the description at `url` with curl, `header`
+/// added to its options, and adds it from standard input with `url` as its
+/// location. A URL whose query messages hide is a placeholder, as every
+/// hint that repeats one has it.
+fn piped(url: &str, header: &str, m: &ArgMatches) -> String {
+    let url = text::hint_url(url);
     let add = add::piped(m, &url);
     // curl follows redirects with -L. On Windows the shell is PowerShell,
-    // where curl.exe is curl itself and not Windows PowerShell's alias, and
-    // a token in the environment is $env:TOKEN.
-    let curl = if cfg!(windows) {
-        "curl.exe -fsSL -H \"Authorization: Bearer $env:TOKEN\""
-    } else {
-        "curl -fsSL -H \"Authorization: Bearer $TOKEN\""
+    // where curl.exe is curl itself and not Windows PowerShell's alias.
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    format!("{curl} -fsSL{header} {url} |\n      {add}")
+}
+
+/// The warning that another host or port served the description `asked`
+/// for, `moved` as ob's network policy words it. The URL that served it is
+/// the source's location (OA31-018), which relative servers resolve
+/// against (OA31-090), so calls through them go to its origin, and so do
+/// the credentials ob holds for that origin, the destination's own
+/// (OA31-128): no redirect happens during those calls, so OA31-115 keeps
+/// nothing from it. A source with only a location would keep the origin
+/// as written (OA31-094); the embedded description has no such guard, so
+/// the warning names the origin, and the hint keeps the URL asked for as
+/// the location: --location, with the description on standard input.
+fn redirected(
+    moved: String,
+    asked: &str,
+    location: Option<&str>,
+    description: &OpenApi,
+    m: &ArgMatches,
+) -> Warning {
+    let origin = location
+        .filter(|_| offers_relative(description))
+        .and_then(|location| reqwest::Url::parse(location).ok())
+        .map(|url| url.origin().ascii_serialization());
+    let Some(origin) = origin else {
+        return Warning::new(moved);
     };
-    format!(
-        "fetch it with a tool that can sign in, and give it on standard input with its URL:\n    {curl} {url} |\n      {add}"
-    )
+    Warning::new(format!(
+        "{moved}; that URL is source {}'s location, which its relative servers resolve against, so calls through them, and their credentials, go to {}",
+        text::visible(one(m, "key")),
+        text::visible(&origin)
+    ))
+    .hints(vec![format!(
+        "to keep the URL given as the location, give the description on standard input with it as --location:\n    {}",
+        piped(asked, "", m)
+    )])
 }
 
 /// A description in a file, or on standard input, read to one byte past the
@@ -381,12 +495,14 @@ fn data(description: &OpenApi, location: Option<&str>) -> Result<JsonValue> {
 }
 
 /// The warning for a location that holds a query, which the document
-/// stores: a query can hold a secret (Decision 4).
+/// stores: a query can hold a secret (Decision 4). The location is shown
+/// as messages show a URL, without its query, and `?...` marks where the
+/// query was left out, so the URL shown is not taken for the whole.
 fn query(key: &str, location: Option<&str>) -> Option<Warning> {
     let location = location?;
     fluent_uri::Uri::parse(location).ok()?.query()?;
     Some(Warning::new(format!(
-        "the location of source {}, {}, holds a query, which the document stores with it; a query can hold a secret such as a key",
+        "the location of source {}, {}?..., holds a query, which the document stores with it; a query can hold a secret such as a key",
         text::visible(key),
         text::public_url(location)
     )))
@@ -415,6 +531,16 @@ fn needs_base(description: &OpenApi) -> bool {
         operation
             .servers()
             .is_ok_and(|servers| servers.iter().all(relative_server))
+    })
+}
+
+/// Whether an operation of the description offers a relative server, which
+/// its location is the base of (OA31-090).
+fn offers_relative(description: &OpenApi) -> bool {
+    description.operations().any(|operation| {
+        operation
+            .servers()
+            .is_ok_and(|servers| servers.iter().any(relative_server))
     })
 }
 
@@ -477,12 +603,128 @@ fn unheld(description: &OpenApi) -> Option<Warning> {
     let mut warning = Warning::new(format!(
         "the description refers to {noun} it does not hold, so the operations that use {} cannot be called",
         if named.len() == 1 { "it" } else { "them" }
-    ))
-    .hints(vec![
-        "bundle the description into one document, then add it again".into(),
-    ]);
+    ));
     for uri in named {
         warning.detail(uri);
     }
     Some(warning)
+}
+
+/// The hint after a description that refers to files a source does not
+/// hold, which the OpenAPI kinds leave out and the adapter never fetches
+/// (OA31-021): bundle them into one file with a widely used OpenAPI tool,
+/// Redocly CLI, which publishers of split descriptions bundle them with
+/// (Lichess's, in the adoption round), then add that file with the same
+/// location, where relative servers still resolve. The location is shown
+/// as a hint repeats a URL.
+pub(super) fn bundle(obi: &str, key: &str, location: Option<&str>) -> String {
+    let (same, location) = match location {
+        Some(location) => (
+            " with the same location",
+            format!(" --location {}", text::hint_url(location)),
+        ),
+        None => ("", String::new()),
+    };
+    format!(
+        "bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file{same}:\n    ob source add {} {} --from '<file>'{location} --replace",
+        hint_document(obi),
+        text::shell(key)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The matches of `ob source add` with `args`.
+    fn add(args: &[&str]) -> ArgMatches {
+        let words = ["ob", "source", "add"].iter().chain(args);
+        let mut matches = crate::commands::root().try_get_matches_from(words).unwrap();
+        while let Some((_, nested)) = matches.remove_subcommand() {
+            matches = nested;
+        }
+        matches
+    }
+
+    /// A description at `location` whose one server is `server`.
+    fn described(server: &str, location: &str) -> OpenApi {
+        let text = format!(
+            r#"{{"openapi":"3.1.0","info":{{"title":"Ledger","version":"1"}},"servers":[{{"url":"{server}"}}],"paths":{{"/ping":{{"get":{{"responses":{{"204":{{"description":"Done"}}}}}}}}}}}}"#
+        );
+        parse(
+            text.as_bytes(),
+            Some(location),
+            &crate::kinds::openapi_options(),
+        )
+        .unwrap()
+    }
+
+    /// A description served by another origin moves the base its relative
+    /// servers resolve against: the warning names the origin calls and
+    /// their credentials go to, and the hint keeps the URL given as the
+    /// location. Absolute servers move nothing, and keep the one sentence.
+    #[test]
+    fn a_redirect_that_moves_relative_servers_names_where_calls_go() {
+        let moved = || {
+            "http://a.test/docs was served by http://cdn.test/ledger.json, after a redirect"
+                .to_owned()
+        };
+        let served = "http://cdn.test/ledger.json";
+        let m = add(&["cdn.obi.json", "ledger", "--from", "http://a.test/docs"]);
+        let warning = redirected(
+            moved(),
+            "http://a.test/docs",
+            Some(served),
+            &described("/v1", served),
+            &m,
+        );
+        assert_eq!(
+            crate::output::lines(&[warning]),
+            [
+                "warning: http://a.test/docs was served by http://cdn.test/ledger.json, after a redirect; that URL is source ledger's location, which its relative servers resolve against, so calls through them, and their credentials, go to http://cdn.test",
+                "hint: to keep the URL given as the location, give the description on standard input with it as --location:",
+                if cfg!(windows) {
+                    "    curl.exe -fsSL http://a.test/docs |"
+                } else {
+                    "    curl -fsSL http://a.test/docs |"
+                },
+                "      ob source add cdn.obi.json ledger --from - --location http://a.test/docs",
+            ]
+        );
+        // A URL given with a query is the placeholder, in both places.
+        let m = add(&[
+            "cdn.obi.json",
+            "ledger",
+            "--from",
+            "http://a.test/docs?key=k",
+            "--replace",
+        ]);
+        let warning = redirected(
+            moved(),
+            "http://a.test/docs?key=k",
+            Some(served),
+            &described("/v1", served),
+            &m,
+        );
+        let lines = crate::output::lines(&[warning]).join("\n");
+        assert!(lines.contains(" '<url>' |\n"), "{lines}");
+        assert!(
+            lines.ends_with("--from - --location '<url>' --replace"),
+            "{lines}"
+        );
+        assert!(!lines.contains("key=k"), "{lines}");
+        let warning = redirected(
+            moved(),
+            "http://a.test/docs",
+            Some(served),
+            &described("https://api.test/v1", served),
+            &m,
+        );
+        assert_eq!(
+            crate::output::lines(&[warning]),
+            [
+                "warning: http://a.test/docs was served by http://cdn.test/ledger.json, after a redirect"
+            ]
+        );
+    }
 }

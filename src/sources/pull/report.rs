@@ -270,15 +270,48 @@ fn verdict_name(verdict: openbindings_schema_comparison::Verdict) -> &'static st
 }
 /// How a source was read: in full, or in part; through which delegate, if
 /// one pulled it; and the kind's words for what may be missing, which follow
-/// ob's after a colon (STYLE S4).
+/// ob's after a colon (STYLE S4), or ob's own for files the description
+/// refers to that the source does not hold.
 pub(super) fn completeness(report: &PullReport, through: &str) -> String {
-    match report.limitation() {
-        None => format!("read in full{through}"),
-        Some(l) => format!(
-            "read in part{through}: {}",
-            text::visible(&word(l.message()))
+    let Some(l) = report.limitation() else {
+        return format!("read in full{through}");
+    };
+    let why = match unread(report).len() {
+        0 => text::visible(&word(l.message())).into_owned(),
+        n => format!(
+            "the description refers to {} ob was not given, so what {} is left out",
+            crate::documents::count(n, "file"),
+            if n == 1 { "it holds" } else { "they hold" }
         ),
+    };
+    format!("read in part{through}: {why}")
+}
+/// The files the description refers to that the pull could not read, as
+/// the built-in OpenAPI kinds' limitation names them (inventory-incomplete,
+/// whose requiredResources lists each URI), without the query or fragment
+/// messages hide; none for another kind's limitation.
+fn unread(report: &PullReport) -> Vec<String> {
+    let Some(details) = report
+        .limitation()
+        .filter(|l| l.code().as_str() == Some("openbindings.openapi.inventory-incomplete"))
+        .and_then(|l| l.details())
+    else {
+        return vec![];
+    };
+    let uris = details
+        .get("inventory")
+        .and_then(|inventory| inventory.get("requiredResources"))
+        .and_then(|resources| resources.elements())
+        .into_iter()
+        .flatten()
+        .filter_map(|uri| uri.as_str().map(|uri| text::public_url(uri).into_owned()));
+    let mut files: Vec<String> = Vec::new();
+    for uri in uris {
+        if !files.contains(&uri) {
+            files.push(uri);
+        }
     }
+    files
 }
 /// The additions of the pull and of a pull run again after applying.
 fn additions(p: &Pulled) -> impl Iterator<Item = &Additions> {
@@ -868,11 +901,16 @@ impl Steps {
         // that moved passes it (panel g16, Opus 2). Whether the data follows
         // the service or holds a copy is the kind's to say, and the Kind
         // Descriptor says it only in words, so the route is a purpose the
-        // reader takes or leaves. ob reads no URL from the data, so <data>
-        // stands for it. The hint is the re-add's, so it is given only where
-        // ob source add can run, for a kind whose check this ob runs
-        // (e2e8-ci F3).
-        if mode == Mode::Check && super::verdict(&p.report) == Status::Done && p.re_add {
+        // reader takes or leaves. A source of a kind --from adds under that
+        // holds a location is re-added from the description there, which
+        // --from fetches again; otherwise <data> stands for the data, since
+        // ob reads no URL from it. The hint is the re-add's, so it is given
+        // only where ob source add can run, for a kind whose check this ob
+        // runs (e2e8-ci F3).
+        if mode == Mode::Check
+            && super::verdict(&p.report) == Status::Done
+            && let Some(re_add) = &p.re_add
+        {
             let mut what = format!(
                 "the check compared {}'s bindings with the source data the document holds",
                 text::visible(&row.key)
@@ -883,12 +921,21 @@ impl Steps {
                     json::quoted(&form.title)
                 ));
             }
-            self.compared.push(format!(
-                "{what}; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add {} {} --kind {} --replace --data '<data>' --dry-run",
+            let add = format!(
+                "ob source add {} {}",
                 hint_document(one(m, "obi")),
-                text::shell(&row.key),
-                text::shell(&row.kind)
-            ));
+                text::shell(&row.key)
+            );
+            self.compared.push(match re_add {
+                ReAdd::From(location) => format!(
+                    "{what}; to see whether the description at its location now changes the source, re-add it from there with --dry-run:\n    {add} --from {} --replace --dry-run",
+                    text::hint_url(location)
+                ),
+                ReAdd::Data => format!(
+                    "{what}; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    {add} --kind {} --replace --data '<data>' --dry-run",
+                    text::shell(&row.kind)
+                ),
+            });
         }
     }
     /// The remedy for a conflict, as the pull page lists them (item 27). When
@@ -1068,22 +1115,75 @@ fn warnings(
 ) {
     let dry = flag(m, "dry-run");
     let key = text::visible(&row.key);
-    for loss in latest(p).omitted().into_iter().flatten() {
-        // A conflict is a row of the report; its remedy is a next step.
+    // What the pull left out, other than as a conflict, which is a row of
+    // the report whose remedy is a next step; and what the additions lose.
+    // Each is one warning for each way it is said, in the order first met,
+    // naming each item below it: a large description says the same for
+    // hundreds of operations or bindings.
+    let mut omissions = Alike::default();
+    for (i, loss) in latest(p).omitted().into_iter().flatten().enumerate() {
         if loss.status() == OmittedStatus::Conflict {
             continue;
         }
-        notes.warn(format!("{key}: {}", omitted(&loss)));
+        let rule = loss
+            .rule()
+            .map(|rule| format!(" under {}", text::visible(&word(rule))))
+            .unwrap_or_default();
+        let message = text::visible(&word(loss.message())).into_owned();
+        // One that names no item is said alone, in its place.
+        let item = loss
+            .item()
+            .map(|item| text::visible(&word(item)).into_owned());
+        let alone = item.is_none().then_some(i);
+        omissions.add((loss.status().as_str(), rule, message, alone), item);
     }
+    for ((status, rule, message, _), items) in omissions.0 {
+        notes.warn(match items.as_slice() {
+            [] => Warning::new(format!("{key}: {status}{rule}: {message}")),
+            [item] => Warning::new(format!("{key}: {status} {item}{rule}: {message}")),
+            _ => alike(
+                format!("{key}: {status} {} items{rule}: {message}", items.len()),
+                items,
+            ),
+        });
+    }
+    // The files the description refers to that ob was not given, which a
+    // bundled description holds.
+    let files = unread(&p.report);
+    if !files.is_empty() {
+        let location = match &p.re_add {
+            Some(ReAdd::From(location)) => Some(location.as_str()),
+            _ => None,
+        };
+        let hint = super::from::bundle(one(m, "obi"), &row.key, location);
+        let head = format!(
+            "{key}: {} the description refers to {} not given to ob",
+            crate::documents::count(files.len(), "file"),
+            if files.len() == 1 { "was" } else { "were" }
+        );
+        notes.warn(alike(head, files).hints(vec![hint]));
+    }
+    let mut lost = Alike::default();
     for (a, _) in added(p) {
         for loss in a.lossy().into_iter().flatten() {
-            notes.warn(format!(
-                "{key}: bindings/{}: {} ({})",
-                text::visible(&word(a.binding())),
-                text::visible(&word(loss.message())),
-                text::visible(&word(loss.reason_code()))
-            ));
+            let said = (
+                text::visible(&word(loss.message())).into_owned(),
+                text::visible(&word(loss.reason_code())).into_owned(),
+            );
+            lost.add(
+                said,
+                format!("bindings/{}", text::visible(&word(a.binding()))),
+            );
         }
+    }
+    for ((message, reason), bindings) in lost.0 {
+        notes.warn(match bindings.as_slice() {
+            [binding] => Warning::new(format!("{key}: {binding}: {message} ({reason})")),
+            _ => alike(
+                format!("{key}: {} bindings: {message} ({reason})", bindings.len()),
+                bindings,
+            ),
+        });
     }
     // An addition is brought in by what needs it, so one nothing needs is
     // left, and the pull says so (choice 77, item 25). One --add left, or a
@@ -1147,6 +1247,32 @@ fn warnings(
             if dry { "would not be" } else { "was not" }
         ));
     }
+}
+/// Items a warning says the same of, by what it says, in the order first
+/// met: each way it is said, and the items in their order.
+struct Alike<S>(Vec<(S, Vec<String>)>);
+impl<S> Default for Alike<S> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+impl<S: PartialEq> Alike<S> {
+    fn add(&mut self, said: S, item: impl Into<Option<String>>) {
+        let item = item.into();
+        match self.0.iter_mut().find(|(alike, _)| *alike == said) {
+            Some((_, items)) => items.extend(item),
+            None => self.0.push((said, item.into_iter().collect())),
+        }
+    }
+}
+/// One warning for items it says the same of: `message`, then each item,
+/// as many as text shows.
+fn alike(message: String, items: Vec<String>) -> Warning {
+    let mut warning = Warning::new(message).capped();
+    for item in items {
+        warning.detail(item);
+    }
+    warning
 }
 /// A conflict's row: the item, what the document holds that it meets and
 /// through what, and which of an operation's schemas differ (item 27),

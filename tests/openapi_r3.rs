@@ -475,6 +475,7 @@ fn replacing_source_data_and_checking_pulled_bindings_answer_different_questions
     );
     assert!(notes(&dry_run).contains("would replace source api"));
     assert_eq!(work.read("sample.obi.json"), original);
+    let unbound = "the source add left 1 binding of source api failing";
     let replace_then_check = |code| {
         let replaced = work.filter(
             &[&add("-")[..], &["--replace"]].concat(),
@@ -486,13 +487,35 @@ fn replacing_source_data_and_checking_pulled_bindings_answer_different_questions
             &replaced.stdout,
             code,
         );
+        notes(&replaced).to_owned()
     };
-    replace_then_check(0);
+    assert!(!replace_then_check(0).contains(unbound));
     let mut moved = get();
     moved["operationId"] = "moved".into();
     description["paths"] = json!({"/moved":{"get":moved}});
     work.file("source.json", json!({"document":description}).to_string());
-    replace_then_check(1);
+    // The replace says which binding the new description no longer has a
+    // target for, as ob validate --kinds does, and the check finds it.
+    let said = replace_then_check(1);
+    assert!(
+        said.contains(&format!(
+            "warning: {unbound} {KIND_31}'s check, so a call through it is refused\n  "
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains(": binding read.api: the embedded OpenAPI document has no path /read (at /bindings/read.api/data/path)\n"),
+        "{said}"
+    );
+    let dry_run = work.run(
+        &[&add("sample.obi.json")[..], &["--replace", "--dry-run"]].concat(),
+        0,
+    );
+    assert!(
+        notes(&dry_run).contains("warning: the source add would leave 1 binding of source api failing local.openapi-3.1.r3's check, so a call through it is refused\n  binding read.api: the embedded OpenAPI document has no path /read (at /bindings/read.api/data/path)\n"),
+        "{}",
+        notes(&dry_run)
+    );
 }
 
 #[test]
@@ -1279,10 +1302,11 @@ fn from_warns_of_relative_servers_without_a_location_and_resources_it_lacks() {
         said.contains("the description refers to a resource it does not hold, so the operations that use it cannot be called\n  https://api.example.test/v1/pets.yaml"),
         "{said}"
     );
-    // A query in the location is stored, and never shown.
+    // A query in the location is stored, and never shown: a mark says
+    // one was left out.
     assert!(
         said.contains(
-            "the location of source api, https://api.example.test/v1/openapi.yaml, holds a query"
+            "the location of source api, https://api.example.test/v1/openapi.yaml?..., holds a query"
         ),
         "{said}"
     );
@@ -1291,6 +1315,220 @@ fn from_warns_of_relative_servers_without_a_location_and_resources_it_lacks() {
     assert_eq!(
         doc["sources"]["api"]["data"]["location"],
         "https://api.example.test/v1/openapi.yaml?token=1"
+    );
+}
+
+/// The kinds read a source that holds only a location by fetching it, which
+/// this ob's adapter never does: the refusal, at add and at pull, names
+/// --from with that location, the placeholder for one whose query messages
+/// hide, and nothing for a location --from would not fetch.
+#[test]
+fn a_location_only_source_is_refused_with_the_way_to_embed_it() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let before = work.read("doc.obi.json");
+    let refused = |location: &str| {
+        let data = json!({"location": location}).to_string();
+        let output = work.run(
+            &[
+                "source",
+                "add",
+                "doc.obi.json",
+                "api",
+                "--kind",
+                KIND_31,
+                "--data",
+                &data,
+            ],
+            2,
+        );
+        assert_eq!(work.read("doc.obi.json"), before);
+        notes(&output).to_owned()
+    };
+    let said = refused("https://api.example.test/openapi.json");
+    assert!(
+        said.contains("(openbindings.openapi.document-retrieval-unimplemented)\nhint: --from fetches the description at the location and embeds it:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.json\n"),
+        "{said}"
+    );
+    let said = refused("https://api.example.test/openapi.json?key=secret");
+    assert!(said.contains("--from '<url>'\n"), "{said}");
+    assert!(!said.contains("secret"), "{said}");
+    assert!(!refused("urn:example:api").contains("--from"));
+
+    let mut doc: Value = serde_json::from_str(&before).unwrap();
+    doc["sources"] = json!({"api": {"kind": KIND_31, "data": {"location": "https://api.example.test/openapi.json"}}});
+    work.file("doc.obi.json", doc.to_string());
+    let output = work.run(&["source", "pull", "doc.obi.json", "api"], 2);
+    assert!(
+        notes(&output).contains("hint: --from fetches the description at the location and embeds it:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.json --replace\n"),
+        "{}",
+        notes(&output)
+    );
+}
+
+/// A passing check re-adds a source that holds a location from the
+/// description there, which --from fetches again, a location whose query
+/// messages hide as the placeholder; one with no location keeps the data's
+/// placeholder.
+#[test]
+fn a_passing_check_re_adds_a_located_source_from_its_location() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    work.file(
+        "api.yaml",
+        tasks_yaml("3.1.0", Some("https://api.example.test/v1")),
+    );
+    let compared =
+        "hint: the check compared api's bindings with the source data the document holds";
+    for (location, again) in [
+        (
+            Some("https://api.example.test/openapi.yaml"),
+            "to see whether the description at its location now changes the source, re-add it from there with --dry-run:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.yaml --replace --dry-run\n",
+        ),
+        (
+            Some("https://api.example.test/openapi.yaml?key=secret"),
+            "re-add it from there with --dry-run:\n    ob source add doc.obi.json api --from '<url>' --replace --dry-run\n",
+        ),
+        (
+            None,
+            "to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add doc.obi.json api --kind local.openapi-3.1.r3 --replace --data '<data>' --dry-run\n",
+        ),
+    ] {
+        let mut args = add_from("doc.obi.json", "api", "api.yaml");
+        args.extend(["--replace".into(), "--pull".into()]);
+        if let Some(location) = location {
+            args.extend(["--location".into(), location.into()]);
+        }
+        run_owned(&work, &args, 0);
+        let output = work.run(&["source", "pull", "doc.obi.json", "--check"], 0);
+        let said = notes(&output);
+        assert!(said.contains(compared), "{location:?}: {said}");
+        assert!(said.ends_with(again), "{location:?}: {said}");
+        assert!(!said.contains("secret"), "{said}");
+    }
+}
+
+/// What many additions lose alike is one warning naming each binding, as
+/// many as text shows, with a count of the rest; the JSON report lists
+/// every one, and one binding keeps its own line. So is what a pull leaves
+/// out alike.
+#[test]
+fn alike_losses_are_one_warning_with_the_bindings_below_it() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let headed = |n: usize| {
+        let mut paths = serde_json::Map::new();
+        for i in 0..n {
+            paths.insert(
+                format!("/r{i:02}"),
+                json!({"get":{"operationId":format!("r{i:02}"),"responses":{"200":{
+                    "description":"Done",
+                    "headers":{"ETag":{"schema":{"type":"string"}}}
+                }}}}),
+            );
+        }
+        work.file(
+            "api.json",
+            api("3.1.0", "https://api.example.test", Value::Object(paths)).to_string(),
+        );
+    };
+    let lost = "The success responses declare headers, which the operation's output does not carry. (openbindings.openapi.response-headers-not-projected)";
+    headed(12);
+    let args = [
+        "source",
+        "add",
+        "doc.obi.json",
+        "api",
+        "--from",
+        "api.json",
+        "--pull",
+        "--dry-run",
+    ];
+    let said = notes(&work.run(&args, 0)).to_owned();
+    let mut expected = format!("\nwarning: api: 12 bindings: {lost}\n");
+    for i in 0..10 {
+        expected.push_str(&format!("  bindings/r{i:02}.api\n"));
+    }
+    expected.push_str("  and 2 more; -F json lists them all\n");
+    assert!(said.contains(&expected), "{said}");
+    let report: Value =
+        serde_json::from_slice(&work.run(&[&args[..], &["-F", "json"]].concat(), 0).stdout)
+            .unwrap();
+    let warning = report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["message"] == format!("api: 12 bindings: {lost}"))
+        .expect("the grouped warning");
+    assert_eq!(warning["details"].as_array().unwrap().len(), 12);
+    assert_eq!(warning["details"][11], "bindings/r11.api");
+    headed(1);
+    let said = notes(&work.run(&args, 0)).to_owned();
+    assert!(
+        said.contains(&format!("\nwarning: api: bindings/r00.api: {lost}\n")),
+        "{said}"
+    );
+    // What the pull leaves out alike is one warning too, naming each item.
+    let mut paths = serde_json::Map::new();
+    for i in 0..6 {
+        for name in ["a", "b"] {
+            paths.insert(
+                format!("/p{i}/{{{name}}}"),
+                json!({"get":{
+                    "operationId": format!("g{i}{name}"),
+                    "parameters":[{"name":name,"in":"path","required":true,"schema":{"type":"string"}}],
+                    "responses":{"204":{"description":"Done"}}
+                }}),
+            );
+        }
+    }
+    work.file(
+        "api.json",
+        api("3.1.0", "https://api.example.test", Value::Object(paths)).to_string(),
+    );
+    let said = notes(&work.run(&args, 0)).to_owned();
+    assert!(
+        said.contains("\nwarning: api: implementation-unsupported 12 items: Another Paths key equals this one once template names are disregarded, so both are unusable (OA31-027).\n  operations/g0a\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("\n  and 2 more; -F json lists them all\n"),
+        "{said}"
+    );
+}
+
+/// A description that refers to files the source does not hold is read in
+/// part: the pull says so plainly, lists each file and, as the add does,
+/// names a bundler and the add that takes the bundled file with the same
+/// location.
+#[test]
+fn files_a_description_refers_to_are_named_with_a_way_to_bundle_them() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let mut text = tasks_yaml("3.1.0", Some("https://api.example.test/v1"));
+    text.push_str("  /pets:\n    $ref: 'pets.yaml'\n");
+    work.file("api.yaml", text);
+    let mut args = add_from("doc.obi.json", "api", "api.yaml");
+    args.extend([
+        "--location".into(),
+        "https://api.example.test/v1/openapi.yaml".into(),
+    ]);
+    let bundle = "hint: bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file with the same location:\n    ob source add doc.obi.json api --from '<file>' --location https://api.example.test/v1/openapi.yaml --replace\n";
+    let said = notes(&run_owned(&work, &args, 0)).to_owned();
+    assert!(
+        said.contains(&format!(
+            "\n  https://api.example.test/v1/pets.yaml\n{bundle}"
+        )),
+        "{said}"
+    );
+    let said = notes(&work.run(&["source", "pull", "doc.obi.json", "api"], 0)).to_owned();
+    assert!(
+        said.starts_with("api   local.openapi-3.1.r3   read in part: the description refers to 1 file ob was not given, so what it holds is left out\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("\nwarning: api: 1 file the description refers to was not given to ob\n  https://api.example.test/v1/pets.yaml\n{bundle}")),
+        "{said}"
     );
 }
 
