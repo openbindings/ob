@@ -494,12 +494,14 @@ fn data(description: &OpenApi, location: Option<&str>) -> Result<JsonValue> {
 }
 
 /// The warning for a location that holds a query, which the document
-/// stores: a query can hold a secret (Decision 4).
+/// stores: a query can hold a secret (Decision 4). The location is shown
+/// as messages show a URL, without its query, and `?...` marks where the
+/// query was left out, so the URL shown is not taken for the whole.
 fn query(key: &str, location: Option<&str>) -> Option<Warning> {
     let location = location?;
     fluent_uri::Uri::parse(location).ok()?.query()?;
     Some(Warning::new(format!(
-        "the location of source {}, {}, holds a query, which the document stores with it; a query can hold a secret such as a key",
+        "the location of source {}, {}?..., holds a query, which the document stores with it; a query can hold a secret such as a key",
         text::visible(key),
         text::public_url(location)
     )))

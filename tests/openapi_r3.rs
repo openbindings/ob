@@ -1302,10 +1302,11 @@ fn from_warns_of_relative_servers_without_a_location_and_resources_it_lacks() {
         said.contains("the description refers to a resource it does not hold, so the operations that use it cannot be called\n  https://api.example.test/v1/pets.yaml"),
         "{said}"
     );
-    // A query in the location is stored, and never shown.
+    // A query in the location is stored, and never shown: a mark says
+    // one was left out.
     assert!(
         said.contains(
-            "the location of source api, https://api.example.test/v1/openapi.yaml, holds a query"
+            "the location of source api, https://api.example.test/v1/openapi.yaml?..., holds a query"
         ),
         "{said}"
     );
