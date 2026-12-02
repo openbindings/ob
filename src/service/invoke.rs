@@ -72,6 +72,19 @@ impl<'a> Options<'a> {
         }
         cmd
     }
+    /// The `i`th --input as a command ob prints gives it: a file or standard
+    /// input as given, and an inline value as a placeholder, since it may
+    /// hold a secret, such as a password, that a hint would copy into a log
+    /// (`'<value>'`, or with several, `'<value 2>'`).
+    fn input<'s>(&self, i: usize, input: &'s str) -> std::borrow::Cow<'s, str> {
+        if input == "-" || crate::values::file(input).is_some() {
+            return text::shell(input);
+        }
+        match crate::values::position(i, self.inputs.len()) {
+            Some(n) => format!("'<value {n}>'").into(),
+            None => "'<value>'".into(),
+        }
+    }
     /// The call again through `binding`, with every other option as given, so
     /// a hint never turns a preflight into a call (STYLE S6).
     fn retry(&self, binding: &Binding) -> String {
@@ -89,14 +102,15 @@ impl<'a> Options<'a> {
     }
     fn again(&self, binding: &Binding, same_source: bool) -> String {
         let mut cmd = self.command(Some(binding.key()));
-        for input in &self.inputs {
-            cmd.push_str(&format!(" --input {}", text::shell(input)));
+        for (i, input) in self.inputs.iter().enumerate() {
+            cmd.push_str(&format!(" --input {}", self.input(i, input)));
         }
         if let Some(context) = self.context.filter(|_| same_source) {
             cmd.push_str(&format!(" --context {}", text::shell(context)));
         }
         for (given, flag) in [
             (self.yes && same_source, " --yes"),
+            (self.no_input, " --no-input"),
             (self.frames, " --frames"),
             (self.preflight, " --preflight"),
         ] {
@@ -581,7 +595,8 @@ async fn execute(
                     {
                         err.hints.push(LONGER.into());
                     }
-                    err.hints.extend(call.elsewhere(explanation.as_ref()));
+                    err.hints
+                        .extend(call.elsewhere(explanation.as_ref(), context.as_ref()));
                     err.hints.extend(call.fetched(explanation.as_ref()));
                     return Err(call.other_bindings(err, unsent, &op, registry));
                 }
@@ -951,9 +966,19 @@ impl Call<'_> {
     /// kind's words for the context that names another destination, and
     /// how to give it. The one server a description declares can be wrong
     /// or a placeholder, and its kind asks for nothing then. ob context set
-    /// replaces the stored object, so the hint names what it holds.
-    fn elsewhere(&self, explanation: Option<&kinds::Explanation>) -> Option<String> {
+    /// replaces the stored object, so the hint names what it holds. None
+    /// when a proxy was to carry the call, whose connection it was, or when
+    /// the context the call carried, `context`, already names another
+    /// destination.
+    fn elsewhere(
+        &self,
+        explanation: Option<&kinds::Explanation>,
+        context: Option<&Context>,
+    ) -> Option<String> {
         let hop = explanation?.unsent()?;
+        if hop.proxy.is_some() || self.provider.destination_given(context) {
+            return None;
+        }
         let words = self.provider.destination().filter(|_| hop.unconnected())?;
         let how = match self.one_call() {
             Some(given) => format!("add it to {given}"),
@@ -1036,6 +1061,19 @@ impl Call<'_> {
             explanation.refusal = self
                 .provider
                 .refusal_reason(&request, sent.value(1).as_ref());
+        } else if error.code() == "ERR_REFUSED"
+            && error.data().is_none()
+            && self.provider.one_value_per_call()
+        {
+            // A built-in kind that carries one input value per call refuses
+            // a second before anything is sent. ob sent them, so it says so.
+            explanation.refusal = Some(kinds::KindRefusal {
+                code: String::new(),
+                words: format!(
+                    "it takes one input value per call, and {} were given",
+                    sent.count()
+                ),
+            });
         }
         explanation
     }
@@ -1272,7 +1310,9 @@ impl Call<'_> {
                     quoted(self.binding.key()),
                     quoted(self.binding.source_key())
                 );
-                crate::output::result(answer, self.warnings).map_err(Error::output)?;
+                // A reader that went away leaves the answer's status.
+                let written = crate::output::result(answer, self.warnings);
+                crate::output::unless_gone(written).map_err(Error::output)?;
                 if let Some(ch) = &challenge {
                     return Err(self.unmet(ch, context.as_ref()));
                 }
@@ -1359,10 +1399,21 @@ impl Call<'_> {
             id if id != "built-in" => self.delegate_hint(id),
             _ => {
                 let b_arg = (!self.opts.bindings.is_empty()).then(|| self.binding.key());
+                // After the server rejected the credentials, what the stored
+                // object lacks of the challenge is not why the call failed,
+                // so the hint does not say it; what replacing the object
+                // drops it still says.
+                let replaced = self.replaced(ch).map(|replaced| match rejected {
+                    Some(_) => Replaced {
+                        lacks: Vec::new(),
+                        ..replaced
+                    },
+                    None => replaced,
+                });
                 let supply = match self.one_call() {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-                    None => self.set_stores(self.replaced(ch)),
+                    None => self.set_stores(replaced),
                 };
                 // Preflight answers from the context the call would get, so
                 // after the server rejected it, preflight finds nothing
@@ -1370,8 +1421,13 @@ impl Call<'_> {
                 if rejected.is_some() {
                     supply
                 } else {
+                    let no_input = if self.opts.no_input {
+                        " --no-input"
+                    } else {
+                        ""
+                    };
                     format!(
-                        "{} --preflight prints what to supply; {supply}",
+                        "{}{no_input} --preflight prints what to supply; {supply}",
                         self.opts.command(b_arg)
                     )
                 }
@@ -1749,7 +1805,10 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             }
             Some(OutputEvent::Complete) => {
                 if frames {
-                    writeln!(out, "{{\"kind\":\"complete\"}}").map_err(Error::undelivered)?;
+                    // The call is over, so a reader that went away leaves
+                    // its answer.
+                    let written = writeln!(out, "{{\"kind\":\"complete\"}}");
+                    crate::output::unless_gone(written).map_err(Error::undelivered)?;
                 }
                 return Ok(None);
             }

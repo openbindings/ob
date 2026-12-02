@@ -743,6 +743,7 @@ mod tests {
             quiet: false,
             report: Some(json::Documents::default()),
             warnings: &warned,
+            gone: Default::default(),
         };
         let checks = Checks::run("t.obi.json", &doc, &loaded, &output, &registry).unwrap();
         assert_eq!((checks.status(), checks.failed()), (Status::Done, 0));

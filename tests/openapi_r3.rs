@@ -547,6 +547,35 @@ fn live_refusal_uses_the_actual_input_and_keeps_portable_error_data_empty() {
     );
 }
 
+/// A binding takes one input value a call; a second is refused before
+/// anything is sent, and ob says so, with how many were given.
+#[test]
+fn a_second_input_value_is_refused_with_its_count() {
+    let work = Work::new();
+    let doc = document(
+        KIND_31,
+        json!({"document":api(
+            "3.1.0", "https://example.test", json!({"/read":{"get":get()}}),
+        )}),
+        json!({"path":"/read","method":"get"}),
+    );
+    work.file("sample.obi.json", doc.to_string());
+    let args = [
+        "invoke",
+        "sample.obi.json",
+        "read",
+        "--input",
+        "{}",
+        "--input",
+        "{}",
+    ];
+    let result = work.run(&args, 3);
+    assert_eq!(
+        notes(&result),
+        "using binding read.http\nerror: read.http refused the call: it takes one input value per call, and 2 were given (ERR_REFUSED)\n"
+    );
+}
+
 // The listener never forwards a request. It records the received request
 // and answers it locally, including when acting as an HTTP proxy.
 #[derive(Debug)]
@@ -759,6 +788,28 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     assert_eq!(direct.field("user-agent"), Some(agent));
     assert_eq!(direct.field("proxy-authorization"), None);
     proxy.empty();
+
+    // A proxy that cannot be reached is named, and no base URL is offered:
+    // the service's address was never the trouble.
+    let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = reserved.local_addr().unwrap();
+    drop(reserved);
+    let unreached = work
+        .ob(INVOKE)
+        .env("HTTP_PROXY", format!("http://{closed}"))
+        .output()
+        .unwrap();
+    expect(&unreached, 2);
+    let said = notes(&unreached);
+    assert!(
+        said.contains(&format!(
+            "nothing was sent to {} through the proxy {closed}: connection or TLS establishment failed (ERR_EXECUTION_FAILED)",
+            destination.origin
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("server.baseUrl"), "{said}");
+    destination.empty();
 
     for invalid in ["socks5://127.0.0.1:3", "http://127.0.0.1:65536"] {
         let failed = work.ob(INVOKE).env("HTTP_PROXY", invalid).output().unwrap();

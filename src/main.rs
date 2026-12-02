@@ -293,10 +293,13 @@ fn main() -> ExitCode {
     service::no_core_dumps();
     let failure = match run() {
         Ok(code) => match output::finish() {
-            Err(error) if error.kind() != io::ErrorKind::BrokenPipe => error,
+            Err(error) if !output::gone(&error) => error,
             _ => return ExitCode::from(code),
         },
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return ExitCode::SUCCESS,
+        // A command with an answer to give keeps it when standard output's
+        // reader goes away (output::gone); one that stops here had only
+        // output to give, such as a page or a document, and is done.
+        Err(error) if output::gone(&error) => return ExitCode::SUCCESS,
         Err(error) => error,
     };
     let _ = output::diagnostic(&mut output::stderr(), "error", obi::reason(&failure));

@@ -339,7 +339,7 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
         .exact(
             2,
             "",
-            "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\n",
+            "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '<value>'\n",
         );
     // An ordered list passes over only bindings ob cannot invoke.
     d.invoke(&[
@@ -365,7 +365,7 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
     d.invoke(&["createTask", "--binding", "httpApi", "--input", input]).exact(
         3,
         "",
-        "error: createTask has 2 bindings through source httpApi; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke tasks.obi.json createTask --binding createTask.http2 --input '{\"title\":\"Plan\"}'\n",
+        "error: createTask has 2 bindings through source httpApi; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '<value>'\nhint: ob invoke tasks.obi.json createTask --binding createTask.http2 --input '<value>'\n",
     );
 }
 /// Several bindings ob can invoke, one through a delegate: without
@@ -391,7 +391,7 @@ fn several_invocable_bindings_are_listed_and_an_ordered_list_uses_the_first() {
     run(&[]).exact(
         3,
         "",
-        "error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  b          s        fixture.echo\n  b.remote   remote   fixture.delegate   preference 3, through delegate d_91c2\nhint: ob invoke two echo --binding b --input 1\nhint: ob invoke two echo --binding b.remote --input 1\n",
+        "error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  b          s        fixture.echo\n  b.remote   remote   fixture.delegate   preference 3, through delegate d_91c2\nhint: ob invoke two echo --binding b --input '<value>'\nhint: ob invoke two echo --binding b.remote --input '<value>'\n",
     );
     run(&["--binding", "b.remote", "--binding", "b"]).exact(0, "1\n", "using binding b.remote\n");
     run(&["--binding", "remote", "--binding", "s"]).exact(0, "1\n", "using binding b.remote\n");
@@ -1348,8 +1348,11 @@ fn a_record_open_to_others_or_that_is_no_file_stops_nothing_else() {
         clear();
         spoil();
         let cause = format!("{shown} {what}");
+        // A record opened to others is closed again; any other is removed.
         let remedy = if directory {
             format!("rm -r {shown} removes it")
+        } else if how == "open" {
+            format!("chmod 600 {shown}")
         } else {
             remove.to_owned()
         };
@@ -1761,7 +1764,9 @@ fn no_input_asks_nothing_at_a_terminal() {
     let unasked = d.invoke(&["listTasks"]);
     assert_eq!(unasked.code, 3);
     let refused = terminal(&d, &call, &[]);
-    assert_eq!((refused.code, refused.err), (3, unasked.err));
+    // The hint keeps --no-input, so pasting it asks nothing either.
+    let kept = unasked.err.replace("--preflight", "--no-input --preflight");
+    assert_eq!((refused.code, refused.err), (3, kept));
     let preflight = terminal(&d, &[&call[..], &["--preflight"]].concat(), &[]);
     assert_eq!(preflight.code, 3);
     assert!(!preflight.err.contains("> "), "{}", preflight.err);
@@ -2347,7 +2352,7 @@ fn copyable_commands_name_standard_input_by_its_placeholder() {
         .exact(
             3,
             "",
-            "error: createTask has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke '<obi>' createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke '<obi>' createTask --binding createTask.http2 --input '{\"title\":\"Plan\"}'\n",
+            "error: createTask has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke '<obi>' createTask --binding createTask.http --input '<value>'\nhint: ob invoke '<obi>' createTask --binding createTask.http2 --input '<value>'\n",
         );
     d.run(&["invoke", "-", "listTasks"], TASKS).exact(
         3,
@@ -3015,6 +3020,12 @@ hint: if the service is elsewhere, give its host as the context member host: ";
 "
             ),
         );
+    // A context that names the destination already went where it says, so
+    // no hint offers it again.
+    fs::write(d.path("ctx.json"), r#"{"host":"far.test"}"#).unwrap();
+    let given = d.run(&["invoke", "far", "echo", "--context", "@ctx.json"], "");
+    assert_eq!(given.code, 2, "{}", given.err);
+    assert!(!given.err.contains("hint:"), "{}", given.err);
     // A request that reached a server is no failure to connect.
     fs::write(
         d.path("far"),
@@ -3038,7 +3049,7 @@ fn what_a_calls_requests_showed_says_what_its_error_does_not() {
         r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.echo"},"local":{"kind":"fixture.echo"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unsent"},"echo.local":{"operation":"echo","source":"local","data":"echo"}}}"#,
     )
     .unwrap();
-    let unsent = "error: echo.api could not reach its service: nothing was sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\nhint: ob invoke two echo --binding echo.local --input 1 calls it through source local\n";
+    let unsent = "error: echo.api could not reach its service: nothing was sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\nhint: ob invoke two echo --binding echo.local --input '<value>' calls it through source local\n";
     let args = [
         "invoke",
         "two",
@@ -3057,7 +3068,10 @@ fn what_a_calls_requests_showed_says_what_its_error_does_not() {
         "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_EXECUTION_FAILED\"}}\n",
         &format!(
             "using binding echo.api\n{}",
-            unsent.replace("--input 1 calls", "--input 1 --frames calls")
+            unsent.replace(
+                "--input '<value>' calls",
+                "--input '<value>' --frames calls"
+            )
         ),
     );
     let call = |mode: &str| {
@@ -3582,7 +3596,7 @@ fn a_binding_name_that_identifies_nothing_lists_suggests_or_maps_a_source() {
     call(&["--input", "1"]).exact(
         3,
         "",
-        &format!("error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n{rows}hint: ob invoke two echo --binding echo.zeta --input 1\nhint: ob invoke two echo --binding echo.alpha --input 1\n"),
+        &format!("error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n{rows}hint: ob invoke two echo --binding echo.zeta --input '<value>'\nhint: ob invoke two echo --binding echo.alpha --input '<value>'\n"),
     );
 }
 /// A binding that could not reach its service sent nothing, so the hint
@@ -3606,7 +3620,7 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
     .exact(
         2,
         "",
-        "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input 1 calls it through source local\n",
+        "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input '<value>' calls it through source local\n",
     );
     // consumer C8: --preflight prints the error: line the call would print,
     // with the same next tries, each kept a preflight.
@@ -3620,7 +3634,7 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
     .exact(
         2,
         "",
-        "error: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input 1 --preflight checks it through source local\n",
+        "error: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input '<value>' --preflight checks it through source local\n",
     );
     // A binding through the same source keeps the context and the
     // confirmation; one through another source gets neither, and every other
@@ -3641,7 +3655,7 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
         2,
         "{\"kind\":\"error\",\"error\":{\"code\":\"example.openapi.unreachable\",\"data\":\"Could not connect to api.test:443, so the request was not sent.\"}}\n",
         &format!(
-            "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.api2 --input 1 --context {} --yes --frames --timeout 1m30s calls it through source api\nhint: ob invoke two echo --binding echo.local --input 1 --frames --timeout 1m30s calls it through source local\n",
+            "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.api2 --input '<value>' --context {} --yes --frames --timeout 1m30s calls it through source api\nhint: ob invoke two echo --binding echo.local --input '<value>' --frames --timeout 1m30s calls it through source local\n",
             at("ctx.json")
         ),
     );
@@ -3669,7 +3683,8 @@ fn a_hint_that_gives_the_call_again_keeps_its_options() {
             .map(str::to_owned)
             .collect()
     };
-    let input = r#"--input '{"title":"Plan"}'"#;
+    // An inline value is a placeholder, since it may hold a secret.
+    let input = "--input '<value>'";
     let context = at("ctx.json");
     // No binding named, and several through the source named.
     for named in [&[][..], &["--binding", "httpApi"]] {

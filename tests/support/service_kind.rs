@@ -50,7 +50,7 @@ pub(super) fn registry() -> Registry {
                 .with_replaced(std::rc::Rc::new(reelected));
         }
         if kind == "fixture.located" {
-            provider = provider.with_destination("its host as the context member host");
+            provider = provider.with_destination("its host as the context member host", "/host");
         }
         registry.register(provider);
     }
@@ -156,6 +156,7 @@ fn hop(origin: &str, status: Option<u16>, credentials: &[(&str, &str)]) -> Hop {
                 context: Some(at.to_string()),
             })
             .collect(),
+        proxy: None,
     }
 }
 impl Fixture {

@@ -89,6 +89,10 @@ pub struct Hop {
     pub bound: Option<Bound>,
     /// The credentials it carried.
     pub credentials: Vec<Carried>,
+    /// The proxy it went through, by its host and port, when one carried
+    /// it: a connection that could not be made was then the proxy's, or
+    /// one through it.
+    pub proxy: Option<String>,
 }
 
 impl Hop {
@@ -354,10 +358,15 @@ impl Exchange {
     /// about a call whose error says nothing of them: lowercase, no final
     /// period. None for a call that sent no request. A limit of ob's that
     /// ended the last request is named in place of the transport's words,
-    /// and the `Retry-After` value of the response the call ended on
+    /// a proxy that a connection which could not be made went through is
+    /// named, and the `Retry-After` value of the response the call ended on
     /// follows its status.
     pub fn said(&self) -> Option<String> {
         let last = self.hops.last()?;
+        let through = match &last.proxy {
+            Some(proxy) if last.unconnected() => format!(" through the proxy {proxy}"),
+            _ => String::new(),
+        };
         let with_failure = |said: String| match (last.bound, &last.failure) {
             (Some(bound), _) => format!("{said}: {}", bound.words(last.status.is_some())),
             (None, Some(failure)) => format!("{said}: {failure}"),
@@ -365,7 +374,7 @@ impl Exchange {
         };
         Some(match last.status {
             _ if self.unsent().is_some() => {
-                with_failure(format!("nothing was sent to {}", last.origin))
+                with_failure(format!("nothing was sent to {}{through}", last.origin))
             }
             Some(status) => with_failure(format!(
                 "{} answered with status {status}{}",
@@ -373,7 +382,7 @@ impl Exchange {
                 self.retry_after()
             )),
             None if !last.dispatched => with_failure(format!(
-                "stopped before sending the request to {}",
+                "stopped before sending the request to {}{through}",
                 last.origin
             )),
             None => match last.bound {
@@ -400,6 +409,7 @@ mod tests {
             failure: None,
             bound: None,
             credentials: Vec::new(),
+            proxy: None,
         }
     }
     const CONNECT: &str = CONNECT_FAILED;
@@ -451,7 +461,7 @@ mod tests {
                 hop("https://api.test", Some(307), true),
                 Hop {
                     origin: "https://b.test".into(),
-                    ..unconnected
+                    ..unconnected.clone()
                 },
             ],
             ..Default::default()
@@ -464,6 +474,20 @@ mod tests {
             )
         );
         assert!(!redirected.answered());
+        // A connection through a proxy is the proxy's to make.
+        let proxied = Exchange {
+            hops: vec![Hop {
+                proxy: Some("127.0.0.1:3128".into()),
+                ..unconnected.clone()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            proxied.said().as_deref(),
+            Some(
+                "nothing was sent to https://api.test through the proxy 127.0.0.1:3128: connection or TLS establishment failed"
+            )
+        );
         let none = Exchange::default();
         assert_eq!(
             (none.unsent(), none.said(), none.answered()),

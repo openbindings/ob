@@ -141,10 +141,16 @@ fn flush(line: &mut String, run: &mut String) {
 
 /// The forms a response most often repeats a credential in: as it was
 /// sent; inside a JSON string, escaped as JSON encoders escape it, with
-/// and without `\/` and `\u` escapes for what is not ASCII; and
+/// and without `\/` and `\u` escapes for what is not ASCII;
 /// percent-encoded as the OpenAPI client encodes a query value, which a
-/// server repeating the request's URL shows. Empty for an empty value.
+/// server repeating the request's URL shows; and in Base64 and Base64url
+/// (RFC 4648), padded or not, as HTTP Basic carries a credential and as a
+/// server that decodes one may echo it. Empty for an empty value.
 pub fn forms(value: &str) -> Vec<String> {
+    use base64::{
+        Engine,
+        engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
+    };
     if value.is_empty() {
         return Vec::new();
     }
@@ -153,6 +159,9 @@ pub fn forms(value: &str) -> Vec<String> {
         forms.push(json_escaped(value, solidus, ascii));
     }
     forms.push(percent_encoded(value));
+    for engine in [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD] {
+        forms.push(engine.encode(value));
+    }
     forms.sort();
     forms.dedup();
     forms
@@ -222,8 +231,9 @@ mod tests {
     }
 
     /// Every form of a credential a response repeats is masked: as sent,
-    /// JSON-escaped in each way encoders escape it, and percent-encoded as
-    /// the client sent it in a query.
+    /// JSON-escaped in each way encoders escape it, percent-encoded as the
+    /// client sent it in a query, and in Base64 and Base64url, with and
+    /// without padding.
     #[test]
     fn a_credential_is_masked_in_each_form_a_response_repeats_it_in() {
         let secret = "a/b+c=\"é\"";
@@ -235,6 +245,8 @@ mod tests {
             r#"a/b+c=\"\u00e9\""#,
             r#"a\/b+c=\"\u00e9\""#,
             "a%2Fb%2Bc%3D%22%C3%A9%22",
+            "YS9iK2M9IsOpIg==",
+            "YS9iK2M9IsOpIg",
         ] {
             let content = format!(r#"{{"echo":"{echoed}","n":1}}"#);
             let shown = Shown::of(content.as_bytes(), &masked, CONTENT_SHOWN).unwrap();
@@ -242,6 +254,19 @@ mod tests {
             assert!(!shown.cut());
         }
         assert!(forms("").is_empty());
+        // A credential whose Base64 and Base64url differ: + and / against
+        // - and _.
+        let masked = all(&["k3y+with/odd=chars&more?>"]);
+        for echoed in [
+            "azN5K3dpdGgvb2RkPWNoYXJzJm1vcmU/Pg==",
+            "azN5K3dpdGgvb2RkPWNoYXJzJm1vcmU/Pg",
+            "azN5K3dpdGgvb2RkPWNoYXJzJm1vcmU_Pg==",
+            "azN5K3dpdGgvb2RkPWNoYXJzJm1vcmU_Pg",
+        ] {
+            let content = format!(r#"{{"echo":"{echoed}"}}"#);
+            let shown = Shown::of(content.as_bytes(), &masked, CONTENT_SHOWN).unwrap();
+            assert_eq!(shown.text, r#"{"echo":"<masked>"}"#, "{echoed}");
+        }
     }
 
     /// A form inside a longer one never leaves the rest of the longer one

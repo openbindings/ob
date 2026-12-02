@@ -253,6 +253,17 @@ pub(crate) fn shown_name(argument: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// A document argument as a report gives it: as given, but a URL without
+/// the parts that can hold a secret ([text::uncredentialed]), as every
+/// message names it.
+pub(crate) fn reported(argument: &str) -> std::borrow::Cow<'_, str> {
+    if is_url(argument) {
+        text::uncredentialed(argument)
+    } else {
+        std::borrow::Cow::Borrowed(argument)
+    }
+}
+
 /// [shown_name] as text prints it (STYLE S3): controls escaped, so every
 /// message that names a document argument names it alike.
 pub(crate) fn label(argument: &str) -> std::borrow::Cow<'_, str> {

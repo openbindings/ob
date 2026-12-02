@@ -193,14 +193,23 @@ fn one(
     let changed = changes.any();
     let dry = m.get_flag("dry-run");
     let check = m.get_flag("check");
-    let listed = changed && check && !dry && shown;
+    let mut listed = changed && check && !dry && shown;
+    // A reader that went away leaves the rest to check, so the exit status
+    // is the whole run's answer, as with -F json.
     if changed && dry && shown {
-        storage::diff(&loaded.name, before, &after, warnings)?;
+        match storage::diff(&loaded.name, before, &after, warnings) {
+            Err(Error::Output(error)) if output::gone(&error) => {}
+            diffed => diffed?,
+        }
     } else if listed {
         // One file a line, its name escaped as validate escapes it, so a
         // name holding a newline cannot read as two files (e2e2-ci); -F json
         // gives each name exactly.
-        writeln!(output::stdout(), "{}", text::name(&loaded.name))?;
+        match writeln!(output::stdout(), "{}", text::name(&loaded.name)) {
+            // Unread, so no hint speaks of the list.
+            Err(error) if output::gone(&error) => listed = false,
+            written => written?,
+        }
     } else if writing && path == "-" {
         output::result(after, warnings)?;
     } else if writing && changed {

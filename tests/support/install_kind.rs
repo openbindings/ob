@@ -84,6 +84,7 @@ fn hop(status: Option<u16>) -> Hop {
             .then(|| "connection or TLS establishment failed".to_owned()),
         bound: None,
         credentials: Vec::new(),
+        proxy: None,
     }
 }
 /// Why the built-in kind refused a call through a delegate's binding whose

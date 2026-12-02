@@ -28,6 +28,7 @@ pub(crate) fn run(matches: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
         quiet,
         report: (!quiet && json).then(json::Documents::default),
         warnings,
+        gone: std::cell::Cell::new(false),
     };
     let documents = strings(matches, "obi");
     let mut reader = Reader::new(warnings);
@@ -58,10 +59,10 @@ pub(crate) fn run(matches: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
             }
         }
     }
-    if let Some(report) = output.report
-        && !report.finish(warnings)?
-    {
-        return Ok(Status::Done.code());
+    // A reader that went away early, such as grep -q, ends the report
+    // quietly and leaves the answer as it was.
+    if let Some(report) = output.report {
+        report.finish(warnings)?;
     }
     Ok(status.code())
 }
@@ -74,18 +75,30 @@ struct Output<'a> {
     quiet: bool,
     report: Option<json::Documents>,
     warnings: &'a Warnings,
+    /// Standard output's reader went away. The check goes on, as the JSON
+    /// report's does, so the exit status is the whole run's answer.
+    gone: std::cell::Cell<bool>,
 }
 
 impl Output<'_> {
     fn line(&self, line: &str) -> io::Result<()> {
-        if self.quiet || self.report.is_some() {
+        if self.quiet || self.report.is_some() || self.gone.get() {
             return Ok(());
         }
-        writeln!(crate::output::stdout(), "{}", text::visible(line))
+        match writeln!(crate::output::stdout(), "{}", text::visible(line)) {
+            Err(error) if crate::output::gone(&error) => {
+                self.gone.set(true);
+                Ok(())
+            }
+            written => written,
+        }
     }
 
+    /// A hint, which speaks of results a reader that went away never read,
+    /// so it is left out then.
     fn note(&self, label: &str, text: &str) -> io::Result<()> {
-        if self.quiet {
+        let unread = self.gone.get() || self.report.as_ref().is_some_and(json::Documents::gone);
+        if self.quiet || unread {
             return Ok(());
         }
         crate::output::diagnostic(&mut crate::output::stderr(), label, text)
@@ -167,7 +180,13 @@ fn check_document(
 ) -> io::Result<Status> {
     match reader.read(argument) {
         Ok(loaded) => check_loaded(argument, &loaded, wanted, output),
-        Err(problem) => output.problem(vec![("document", Json::string(argument))], &problem),
+        Err(problem) => output.problem(
+            vec![(
+                "document",
+                Json::string(obi::reported(argument).into_owned()),
+            )],
+            &problem,
+        ),
     }
 }
 
@@ -588,7 +607,10 @@ fn document_entry(
 fn first_members(argument: &str, loaded: &Loaded) -> Vec<(&'static str, Json)> {
     match &loaded.within {
         Some(within) => at::entry(argument, &within.pointer.to_string()),
-        None => vec![("document", Json::string(argument))],
+        None => vec![(
+            "document",
+            Json::string(obi::reported(argument).into_owned()),
+        )],
     }
 }
 
@@ -880,7 +902,10 @@ fn check_values(
         }
         sides.push((side, values));
     }
-    let entry = vec![("document", Json::string(argument))];
+    let entry = vec![(
+        "document",
+        Json::string(obi::reported(argument).into_owned()),
+    )];
     let document = match conformant(
         reader,
         argument,
@@ -941,7 +966,10 @@ fn check_values(
     let identified = if key == name { "key" } else { "alias" };
     output.entry(|| {
         Json::Object(vec![
-            ("document", Json::string(argument)),
+            (
+                "document",
+                Json::string(obi::reported(argument).into_owned()),
+            ),
             conformant_entry(),
             ("operation", Json::string(key)),
             ("identifiedBy", Json::string(identified)),

@@ -502,6 +502,12 @@ fn usage_errors_are_obs_own_lines() {
             vec!["validate", "tasks.obi.json", "--input"],
             "error: --input needs a value\nhint: ob validate --help shows the syntax\n",
         ),
+        // An empty entry, as --apply="$EMPTY" gives, names nothing: it is
+        // refused, never read as --apply alone, which applies more.
+        (
+            vec!["source", "pull", "tasks.obi.json", "--apply="],
+            "error: --apply= is empty, so it names no entry\nhint: give one after =, as --apply=<entry>, or --apply alone, with no =\n",
+        ),
         (
             vec!["show", "a", "b", "c"],
             "error: ob show takes no further argument \"c\"\nhint: ob show --help shows the syntax\n",

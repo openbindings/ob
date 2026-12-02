@@ -235,7 +235,7 @@ pub struct Provider {
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
     unrouted: Option<Unrouted>,
-    destination: Option<&'static str>,
+    destination: Option<(&'static str, &'static str)>,
     replaced: Option<Replaced>,
     preview: bool,
     one_value: bool,
@@ -493,18 +493,31 @@ impl Provider {
     /// Attach a built-in kind's words for the context that sends a call to
     /// another destination, such as `its base URL as the context member
     /// server.baseUrl`, which ob offers when a call could make no
-    /// connection. Context members are the kind's, and no interface carries
-    /// them, so installation code attaches none to a delegate's provider.
+    /// connection, and where that context holds it, as a JSON Pointer
+    /// (`/server/baseUrl`): a call whose context holds it already went
+    /// where it says. Context members are the kind's, and no interface
+    /// carries them, so installation code attaches none to a delegate's
+    /// provider.
     #[must_use]
-    pub fn with_destination(mut self, words: &'static str) -> Self {
-        self.destination = Some(words);
+    pub fn with_destination(mut self, words: &'static str, at: &'static str) -> Self {
+        self.destination = Some((words, at));
         self
     }
 
     /// The kind's words for the context that sends a call elsewhere, when
     /// it gave any ([Provider::with_destination]).
     pub fn destination(&self) -> Option<&'static str> {
-        self.destination
+        self.destination.map(|(words, _)| words)
+    }
+
+    /// Whether `context` already holds the member that sends a call
+    /// elsewhere ([Provider::with_destination]).
+    pub fn destination_given(&self, context: Option<&openbindings_context::Context>) -> bool {
+        let (Some((_, at)), Some(context)) = (self.destination, context) else {
+            return false;
+        };
+        let at = at.parse::<openbindings::Pointer>().ok();
+        at.is_some_and(|at| context.value().value().at_pointer(&at).is_some())
     }
 
     /// Attach what says, in a built-in kind's words, which choice of the

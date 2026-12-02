@@ -545,6 +545,11 @@ fn grammar_stdin_and_filters() {
         let r = s.cmd(&args).code(2);
         assert!(!r.stderr.contains("secret-val"));
     }
+    // An empty entry, as --apply="$EMPTY" gives, names nothing: it is
+    // refused, never read as --apply alone, which applies more.
+    let before = s.text("doc");
+    s.cmd(&["pull", "doc", "--apply="]).code(2);
+    assert_eq!(s.text("doc"), before);
     // Item 32: a context word without @ keeps its error, and the hint says
     // how to read a file without repeating the word.
     for args in [
@@ -1643,7 +1648,8 @@ fn a_context_cleanup_failure_keeps_the_document() {
     // The record's own words, in every command that would use it (STYLE S4).
     let unread = format!(
         "error: cannot read the context stored for doc p: {} is open to other users\n\
-         hint: ob context remove doc p removes it\n",
+         hint: chmod 600 {}\n",
+        file.display(),
         file.display()
     );
     let r = s.cmd(&["pull", "doc", "p", "--check"]).code(2);

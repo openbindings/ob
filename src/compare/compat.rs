@@ -346,7 +346,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     if args.get_flag("quiet") {
         return Ok(status);
     }
-    if arg(args, "format") == "json" {
+    let shown = if arg(args, "format") == "json" {
         let members = json(
             &provided,
             &required,
@@ -356,7 +356,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             dep.as_ref(),
             answer,
         );
-        report::write(members, warnings)?;
+        report::write(members, warnings)
     } else {
         show(
             &provided,
@@ -369,7 +369,12 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             },
             dep.as_ref(),
             answer,
-        )?;
+        )
+    };
+    match shown {
+        // A reader that went away leaves the comparison's answer.
+        Err(error) if crate::output::gone(&error) => return Ok(status),
+        shown => shown?,
     }
     let mut err = crate::output::stderr();
     missing_hints(&mut err, &entries)?;

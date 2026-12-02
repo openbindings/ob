@@ -133,7 +133,14 @@ fn check_private(path: &Path, meta: &fs::Metadata, part: Part<'_>, dir: bool) ->
             shown(path),
             exposure.is()
         ));
-        match exposure.repair(path) {
+        // A file where the store's directory belongs, say, is moved aside.
+        let aside = || {
+            let moved = exposure.moved_aside(path).filter(|_| dir)?;
+            Some(format!(
+                "{moved}; ob makes the directory again when it registers a delegate"
+            ))
+        };
+        match exposure.repair(path).or_else(aside) {
             Some(hint) => problem.hint(hint),
             None => problem,
         }

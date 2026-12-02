@@ -171,8 +171,8 @@ const EXCERPT: usize = 200;
 /// The words of a problem body, for an error message: the RFC 9457 `title`
 /// and `detail` of a JSON object (or its `message` or `error`), or the first
 /// line of `text/plain`. None for any other body, or when the words repeat
-/// one of `withheld` (credentials, query values), so a message never
-/// carries them.
+/// one of `withheld` (credentials, query values), in any form a response
+/// repeats one in, Base64 included, so a message never carries them.
 pub(super) fn excerpt(outcome: &Outcome, withheld: &[&str]) -> Option<String> {
     let raw = outcome.raw()?;
     let ContentType::Media(ty) = ContentType::of(outcome) else {
@@ -221,7 +221,9 @@ pub(super) fn excerpt(outcome: &Outcome, withheld: &[&str]) -> Option<String> {
     if words.is_empty()
         || withheld
             .iter()
-            .any(|secret| secret.chars().count() >= 4 && words.contains(secret))
+            .filter(|secret| secret.chars().count() >= 4)
+            .flat_map(|secret| crate::kinds::diagnosed::forms(secret))
+            .any(|form| words.contains(&form))
     {
         return None;
     }

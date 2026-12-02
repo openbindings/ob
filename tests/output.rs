@@ -334,11 +334,39 @@ fn an_opened_call_whose_output_cannot_be_written_may_have_taken_effect() {
     assert_eq!(lines[2], format!("  {UNWRITTEN}"));
     assert!(lines[3].starts_with("hint: ") && lines.len() == 4, "{said}");
     assert!(requests.try_recv().is_err());
+    // A call whose output a reader that went away left unread ended before
+    // ob saw its end, so the run fails, quietly; one refused before it
+    // opened keeps its refusal.
+    for frames in [&[][..], &["--frames"]] {
+        let call = [&["invoke", "s.obi.json", "list"][..], frames].concat();
+        assert_eq!(dir.unread(&call), (1, using.to_owned()), "{call:?}");
+        requests.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+    let (code, said) = dir.unread(&refused);
+    assert_eq!(code, 3, "{said}");
+    assert!(said.contains(" (CONTEXT_REQUIRED)\n"), "{said}");
 }
 
-/// A reader that went away is no failure: the run ends quietly, as it did.
+impl Dir {
+    /// The status and standard error of a run whose standard output's
+    /// reader went away before it wrote, as `grep -q` or `head` does once
+    /// it has read enough.
+    fn unread(&self, args: &[&str]) -> (i32, String) {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = self.command(env!("CARGO_BIN_EXE_ob"));
+        let output = command.args(args).stdout(writer).output().unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        (output.status.code().unwrap(), said)
+    }
+}
+
+/// A reader that went away ends the run's output quietly, as it did, and
+/// leaves the run's answer: a pipeline under `set -o pipefail` whose reader
+/// stops early, such as `ob validate x | grep -q`, keeps a non-conformant
+/// document's 1. A run that had only output to give is done.
 #[test]
-fn a_reader_that_went_away_is_no_failure() {
+fn a_reader_that_went_away_leaves_the_answer() {
     let dir = Dir::new();
     for args in [
         &["show", "one.obi.json"][..],
@@ -351,13 +379,63 @@ fn a_reader_that_went_away_is_no_failure() {
         &["completion", "bash"],
         &["source", "pull", "one.obi.json", "--check"],
     ] {
-        let (reader, writer) = std::io::pipe().unwrap();
-        drop(reader);
-        let mut command = dir.command(env!("CARGO_BIN_EXE_ob"));
-        let output = command.args(args).stdout(writer).output().unwrap();
-        let said = String::from_utf8(output.stderr).unwrap();
-        assert_eq!((output.status.code(), said), (Some(0), String::new()));
+        assert_eq!(dir.unread(args), (0, String::new()), "{args:?}");
     }
+    dir.put(
+        "no.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"one":{"x":1}}}"#,
+    );
+    dir.put(
+        "un.obi.json",
+        "{\"operations\":{},\n\"openbindings\":\"0.2.0\"}\n",
+    );
+    let typed =
+        |t: &str| json!({"openbindings": "0.2.0", "operations": {"one": {"input": {"type": t}}}});
+    dir.put("string.obi.json", &typed("string").to_string());
+    dir.put("integer.obi.json", &typed("integer").to_string());
+    // A source that no longer offers secret: its binding is unmatched.
+    let mut drift: Value = serde_json::from_str(&service("http://127.0.0.1:9")).unwrap();
+    let paths = &mut drift["sources"]["api"]["data"]["artifact"]["paths"];
+    paths.as_object_mut().unwrap().remove("/secret");
+    dir.put("drift.obi.json", &drift.to_string());
+    for args in [
+        &["validate", "no.obi.json"][..],
+        &["validate", "no.obi.json", "-F", "json"],
+        // The documents after the one the reader left are checked too.
+        &["validate", "one.obi.json", "no.obi.json"],
+        &["compat", "string.obi.json", "integer.obi.json"],
+        &[
+            "compat",
+            "string.obi.json",
+            "integer.obi.json",
+            "-F",
+            "json",
+        ],
+        &["fmt", "un.obi.json", "one.obi.json", "--check"],
+        &["fmt", "un.obi.json", "--check", "-F", "json"],
+        &["source", "pull", "drift.obi.json", "--check"],
+        &["source", "pull", "drift.obi.json", "--check", "-F", "json"],
+    ] {
+        // Nothing says the reader went away; a hint ob gave before it
+        // found out stays given.
+        let (code, said) = dir.unread(args);
+        assert_eq!(code, 1, "{args:?}: {said}");
+        assert!(
+            said.lines().all(|line| line.starts_with("hint: ")),
+            "{args:?}: {said}"
+        );
+    }
+    // An error's status stays, and so does its line, which is not output.
+    dir.put("s.obi.json", &service("http://127.0.0.1:9"));
+    let (code, said) = dir.unread(&["invoke", "s.obi.json", "absent", "--frames"]);
+    assert_eq!(code, 2, "{said}");
+    assert!(
+        said.starts_with("error: no operation named \"absent\""),
+        "{said}"
+    );
+    let (code, said) = dir.unread(&["invoke", "s.obi.json", "secret", "--preflight"]);
+    assert_eq!(code, 3, "{said}");
+    assert!(said.contains(" (CONTEXT_REQUIRED)\n"), "{said}");
 }
 
 /// Each write to standard error of a run, whose standard error is a socket

@@ -43,6 +43,23 @@ impl Unwritten {
         io::Error::new(cause.kind(), Self { cause, done: None })
     }
 }
+/// Whether `error` is that standard output's reader went away, as `grep -q`
+/// or `head` does once it has read enough. Nothing says so: the run stops
+/// writing standard output, and its exit status stays the answer it
+/// reached (ob help exit-codes). A call ob could not finish has no answer,
+/// and fails.
+pub(crate) fn gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::BrokenPipe
+}
+/// `written`, with a reader that went away taken as having read it, for a
+/// run that goes on to reach its answer, such as the check of the next
+/// document.
+pub(crate) fn unless_gone(written: io::Result<()>) -> io::Result<()> {
+    match written {
+        Err(error) if gone(&error) => Ok(()),
+        written => written,
+    }
+}
 /// Writes what a run that is over left unwritten, unless it has met the
 /// failure already.
 pub(crate) fn finish() -> io::Result<()> {

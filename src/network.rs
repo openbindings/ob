@@ -201,8 +201,8 @@ fn moved(asked: &str, served: &str, redirects: usize) -> Option<String> {
     };
     Some(format!(
         "{} was served by {}, after {after}",
-        without_credentials(asked),
-        without_credentials(served)
+        text::public_url(asked),
+        text::public_url(served)
     ))
 }
 
@@ -331,7 +331,7 @@ fn unfetchable(uri: &str, purpose: Purpose) -> Failure {
     Failure::other(
         purpose,
         Unread::NotAUrl,
-        format!("cannot fetch {}: {cause}", without_credentials(uri)),
+        format!("cannot fetch {}: {cause}", text::public_url(uri)),
     )
 }
 
@@ -348,20 +348,6 @@ fn fetchable(uri: &str) -> Option<Uri<&str>> {
                 .authority()
                 .is_some_and(|a| a.userinfo().is_none() && !a.host().is_empty())
     })
-}
-
-/// A URI ob refuses to fetch, for a message: its userinfo, query and
-/// fragment left out, since any of them can hold a secret.
-fn without_credentials(uri: &str) -> String {
-    let shown = uri
-        .split_once("://")
-        .and_then(|(scheme, rest)| {
-            let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
-            let at = authority.rfind('@')?;
-            Some(format!("{scheme}://{}", &rest[at + 1..]))
-        })
-        .unwrap_or_else(|| uri.to_owned());
-    text::public_url(&shown).into_owned()
 }
 
 /// A bare origin, looked up at /.well-known/openbindings (R1): a URL whose
