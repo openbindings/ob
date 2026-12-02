@@ -395,10 +395,17 @@ fn entries(p: &Pulled, mode: Mode) -> Vec<Entry> {
         // has its row with them, before what is current.
         if status == ExistingStatus::Current {
             let omitted = latest(p).omitted().into_iter().flatten();
-            for (loss, differs) in omitted.zip(&p.differs) {
+            for (i, (loss, differs)) in omitted.zip(&p.differs).enumerate() {
                 if loss.status() == OmittedStatus::Conflict {
                     let slots = differs.as_ref().map_or(&[][..], |d| &d.slots);
-                    rows.push(("conflict", omission(&loss, slots)));
+                    let mut row = omission(&loss, slots);
+                    // A check says which conflicts it counts apart, so a
+                    // failing one is told from those that fail nothing
+                    // (Decision panel 2026-12-02, item 68).
+                    if mode == Mode::Check && p.meets.get(i) == Some(&false) {
+                        row.push_str("; outside what the document binds");
+                    }
+                    rows.push(("conflict", row));
                 }
             }
         }
@@ -545,6 +552,9 @@ struct Totals {
     unmatched_other: bool,
     unassessed: usize,
     conflicts: usize,
+    /// For a check, the conflicts outside what the document binds, which
+    /// fail nothing and are counted apart.
+    outside: usize,
     /// What the pulls could not represent, conflicts apart.
     omitted: usize,
     /// Sources read, and sources skipped.
@@ -581,11 +591,13 @@ impl Totals {
                 _ => {}
             }
         }
-        for loss in latest(p).omitted().into_iter().flatten() {
-            if loss.status() == OmittedStatus::Conflict {
-                self.conflicts += 1;
-            } else {
+        for (i, loss) in latest(p).omitted().into_iter().flatten().enumerate() {
+            if loss.status() != OmittedStatus::Conflict {
                 self.omitted += 1;
+            } else if mode == Mode::Check && p.meets.get(i) == Some(&false) {
+                self.outside += 1;
+            } else {
+                self.conflicts += 1;
             }
         }
     }
@@ -649,6 +661,12 @@ impl Totals {
                 });
                 if !additions.is_empty() {
                     parts.push(format!("a pull would add {}", series(&additions)));
+                }
+                if self.outside > 0 {
+                    parts.push(format!(
+                        "{} outside what the document binds",
+                        count(self.outside, "conflict")
+                    ));
                 }
             }
             _ => {
@@ -920,7 +938,7 @@ impl Steps {
         // only where ob source add can run, for a kind whose check this ob
         // runs (e2e8-ci F3).
         if mode == Mode::Check
-            && super::verdict(&p.report) == Status::Done
+            && super::verdict(&p.report, &p.meets) == Status::Done
             && let Some(re_add) = &p.re_add
         {
             let mut what = format!(

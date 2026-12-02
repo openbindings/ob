@@ -2476,6 +2476,104 @@ fn a_check_fails_on_a_conflict_and_every_summary_counts_it() {
     }
 }
 
+/// Decision panel 2026-12-02, item 68 (AL-015): a check fails on a conflict
+/// that meets what the document binds from the source, an operation a
+/// binding of it realizes or what that operation's schemas reach, however the
+/// conflict names it; one outside that is an offer the document never took,
+/// counted apart on the closing line, and fails nothing. A run that writes
+/// leaves every conflict out alike.
+#[test]
+fn a_check_fails_only_on_conflicts_that_meet_what_the_document_binds() {
+    let s = Session::new();
+    let conflict = |item: &str, existing: &str| json!({"status":"conflict","item":item,"existing":existing,"offered":{"type":"string"},"reasonCode":"c","message":"another shape"});
+    // As in round 1's fulfillment document: the carrier's Zone, which only
+    // what another source binds reaches, against the Zone that operations of
+    // s the document never bound need.
+    let check = |omitted: Value, reached: bool| {
+        let report = json!({"added":[],"exhaustive":true,
+            "existing":[{"binding":"b","status":"current"}],"omitted":omitted});
+        s.put_result(report, json!({}));
+        let mut d = s.doc();
+        d["schemas"] = json!({"Zone":{"type":"object"},"Point":{"type":"object"}});
+        d["operations"]["track"] = json!({"output":{"$ref":"#/schemas/Zone"}});
+        d["operations"]["other"] = json!({"input":{"type":"integer"}});
+        d["sources"]["t"] = json!({"kind":"other@1"});
+        d["bindings"]["track.t"] = json!({"operation":"track","source":"t"});
+        d["operations"]["op"] = json!({"input":{"$ref":"#/schemas/Point"}});
+        if reached {
+            d["schemas"]["Point"] = json!({"properties":{"zone":{"$ref":"#/schemas/Zone"}}});
+        }
+        s.put("doc", &d.to_string());
+        s.cmd(&["pull", "doc", "s", "--check"])
+    };
+    let outside = json!([
+        conflict("operations/getZone", "schemas/Zone"),
+        conflict("operations/other", "operations/other"),
+        conflict("operations/track", "operations/track/output")
+    ]);
+    let r = check(outside.clone(), false).code(0);
+    assert!(
+        r.stdout.ends_with(
+            "\nfound nothing stale, unmatched or in conflict; 3 conflicts outside what the document binds\n"
+        ),
+        "{}",
+        r.stdout
+    );
+    // The rows and their remedies stay, for an author who would take them,
+    // each saying it is counted apart.
+    assert!(
+        r.stdout.contains(
+            "\n  conflict    operations/getZone with schemas/Zone: another shape; outside what the document binds\n"
+        ),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stderr.contains(
+            "hint: ob source pull doc s --check -F json shows the schemas the source offers"
+        ),
+        "{}",
+        r.stderr
+    );
+    // A passing check still says what it compared.
+    assert!(
+        r.stderr.contains("hint: the check compared s's bindings"),
+        "{}",
+        r.stderr
+    );
+    // Zone reached from what b realizes, through Point.
+    let r = check(outside, true).code(1);
+    assert!(
+        r.stdout
+            .ends_with("\nfound 1 conflict; 2 conflicts outside what the document binds\n"),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stdout
+            .contains("\n  conflict    operations/getZone with schemas/Zone: another shape\n"),
+        "{}",
+        r.stdout
+    );
+    // An operation b realizes, met as an identifier's place, as an operation
+    // the item's names also identify, or through what two entries read alike
+    // differ in.
+    for met in [
+        conflict("operations/x", "operations/op/input"),
+        json!({"status":"conflict","item":"operations/x","existing":"operations/other","alsoIdentifies":["operations/op"],"offered":{},"reasonCode":"c","message":"two operations"}),
+        json!({"status":"conflict","item":"operations/x","existing":"operations/other","through":["operations/op/input"],"offered":{},"reasonCode":"c","message":"through"}),
+    ] {
+        let r = check(json!([met]), false).code(1);
+        assert!(r.stdout.ends_with("\nfound 1 conflict\n"), "{}", r.stdout);
+    }
+    let r = s.cmd(&["pull", "doc", "s", "--dry-run"]).code(0);
+    assert!(
+        r.stderr.contains("\nno change; 1 conflict left out\n"),
+        "{}",
+        r.stderr
+    );
+}
+
 /// Choice 77 (item 15; e2e9-agent step 5): which of an operation's schemas a
 /// conflict over it offers differently is in the report, as in the row, for
 /// each such conflict, by the operation it meets.
