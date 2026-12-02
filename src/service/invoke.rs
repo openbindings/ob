@@ -460,6 +460,12 @@ async fn execute(
         if e.code == "ERR_OPERATION_VALIDATION_FAILED" && e.hints.is_empty() {
             e.hints.extend(input_hint(opts, &op));
         }
+        if matches!(
+            e.code.as_str(),
+            "ERR_OPERATION_VALIDATION_FAILED" | "ERR_SCHEMA_UNRESOLVED"
+        ) {
+            e.details = listed(opts, &op, "input", e.details);
+        }
         e
     })?;
     let call = Call {
@@ -526,7 +532,7 @@ async fn execute(
         let (outcome, exchange) = kinds::Exchange::observe(opts.may_ask(), async {
             let outcome = crate::install::answer::run(
                 answer,
-                drive(invocation, &mut inputs, opts.frames, &op, warnings, &sent),
+                drive(invocation, &mut inputs, opts, &op, warnings, &sent),
             )
             .await?;
             Ok::<_, Error>((outcome, call.provider.exchange()))
@@ -1665,11 +1671,12 @@ fn unreached(e: &InvocationError, kind: &str, explanation: Option<&kinds::Explan
 async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     invocation: Invocation<F>,
     inputs: &mut [input::Input],
-    frames: bool,
+    opts: &Options<'_>,
     op: &Operation,
     warnings: &Warnings,
     sent: &input::Sent,
 ) -> Result<Option<InvocationError>> {
+    let frames = opts.frames;
     let control = invocation.control();
     let (input, mut output) = invocation.split();
     let mut sending = std::pin::pin!(input::feed(inputs, input, sent));
@@ -1732,7 +1739,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                         }
                         Direction::Output => (outputs + 1, None),
                     };
-                    return Err(invalid_value(&e, &failure, (n, value.as_ref()), op));
+                    return Err(invalid_value(&e, &failure, (n, value.as_ref()), op, opts));
                 }
                 return Ok(Some(e));
             }
@@ -1754,6 +1761,7 @@ fn invalid_value(
     failure: &ValidationFailure,
     (n, value): (usize, Option<&JsonValue>),
     op: &Operation,
+    opts: &Options<'_>,
 ) -> Error {
     let side = failure.direction().as_str();
     let problem = match e.code() {
@@ -1774,13 +1782,28 @@ fn invalid_value(
             text::visible(op.key())
         ),
     );
-    error.details = input::details(match failure.evidence() {
+    let details = input::details(match failure.evidence() {
         ValidationEvidence::Evaluation(outcome) => {
             crate::values::judged(outcome, value, op.document())
         }
         ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
     });
+    error.details = listed(opts, op, side, details);
     error
+}
+/// The lines under a value's error, at most ten in text, as warnings are
+/// capped (STYLE S5), then how many more and the ob validate command that
+/// lists every one, for the value given it in a file. `side`: input or
+/// output, its option.
+fn listed(opts: &Options<'_>, op: &Operation, side: &str, details: Vec<String>) -> Vec<String> {
+    crate::output::capped(&details, |n| {
+        format!(
+            "and {n} more; ob validate {} --operation {} --{side} @FILE lists them all",
+            copyable(opts.doc),
+            text::shell(op.key())
+        )
+    })
+    .into_owned()
 }
 
 #[cfg(test)]

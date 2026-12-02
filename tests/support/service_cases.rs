@@ -2364,6 +2364,47 @@ fn copyable_commands_name_standard_input_by_its_placeholder() {
         "error: <stdin> is non-conformant (OBI-02), so nothing was sent (ERR_DOCUMENT_NON_CONFORMANT)\nhint: ob validate '<obi>' lists the findings\n",
     );
 }
+/// AL-047: a value's problems are capped as warnings are, ten in text
+/// and then how many more, with the ob validate command that lists them
+/// all for the value in a file; eleven show whole, as a line counting one
+/// would take its place. Inputs and outputs alike.
+#[test]
+fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
+    let d = Dir::new();
+    let strings = |n: usize| {
+        let items: Vec<String> = (0..n).map(|i| format!("\"s{i}\"")).collect();
+        format!("[{}]", items.join(","))
+    };
+    // An output value the SDK withholds is "the value".
+    let lines = |n: usize, what: &str| -> String {
+        (0..n)
+            .map(|i| format!("  at /{i}: type: the {what} is not an integer\n"))
+            .collect()
+    };
+    let integers = r#"{"type":"array","items":{"type":"integer"}}"#;
+    d.echo("echo", "fixture.echo", &format!(r#""input":{integers}"#));
+    let input = |n: usize| d.run(&["invoke", "echo", "echo", "--input", &strings(n)], "");
+    let refused = "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n";
+    let hint = "hint: ob show echo echo shows its input schema\n";
+    input(12).exact(
+        3,
+        "",
+        &format!(
+            "{refused}{}  and 2 more; ob validate echo --operation echo --input @FILE lists them all\n{hint}",
+            lines(10, "string")
+        ),
+    );
+    input(11).exact(3, "", &format!("{refused}{}{hint}", lines(11, "string")));
+    d.echo("echo", "fixture.echo", &format!(r#""output":{integers}"#));
+    input(13).exact(
+        1,
+        "",
+        &format!(
+            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}  and 3 more; ob validate echo --operation echo --output @FILE lists them all\n",
+            lines(10, "value")
+        ),
+    );
+}
 #[test]
 fn a_streamed_value_that_fails_says_which_value_and_where() {
     let d = Dir::new();
