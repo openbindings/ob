@@ -26,6 +26,18 @@ fn endpoint(value: Option<&str>) -> Result<Url> {
         refused("the challenge needs an HTTPS OAuth endpoint without credentials or a fragment")
     })
 }
+/// Whether `annotation` gives what ob's browser sign-in needs: an
+/// authorization endpoint ob would use, or, in its place, the server
+/// metadata that names one. The annotation states facts, not a grant
+/// (context README), so one with only a token endpoint or scopes, as a
+/// client-credentials server gives, offers no browser sign-in.
+pub(super) fn offers_sign_in(annotation: &Value) -> bool {
+    let given = |key| annotation.get(key).and_then(Value::as_str);
+    match given("authorizationUrl") {
+        Some(url) => endpoint(Some(url)).is_ok(),
+        None => endpoint(given("metadataUrl")).is_ok(),
+    }
+}
 /// The hosts a sign-in under `annotation` reaches first, each once, in the
 /// order ob reaches them: the authorization and token endpoints it gives, and
 /// the metadata it reads for one it does not give. A host is shown with its
@@ -459,6 +471,30 @@ mod tests {
             }))
             .is_empty()
         );
+    }
+    #[test]
+    fn a_browser_sign_in_is_offered_only_with_an_authorization_endpoint_to_reach() {
+        let offers = |v: Value| super::offers_sign_in(&v);
+        assert!(offers(serde_json::json!({
+            "authorizationUrl": "https://auth.example.com/authorize",
+            "tokenUrl": "https://auth.example.com/token"
+        })));
+        // Metadata can name the authorization endpoint the annotation leaves out.
+        assert!(offers(serde_json::json!({
+            "metadataUrl": "https://login.example.com/.well-known/openid-configuration"
+        })));
+        // A client-credentials server gives a token endpoint and scopes only.
+        assert!(!offers(serde_json::json!({
+            "tokenUrl": "https://auth.example.com/token",
+            "scopes": {"balance:read": ""}
+        })));
+        assert!(!offers(serde_json::json!({"scopes": {"balance:read": ""}})));
+        // An authorization endpoint the sign-in would refuse is no offer,
+        // and metadata does not stand in for one the annotation gives.
+        assert!(!offers(serde_json::json!({
+            "authorizationUrl": "http://auth.example.com/authorize",
+            "metadataUrl": "https://login.example.com/meta"
+        })));
     }
     use super::*;
 
