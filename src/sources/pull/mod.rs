@@ -213,7 +213,7 @@ pub(super) fn run(
     // -F json changes standard output only, so the warnings and hints stay
     // on standard error (STYLE S1).
     let mut rendered = Output::default();
-    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered)?;
+    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, true)?;
     orphan_hints(doc, &plan.doc, &rows, m, &mut notes);
     if flag(m, "check") {
         for warning in std::mem::take(&mut notes.warnings) {
@@ -449,7 +449,7 @@ pub(super) fn after_add(
         result,
     )?;
     let mut rendered = Output::default();
-    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered)?;
+    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, false)?;
     unreferenced::warn(&doc, &plan.doc, &rows, m, &mut notes);
     data::warn(&rows, &plan.doc, &added, m, &mut notes);
     Ok(AfterAdd {

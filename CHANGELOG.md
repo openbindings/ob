@@ -130,6 +130,10 @@ and is not kept.
   anything else is an offer the document never took and fails nothing; its
   row says it is outside what the document binds, and the closing line
   counts it apart.
+- `ob source pull`, and its `--dry-run`, of a source whose data holds a copy
+  of a description and the location it came from, ends with a hint giving
+  the `ob source add --from <location> --replace --pull` that takes the
+  description at that location now: the pull reads the copy.
 
 ### Removed
 
