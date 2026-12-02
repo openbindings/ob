@@ -368,7 +368,20 @@ fn run() -> io::Result<u8> {
         return print(command.render_long_help());
     }
     let Some(id) = CommandId::from_path(&path) else {
-        // A group named without a subcommand, or a help topic: print its page.
+        // A group named without a subcommand is a command left unfinished,
+        // as one that lacks an argument is: a usage error naming its
+        // commands. ob alone, and a help topic, print their pages.
+        if path != "ob" && !path.starts_with("ob help") && definition.has_subcommands() {
+            let names: Vec<String> = definition
+                .get_subcommands()
+                .filter(|sub| !sub.is_hide_set())
+                .map(|sub| sub.get_name().to_owned())
+                .collect();
+            return usage_error(syntax::Usage::named(
+                format!("{path} needs a command: {}", text::series(&names, "or")),
+                &path,
+            ));
+        }
         return print(definition.render_long_help());
     };
     if let Err(message) = syntax::validate(id, leaf, definition) {
@@ -494,10 +507,18 @@ fn fixed_hint<'a>(args: &'a [Cow<'_, str>]) -> Option<(&'a str, Cow<'static, str
 }
 
 /// `-h` prints the summary cut from the command's page (usage, first
-/// paragraph, commands, arguments, options, examples); `--help` and
-/// `ob help <command>` print the whole page.
+/// paragraph, commands, arguments, options, examples), alone or grouped
+/// with other switches, as in `-qh`; `--help` and `ob help <command>`
+/// print the whole page. Used only where the parser found help asked for.
 fn short_help(root: &clap::Command, args: &[Cow<'_, str>]) -> Option<String> {
-    if !args.iter().take_while(|s| *s != "--").any(|s| s == "-h") {
+    let short = |word: &str| {
+        word.strip_prefix('-')
+            .filter(|cluster| !cluster.starts_with('-'))
+            .is_some_and(|cluster| {
+                cluster.contains('h') && cluster.chars().all(|c| c.is_ascii_alphabetic())
+            })
+    };
+    if !args.iter().take_while(|s| *s != "--").any(|s| short(s)) {
         return None;
     }
     let mut words = args.iter().map(|word| word.as_ref()).peekable();

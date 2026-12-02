@@ -498,6 +498,17 @@ fn unprompted(option: &str, m: &ArgMatches, kind: Option<&str>) -> Error {
         ),
     };
     let add = with_context(attempt(m, kind.unwrap_or("<kind>"), data), m);
+    // With no data given, an OpenAPI description, whose edition chooses the
+    // kind, is the other way to add one, and the first named.
+    if option == "--kind" && arg(m, "data").is_none() {
+        let from = with_context(command(m, None, " --from '<file-or-url>'"), m);
+        return Error::usage("--from or --kind is required without a terminal")
+            .hint(format!(
+                "{from} adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects"
+            ))
+            .hint(format!("{add} runs without a terminal{qualifier}"))
+            .hint(shows);
+    }
     Error::usage(format!("{option} is required without a terminal"))
         .hint(format!("{add} runs without a terminal{qualifier}"))
         .hint(shows)

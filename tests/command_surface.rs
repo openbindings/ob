@@ -18,7 +18,7 @@ fn help_and_version_work_without_a_document() {
         (vec![], true),
         (vec!["--help"], true),
         (vec!["help"], true),
-        (vec!["source"], true),
+        (vec!["help", "source"], true),
         (vec!["help", "source", "pull"], true),
         (vec!["source", "pull", "--help"], true),
         (vec!["invoke", "-h"], true),
@@ -405,6 +405,44 @@ fn stderr_of(args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
+/// A document argument that cannot name a file says what it is: empty, or
+/// a URL of a scheme ob does not read, its credentials left out.
+#[test]
+fn an_empty_or_non_http_document_argument_says_so() {
+    for (argument, expected) in [
+        (
+            "",
+            "error: the document argument is empty, so it names no document (ERR_DOCUMENT_UNREADABLE)\n",
+        ),
+        (
+            "ftp://user:DO_NOT_ECHO@example.test/x.json",
+            "error: cannot read ftp://example.test/x.json: ob reads http and https URLs, not ftp ones (ERR_DOCUMENT_UNREADABLE)\n",
+        ),
+    ] {
+        for command in ["validate", "show"] {
+            let (code, stdout, stderr) = stderr_of(&[command, argument]);
+            assert_eq!(
+                (code, stdout.as_str()),
+                (Some(2), ""),
+                "{command} {argument:?}"
+            );
+            assert_eq!(stderr, expected, "{command} {argument:?}");
+        }
+    }
+}
+
+/// Short switches grouped with -h are those switches: -hq and -qh print
+/// the summary -h prints.
+#[test]
+fn grouped_short_switches_with_h_print_the_summary() {
+    let summary = ob().args(["validate", "-h"]).output().unwrap();
+    for grouped in ["-hq", "-qh"] {
+        let output = ob().args(["validate", grouped]).output().unwrap();
+        assert!(output.status.success(), "{grouped}: {output:?}");
+        assert_eq!(output.stdout, summary.stdout, "{grouped}");
+    }
+}
+
 /// Usage errors are ob's own error: and hint: lines, never the parser's
 /// layout (STYLE S4; INVENTORY S4-1 to S4-4, S15-3).
 #[test]
@@ -418,7 +456,10 @@ fn usage_errors_are_obs_own_lines() {
             vec!["show", "tasks.obi.json", "-F", "yaml"],
             "error: -F takes text or json, not \"yaml\"\nhint: ob show --help shows the syntax\n",
         ),
-        (vec!["nope"], "error: ob has no nope command\n"),
+        (
+            vec!["nope"],
+            "error: ob has no nope command\nhint: ob --help lists the commands\n",
+        ),
         (
             vec!["bundel", "x"],
             "error: ob has no bundel command\nhint: did you mean bundle?\n",
@@ -449,9 +490,21 @@ fn usage_errors_are_obs_own_lines() {
         ),
         (
             vec!["context", "gt", "tasks.obi.json"],
-            "error: ob has no context gt command\n",
+            "error: ob has no context gt command\nhint: ob context --help lists the commands\n",
         ),
-        (vec!["co"], "error: ob has no co command\n"),
+        (
+            vec!["co"],
+            "error: ob has no co command\nhint: ob --help lists the commands\n",
+        ),
+        // A group with no command is a command left unfinished.
+        (
+            vec!["source"],
+            "error: ob source needs a command: add or pull\nhint: ob source --help shows the syntax\n",
+        ),
+        (
+            vec!["delegate"],
+            "error: ob delegate needs a command: add, list or remove\nhint: ob delegate --help shows the syntax\n",
+        ),
         (
             vec!["validate", "tasks.obi.json", "--exam"],
             "error: ob validate takes no --exam option\nhint: did you mean --examples?\n",

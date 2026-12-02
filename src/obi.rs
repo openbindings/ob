@@ -257,7 +257,7 @@ pub(crate) fn shown_name(argument: &str) -> std::borrow::Cow<'_, str> {
 /// the parts that can hold a secret ([text::uncredentialed]), as every
 /// message names it.
 pub(crate) fn reported(argument: &str) -> std::borrow::Cow<'_, str> {
-    if is_url(argument) {
+    if is_url(argument) || other_scheme(argument).is_some() {
         text::uncredentialed(argument)
     } else {
         std::borrow::Cow::Borrowed(argument)
@@ -368,13 +368,43 @@ pub(crate) fn unreadable(argument: &str, error: &io::Error) -> Problem {
 }
 
 /// A document argument that names no file, which reads one way in every
-/// command (J19, STYLE S4), also where ob finds it before the command runs.
+/// command (J19, STYLE S4), also where ob finds it before the command runs:
+/// an empty argument says it is empty, and a URL of a scheme ob does not
+/// read says which ones it reads, rather than read as a missing file.
 pub(crate) fn missing(path: &str) -> Problem {
+    if path.is_empty() {
+        let message = "the document argument is empty, so it names no document";
+        return unread(Unread::NotFound, None, message.to_owned());
+    }
+    if let Some(scheme) = other_scheme(path) {
+        return unread(
+            Unread::NotAUrl,
+            None,
+            format!(
+                "cannot read {}: ob reads http and https URLs, not {} ones",
+                text::public_url(path),
+                text::visible(scheme)
+            ),
+        );
+    }
     unread(
         Unread::NotFound,
         None,
         format!("{} does not exist", text::name(path)),
     )
+}
+
+/// The scheme of an argument written as a URL whose scheme is neither http
+/// nor https, such as ftp://example.com/x or file:///tmp/x: a scheme (RFC
+/// 3986 section 3.1) of two characters or more, so a Windows drive letter
+/// is none, followed by `://`.
+fn other_scheme(argument: &str) -> Option<&str> {
+    let (scheme, _) = argument.split_once("://")?;
+    let mut chars = scheme.chars();
+    let named = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && scheme.len() >= 2;
+    (named && !is_url(argument)).then_some(scheme)
 }
 
 /// Why a file could not be read, in a few words (STYLE S4): the system's

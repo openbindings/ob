@@ -361,6 +361,11 @@ impl Usage {
     fn syntax(message: impl Into<String>, path: &str) -> Self {
         Usage::new(message, Some(syntax_hint(path)))
     }
+    /// A usage error of the command `path` names, with the hint every one
+    /// gives: its syntax.
+    pub(crate) fn named(message: impl Into<String>, path: &str) -> Self {
+        Usage::syntax(message, path)
+    }
 }
 
 pub(crate) fn syntax_hint(path: &str) -> String {
@@ -482,7 +487,11 @@ pub(crate) fn misread_dash<S: AsRef<str>>(root: &Command, words: &[S]) -> Option
             continue;
         }
         let letters = cluster.chars().all(|c| c.is_ascii_alphanumeric());
-        if cluster.len() == 1 || letters && first != 'h' {
+        // A cluster of the command's own switches, -h among them, is those
+        // switches, as -hq and -qh are: one that holds anything else after
+        // h, such as a file named -h.obi.json, is refused.
+        let switches = cluster.chars().all(|c| c == 'h' || short_flag(leaf, c));
+        if cluster.len() == 1 || letters && (first != 'h' || switches) {
             continue;
         }
         return Some(unknown_option(&path, leaf, word));
@@ -940,6 +949,8 @@ fn unknown_command<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], word:
         };
         format!("did you mean {suggested}?")
     });
+    // With no name close to it, the page that lists the commands.
+    let hint = hint.or_else(|| Some(format!("{path} --help lists the commands")));
     let group = &path["ob".len()..];
     let shown = crate::text::visible(word);
     Usage::new(format!("ob has no{group} {shown} command"), hint)

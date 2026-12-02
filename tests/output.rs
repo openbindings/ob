@@ -109,7 +109,6 @@ fn a_result_that_cannot_be_written_is_no_verdict_and_no_success() {
         &["kind"],
         &["kind", "-F", "json"],
         &["kind", "example.openapi@1"],
-        &["kind", "no.such@1"],
         &["delegate", "list"],
         &["delegate", "list", "-F", "json"],
         // Every page, topic and script.
@@ -121,7 +120,7 @@ fn a_result_that_cannot_be_written_is_no_verdict_and_no_success() {
         &["help", "validate"],
         &["validate", "--help"],
         &["validate", "-h"],
-        &["source"],
+        &["help", "source"],
         &["completion", "bash"],
         &["completion", "zsh"],
         &["completion", "fish"],
@@ -498,7 +497,7 @@ fn a_message_on_standard_error_is_written_at_once() {
     starts(&["source", "pull", "one.obi.json", "--wat"], hinted);
     starts(&["source", "pull", "no.obi.json"], hinted);
     starts(&["delegate", "add", "one.obi.json"], hinted);
-    starts(&["kind", "example.openapi@2"], &[&["hint: "]]);
+    starts(&["kind", "example.openapi@2"], hinted);
     // An error's details, as many lines as it has, and its hints.
     let no_binding = ["invoke", "s.obi.json", "list", "--binding", "wat"];
     starts(&no_binding, &[&["error: ", "  list.api "]]);

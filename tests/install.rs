@@ -260,9 +260,9 @@ fn j28_the_group_states_each_job_and_refuses_an_invoke_bridge() {
         )
     );
     assert_eq!(text(&s.call(&["delegate", "list"], 0).stdout), empty);
-    assert_eq!(
-        text(&s.call(&["kind", "example.grpc@1"], 1).stdout),
-        "example.grpc@1\n\nSupports   none\n"
+    assert!(
+        text(&s.call(&["kind", "example.grpc@1"], 1).stderr)
+            .starts_with("error: this ob supports no kind \"example.grpc@1\"\n")
     );
 }
 
