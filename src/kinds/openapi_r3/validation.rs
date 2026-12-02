@@ -35,7 +35,7 @@ struct Source {
 
 impl Source {
     fn check(kind: &str, data: Option<JsonValue>) -> Self {
-        let api = OpenApi::default();
+        let api = super::adapter();
         let why = |code: Option<&str>| match code {
             Some(code) => format!("holds a description this ob cannot read ({code})"),
             None => "holds a description this ob cannot read".to_owned(),

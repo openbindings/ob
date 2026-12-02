@@ -9,7 +9,8 @@
 //!   with `cannot read <url>: it did not answer within 30 seconds` (exit 2)
 //!   instead of holding the command;
 //! - no credentials of ob's own, `User-Agent: ob/<version>`, the `Accept` of
-//!   what is read, and identity encoding: a coded body is refused;
+//!   what is read, if it has one, and identity encoding: a coded body is
+//!   refused;
 //! - ob follows redirects itself, at most the SDK's ten, each `Location`
 //!   resolved as an RFC 3986 reference, never from https to http and never to
 //!   a URL ob would not fetch;
@@ -18,7 +19,9 @@
 //! - a body is read to one byte past the SDK's default admission limit, as a
 //!   file is: the SDK judges a document fetched as given, and finds a longer
 //!   one undetermined; a longer schema is refused, as is a longer document
-//!   at an origin, of which the SDK's discovery keeps nothing;
+//!   at an origin, of which the SDK's discovery keeps nothing; an OpenAPI
+//!   description is read to one byte past the OpenAPI kinds' document limit,
+//!   for its reader to refuse a longer one;
 //! - messages name a URL without its userinfo, query or fragment, which can
 //!   hold a secret, and say where a redirect led; a document served by
 //!   another host or port than the URL typed is warned of once, on success
@@ -69,21 +72,43 @@ const FETCHABLE: &str = "ob fetches only http and https URLs without credentials
 /// Why ob does not fetch a text that is not a URL at all (STYLE S4).
 const NOT_A_URL: &str = "it is not a valid URL; percent-encode the characters a URL cannot hold";
 const SCHEMA_SIGN_IN: &str = "fetch the schema with a tool that can sign in and embed it under schemas with its URI as its $id";
+const DESCRIPTION_SIGN_IN: &str = "fetch the description with a tool that can sign in, and give it to --from - with its URL as --location";
 
-/// What a read is for: it decides the `Accept` header, what a 404 means and
+/// What a read is for: it decides the `Accept` header, which responses give
+/// what was asked for, what a 404 means, how much of a body is read and
 /// which hint follows a sign-in refusal.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Purpose {
     Document,
     Schema,
+    /// An OpenAPI description, read as the OpenAPI kinds retrieve one
+    /// (OA31-014, OA31-015): no `Accept` of ob's own, and only a complete
+    /// final `200` gives it. The client's default `Accept: */*` may go out,
+    /// which RFC 9110 §12.5.1 reads as no preference.
+    Description,
 }
 impl Purpose {
-    fn accept(self) -> &'static str {
+    fn accept(self) -> Option<&'static str> {
         match self {
-            Self::Document => discovery::ACCEPT,
-            Self::Schema => SCHEMA_ACCEPT,
+            Self::Document => Some(discovery::ACCEPT),
+            Self::Schema => Some(SCHEMA_ACCEPT),
+            Self::Description => None,
         }
     }
+    /// The most of a body a read keeps: past it, a document or a
+    /// description is returned with one byte more, for its reader to judge,
+    /// and a schema is refused.
+    fn limit(self) -> usize {
+        match self {
+            Self::Document | Self::Schema => JsonLimits::default().max_bytes,
+            Self::Description => description_limit(),
+        }
+    }
+}
+/// The size of the largest OpenAPI description the OpenAPI kinds read: the
+/// document limit ob gives them.
+pub(crate) fn description_limit() -> usize {
+    crate::kinds::openapi_options().limits.document_bytes
 }
 
 /// A retrieved resource and the URI that served it, after any redirects: the
@@ -99,6 +124,9 @@ pub(crate) struct Fetched {
 struct Retrieval {
     fetched: Fetched,
     redirects: usize,
+    /// The size the final response's `Content-Length` gave its body, if it
+    /// gave one.
+    length: Option<u64>,
 }
 impl Retrieval {
     /// The warning a document read of `asked` gives when another host or
@@ -254,14 +282,19 @@ pub(crate) fn unanswered(place: &str, limit: Duration) -> String {
     format!("cannot read {place}: it did not answer within {n} {unit}{plural}")
 }
 /// A document ob could not read is ERR_DOCUMENT_UNREADABLE, or an origin
-/// ERR_NO_OBI_PUBLISHED (R7). A schema ob bundle fetches is no document,
-/// so its failure has no code, as its other failures have none.
+/// ERR_NO_OBI_PUBLISHED (R7). A schema ob bundle fetches and an OpenAPI
+/// description ob source add --from reads are no document, so their
+/// failures have no code, as their other failures have none: a script
+/// tells an unreadable <obi> from them by the code.
 impl From<Failure> for obi::Problem {
     fn from(failure: Failure) -> Self {
         let problem = match failure.reason {
             Reason::Gated { status, place, .. } => match failure.purpose {
                 Purpose::Document => obi::gated(&place, status),
                 Purpose::Schema => obi::gated_with_hint(&place, status, SCHEMA_SIGN_IN.to_owned()),
+                Purpose::Description => {
+                    obi::gated_with_hint(&place, status, DESCRIPTION_SIGN_IN.to_owned())
+                }
             },
             Reason::NotPublished => {
                 obi::Problem::new(Status::No, "ERR_NO_OBI_PUBLISHED", failure.message)
@@ -271,7 +304,7 @@ impl From<Failure> for obi::Problem {
         };
         match failure.purpose {
             Purpose::Document => problem,
-            Purpose::Schema => obi::Problem {
+            Purpose::Schema | Purpose::Description => obi::Problem {
                 code: "",
                 ..problem
             },
@@ -402,6 +435,15 @@ async fn retrieve(
     .await
 }
 
+/// An OpenAPI description read by URL: its bytes, to one past the OpenAPI
+/// kinds' document limit, and the URI that served them; the size its
+/// response gave, and the warning that another host or port served it.
+pub(crate) struct Description {
+    pub(crate) fetched: Fetched,
+    pub(crate) length: Option<u64>,
+    pub(crate) moved: Option<String>,
+}
+
 /// Reads for a command that does not otherwise run asynchronously: one
 /// runtime and one client, started by the first URL and reused after it.
 #[derive(Default)]
@@ -425,6 +467,16 @@ impl Session {
         let (runtime, client) = self.started()?;
         runtime.block_on(get(client, uri, purpose, DEADLINE))
     }
+    /// An OpenAPI description at `url`, as the OpenAPI kinds retrieve one.
+    pub(crate) fn description(&mut self, url: &str) -> Result<Description, Failure> {
+        let (runtime, client) = self.started()?;
+        let retrieval = runtime.block_on(retrieve(client, url, Purpose::Description, DEADLINE))?;
+        Ok(Description {
+            moved: retrieval.moved_from(url),
+            length: retrieval.length,
+            fetched: retrieval.fetched,
+        })
+    }
     /// A document URL's bytes as served, not judged, and the warning that
     /// another host or port served them.
     pub(crate) fn document_bytes(
@@ -441,7 +493,7 @@ impl Session {
 async fn read_document<B, F>(
     url: &str,
     limit: Duration,
-    get: impl FnMut(String, &'static str) -> F,
+    get: impl FnMut(String, Option<&'static str>) -> F,
 ) -> Result<Served, Failure>
 where
     B: ResponseBody,
@@ -516,7 +568,7 @@ async fn timed<B, F>(
     uri: &str,
     purpose: Purpose,
     limit: Duration,
-    get: impl FnMut(String, &'static str) -> F,
+    get: impl FnMut(String, Option<&'static str>) -> F,
 ) -> Result<Retrieval, Failure>
 where
     B: ResponseBody,
@@ -540,7 +592,7 @@ async fn direct<B, F>(
     purpose: Purpose,
     limit: Duration,
     hops: &RefCell<Hops>,
-    mut get: impl FnMut(String, &'static str) -> F,
+    mut get: impl FnMut(String, Option<&'static str>) -> F,
 ) -> Result<Retrieval, Failure>
 where
     B: ResponseBody,
@@ -568,6 +620,11 @@ where
             continue;
         }
         check_status(&hops.borrow(), purpose, status).map_err(|f| f.answered(status))?;
+        let length = response
+            .headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case("content-length"))
+            .and_then(|h| std::str::from_utf8(&h.value).ok()?.trim().parse().ok());
         let place = hops.borrow().place();
         let bytes = body(&place, purpose, limit, &mut response.body)
             .await
@@ -578,6 +635,7 @@ where
                 bytes,
             },
             redirects: hops.borrow().redirects,
+            length,
         });
     }
 }
@@ -644,12 +702,26 @@ fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failur
         return Err(hops.gated(purpose, status));
     }
     // R1: a URL other than an origin that answers 404 is not found, like a
-    // missing file.
-    if purpose == Purpose::Document && status == 404 {
+    // missing file; so is a description's.
+    if purpose != Purpose::Schema && status == 404 {
         return Err(Failure::other(
             purpose,
             Unread::NotFound,
             format!("{} does not exist", hops.place()),
+        ));
+    }
+    // A description is the content of a complete final 200 response
+    // (OA31-014): a 206 holds part of it and a 204 none.
+    if purpose == Purpose::Description && status != 200 {
+        let why = if (200..300).contains(&status) {
+            "; ob reads a description only from a complete 200 response"
+        } else {
+            ""
+        };
+        return Err(Failure::other(
+            purpose,
+            Unread::HttpStatus,
+            format!("{} answered HTTP {status}{why}", hops.place()),
         ));
     }
     if !(200..300).contains(&status) {
@@ -662,17 +734,18 @@ fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failur
     Ok(())
 }
 
-/// The body, read to at most one byte past the SDK's default admission
-/// limit. A document's bytes are returned, as a file's are
-/// ([`obi::admitted`]), so the SDK judges a longer one by that byte
-/// (byte-limit); a schema past the limit is refused.
+/// The body, read to at most one byte past the purpose's limit. A
+/// document's bytes are returned, as a file's are ([`obi::admitted`]), so
+/// the SDK judges a longer one by that byte (byte-limit), and so are a
+/// description's, which its reader refuses; a schema past the limit is
+/// refused.
 async fn body(
     place: &str,
     purpose: Purpose,
     deadline: Duration,
     body: &mut impl ResponseBody,
 ) -> Result<Vec<u8>, Failure> {
-    let limit = JsonLimits::default().max_bytes;
+    let limit = purpose.limit();
     let mut bytes = Vec::new();
     let mut buffer = [0; 8192];
     loop {
@@ -693,7 +766,7 @@ async fn body(
         bytes.extend_from_slice(&read[..n.min(limit + 1 - bytes.len())]);
         if bytes.len() > limit {
             return match purpose {
-                Purpose::Document => Ok(bytes),
+                Purpose::Document | Purpose::Description => Ok(bytes),
                 Purpose::Schema => Err(too_large(place, purpose)),
             };
         }
@@ -734,7 +807,7 @@ fn unreadable(place: &str, purpose: Purpose, limit: Duration, error: &RequestErr
 async fn origin<B, F>(
     url: &str,
     limit: Duration,
-    mut get: impl FnMut(String, &'static str) -> F,
+    mut get: impl FnMut(String, Option<&'static str>) -> F,
 ) -> Result<Served, Failure>
 where
     B: ResponseBody,
@@ -759,7 +832,7 @@ where
         |r| {
             requests += 1;
             last.clone_from(&r.url);
-            get(r.url, r.accept)
+            get(r.url, Some(r.accept))
         },
     )
     .await
@@ -874,21 +947,21 @@ pub(crate) fn proxy_check(url: &str) -> Result<(), String> {
 async fn request(
     client: &reqwest::Client,
     url: String,
-    accept: &'static str,
+    accept: Option<&'static str>,
 ) -> Result<HttpResponse<Body>, RequestError> {
     let route = proxy::route(&url).map_err(|cause| RequestError::new(ErrorKind::Other, cause))?;
-    let response = client
+    let mut request = client
         .get(&url)
-        .header(reqwest::header::ACCEPT, accept)
-        .header(reqwest::header::ACCEPT_ENCODING, "identity")
-        .send()
-        .await
-        .map_err(|error| match &route {
-            Route::Proxy(proxy) => {
-                unreached(proxy.authority(), &error).unwrap_or_else(|| transport(error))
-            }
-            Route::Direct => transport(error),
-        })?;
+        .header(reqwest::header::ACCEPT_ENCODING, "identity");
+    if let Some(accept) = accept {
+        request = request.header(reqwest::header::ACCEPT, accept);
+    }
+    let response = request.send().await.map_err(|error| match &route {
+        Route::Proxy(proxy) => {
+            unreached(proxy.authority(), &error).unwrap_or_else(|| transport(error))
+        }
+        Route::Direct => transport(error),
+    })?;
     if response.status().is_success()
         && response
             .headers()
@@ -1089,7 +1162,10 @@ mod tests {
     fn fetch(
         uri: &str,
         purpose: Purpose,
-        get: impl FnMut(String, &'static str) -> Ready<Result<HttpResponse<Bytes>, RequestError>>,
+        get: impl FnMut(
+            String,
+            Option<&'static str>,
+        ) -> Ready<Result<HttpResponse<Bytes>, RequestError>>,
     ) -> Result<Fetched, Failure> {
         runtime()
             .block_on(timed(uri, purpose, DEADLINE, get))
@@ -1103,7 +1179,7 @@ mod tests {
             "https://E.test/a/date.json?x=%2f#date",
             Purpose::Schema,
             |target, accept| {
-                assert_eq!(accept, SCHEMA_ACCEPT);
+                assert_eq!(accept, Some(SCHEMA_ACCEPT));
                 sent.push(target);
                 answered(match sent.len() {
                     1 => response(307, Some("https://other.test/assets/%2E%2E/x/?z=1"), b""),
@@ -1320,6 +1396,73 @@ mod tests {
         assert!(status(200).is_ok());
     }
 
+    /// A description is read as the OpenAPI kinds retrieve one (OA31-014,
+    /// OA31-015): no Accept, and only a complete final 200 gives it.
+    #[test]
+    fn a_description_is_read_without_accept_from_a_final_200_only() {
+        let read = |status: u16| {
+            let mut accepts = vec![];
+            let result = runtime().block_on(timed(
+                "https://test/openapi.yaml",
+                Purpose::Description,
+                DEADLINE,
+                |_, accept| {
+                    accepts.push(accept);
+                    answered(response(status, None, b"openapi: 3.1.0"))
+                },
+            ));
+            assert_eq!(accepts, [None]);
+            result
+        };
+        assert_eq!(read(200).unwrap().fetched.bytes, b"openapi: 3.1.0");
+        for status in [204, 206] {
+            let error = read(status).unwrap_err();
+            assert_eq!(
+                error.message,
+                format!(
+                    "https://test/openapi.yaml answered HTTP {status}; ob reads a description only from a complete 200 response"
+                )
+            );
+            assert_eq!(obi::Problem::from(error).status.code(), 2);
+        }
+        let missing = read(404).unwrap_err();
+        assert_eq!(missing.message, "https://test/openapi.yaml does not exist");
+        assert_eq!(
+            read(500).unwrap_err().message,
+            "https://test/openapi.yaml answered HTTP 500"
+        );
+        for status in [401, 403] {
+            let problem = obi::Problem::from(read(status).unwrap_err());
+            assert!(problem.message.contains("asks for sign-in"));
+            assert_eq!(problem.hints, [DESCRIPTION_SIGN_IN]);
+        }
+    }
+
+    /// A description is read to one byte past the kinds' document limit,
+    /// with the size its response gave, for its reader to refuse.
+    #[test]
+    fn a_description_is_read_to_one_byte_past_the_kinds_limit() {
+        let limit = description_limit();
+        let big = vec![b' '; limit + 4096];
+        let retrieval = runtime()
+            .block_on(timed(
+                "https://test/openapi.json",
+                Purpose::Description,
+                DEADLINE,
+                |_, _| {
+                    let mut answer = response(200, None, &big);
+                    let length = big.len().to_string();
+                    answer
+                        .headers
+                        .push(Header::new("Content-Length", length.as_str()));
+                    answered(answer)
+                },
+            ))
+            .unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!(retrieval.fetched.bytes.len(), limit + 1);
+        assert_eq!(retrieval.length, Some(big.len() as u64));
+    }
+
     #[test]
     fn a_document_url_that_answers_404_does_not_exist_and_an_origin_publishes_nothing() {
         let error = fetch("https://test/doc.json", Purpose::Document, |_, _| {
@@ -1330,7 +1473,7 @@ mod tests {
         let error = runtime()
             .block_on(read_document("https://test", DEADLINE, |url, accept| {
                 assert_eq!(url, "https://test/.well-known/openbindings");
-                assert_eq!(accept, discovery::ACCEPT);
+                assert_eq!(accept, Some(discovery::ACCEPT));
                 answered(response(404, None, b""))
             }))
             .err()

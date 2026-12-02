@@ -1,5 +1,4 @@
 //! CLI acceptance at the boundary between ob and the pinned adapter.
-use openbindings::Document;
 use openbindings_openapi::{KIND_30, KIND_31};
 use serde_json::{Value, json};
 use std::{
@@ -197,9 +196,11 @@ fn raw_openapi_hints_use_the_edition_of_the_description() {
     );
     work.file("raw.json", description.to_string());
     let checked = work.run(&["validate", "raw.json"], 1);
-    assert!(notes(&checked).contains(
-        "jq '{document: .}' raw.json | ob source add '<obi>' '<key>' --kind local.openapi-3.0.r3 --data -"
-    ), "{}", notes(&checked));
+    assert!(
+        notes(&checked).contains("ob source add '<obi>' '<key>' --from raw.json"),
+        "{}",
+        notes(&checked)
+    );
     work.run(&["init", "sample.obi.json"], 0);
     let added = work.run(
         &[
@@ -214,9 +215,11 @@ fn raw_openapi_hints_use_the_edition_of_the_description() {
         ],
         2,
     );
-    assert!(notes(&added).contains(
-        "jq '{document: .}' raw.json | ob source add sample.obi.json api --kind local.openapi-3.0.r3 --data -"
-    ), "{}", notes(&added));
+    assert!(
+        notes(&added).contains("ob source add sample.obi.json api --from raw.json"),
+        "{}",
+        notes(&added)
+    );
 }
 
 #[test]
@@ -346,77 +349,17 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     );
 }
 
+/// ob gives the OpenAPI kinds byte limits as large as the OBIs it reads,
+/// so what an OBI holds a kind reads, and the OBI's own limit refuses a
+/// description too large for it as the OBI lays it out (S15), where its
+/// compact spelling fit.
 #[test]
-fn source_add_uses_the_layout_that_pull_will_read() {
+fn a_description_over_the_limit_as_the_obi_lays_it_out_writes_nothing() {
     let work = Work::new();
-    let limit = openbindings_openapi::Options::default()
+    let limit = openbindings_cli::kinds::openapi_options()
         .limits
         .document_bytes;
-    let mut description = api(
-        "3.1.0",
-        "https://example.test",
-        json!({"/read":{"get":get()}}),
-    );
-    let add = |file, code| {
-        work.run(
-            &[
-                "source",
-                "add",
-                file,
-                "api",
-                "--kind",
-                KIND_31,
-                "--data",
-                "@source.json",
-            ],
-            code,
-        )
-    };
-    let persisted = |name| {
-        let doc = Document::parse(work.read(name)).unwrap();
-        doc.value()
-            .at("/sources/api/data/document")
-            .unwrap()
-            .text()
-            .len()
-    };
-    let init = |name| {
-        work.run(&["init", name], 0);
-        assert!(work.read(name).lines().count() > 1);
-    };
-    init("probe.obi.json");
-    description["x-padding"] = "x".repeat(1024).into();
-    work.file("source.json", json!({"document":description}).to_string());
-    add("probe.obi.json", 0);
-    let fixed_bytes = persisted("probe.obi.json") - 1024;
-    for (name, bytes, code) in [("at.obi.json", limit, 0), ("over.obi.json", limit + 1, 2)] {
-        init(name);
-        let original = work.read(name);
-        description["x-padding"] = "x".repeat(bytes - fixed_bytes).into();
-        assert!(description.to_string().len() <= limit);
-        work.file("source.json", json!({"document":description}).to_string());
-        let result = add(name, code);
-        if code == 0 {
-            assert_eq!(persisted(name), bytes);
-            work.run(&["source", "pull", name, "api"], 0);
-            work.run(&["source", "pull", name, "api", "--check"], 0);
-        } else {
-            assert!(
-                notes(&result).contains("openbindings.openapi.document-limit"),
-                "{}",
-                notes(&result)
-            );
-            assert_eq!(work.read(name), original);
-        }
-    }
-}
-
-#[test]
-fn a_replacement_over_the_limit_writes_nothing_and_one_at_it_keeps_a_written_description() {
-    let work = Work::new();
-    let limit = openbindings_openapi::Options::default()
-        .limits
-        .document_bytes;
+    assert_eq!(limit, openbindings::JsonLimits::default().max_bytes);
     let grouped = |n: usize| {
         let digits = n.to_string();
         let groups: Vec<_> = digits
@@ -426,16 +369,6 @@ fn a_replacement_over_the_limit_writes_nothing_and_one_at_it_keeps_a_written_des
             .map(|group| std::str::from_utf8(group).unwrap())
             .collect();
         groups.join(",")
-    };
-    let mut description = api(
-        "3.1.0",
-        "https://example.test",
-        json!({"/read":{"get":get()}}),
-    );
-    let mut supply = |padding: usize| {
-        description["x-padding"] = "x".repeat(padding).into();
-        work.file("source.json", json!({"document":description}).to_string());
-        description.to_string().len()
     };
     let add = |extra: &[&str], code| {
         let mut args = vec![
@@ -452,18 +385,14 @@ fn a_replacement_over_the_limit_writes_nothing_and_one_at_it_keeps_a_written_des
         args.extend_from_slice(extra);
         work.run(&args, code)
     };
-    let persisted = || {
-        let doc = Document::parse(work.read("doc.obi.json")).unwrap();
-        doc.value()
-            .at("/sources/api/data/document")
-            .unwrap()
-            .text()
-            .len()
-    };
+    let small = api(
+        "3.1.0",
+        "https://example.test",
+        json!({"/read":{"get":get()}}),
+    );
     work.run(&["init", "doc.obi.json"], 0);
-    supply(1024);
+    work.file("source.json", json!({"document":small}).to_string());
     add(&[], 0);
-    let fixed = persisted() - 1024;
     // A description the author wrote, which a replacement keeps.
     let text = work.read("doc.obi.json");
     let kind = format!("\"kind\": \"{KIND_31}\"");
@@ -473,24 +402,41 @@ fn a_replacement_over_the_limit_writes_nothing_and_one_at_it_keeps_a_written_des
         text.replacen(&kind, &format!("\"description\": \"Ours\", {kind}"), 1),
     );
     let before = work.read("doc.obi.json");
-    assert!(supply(limit + 1 - fixed) <= limit);
+    // Members of 200 characters, each laid out on its own indented line:
+    // under the limit compact, over it in the OBI.
+    let mut big = small.clone();
+    let members = (limit - 4096) / 216;
+    big["x-padding"] = Value::Object(
+        (0..members)
+            .map(|i| (format!("k{i:07}"), Value::String("x".repeat(200))))
+            .collect(),
+    );
+    let compact = json!({"document":big}).to_string();
+    assert!(compact.len() < limit);
+    work.file("source.json", compact);
     for extra in [&["--dry-run"][..], &[]] {
-        let out = add(extra, 2);
+        let out = add(extra, 3);
         let said = notes(&out);
         assert!(
-            said.contains("openbindings.openapi.document-limit")
-                && said.contains(&format!("{} bytes in this OBI", grouped(limit + 1)))
-                && said.contains(&format!("over the {} bytes", grouped(limit))),
+            said.contains(&format!(
+                "the result would exceed the admission limit of 32 MiB ({} bytes); nothing was written",
+                grouped(limit)
+            )),
             "{said}"
         );
         assert_eq!(work.read("doc.obi.json"), before);
     }
-    supply(limit - fixed);
+    // A replacement that fits keeps the written description.
+    let mut newer = small;
+    newer["info"]["version"] = json!("2");
+    work.file("source.json", json!({"document":newer}).to_string());
     add(&[], 0);
-    assert_eq!(persisted(), limit);
     let doc: Value = serde_json::from_str(&work.read("doc.obi.json")).unwrap();
     assert_eq!(doc["sources"]["api"]["description"], "Ours");
-    work.run(&["source", "pull", "doc.obi.json", "api"], 0);
+    assert_eq!(
+        doc["sources"]["api"]["data"]["document"]["info"]["version"],
+        "2"
+    );
 }
 
 #[test]
@@ -631,8 +577,41 @@ struct Server {
     worker: Option<JoinHandle<()>>,
 }
 
+/// What a test server answers: a status, header fields and a body.
+struct Reply {
+    status: u16,
+    fields: Vec<(&'static str, String)>,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            fields: vec![],
+            body: body.into(),
+        }
+    }
+
+    fn field(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.fields.push((name, value.into()));
+        self
+    }
+}
+
 impl Server {
     fn start(response: impl Fn(&Request) -> (u16, Option<String>) + Send + 'static) -> Self {
+        Self::serve(move |request| {
+            let (status, location) = response(request);
+            let reply = Reply::new(status, vec![]);
+            match location {
+                Some(url) => reply.field("Location", url),
+                None => reply,
+            }
+        })
+    }
+
+    fn serve(response: impl Fn(&Request) -> Reply + Send + 'static) -> Self {
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -656,11 +635,18 @@ impl Server {
                 };
                 stream.set_nonblocking(false).unwrap();
                 let request = Request::read(&stream);
-                let (status, location) = response(&request);
+                let reply = response(&request);
                 send.send(request).unwrap();
-                let header =
-                    location.map_or_else(String::new, |url| format!("Location: {url}\r\n"));
-                write!(stream, "HTTP/1.1 {status} Test\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                let mut head = format!("HTTP/1.1 {} Test\r\n", reply.status);
+                for (name, value) in &reply.fields {
+                    head.push_str(&format!("{name}: {value}\r\n"));
+                }
+                head.push_str(&format!(
+                    "Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    reply.body.len()
+                ));
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(&reply.body).unwrap();
             }
         });
         Self {
@@ -992,4 +978,566 @@ fn an_actual_base_url_challenge_replaces_the_held_server_whole() {
     for _ in 0..2 {
         assert_eq!(server.request().line, "GET /read HTTP/1.1");
     }
+}
+
+// ---- ob source add --from, --pull and --keep-context
+
+/// A description in YAML: one operation, at `server`, under `version`.
+fn tasks_yaml(version: &str, server: Option<&str>) -> String {
+    let servers = server.map_or_else(String::new, |url| format!("servers:\n  - url: {url}\n"));
+    format!(
+        "openapi: {version}\ninfo:\n  title: Tasks\n  version: '1'\n{servers}paths:\n  /tasks:\n    get:\n      operationId: listTasks\n      responses:\n        '200':\n          description: The tasks\n"
+    )
+}
+
+/// The JSON value of [`tasks_yaml`]'s description.
+fn tasks_value(version: &str, server: Option<&str>) -> Value {
+    let mut value = json!({
+        "openapi": version,
+        "info": {"title": "Tasks", "version": "1"},
+        "paths": {"/tasks": {"get": {
+            "operationId": "listTasks",
+            "responses": {"200": {"description": "The tasks"}}
+        }}}
+    });
+    if let Some(url) = server {
+        value["servers"] = json!([{"url": url}]);
+    }
+    value
+}
+
+fn add_from(doc: &str, key: &str, from: &str) -> Vec<String> {
+    ["source", "add", doc, key, "--from", from]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+fn written(work: &Work, name: &str) -> Value {
+    serde_json::from_str(&work.read(name)).unwrap()
+}
+
+fn run_owned(work: &Work, args: &[String], code: i32) -> Output {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    work.run(&args, code)
+}
+
+#[test]
+fn from_reads_json_and_yaml_from_a_file_and_standard_input() {
+    let work = Work::new();
+    let server = Some("https://api.example.test/v1");
+    work.run(&["init", "doc.obi.json"], 0);
+    work.file("tasks.yaml", tasks_yaml("3.1.0", server));
+    let added = run_owned(&work, &add_from("doc.obi.json", "api", "tasks.yaml"), 0);
+    assert!(
+        notes(&added).starts_with("added source api (local.openapi-3.1.r3, "),
+        "{}",
+        notes(&added)
+    );
+    let doc = written(&work, "doc.obi.json");
+    assert_eq!(doc["sources"]["api"]["kind"], KIND_31);
+    // The document is its JSON value; a file gives no location.
+    assert_eq!(
+        doc["sources"]["api"]["data"],
+        json!({"document": tasks_value("3.1.0", server)})
+    );
+
+    // JSON, under the kind its edition selects.
+    let description = api(
+        "3.0.4",
+        "https://example.test",
+        json!({"/read":{"get":get()}}),
+    );
+    work.file("read.json", description.to_string());
+    run_owned(&work, &add_from("doc.obi.json", "json", "read.json"), 0);
+    let doc = written(&work, "doc.obi.json");
+    assert_eq!(doc["sources"]["json"]["kind"], KIND_30);
+    assert_eq!(
+        doc["sources"]["json"]["data"],
+        json!({"document": description})
+    );
+
+    // Standard input, with the location --location names.
+    let location = "https://api.example.test/openapi.yaml";
+    let piped = [
+        &add_from("doc.obi.json", "piped", "-")[..],
+        &["--location".into(), location.into()],
+    ]
+    .concat();
+    let piped: Vec<&str> = piped.iter().map(String::as_str).collect();
+    work.filter(&piped, tasks_yaml("3.1.0", server).as_bytes(), 0);
+    let doc = written(&work, "doc.obi.json");
+    assert_eq!(
+        doc["sources"]["piped"]["data"],
+        json!({"document": tasks_value("3.1.0", server), "location": location})
+    );
+    work.filter(
+        &["source", "add", "doc.obi.json", "pipedJson", "--from", "-"],
+        description.to_string().as_bytes(),
+        0,
+    );
+    let doc = written(&work, "doc.obi.json");
+    assert_eq!(doc["sources"]["pipedJson"]["kind"], KIND_30);
+    assert_eq!(
+        doc["sources"]["pipedJson"]["data"],
+        json!({"document": description})
+    );
+
+    // The same bytes again are no change, as is a dry run of a replacement.
+    let before = work.read("doc.obi.json");
+    let again = run_owned(&work, &add_from("doc.obi.json", "api", "tasks.yaml"), 0);
+    assert!(notes(&again).starts_with("no change"), "{}", notes(&again));
+    let drift = [
+        &add_from("doc.obi.json", "api", "tasks.yaml")[..],
+        &["--replace", "--dry-run", "-F", "json"].map(str::to_owned),
+    ]
+    .concat();
+    let report: Value = serde_json::from_slice(&run_owned(&work, &drift, 0).stdout).unwrap();
+    assert_eq!(report["change"], "no-change");
+    // A newer description is drift: the dry run would replace the source.
+    work.file("tasks.yaml", tasks_yaml("3.1.1", server));
+    let report: Value = serde_json::from_slice(&run_owned(&work, &drift, 0).stdout).unwrap();
+    assert_eq!(report["change"], "changed");
+    assert_eq!(report["replaced"], json!(["api"]));
+    let text = run_owned(&work, &drift[..drift.len() - 2], 0);
+    assert!(
+        notes(&text).contains("would replace source api"),
+        "{}",
+        notes(&text)
+    );
+    assert_eq!(work.read("doc.obi.json"), before);
+}
+
+#[test]
+fn from_refuses_editions_without_a_kind_unquoted_keys_and_other_kinds() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let before = work.read("doc.obi.json");
+    let refused = |text: &str, code: i32| {
+        work.file("api.yaml", text);
+        let output = run_owned(&work, &add_from("doc.obi.json", "api", "api.yaml"), code);
+        assert_eq!(work.read("doc.obi.json"), before);
+        notes(&output).to_owned()
+    };
+    let swagger = refused(
+        "swagger: '2.0'\ninfo: {title: Old, version: '1'}\npaths: {}\n",
+        3,
+    );
+    assert!(
+        swagger.contains("api.yaml is a Swagger 2.0 description, which this ob has no kind for")
+            && swagger.contains("hint: convert it to OpenAPI 3.0 first"),
+        "{swagger}"
+    );
+    let next = refused(&tasks_yaml("3.2.0", None), 3);
+    assert!(
+        next.contains("api.yaml is an OpenAPI 3.2 description, which this ob has no kind for"),
+        "{next}"
+    );
+    // Decision 7: an unquoted status code is refused at its line, with the fix.
+    let unquoted = tasks_yaml("3.1.0", None).replace("'200':", "200:");
+    let said = refused(&unquoted, 2);
+    assert!(
+        said.contains("cannot read api.yaml: at line 10, column 9, a mapping key is not a string")
+            && said.contains("hint: quote it, as '200'"),
+        "{said}"
+    );
+    // Past the kinds' document limit, refused before it is parsed, with
+    // both sizes when the file gives its own.
+    let limit = openbindings_cli::kinds::openapi_options()
+        .limits
+        .document_bytes;
+    let mut big = tasks_yaml("3.1.0", None);
+    big.push('#');
+    big.push_str(&"x".repeat(limit + 1 - big.len()));
+    let over = refused(&big, 2);
+    let grouped = |n: usize| {
+        let digits = n.to_string();
+        let groups: Vec<_> = digits
+            .as_bytes()
+            .rchunks(3)
+            .rev()
+            .map(|group| std::str::from_utf8(group).unwrap())
+            .collect();
+        groups.join(",")
+    };
+    assert!(
+        over.contains(&format!(
+            "api.yaml is {} bytes, over the {} bytes the OpenAPI kinds read",
+            grouped(limit + 1),
+            grouped(limit)
+        )),
+        "{over}"
+    );
+    // A --kind must agree with the edition, and a kind without ingestion
+    // takes --data, before anything is read.
+    work.file("api.yaml", tasks_yaml("3.1.0", None));
+    let mut args = add_from("doc.obi.json", "api", "api.yaml");
+    args.extend(["--kind".into(), KIND_30.into()]);
+    let disagreed = run_owned(&work, &args, 2);
+    assert!(
+        notes(&disagreed).contains(
+            "api.yaml is an OpenAPI 3.1.0 description, which local.openapi-3.1.r3 reads, not local.openapi-3.0.r3"
+        ),
+        "{}",
+        notes(&disagreed)
+    );
+    let mut args = add_from("doc.obi.json", "api", "missing.yaml");
+    args.extend(["--kind".into(), "example.openapi@1".into()]);
+    let other = run_owned(&work, &args, 2);
+    assert!(
+        notes(&other).contains("give the data of example.openapi@1 with --data"),
+        "{}",
+        notes(&other)
+    );
+    // The grammar: --from or --data, --location only with --from, and
+    // one argument on standard input.
+    let mut args = add_from("doc.obi.json", "api", "api.yaml");
+    args.extend(["--data".into(), "{}".into()]);
+    run_owned(&work, &args, 2);
+    work.run(
+        &[
+            "source",
+            "add",
+            "doc.obi.json",
+            "api",
+            "--kind",
+            KIND_31,
+            "--location",
+            "https://api.example.test/",
+        ],
+        2,
+    );
+    let mut args = add_from("doc.obi.json", "api", "api.yaml");
+    args.extend(["--location".into(), "/relative".into()]);
+    run_owned(&work, &args, 2);
+    work.filter(
+        &["source", "add", "-", "api", "--from", "-"],
+        before.as_bytes(),
+        2,
+    );
+    assert_eq!(work.read("doc.obi.json"), before);
+}
+
+#[test]
+fn from_warns_of_relative_servers_without_a_location_and_resources_it_lacks() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let relative =
+        "source api has no location, and its description's servers are relative or absent";
+    for (server, location, warned) in [
+        (Some("/v1"), None, true),
+        (None, None, true),
+        (
+            Some("/v1"),
+            Some("https://api.example.test/openapi.yaml"),
+            false,
+        ),
+        (Some("https://api.example.test/v1"), None, false),
+    ] {
+        work.file("api.yaml", tasks_yaml("3.1.0", server));
+        let mut args = add_from("doc.obi.json", "api", "api.yaml");
+        args.push("--replace".into());
+        if let Some(location) = location {
+            args.extend(["--location".into(), location.into()]);
+        }
+        let output = run_owned(&work, &args, 0);
+        assert_eq!(
+            notes(&output).contains(relative),
+            warned,
+            "{server:?} {location:?}: {}",
+            notes(&output)
+        );
+    }
+    // A Path Item held in another file: listed, and the source is added.
+    let mut text = tasks_yaml("3.1.0", Some("https://api.example.test/v1"));
+    text.push_str("  /pets:\n    $ref: 'pets.yaml'\n");
+    work.file("api.yaml", text);
+    let mut args = add_from("doc.obi.json", "api", "api.yaml");
+    args.extend([
+        "--replace".into(),
+        "--location".into(),
+        "https://api.example.test/v1/openapi.yaml?token=1".into(),
+    ]);
+    let output = run_owned(&work, &args, 0);
+    let said = notes(&output);
+    assert!(
+        said.contains("the description refers to a resource it does not hold, so the operations that use it cannot be called\n  https://api.example.test/v1/pets.yaml"),
+        "{said}"
+    );
+    // A query in the location is stored, and never shown.
+    assert!(
+        said.contains(
+            "the location of source api, https://api.example.test/v1/openapi.yaml, holds a query"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains("token=1"), "{said}");
+    let doc = written(&work, "doc.obi.json");
+    assert_eq!(
+        doc["sources"]["api"]["data"]["location"],
+        "https://api.example.test/v1/openapi.yaml?token=1"
+    );
+}
+
+#[test]
+fn pull_with_add_writes_once_and_reports_both() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let before = work.read("doc.obi.json");
+    work.file(
+        "api.yaml",
+        tasks_yaml("3.1.0", Some("https://api.example.test/v1")),
+    );
+    let mut args = add_from("doc.obi.json", "api", "api.yaml");
+    args.push("--pull".into());
+    // A dry run shows both changes in one diff, and writes nothing.
+    let mut dry = args.clone();
+    dry.push("--dry-run".into());
+    let shown = run_owned(&work, &dry, 0);
+    let diff = String::from_utf8(shown.stdout.clone()).unwrap();
+    assert!(
+        diff.contains("+  \"sources\"") && diff.contains("+  \"bindings\""),
+        "{diff}"
+    );
+    assert!(
+        notes(&shown).contains("would add source api (")
+            && notes(&shown).contains("; pull: would add"),
+        "{}",
+        notes(&shown)
+    );
+    assert_eq!(work.read("doc.obi.json"), before);
+    // -F json adds the pull's report as pull.
+    let mut json_dry = dry.clone();
+    json_dry.extend(["-F".into(), "json".into()]);
+    let report: Value = serde_json::from_slice(&run_owned(&work, &json_dry, 0).stdout).unwrap();
+    assert_eq!(report["added"], json!(["api"]));
+    assert_eq!(report["pull"]["sources"][0]["source"], "api");
+    assert!(report["pull"]["sources"][0]["report"]["added"].is_array());
+    let ops: Vec<&str> = report["patch"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| op["path"].as_str().unwrap())
+        .collect();
+    assert!(
+        ops.contains(&"/sources") && ops.contains(&"/operations/listTasks"),
+        "{ops:?}"
+    );
+    // One write: the source and what it offers.
+    let added = run_owned(&work, &args, 0);
+    assert!(
+        !notes(&added).contains("hint: ob source pull"),
+        "{}",
+        notes(&added)
+    );
+    let doc = written(&work, "doc.obi.json");
+    assert_eq!(doc["sources"]["api"]["kind"], KIND_31);
+    assert!(doc["operations"]["listTasks"].is_object(), "{doc}");
+    assert_eq!(doc["bindings"]["listTasks.api"]["source"], "api");
+    work.run(&["source", "pull", "doc.obi.json", "api", "--check"], 0);
+    // Pulled again with the same description, nothing changes.
+    let again = run_owned(&work, &args, 0);
+    assert!(
+        notes(&again).contains("no change; pull: no change"),
+        "{}",
+        notes(&again)
+    );
+    // --pull works with --data too.
+    work.run(&["init", "data.obi.json"], 0);
+    work.file(
+        "source.json",
+        json!({"document": tasks_value("3.1.0", Some("https://api.example.test/v1"))}).to_string(),
+    );
+    work.run(
+        &[
+            "source",
+            "add",
+            "data.obi.json",
+            "api",
+            "--kind",
+            KIND_31,
+            "--data",
+            "@source.json",
+            "--pull",
+        ],
+        0,
+    );
+    assert!(written(&work, "data.obi.json")["bindings"]["listTasks.api"].is_object());
+    // A document that does not conform is refused before anything is read.
+    work.file(
+        "draft.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"bindings":{"b":{"operation":"x","source":"y"}}}"#,
+    );
+    let draft = work.read("draft.obi.json");
+    let mut args = add_from("draft.obi.json", "api", "missing.yaml");
+    args.push("--pull".into());
+    let refused = run_owned(&work, &args, 3);
+    assert!(
+        notes(&refused).contains("so its sources cannot be pulled"),
+        "{}",
+        notes(&refused)
+    );
+    assert_eq!(work.read("draft.obi.json"), draft);
+}
+
+#[test]
+fn keep_context_carries_the_stored_record_and_without_it_the_record_goes() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let server = Some("https://api.example.test/v1");
+    work.file("api.yaml", tasks_yaml("3.1.0", server));
+    run_owned(&work, &add_from("doc.obi.json", "api", "api.yaml"), 0);
+    work.file(
+        "held.json",
+        r#"{"server":{"url":"https://api.example.test/v1","variables":{}}}"#,
+    );
+    work.run(&["context", "set", "doc.obi.json", "api", "@held.json"], 0);
+    let listed = |stale: Option<bool>| {
+        let output = work.run(&["context", "list", "doc.obi.json", "-F", "json"], 0);
+        let list: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let contexts = list["contexts"].as_array().unwrap();
+        match stale {
+            None => assert!(contexts.is_empty(), "{list}"),
+            Some(stale) => {
+                assert_eq!(contexts.len(), 1, "{list}");
+                assert_eq!(contexts[0]["stale"], stale, "{list}");
+            }
+        }
+    };
+    listed(Some(false));
+    let replace = |version: &str, extra: &[&str], code| {
+        work.file("api.yaml", tasks_yaml(version, server));
+        let mut args = add_from("doc.obi.json", "api", "api.yaml");
+        args.extend(["--replace", "-F", "json"].map(str::to_owned));
+        args.extend(extra.iter().map(|s| (*s).to_owned()));
+        let output = run_owned(&work, &args, code);
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    // A dry run says the record would be kept, and moves nothing.
+    let report = replace("3.1.1", &["--keep-context", "--dry-run"], 0);
+    assert_eq!(report["contextKept"], true, "{report}");
+    assert!(report.get("contextRemoved").is_none(), "{report}");
+    listed(Some(false));
+    // Kept: the record now belongs to the new entry.
+    let report = replace("3.1.1", &["--keep-context"], 0);
+    assert_eq!(report["contextKept"], true, "{report}");
+    assert!(report.get("contextRemoved").is_none(), "{report}");
+    listed(Some(false));
+    // Without --keep-context and a terminal, today's rule: it goes.
+    let report = replace("3.1.2", &[], 0);
+    assert_eq!(report["contextRemoved"], true, "{report}");
+    assert!(report.get("contextKept").is_none(), "{report}");
+    listed(None);
+}
+
+/// A description by URL, read as the OpenAPI kinds retrieve one: no Accept
+/// of ob's own, redirects followed with the final URI as the location, and
+/// only a complete 200 response.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn from_reads_a_description_by_url_as_the_kinds_retrieve_one() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let yaml = tasks_yaml("3.1.0", Some("/v1"));
+    let json = tasks_value("3.0.3", Some("https://api.example.test/v1")).to_string();
+    let server = Server::serve(move |request| {
+        let path = request.line.split(' ').nth(1).unwrap_or_default();
+        match path {
+            "/openapi.yaml" => Reply::new(200, yaml.clone()),
+            "/openapi.json" => Reply::new(200, json.clone()),
+            "/first" => Reply::new(302, vec![]).field("Location", "/second"),
+            "/second" => Reply::new(307, vec![]).field("Location", "/specs/final.yaml#ignored"),
+            "/specs/final.yaml" => Reply::new(200, yaml.clone()),
+            "/partial" => Reply::new(206, yaml.clone()),
+            "/empty" => Reply::new(204, vec![]),
+            "/coded" => Reply::new(200, yaml.clone()).field("Content-Encoding", "gzip"),
+            "/private.json" => Reply::new(401, vec![]),
+            _ => Reply::new(404, vec![]),
+        }
+    });
+    let origin = server.origin.clone();
+    let url = |path: &str| format!("{origin}{path}");
+    let add = |key: &str, path: &str, code| {
+        let output = run_owned(&work, &add_from("doc.obi.json", key, &url(path)), code);
+        let request = server.request();
+        assert_eq!(
+            request.line,
+            format!("GET {} HTTP/1.1", path.split('#').next().unwrap())
+        );
+        (output, request)
+    };
+
+    // YAML and JSON, each with the URL that served it as its location.
+    let (output, request) = add("yaml", "/openapi.yaml", 0);
+    assert!(
+        request.field("accept").is_none_or(|accept| accept == "*/*"),
+        "{request:?}"
+    );
+    assert_eq!(request.field("accept-encoding"), Some("identity"));
+    assert_eq!(request.field("authorization"), None);
+    // A location resolves the relative server: no warning.
+    assert!(
+        !notes(&output).contains("has no location"),
+        "{}",
+        notes(&output)
+    );
+    add("json", "/openapi.json", 0);
+    let doc = written(&work, "doc.obi.json");
+    assert_eq!(doc["sources"]["yaml"]["kind"], KIND_31);
+    assert_eq!(
+        doc["sources"]["yaml"]["data"],
+        json!({"document": tasks_value("3.1.0", Some("/v1")), "location": url("/openapi.yaml")})
+    );
+    assert_eq!(doc["sources"]["json"]["kind"], KIND_30);
+    assert_eq!(
+        doc["sources"]["json"]["data"]["location"],
+        url("/openapi.json")
+    );
+
+    // A redirect chain: the location is the final URI, without a fragment.
+    let (output, _) = add("moved", "/first", 0);
+    assert_eq!(server.request().line, "GET /second HTTP/1.1");
+    assert_eq!(server.request().line, "GET /specs/final.yaml HTTP/1.1");
+    assert!(
+        notes(&output).contains("added source moved"),
+        "{}",
+        notes(&output)
+    );
+    assert_eq!(
+        written(&work, "doc.obi.json")["sources"]["moved"]["data"]["location"],
+        url("/specs/final.yaml")
+    );
+
+    let before = work.read("doc.obi.json");
+    for (path, said) in [
+        (
+            "/partial",
+            "answered HTTP 206; ob reads a description only from a complete 200 response",
+        ),
+        (
+            "/empty",
+            "answered HTTP 204; ob reads a description only from a complete 200 response",
+        ),
+        (
+            "/coded",
+            "the response has a content encoding ob does not decode",
+        ),
+        ("/missing.yaml", "/missing.yaml does not exist"),
+    ] {
+        let (output, _) = add("refused", path, 2);
+        assert!(notes(&output).contains(said), "{path}: {}", notes(&output));
+    }
+    // Behind sign-in: the pipeline that fetches it with a tool that can.
+    let (output, request) = add("private", "/private.json", 2);
+    assert_eq!(request.field("authorization"), None);
+    let private = url("/private.json");
+    assert!(
+        notes(&output).contains("asks for sign-in (401), which ob does not supply")
+            && notes(&output).contains(&format!(
+                "curl -fsSL -H \"Authorization: Bearer $TOKEN\" {private} |\n      ob source add doc.obi.json private --from - --location {private}"
+            )),
+        "{}",
+        notes(&output)
+    );
+    assert_eq!(work.read("doc.obi.json"), before);
+    server.empty();
 }

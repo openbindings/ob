@@ -1044,7 +1044,8 @@ parts.obi.json: non-conformant, 3 findings (OpenBindings 0.2.0, revision c1419c9
 
 /// e2e4-newcomer F4: a field the part's table does not list read "has no
 /// field", as if it were missing; and an OpenAPI description given to
-/// validate or show gave no direction, where fetch gives the route.
+/// validate or show gave no direction, where fetch gives the route: ob
+/// source add --from what was given.
 #[test]
 fn an_openapi_description_gets_fetchs_route_and_its_fields_read_as_undefined() {
     let dir = Dir::new();
@@ -1052,7 +1053,7 @@ fn an_openapi_description_gets_fetchs_route_and_its_fields_read_as_undefined() {
     dir.write("mail-openapi.json", mail);
     let route = |file: &str| {
         format!(
-            "hint: it is an OpenAPI description, which a source of an OBI can stand for:\n    jq '{{document: .}}' {file} | ob source add '<obi>' '<key>' --kind local.openapi-3.1.r3 --data -\n"
+            "hint: it is an OpenAPI description, which a source of an OBI can stand for:\n    ob source add '<obi>' '<key>' --from {file}\n"
         )
     };
     let run = dir.run(&["validate", "mail-openapi.json"]);
@@ -1077,7 +1078,7 @@ mail-openapi.json: non-conformant, 5 findings (OpenBindings 0.2.0, revision c141
         run.stderr
     );
     let run = dir.run_with(&["show", "-"], mail.as_bytes());
-    assert!(run.stderr.ends_with(&route("'<file>'")), "{}", run.stderr);
+    assert!(run.stderr.ends_with(&route("-")), "{}", run.stderr);
     // A document that declares a version is an OBI, however it is wrong.
     dir.write(
         "hybrid.obi.json",
