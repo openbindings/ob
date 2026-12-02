@@ -1,5 +1,5 @@
 use crate::{
-    kinds::{Bound, Carried, Exchange, Hop},
+    kinds::{Bound, CONNECT_FAILED, Carried, Exchange, Hop},
     network::{
         self,
         proxy::{self, Route},
@@ -9,15 +9,16 @@ use crate::{
 use dynamic_openapi_client_reqwest::{Client, ClientBuilder, advanced, proxy::Proxy};
 use openbindings_openapi::{
     Cancellation, Diagnostic, Outcome, Transport,
-    diagnostics::Code,
+    diagnostics::{Code, DiagnosticReason, LimitKind},
     transport::{BodyState, DispatchEvidence, PreparedRequest},
 };
 use reqwest::Url;
 use std::{cell::RefCell, collections::HashMap, future::Future, pin::Pin, time::Duration};
-use tokio::time::Instant;
 
-/// The client's words for a request that passed a deadline before its
-/// response, and for a response body that did.
+/// The client's words for a request that passed its deadline before its
+/// response, and for a response body that did. A connection, TLS and any
+/// proxy tunnel included, that missed its own deadline failed to be made,
+/// [CONNECT_FAILED], before any of the request was written.
 const REQUEST_DEADLINE: &str = "request deadline exceeded";
 const BODY_DEADLINE: &str = "response body deadline exceeded";
 /// How long ob waits for a connection, TLS included, for one request: the
@@ -53,26 +54,33 @@ impl RequestLimits {
             .connect_timeout(self.connect)
             .timeout(self.total.unwrap_or(Duration::MAX))
     }
-    /// The limit that ended a request whose outcome is `outcome`, after
-    /// `waited`, when one did; `body` is the client's limit on a response
-    /// body, which truncates one longer. The client says only that a
-    /// deadline passed, not which. The total passes no sooner than its
-    /// duration. The connection limit, which is shorter, passes at its own,
-    /// so a deadline that passed from then until well before the total
-    /// could not have been the total's, and nothing was connected to. One
-    /// that passed at another time is the network's own, and neither limit
-    /// is named.
-    fn reached(self, outcome: &Outcome, waited: Duration, body: usize) -> Option<Bound> {
-        if outcome.body_state() == Some(BodyState::Truncated) {
-            return Some(Bound::Body(body));
-        }
-        let total = self.total.filter(|total| waited >= *total);
-        let connecting = self.connect..self.connect * 2;
+    /// The limit that ended a request whose outcome is `outcome`, as the
+    /// client reports it, when one did: a connection that failed, within
+    /// the connection limit or by missing it; a deadline the total set,
+    /// when there is one; and a body the client cut off at its limit on a
+    /// response body, which names that limit. A deadline without a total
+    /// is the network's own, and is not named.
+    fn reached(self, outcome: &Outcome) -> Option<Bound> {
         match outcome.host_error_detail() {
-            Some(REQUEST_DEADLINE | BODY_DEADLINE) if total.is_some() => total.map(Bound::Request),
-            Some(REQUEST_DEADLINE) if connecting.contains(&waited) => {
-                Some(Bound::Connect(self.connect))
-            }
+            Some(CONNECT_FAILED) => return Some(Bound::Connect(self.connect)),
+            Some(REQUEST_DEADLINE | BODY_DEADLINE) => return self.total.map(Bound::Request),
+            _ => {}
+        }
+        // Only a body cut short is read for its reason, which comes before
+        // any parse.
+        if outcome.body_state() != Some(BodyState::Truncated) {
+            return None;
+        }
+        let incomplete = outcome.body_json().err()?;
+        match (incomplete.code(), incomplete.reason()) {
+            (
+                Code::IncompleteBody,
+                Some(DiagnosticReason::Limit {
+                    kind: LimitKind::BodyBytes,
+                    maximum,
+                    ..
+                }),
+            ) => Some(Bound::Body(*maximum)),
             _ => None,
         }
     }
@@ -135,13 +143,11 @@ impl Native {
             Some(failure) => Err(failure),
             None => route.and_then(|route| self.client(route, limits, builder)),
         };
-        let started = Instant::now();
         let outcome = match client {
             Ok(client) => advanced::execute(&client, &request, cancellation).await,
             Err(failure) => unsent(failure, &cancellation),
         };
-        let body = crate::kinds::openapi_options().limits.body_bytes;
-        let bound = limits.reached(&outcome, started.elapsed(), body);
+        let bound = limits.reached(&outcome);
         Exchange::record(hop(&request, origin, &outcome, bound));
         outcome
     }
@@ -222,17 +228,24 @@ mod tests {
     use super::*;
     use dynamic_openapi_client::{
         Document, Limits,
-        transport::{HostCapabilities, Provenance, ResponseInput, TransportResult, UploadState},
+        transport::{
+            HeaderDelivery, HostCapabilities, Provenance, ResponseInput, TransportResult,
+            UploadState,
+        },
     };
     use std::sync::Arc;
 
-    fn read() -> PreparedRequest {
+    /// A request whose client keeps at most `body` bytes of a response body.
+    fn read(body: usize) -> PreparedRequest {
         let document = Document::parse(
             br#"{"openapi":"3.1.0","info":{"title":"test","version":"1"},
             "servers":[{"url":"http://127.0.0.1:3210"}],
             "paths":{"/read":{"get":{"operationId":"read","responses":{"204":{"description":"done"}}}}}}"#,
             None,
-            Limits::default(),
+            Limits {
+                body_bytes: body,
+                ..Limits::default()
+            },
         ).unwrap();
         document
             .operation_id("read")
@@ -243,9 +256,14 @@ mod tests {
     }
 
     /// The outcome of a request that failed with the client's words
-    /// `detail`, or that a server answered with a body in `state`.
-    async fn ended(detail: Option<&'static str>, state: BodyState) -> Outcome {
-        read()
+    /// `detail`, or that a server answered with `bytes` of a body in
+    /// `state`, under a limit of 4 bytes on a response body.
+    async fn ended(
+        detail: Option<&'static str>,
+        bytes: &'static [u8],
+        state: BodyState,
+    ) -> Outcome {
+        read(4)
             .invoke(
                 Cancellation::default(),
                 &HostCapabilities::programmable(),
@@ -253,7 +271,15 @@ mod tests {
                     TransportResult {
                         upload: UploadState::Unknown,
                         response: detail.is_none().then(|| {
-                            ResponseInput::new(200, vec![], Arc::from([]), state, Provenance::Wire)
+                            let mut response = ResponseInput::new(
+                                200,
+                                vec![],
+                                Arc::from(bytes),
+                                state,
+                                Provenance::Wire,
+                            );
+                            response.header_delivery = HeaderDelivery::Complete;
+                            response
                         }),
                         error_detail: detail.map(Arc::from),
                     }
@@ -262,14 +288,14 @@ mod tests {
             .await
     }
 
-    /// The client names no deadline, so ob tells its limits apart by when
-    /// the request ended: the connection limit from its own duration until
-    /// well before the total, the total from its duration; a deadline that
-    /// passed at another time is the network's. With a deadline of the
-    /// call's own there is no total, and a body the client cut short
-    /// reached the limit on a response body.
+    /// ob names the limit a request reached from what the client reports:
+    /// a connection that failed, whether at once or by missing its
+    /// deadline, reached the connection limit; a deadline reached the
+    /// total, unless the call's own deadline replaces it, when it is the
+    /// network's; and a body the client cut off at its limit names that
+    /// limit, where one cut short otherwise names none.
     #[tokio::test]
-    async fn the_limit_a_request_reached_is_told_by_when_it_ended() {
+    async fn the_limit_a_request_reached_is_the_one_the_client_reports() {
         let s = Duration::from_secs;
         let limits = RequestLimits {
             connect: s(10),
@@ -279,32 +305,29 @@ mod tests {
             total: None,
             ..limits
         };
-        let deadline = ended(Some(REQUEST_DEADLINE), BodyState::Complete).await;
-        let late_body = ended(Some(BODY_DEADLINE), BodyState::Complete).await;
-        let refused = ended(Some(crate::kinds::CONNECT_FAILED), BodyState::Complete).await;
-        let cut = ended(None, BodyState::Truncated).await;
-        let whole = ended(None, BodyState::Complete).await;
         let connect = Some(Bound::Connect(s(10)));
         let request = Some(Bound::Request(s(30)));
-        for (limits, outcome, waited, reached) in [
-            (limits, &deadline, s(10), connect),
-            (limits, &deadline, s(30), request),
-            (limits, &deadline, s(3), None),
-            (limits, &deadline, s(25), None),
-            (limits, &late_body, s(30), request),
-            (limits, &late_body, s(12), None),
-            (limits, &refused, s(10), None),
-            (given, &deadline, s(10), connect),
-            (given, &deadline, s(60), None),
-            (given, &late_body, s(60), None),
-            (limits, &cut, s(1), Some(Bound::Body(7))),
-            (limits, &whole, s(31), None),
+        let complete = BodyState::Complete;
+        let unconnected = ended(Some(CONNECT_FAILED), b"", complete).await;
+        let deadline = ended(Some(REQUEST_DEADLINE), b"", complete).await;
+        let late_body = ended(Some(BODY_DEADLINE), b"", complete).await;
+        let failed = ended(Some("request dispatch failed"), b"", complete).await;
+        let cut = ended(None, b"[1,2", BodyState::Truncated).await;
+        let short = ended(None, b"[1", BodyState::Truncated).await;
+        let whole = ended(None, b"[1]", complete).await;
+        for (limits, outcome, reached) in [
+            (limits, &unconnected, connect),
+            (given, &unconnected, connect),
+            (limits, &deadline, request),
+            (limits, &late_body, request),
+            (given, &deadline, None),
+            (given, &late_body, None),
+            (limits, &failed, None),
+            (limits, &cut, Some(Bound::Body(4))),
+            (limits, &short, None),
+            (limits, &whole, None),
         ] {
-            assert_eq!(
-                limits.reached(outcome, waited, 7),
-                reached,
-                "after {waited:?}"
-            );
+            assert_eq!(limits.reached(outcome), reached, "{outcome:?}");
         }
         assert_eq!(RequestLimits::current(), limits, "outside ob invoke");
         assert!(given.configure(Client::builder()).build().is_ok());
@@ -312,7 +335,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_construction_failure_is_recorded_before_any_dispatch() {
-        let request = read();
+        let request = read(Limits::default().body_bytes);
         let native = Native::default();
         let builder = Client::builder().user_agent("invalid\nvalue");
         let failure = match Client::builder().user_agent("invalid\nvalue").build() {

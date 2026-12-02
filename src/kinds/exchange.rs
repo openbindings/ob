@@ -43,8 +43,8 @@ pub struct Hop {
 }
 
 impl Hop {
-    /// Whether no connection to its origin could be made, TLS included,
-    /// within ob's limit or at all: the service may be elsewhere.
+    /// Whether no connection to its origin could be made, TLS included: the
+    /// service may be elsewhere.
     pub fn unconnected(&self) -> bool {
         self.failure.as_deref() == Some(CONNECT_FAILED)
             || matches!(self.bound, Some(Bound::Connect(_)))
@@ -56,8 +56,8 @@ impl Hop {
 /// request reaches it so the failure says which one ended it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bound {
-    /// No connection, TLS included, was made within this long: nothing
-    /// was sent.
+    /// No connection, TLS included, was made: it failed, or took longer
+    /// than this. Nothing was sent.
     Connect(Duration),
     /// The request, from connecting to the last byte of its response, did
     /// not finish within this long.
@@ -72,7 +72,7 @@ impl Bound {
     fn words(self, answered: bool) -> String {
         match self {
             Self::Connect(limit) => format!(
-                "no connection was made within {}, ob's limit on connecting",
+                "{CONNECT_FAILED} or took longer than {}, ob's limit on connecting",
                 span(limit)
             ),
             Self::Request(limit) if answered => format!(
@@ -322,7 +322,7 @@ mod tests {
             }],
         };
         let deadline = Some("request deadline exceeded");
-        let unconnected = ended(None, false, deadline, Some(Bound::Connect(s(10))));
+        let unconnected = ended(None, false, Some(CONNECT), Some(Bound::Connect(s(10))));
         assert!(unconnected.unsent().is_some());
         let waited = ended(None, true, deadline, Some(Bound::Request(s(30))));
         let late = Some("response body deadline exceeded");
@@ -332,7 +332,7 @@ mod tests {
         let cases = [
             (
                 unconnected,
-                "nothing was sent to https://api.test: no connection was made within 10 seconds, ob's limit on connecting",
+                "nothing was sent to https://api.test: connection or TLS establishment failed or took longer than 10 seconds, ob's limit on connecting",
             ),
             (
                 waited.clone(),
