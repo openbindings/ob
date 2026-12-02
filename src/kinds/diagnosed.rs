@@ -1,0 +1,287 @@
+//! The diagnostics of the final response of a call that ended with its
+//! kind's code for a status the binding does not map, or for a response
+//! that could not become a value, as the OpenAPI kinds give them to their
+//! host (OA31-134): the origin the response came from, its status, its
+//! `Retry-After` field value and its content. They are ob's alone, for its
+//! message about the call: never a frame or an output value. They repeat
+//! what the responder chose to send, which can echo a credential the
+//! request carried, so ob masks every credential the call's requests
+//! carried before it keeps them, and keeps no more than it shows (the
+//! kinds' section 13).
+
+use std::borrow::Cow;
+
+/// The most bytes of a response's content ob shows: its host bound on
+/// diagnostics content (OA31-112, OA31-134). A problem document fits; a
+/// page of HTML is cut, and the message says so.
+pub const CONTENT_SHOWN: usize = 1024;
+/// The most bytes of a `Retry-After` field value ob shows. A valid one, an
+/// HTTP date or a count of seconds, is far shorter.
+pub const FIELD_SHOWN: usize = 64;
+/// What stands in for a credential in what ob shows of a response.
+pub const MASK: &str = "<masked>";
+
+/// The diagnostics of the final response, as ob keeps them: masked and cut
+/// when they were recorded, so no record holds more than ob shows, nor a
+/// credential the call's requests carried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnosed {
+    /// The canonical origin of the request the final response answered:
+    /// after a redirect to another origin, that origin.
+    pub origin: String,
+    /// The final status.
+    pub status: u16,
+    /// The `Retry-After` field value, as given, when the response has one.
+    /// ob never waits on it: it does not retry.
+    pub retry_after: Option<Shown>,
+    /// The content, when the response has any ob was given.
+    pub content: Option<Content>,
+    /// The proxy whose response it is, by its host and port: a 407 that
+    /// came through a proxy is the proxy's, not the origin's.
+    pub proxy: Option<String>,
+}
+
+/// A response's content as ob keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Content {
+    /// Text, masked and cut.
+    Text(Shown),
+    /// Content that is not UTF-8 text, which ob does not show: its length.
+    Octets(usize),
+}
+
+/// What ob shows of a value a responder sent: masked, and cut at a bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// The text shown, each credential in it replaced by [MASK].
+    pub text: String,
+    /// How many bytes the whole value has.
+    pub bytes: usize,
+    /// How many of them `text` stands for: fewer than `bytes` when it was
+    /// cut.
+    pub shown: usize,
+}
+
+impl Shown {
+    /// The first `bound` bytes of `value`, with every occurrence of each of
+    /// `forms` that begins within them replaced by [MASK] whole, even where
+    /// it runs past the bound; nothing else past the bound is kept, and no
+    /// character is split. None when `value` is not UTF-8 text. `forms`
+    /// are tried longest first, so a form inside a longer one never leaves
+    /// the rest of that one shown.
+    pub fn of(value: &[u8], forms: &[String], bound: usize) -> Option<Self> {
+        let text = std::str::from_utf8(value).ok()?;
+        let mut forms: Vec<&str> = forms.iter().map(String::as_str).collect();
+        forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+        let mut kept = String::new();
+        let mut at = 0;
+        while at < text.len() {
+            // A form is UTF-8 and so is the text, so a form found here
+            // begins and ends on a character's boundary.
+            if let Some(form) = forms.iter().find(|form| text[at..].starts_with(**form)) {
+                if at >= bound {
+                    break;
+                }
+                kept.push_str(MASK);
+                at += form.len();
+                continue;
+            }
+            let c = text[at..].chars().next().expect("at is a boundary");
+            if at + c.len_utf8() > bound {
+                break;
+            }
+            kept.push(c);
+            at += c.len_utf8();
+        }
+        Some(Self {
+            text: kept,
+            bytes: value.len(),
+            shown: at,
+        })
+    }
+
+    /// Whether ob cut it.
+    pub fn cut(&self) -> bool {
+        self.shown < self.bytes
+    }
+
+    /// The text on one line, as a message shows it: each run of white
+    /// space holding a line break becomes one space, which is all a JSON
+    /// document's layout is, and a cut is marked with `...`. The message
+    /// that shows it escapes the control characters left, as it escapes
+    /// any text a responder chose.
+    pub fn line(&self) -> String {
+        let mut line = String::with_capacity(self.text.len());
+        let mut run = String::new();
+        for c in self.text.chars() {
+            if c.is_ascii_whitespace() {
+                run.push(c);
+                continue;
+            }
+            flush(&mut line, &mut run);
+            line.push(c);
+        }
+        flush(&mut line, &mut run);
+        if self.cut() {
+            line.push_str("...");
+        }
+        line
+    }
+}
+
+/// A run of white space, as [Shown::line] keeps it.
+fn flush(line: &mut String, run: &mut String) {
+    if run.contains(['\n', '\r']) {
+        line.push(' ');
+    } else {
+        line.push_str(run);
+    }
+    run.clear();
+}
+
+/// The forms a response most often repeats a credential in: as it was
+/// sent; inside a JSON string, escaped as JSON encoders escape it, with
+/// and without `\/` and `\u` escapes for what is not ASCII; and
+/// percent-encoded as the OpenAPI client encodes a query value, which a
+/// server repeating the request's URL shows. Empty for an empty value.
+pub fn forms(value: &str) -> Vec<String> {
+    if value.is_empty() {
+        return Vec::new();
+    }
+    let mut forms = vec![value.to_owned()];
+    for (solidus, ascii) in [(false, false), (true, false), (false, true), (true, true)] {
+        forms.push(json_escaped(value, solidus, ascii));
+    }
+    forms.push(percent_encoded(value));
+    forms.sort();
+    forms.dedup();
+    forms
+}
+
+/// `value` as a JSON string's contents: `"`, `\` and control characters
+/// escaped, `/` too when `solidus`, and, when `ascii`, every character
+/// outside ASCII as `\u` escapes of its UTF-16 units.
+fn json_escaped(value: &str, solidus: bool, ascii: bool) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '/' if solidus => out.push_str("\\/"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if c < ' ' || (ascii && !c.is_ascii()) => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `value` percent-encoded, every byte but the unreserved ones (RFC 3986
+/// 2.3) in upper-case hexadecimal, as the OpenAPI client encodes a query
+/// value.
+fn percent_encoded(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The credential a header carries, beside the header's whole value: the
+/// part after the scheme of an `Authorization` or `Proxy-Authorization`
+/// value, such as a bearer token or the Base64 of a Basic pair.
+pub fn credential_parts(value: &str) -> Vec<Cow<'_, str>> {
+    let mut parts = vec![Cow::Borrowed(value)];
+    if let Some((_, credential)) = value.split_once(' ') {
+        let credential = credential.trim();
+        if !credential.is_empty() {
+            parts.push(Cow::Borrowed(credential));
+        }
+    }
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all(values: &[&str]) -> Vec<String> {
+        values.iter().flat_map(|value| forms(value)).collect()
+    }
+
+    /// Every form of a credential a response repeats is masked: as sent,
+    /// JSON-escaped in each way encoders escape it, and percent-encoded as
+    /// the client sent it in a query.
+    #[test]
+    fn a_credential_is_masked_in_each_form_a_response_repeats_it_in() {
+        let secret = "a/b+c=\"é\"";
+        let masked = all(&[secret]);
+        for echoed in [
+            r#"a/b+c="é""#,
+            r#"a/b+c=\"é\""#,
+            r#"a\/b+c=\"é\""#,
+            r#"a/b+c=\"\u00e9\""#,
+            r#"a\/b+c=\"\u00e9\""#,
+            "a%2Fb%2Bc%3D%22%C3%A9%22",
+        ] {
+            let content = format!(r#"{{"echo":"{echoed}","n":1}}"#);
+            let shown = Shown::of(content.as_bytes(), &masked, CONTENT_SHOWN).unwrap();
+            assert_eq!(shown.text, r#"{"echo":"<masked>","n":1}"#, "{echoed}");
+            assert!(!shown.cut());
+        }
+        assert!(forms("").is_empty());
+    }
+
+    /// A form inside a longer one never leaves the rest of the longer one
+    /// shown, and a credential that begins within the bound is masked
+    /// whole though it runs past it; one that begins past it is cut.
+    #[test]
+    fn masking_takes_the_longest_form_and_never_splits_one_at_the_bound() {
+        let forms = all(&["tok", "token-123"]);
+        let shown = Shown::of(b"token-123 tok", &forms, 100).unwrap();
+        assert_eq!(shown.text, "<masked> <masked>");
+        let shown = Shown::of(b"0123token-123 tail", &forms, 6).unwrap();
+        assert_eq!((shown.text.as_str(), shown.shown), ("0123<masked>", 13));
+        assert!(shown.cut());
+        assert_eq!(shown.line(), "0123<masked>...");
+        let shown = Shown::of(b"012345token-123", &forms, 6).unwrap();
+        assert_eq!((shown.text.as_str(), shown.shown), ("012345", 6));
+    }
+
+    /// ob cuts at the bound without splitting a character, shows text on
+    /// one line, a tab kept, and shows nothing of content that is not
+    /// UTF-8.
+    #[test]
+    fn content_is_cut_on_a_character_and_shown_on_one_line() {
+        let shown = Shown::of("abé".as_bytes(), &[], 3).unwrap();
+        assert_eq!(
+            (shown.text.as_str(), shown.shown, shown.bytes),
+            ("ab", 2, 4)
+        );
+        let layout = "{\n  \"title\": \"Not\tFound\",\r\n  \"n\": 1\n}";
+        let shown = Shown::of(layout.as_bytes(), &[], CONTENT_SHOWN).unwrap();
+        assert_eq!(shown.line(), "{ \"title\": \"Not\tFound\", \"n\": 1 }");
+        assert_eq!(Shown::of(&[0xff, 0x00], &[], CONTENT_SHOWN), None);
+    }
+
+    #[test]
+    fn a_credential_is_found_after_the_scheme_of_an_authorization_value() {
+        assert_eq!(
+            credential_parts("Bearer abc.def"),
+            [Cow::Borrowed("Bearer abc.def"), Cow::Borrowed("abc.def")]
+        );
+        assert_eq!(credential_parts("k-1"), [Cow::Borrowed("k-1")]);
+    }
+}

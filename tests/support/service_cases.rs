@@ -3043,6 +3043,16 @@ fn what_a_calls_requests_showed_says_what_its_error_does_not() {
         "",
         "using binding b\nerror: b did not complete; the call may have taken effect: https://api.test answered with status 404 (fixture.status)\n",
     );
+    // The diagnostics of the response the call ended on (OA31-134): its
+    // Retry-After after the status, as given, and its content on one line
+    // below, controls escaped; never in a frame.
+    let diagnosed = "using binding b\nerror: b did not complete; the call may have taken effect: https://api.test answered with status 429, Retry-After: 7 (fixture.status)\n  content: {\"title\":\"Slow down\", \"token\":\"<masked>\",\"bell\":\"\\u0007\"}\n";
+    call("diagnosed").exact(1, "", diagnosed);
+    d.run(&["invoke", "echo", "echo", "--frames"], "").exact(
+        1,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"fixture.status\"}}\n",
+        diagnosed,
+    );
     call("redirected-unsent").exact(
         1,
         "",

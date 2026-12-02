@@ -96,6 +96,16 @@ impl Explanation {
         refusal.or_else(|| self.exchange.as_ref()?.said())
     }
 
+    /// The line below ob's sentence about a call that ended with `error`,
+    /// when the error carries nothing of the kind's own, that shows the
+    /// content of the response the call ended on ([Exchange::content]).
+    pub fn content(&self, error: &InvocationError) -> Option<String> {
+        if error.data().is_some() {
+            return None;
+        }
+        self.exchange.as_ref()?.content()
+    }
+
     /// The request nothing was sent with, when the call sent nothing at all
     /// ([Exchange::unsent]).
     pub fn unsent(&self) -> Option<&Hop> {
@@ -711,15 +721,24 @@ impl BindingInvoker for Provider {
         c: CancellationToken,
     ) -> Self::Invoke<'_> {
         match &self.invoke {
-            Some((_, invoke)) => {
+            Some((_, invoke)) if self.exchange.is_some() => {
+                // The record holds the context the call carries, so the
+                // kind's transport keeps the credentials it holds out of
+                // what ob shows of a response.
+                let held = (r.context.as_ref()).map(|context| context.value().value().clone());
                 let call = invoke((r, io), c);
-                if self.exchange.is_some() && !Exchange::is_observed() {
+                let call = Box::pin(async move {
+                    Exchange::hold(held);
+                    call.await
+                });
+                if Exchange::is_observed() {
+                    call
+                } else {
                     // Direct SDK callers also get a record for redirect decisions.
                     Box::pin(Exchange::observe(true, call))
-                } else {
-                    call
                 }
             }
+            Some((_, invoke)) => invoke((r, io), c),
             None => Box::pin(async { Err(InvocationError::refused()) }),
         }
     }

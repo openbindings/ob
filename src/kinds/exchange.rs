@@ -2,10 +2,12 @@
 //! call it carried, which ob reads where the call's error says nothing of
 //! them: that nothing was sent, the status a server answered with, or that
 //! a server rejected the credentials a request carried, and where the
-//! call's context held them, or which of ob's limits ended a request. No
-//! interface carries it: a kind supplies it through
-//! [super::Provider::with_exchange].
+//! call's context held them, which of ob's limits ended a request, or the
+//! diagnostics of the response the call ended on. No interface carries it:
+//! a kind supplies it through [super::Provider::with_exchange].
 
+use super::diagnosed::{self, CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Shown};
+use openbindings::{JsonRef, JsonValue, Pointer};
 use std::{cell::RefCell, future::Future, time::Duration};
 
 tokio::task_local! {
@@ -15,6 +17,53 @@ tokio::task_local! {
 struct Record {
     exchange: RefCell<Exchange>,
     may_ask: bool,
+    /// The context the call carried, which a request's credentials came
+    /// from ([Carried::context]). Never part of the [Exchange] ob reads.
+    held: RefCell<Option<JsonValue>>,
+    /// What the call's requests carried as credentials beyond what the
+    /// context held, such as a header's whole value. Never part of the
+    /// [Exchange] ob reads.
+    withheld: RefCell<Vec<String>>,
+}
+
+impl Record {
+    /// Every credential the call held or its requests carried: each string
+    /// the held context has at `held`, where the kind keeps credentials, or
+    /// where a request's credential came from, and what the requests
+    /// carried whole.
+    fn credentials(&self, held: Option<&str>) -> Vec<String> {
+        let mut values = self.withheld.borrow().clone();
+        if let Some(context) = self.held.borrow().as_ref() {
+            let exchange = self.exchange.borrow();
+            let carried = (exchange.hops.iter())
+                .flat_map(|hop| &hop.credentials)
+                .filter_map(|carried| carried.context.as_deref());
+            let places = held.into_iter().chain(carried);
+            for place in places.filter_map(|place| place.parse::<Pointer>().ok()) {
+                strings(context.at_pointer(&place), &mut values);
+            }
+        }
+        values.sort();
+        values.dedup();
+        values
+    }
+}
+
+/// Each string in `value`, at any depth, such as the username and the
+/// password of a Basic credential; never a member's name.
+fn strings(value: Option<JsonRef<'_>>, out: &mut Vec<String>) {
+    let Some(value) = value else { return };
+    if let Some(text) = value.as_str() {
+        out.push(text.to_owned());
+    } else if let Some(members) = value.members() {
+        for member in members {
+            strings(Some(member.value), out);
+        }
+    } else if let Some(elements) = value.elements() {
+        for element in elements {
+            strings(Some(element), out);
+        }
+    }
 }
 
 /// The native transport's words for a connection, TLS included, that could
@@ -123,6 +172,27 @@ pub struct Carried {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Exchange {
     pub hops: Vec<Hop>,
+    /// The diagnostics of the response the call ended on, when its kind
+    /// gave them: for the OpenAPI kinds, a status the binding does not map
+    /// or a response that cannot become a value (OA31-134).
+    pub diagnosed: Option<Box<Diagnosed>>,
+}
+
+/// The diagnostics of the response a call ended on, as its kind's
+/// transport is given them, before ob masks and cuts them.
+pub struct Response<'a> {
+    /// The canonical origin of the request it answered.
+    pub origin: &'a str,
+    pub status: u16,
+    /// Its `Retry-After` field value, when it has one.
+    pub retry_after: Option<&'a str>,
+    /// Its content, when it has some the kind could give.
+    pub content: Option<&'a [u8]>,
+    /// The proxy whose response it is, when a proxy answered.
+    pub proxy: Option<String>,
+    /// Where the context the call carried keeps credentials under the
+    /// kind's definition, as a JSON Pointer: every string there is masked.
+    pub credentials: Option<&'a str>,
 }
 
 impl Exchange {
@@ -134,10 +204,55 @@ impl Exchange {
                 Record {
                     exchange: RefCell::default(),
                     may_ask,
+                    held: RefCell::default(),
+                    withheld: RefCell::default(),
                 },
                 call,
             )
             .await
+    }
+
+    /// Hold the context the call carries, where its requests' credentials
+    /// come from, so what ob keeps of a response never shows them. Nothing
+    /// outside a record.
+    pub fn hold(context: Option<JsonValue>) {
+        let _ = CURRENT.try_with(|record| *record.held.borrow_mut() = context);
+    }
+
+    /// Note values a request of the call carried as credentials beyond what
+    /// its context held, so what ob keeps of a response never shows them.
+    pub fn withhold(values: impl IntoIterator<Item = String>) {
+        let _ = CURRENT.try_with(|record| record.withheld.borrow_mut().extend(values));
+    }
+
+    /// Keep the diagnostics of the response the call ends on, masked and
+    /// cut as ob shows them: every credential the call held or its
+    /// requests carried, in the context where the kind keeps credentials
+    /// or a request's came from, or carried whole, is masked in each form
+    /// a response repeats it in, and at most [CONTENT_SHOWN] bytes of
+    /// content and [FIELD_SHOWN] of `Retry-After` are kept. Nothing
+    /// outside a record.
+    pub fn diagnose(response: Response<'_>) {
+        let _ = CURRENT.try_with(|record| {
+            let forms: Vec<String> = record
+                .credentials(response.credentials)
+                .iter()
+                .flat_map(|value| diagnosed::forms(value))
+                .collect();
+            let shown = |value: &[u8], bound| Shown::of(value, &forms, bound);
+            let diagnosed = Diagnosed {
+                origin: response.origin.to_owned(),
+                status: response.status,
+                retry_after: (response.retry_after)
+                    .and_then(|value| shown(value.as_bytes(), FIELD_SHOWN)),
+                content: response.content.map(|content| {
+                    shown(content, CONTENT_SHOWN)
+                        .map_or(Content::Octets(content.len()), Content::Text)
+                }),
+                proxy: response.proxy,
+            };
+            record.exchange.borrow_mut().diagnosed = Some(Box::new(diagnosed));
+        });
     }
 
     pub fn current() -> Option<Self> {
@@ -196,10 +311,51 @@ impl Exchange {
         self.hops.last()?.bound
     }
 
+    /// The `Retry-After` value of the response the call ended on, as given,
+    /// after the status: `, Retry-After: 7`. ob never waits on it.
+    fn retry_after(&self) -> String {
+        let shown = self.diagnosed.as_ref().and_then(|d| d.retry_after.as_ref());
+        shown.map_or_else(String::new, |value| {
+            format!(", Retry-After: {}", value.line())
+        })
+    }
+
+    /// The line below ob's sentence about the call that shows the content
+    /// of the response it ended on, as ob keeps it ([Exchange::diagnose]),
+    /// saying whose it is when it is not that of the origin the call was
+    /// sent to: another origin's, where a redirect led, or a proxy's. None
+    /// without content.
+    pub fn content(&self) -> Option<String> {
+        let diagnosed = self.diagnosed.as_ref()?;
+        let whose = match (&diagnosed.proxy, self.hops.first()) {
+            (Some(proxy), _) => format!(" from the proxy at {proxy}"),
+            (None, Some(first)) if first.origin != diagnosed.origin => format!(
+                " from {}, where a redirect from {} led",
+                diagnosed.origin, first.origin
+            ),
+            _ => String::new(),
+        };
+        Some(match diagnosed.content.as_ref()? {
+            Content::Octets(1) => format!("content{whose}: 1 byte that is not UTF-8 text"),
+            Content::Octets(bytes) => {
+                format!("content{whose}: {bytes} bytes that are not UTF-8 text")
+            }
+            Content::Text(shown) if shown.bytes == 0 => return None,
+            Content::Text(shown) if shown.cut() => format!(
+                "content{whose} ({} bytes, cut at ob's limit of {CONTENT_SHOWN}): {}",
+                shown.bytes,
+                shown.line()
+            ),
+            Content::Text(shown) => format!("content{whose}: {}", shown.line()),
+        })
+    }
+
     /// ob's words for what the requests showed, relayed after its sentence
     /// about a call whose error says nothing of them: lowercase, no final
     /// period. None for a call that sent no request. A limit of ob's that
-    /// ended the last request is named in place of the transport's words.
+    /// ended the last request is named in place of the transport's words,
+    /// and the `Retry-After` value of the response the call ended on
+    /// follows its status.
     pub fn said(&self) -> Option<String> {
         let last = self.hops.last()?;
         let with_failure = |said: String| match (last.bound, &last.failure) {
@@ -211,7 +367,11 @@ impl Exchange {
             _ if self.unsent().is_some() => {
                 with_failure(format!("nothing was sent to {}", last.origin))
             }
-            Some(status) => with_failure(format!("{} answered with status {status}", last.origin)),
+            Some(status) => with_failure(format!(
+                "{} answered with status {status}{}",
+                last.origin,
+                self.retry_after()
+            )),
             None if !last.dispatched => with_failure(format!(
                 "stopped before sending the request to {}",
                 last.origin
@@ -279,6 +439,7 @@ mod tests {
         };
         let alone = Exchange {
             hops: vec![unconnected.clone()],
+            ..Default::default()
         };
         assert_eq!(alone.unsent(), Some(&unconnected));
         assert_eq!(
@@ -293,6 +454,7 @@ mod tests {
                     ..unconnected
                 },
             ],
+            ..Default::default()
         };
         assert_eq!(redirected.unsent(), None);
         assert_eq!(
@@ -320,6 +482,7 @@ mod tests {
                 bound,
                 ..hop("https://api.test", status, dispatched)
             }],
+            ..Default::default()
         };
         let deadline = Some("request deadline exceeded");
         let unconnected = ended(None, false, Some(CONNECT), Some(Bound::Connect(s(10))));
@@ -367,6 +530,7 @@ mod tests {
     fn a_status_is_said_and_credentials_are_rejected_only_when_carried() {
         let answered = Exchange {
             hops: vec![hop("https://api.test", Some(404), true)],
+            ..Default::default()
         };
         assert!(answered.answered());
         assert_eq!(
@@ -383,6 +547,7 @@ mod tests {
         };
         let rejected = Exchange {
             hops: vec![carried.clone()],
+            ..Default::default()
         };
         assert_eq!(rejected.rejected(), Some(&carried));
         let unanswered = Exchange {
@@ -390,7 +555,163 @@ mod tests {
                 status: None,
                 ..carried
             }],
+            ..Default::default()
         };
         assert_eq!(unanswered.rejected(), None);
+    }
+
+    /// The response a call ended on, as a transport is given it.
+    fn response<'a>(origin: &'a str, status: u16, content: &'a [u8]) -> Response<'a> {
+        Response {
+            origin,
+            status,
+            retry_after: None,
+            content: Some(content),
+            proxy: None,
+            credentials: Some("/credentials"),
+        }
+    }
+
+    /// What ob keeps of the diagnostics of the response a call ended on
+    /// (OA31-134), recorded after `hops` with `context` held and `whole`
+    /// carried whole.
+    async fn kept(hops: Vec<Hop>, context: &str, whole: &[&str], ended: Response<'_>) -> Exchange {
+        let context = JsonValue::parse(context).unwrap();
+        Exchange::observe(false, async {
+            Exchange::hold(Some(context));
+            Exchange::withhold(whole.iter().map(|value| value.to_string()));
+            hops.into_iter().for_each(Exchange::record);
+            Exchange::diagnose(ended);
+            Exchange::current().unwrap()
+        })
+        .await
+    }
+
+    /// The status a server answered with is followed by its Retry-After as
+    /// given, and the content below it masks every credential the call
+    /// held where the kind keeps them, a Basic pair's members included, or
+    /// carried whole, such as an Authorization value. Values elsewhere in
+    /// the context, such as a base URL, and member names stay.
+    #[tokio::test]
+    async fn diagnostics_mask_every_credential_the_call_held_or_carried() {
+        let context = r#"{"server":{"baseUrl":"https://api.test"},"credentials":{
+            "https://api.test":{"key":"k-1","basic":{"username":"ann","password":"pw/2"}},
+            "https://other.test":{"key":"elsewhere"}}}"#;
+        let content = br#"{"key":"k-1","user":"ann","pass":"pw\/2","other":"elsewhere",
+            "auth":"Bearer t0k","url":"https://api.test/read?key=k-1","basic":"basic"}"#;
+        let ended = Response {
+            retry_after: Some("Wed, 21 Oct 2026 07:28:00 GMT"),
+            ..response("https://api.test", 503, content)
+        };
+        let exchange = kept(
+            vec![hop("https://api.test", Some(503), true)],
+            context,
+            &["Bearer t0k", "t0k"],
+            ended,
+        )
+        .await;
+        assert_eq!(
+            exchange.said().as_deref(),
+            Some(
+                "https://api.test answered with status 503, Retry-After: Wed, 21 Oct 2026 07:28:00 GMT"
+            )
+        );
+        assert_eq!(
+            exchange.content().as_deref(),
+            Some(
+                r#"content: {"key":"<masked>","user":"<masked>","pass":"<masked>","other":"<masked>", "auth":"<masked>","url":"https://api.test/read?key=<masked>","basic":"basic"}"#
+            )
+        );
+        // Outside a record, nothing is kept.
+        Exchange::diagnose(response("https://api.test", 503, b"x"));
+        assert_eq!(Exchange::current(), None);
+    }
+
+    /// The content says whose it is when it is not that of the origin the
+    /// call was sent to: another origin's, where a redirect led, or a
+    /// proxy's after a 407. A credential the context held where a request's
+    /// came from is masked though the kind names no place for them.
+    #[tokio::test]
+    async fn content_says_whose_it_is_after_a_redirect_or_from_a_proxy() {
+        let carried = Hop {
+            credentials: vec![Carried {
+                scheme: "key".into(),
+                context: Some("/keys/b".into()),
+            }],
+            ..hop("https://b.test", Some(404), true)
+        };
+        let redirected = kept(
+            vec![hop("https://a.test", Some(307), true), carried],
+            r#"{"keys":{"b":"s3cret"}}"#,
+            &[],
+            Response {
+                credentials: None,
+                ..response("https://b.test", 404, b"no s3cret here")
+            },
+        )
+        .await;
+        assert_eq!(
+            redirected.content().as_deref(),
+            Some(
+                "content from https://b.test, where a redirect from https://a.test led: no <masked> here"
+            )
+        );
+        let proxied = kept(
+            vec![hop("http://api.test", Some(407), true)],
+            "{}",
+            &["Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"],
+            Response {
+                proxy: Some("proxy.test:3128".into()),
+                ..response(
+                    "http://api.test",
+                    407,
+                    b"Proxy-Authorization: Basic dXNlcjpwYXNz",
+                )
+            },
+        )
+        .await;
+        assert_eq!(
+            proxied.content().as_deref(),
+            Some("content from the proxy at proxy.test:3128: Proxy-Authorization: <masked>")
+        );
+    }
+
+    /// Content past ob's bound is cut and the line says so; content that is
+    /// not UTF-8 is counted, not shown; and an empty one, or none, gives no
+    /// line.
+    #[tokio::test]
+    async fn content_past_obs_bound_is_cut_and_octets_are_counted() {
+        let ended = |content: &'static [u8]| response("https://api.test", 500, content);
+        let answered = || vec![hop("https://api.test", Some(500), true)];
+        let long = "x".repeat(CONTENT_SHOWN + 1);
+        let long: &'static [u8] = Box::leak(long.into_bytes().into_boxed_slice());
+        let cut = kept(answered(), "{}", &[], ended(long)).await;
+        assert_eq!(
+            cut.content(),
+            Some(format!(
+                "content ({} bytes, cut at ob's limit of {CONTENT_SHOWN}): {}...",
+                CONTENT_SHOWN + 1,
+                "x".repeat(CONTENT_SHOWN)
+            ))
+        );
+        let octets = kept(answered(), "{}", &[], ended(&[0xff, 0xfe])).await;
+        assert_eq!(
+            octets.content().as_deref(),
+            Some("content: 2 bytes that are not UTF-8 text")
+        );
+        let empty = kept(answered(), "{}", &[], ended(b"")).await;
+        assert_eq!(empty.content(), None);
+        let none = kept(
+            answered(),
+            "{}",
+            &[],
+            Response {
+                content: None,
+                ..ended(b"")
+            },
+        )
+        .await;
+        assert_eq!(none.content(), None);
+        assert!(none.diagnosed.is_some());
     }
 }

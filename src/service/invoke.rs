@@ -1682,6 +1682,13 @@ fn terminal(
     let mut error = Error::new(status, e.code(), message);
     error.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
+    // The content of the response the call ended on, which the kind gave
+    // ob alone (OA31-134): below the message, never in a frame, and shown
+    // as text, its controls escaped (STYLE S4).
+    let content = explanation.and_then(|explanation| explanation.content(e));
+    error
+        .details
+        .extend(content.map(|line| text::visible(&line).into_owned()));
     error
 }
 /// Whether the call ending with `e` could not reach its service, so it sent
