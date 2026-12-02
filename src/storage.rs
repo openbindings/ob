@@ -1018,6 +1018,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     mod exchanged {
         use super::{seam::Step, *};
+        use std::time::{Duration, Instant};
 
         /// A save that lands after the last look at the document is found by
         /// the exchange and put back.
@@ -1296,7 +1297,20 @@ mod tests {
                     assert!(matches!(other, Err(fs::TryLockError::WouldBlock)));
                 });
                 assert_eq!(edit(&file).is_err(), saved);
-                fs::File::open(&file).unwrap().try_lock().unwrap();
+                // Then it is free. A child another test starts meanwhile holds
+                // a copy of the edit's handle until it execs, so the lock may
+                // outlast the edit by moments, though never longer.
+                let other = fs::File::open(&file).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    match other.try_lock() {
+                        Ok(()) => break,
+                        Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Err(e) => panic!("the edit left the document locked: {e:?}"),
+                    }
+                }
             }
         }
     }
