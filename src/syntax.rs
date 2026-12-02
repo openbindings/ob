@@ -73,7 +73,10 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 ) && id != Init
                     && !matches!(id, ContextSet | ContextList | ContextRemove if name == "obi")
             } else {
-                matches!(name, "obi" | "input" | "output" | "data" | "context")
+                matches!(
+                    name,
+                    "obi" | "input" | "output" | "data" | "context" | "from"
+                )
             };
             if source && value == "-" {
                 stdin += 1;
@@ -97,6 +100,7 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
         context_reference("--context", values(m, "context").first().copied())?;
     }
     match id {
+        SourceAdd => source_add(m)?,
         Validate => {
             let input = present(m, "input");
             let output = present(m, "output");
@@ -224,6 +228,43 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
         _ => {}
     }
     Ok(())
+}
+
+/// ob source add reads the source's data from --data or a description from
+/// --from, never both; --location is the location of what --from reads from
+/// a file or standard input, an absolute URI with no fragment and no
+/// userinfo (OA31-010). A URL --from reads has the URI that served it.
+fn source_add(m: &ArgMatches) -> Result<(), String> {
+    let from = values(m, "from").first().copied();
+    if from.is_some() && present(m, "data") {
+        return Err("--from and --data both give the source's data; give one of them".to_owned());
+    }
+    let Some(location) = values(m, "location").first().copied() else {
+        return Ok(());
+    };
+    match from {
+        None => {
+            return Err(
+                "--location needs --from: it names where the description --from reads is served"
+                    .to_owned(),
+            );
+        }
+        Some(url) if crate::obi::is_url(url) => {
+            return Err(
+                "--location is for a description read from a file or standard input; one --from reads by URL takes the URL that served it"
+                    .to_owned(),
+            );
+        }
+        Some(_) => {}
+    }
+    let absolute = fluent_uri::Uri::parse(location).is_ok_and(|uri| {
+        uri.fragment().is_none() && uri.authority().is_none_or(|a| a.userinfo().is_none())
+    });
+    if absolute {
+        Ok(())
+    } else {
+        Err("--location takes an absolute URI without a fragment or credentials, such as https://api.example.com/openapi.yaml".to_owned())
+    }
 }
 
 /// Recognize Go-style duration syntax retained by the designed --timeout flag.

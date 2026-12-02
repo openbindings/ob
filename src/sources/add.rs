@@ -10,19 +10,34 @@ pub(super) fn run(
     loaded: &Loaded,
     doc: &Document,
     m: &ArgMatches,
-    registry: &Registry,
+    installed: Installed<'_>,
     io: &mut Output,
     warnings: &Warnings,
 ) -> Result<Status> {
     let key = one(m, "key");
     grammar(loaded, key)?;
+    // A description --from gives is read first: its edition names the kind,
+    // the one kind the registry is asked about.
+    let from = from::ingest(m, warnings)?;
+    let named = from.as_ref().map(|from| from.kind).or(arg(m, "kind"));
+    let registry = &installed(named.map(|kind| vec![kind.to_owned()]).as_deref())?;
     let rt = runtime()?;
-    let provider = select(m, registry, &rt)?;
+    let provider = select(m, named, registry, &rt)?;
     let desc = describe(provider, &rt)?;
     let Some(check) = desc.check() else {
         return Err(no_check(provider, &desc, registry, &rt));
     };
-    let data = proposed_data(provider, desc.source_data(), m)?;
+    let (data, noted) = match from {
+        Some(from) => {
+            let schema = desc.source_data();
+            if let Some(schema) = &schema {
+                let prepared = prompt::prepare(provider, schema)?;
+                prompt::validate(provider, &prepared, &from.data, None)?;
+            }
+            (Some(from.data), from.warnings)
+        }
+        None => (proposed_data(provider, desc.source_data(), m)?, vec![]),
+    };
     let old = doc.value().get("sources").and_then(|s| s.get(key));
     // Without --replace or a terminal to confirm at, a source already under
     // the key is replaced by nothing: an identical one is no change, and any
@@ -39,7 +54,7 @@ pub(super) fn run(
         if old.get("kind").and_then(JsonRef::as_str) == Some(provider.kind())
             && context::same(old.get("data"), data.as_ref().map(JsonValue::view))
         {
-            let result = Finish::new(
+            let mut result = Finish::new(
                 vec![
                     ("replaced", strings([] as [&str; 0])),
                     ("locations", Json::Array(vec![])),
@@ -47,6 +62,7 @@ pub(super) fn run(
                 ],
                 "no change".into(),
             );
+            result.warnings = noted;
             edit::finish(
                 "source add",
                 loaded,
@@ -104,6 +120,7 @@ pub(super) fn run(
             description: kept,
             provider,
             schema: desc.source_data(),
+            noted,
         },
         acquired.filter(|_| provider.origin() == "built-in"),
         io,
@@ -133,6 +150,8 @@ struct Checked<'a> {
     description: Option<String>,
     provider: &'a Provider,
     schema: Option<JsonValue>,
+    /// What reading a description for --from warns of.
+    noted: Vec<Warning>,
 }
 
 /// The data as source add will write it, laid out in the destination OBI,
@@ -357,19 +376,56 @@ fn unrouted(delegate: &Provider, cause: &crate::kinds::Cause) -> Error {
 /// standard input, which cannot be read twice, or `data` in its place; and
 /// each option that decides what the attempt writes.
 fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>) -> String {
+    let given = match (arg(m, "from"), data) {
+        (Some(from), None) => {
+            let from = match from {
+                "-" => "'<file>'".into(),
+                from if obi::is_url(from) && text::public_url(from) != from => "'<url>'".into(),
+                from => text::document_argument(from),
+            };
+            let location = arg(m, "location")
+                .map(|location| format!(" --location {}", text::shell(location)))
+                .unwrap_or_default();
+            format!(" --from {from}{location}")
+        }
+        _ => {
+            let given = arg(m, "data").map(|given| match given {
+                "-" => "'<data>'".into(),
+                given => text::shell(given),
+            });
+            data.map(text::shell)
+                .or(given)
+                .map(|data| format!(" --data {data}"))
+                .unwrap_or_default()
+        }
+    };
+    command(m, Some(kind), &given)
+}
+/// The attempt again with the description on standard input and `location`
+/// as its location: the end of the pipeline that fetches a description
+/// behind sign-in with a tool that can sign in.
+pub(super) fn piped(m: &ArgMatches, location: &str) -> String {
+    with_context(
+        command(
+            m,
+            arg(m, "kind"),
+            &format!(" --from - --location {location}"),
+        ),
+        m,
+    )
+}
+/// ob source add with `given`, the source's data or where it is read from,
+/// and each option that decides what the attempt writes.
+fn command(m: &ArgMatches, kind: Option<&str>, given: &str) -> String {
     let mut command = format!(
-        "ob source add {} {} --kind {}",
+        "ob source add {} {}",
         hint_document(one(m, "obi")),
         text::shell(one(m, "key")),
-        text::shell(kind)
     );
-    let given = arg(m, "data").map(|given| match given {
-        "-" => "'<data>'".into(),
-        given => text::shell(given),
-    });
-    if let Some(data) = data.map(text::shell).or(given) {
-        command.push_str(&format!(" --data {data}"));
+    if let Some(kind) = kind {
+        command.push_str(&format!(" --kind {}", text::shell(kind)));
     }
+    command.push_str(given);
     for option in ["replace", "yes", "dry-run"] {
         if flag(m, option) {
             command.push_str(&format!(" --{option}"));
@@ -440,18 +496,26 @@ fn proposed_data(
 }
 /// The attempt again with its data embedded, as the hint of data that is an
 /// OpenAPI description itself, where the built-in kind takes it embedded: the
-/// route ob gives for such a document wherever it reads one. The description
-/// is the file given, or `<file>` where none was.
+/// route ob gives for such a document wherever it reads one. An OpenAPI 3.0
+/// or 3.1 description is read with --from, from the file given, standard
+/// input again, or `<file>` where neither was; the preview kind's is
+/// embedded in the form it takes.
 fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<String> {
     if provider.origin() != "built-in" {
         return None;
     }
     let file = arg(m, "data").and_then(|data| data.strip_prefix('@'));
-    let add = |kind| with_context(attempt(m, kind, Some("-")), m);
     if is_r3(provider) {
-        let edition = openbindings_openapi::kind_for(data.text())?;
-        return Some(crate::service::openapi_r3_embedding(file, &add(edition)));
+        openbindings_openapi::kind_for(data.text())?;
+        let from = match (arg(m, "data"), file) {
+            (_, Some(file)) => text::document_argument(file),
+            (Some("-"), None) => "-".into(),
+            _ => "'<file>'".into(),
+        };
+        let add = with_context(command(m, None, &format!(" --from {from}")), m);
+        return Some(crate::service::openapi_r3_route(&add));
     }
+    let add = |kind| with_context(attempt(m, kind, Some("-")), m);
     let kind = provider.kind();
     (kind == crate::kinds::OPENAPI)
         .then(|| crate::service::openapi_embedding(data.view(), file, &add(kind)))
@@ -497,7 +561,7 @@ fn write_checked(
     loaded: &Loaded,
     doc: &Document,
     m: &ArgMatches,
-    checked: Checked<'_>,
+    mut checked: Checked<'_>,
     acquired: Option<Context>,
     io: &mut Output,
     warnings: &Warnings,
@@ -552,6 +616,9 @@ fn write_checked(
             )
         },
     );
+    // What will affect calls, which reading a description found, whatever
+    // the add writes.
+    result.warnings.append(&mut checked.noted);
     // Kind data is outside conformance, and the Kind Descriptor does not
     // promise that what a check returns satisfies the schema the same
     // provider gives, so what it rejects gets a warning, never a refusal.
@@ -665,10 +732,11 @@ fn summary(verb: &str, key: &str, source: JsonRef<'_>, provider: &Provider) -> S
 }
 fn select<'a>(
     m: &ArgMatches,
+    named: Option<&str>,
     registry: &'a Registry,
     rt: &tokio::runtime::Runtime,
 ) -> Result<&'a Provider> {
-    if let Some(kind) = arg(m, "kind") {
+    if let Some(kind) = named {
         return registry.get(kind).ok_or_else(|| {
             // A delegate that could not be asked may know the kind.
             let unasked = unestablished(registry, kind, "check");

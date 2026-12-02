@@ -90,35 +90,27 @@ pub(super) fn unsupported(name: &str, version: &str) -> Error {
         ),
     )
 }
-/// When show or validate reads a raw description, give the command to
-/// embed it under the private edition that reads the description's version.
+/// When show or validate reads a raw OpenAPI 3.0 or 3.1 description, give
+/// the command that adds it as a source, under the kind its edition selects:
+/// --from what was given. A URL whose query was left out of messages is a
+/// placeholder here.
 pub(crate) fn openapi_route(v: &openbindings::DocumentValidation, name: &str) -> Option<String> {
     let root = v.document()?.value().view();
-    let kind = openbindings_openapi::kind_for(root.text())?;
-    let add = format!("ob source add '<obi>' '<key>' --kind {kind} --data -");
-    let command = if obi::is_url(name) {
-        // A URL whose query was left out of messages is a placeholder here.
-        let url = if text::public_url(name) == name {
-            text::shell(name)
-        } else {
-            "'<url>'".into()
-        };
-        format!(
-            "curl -fsS {url} | jq --arg location {url} '{{document: ., location: $location}}' | {add}"
-        )
+    openbindings_openapi::kind_for(root.text())?;
+    let from = if obi::is_url(name) && text::public_url(name) != name {
+        "'<url>'".into()
     } else {
-        embed_r3((name != "-").then_some(name), &add)
+        text::document_argument(name)
     };
-    Some(stands_for(&command))
+    Some(openapi_r3_route(&format!(
+        "ob source add '<obi>' '<key>' --from {from}"
+    )))
 }
 
-pub(crate) fn openapi_r3_embedding(file: Option<&str>, add: &str) -> String {
-    stands_for(&embed_r3(file, add))
-}
-
-fn embed_r3(file: Option<&str>, add: &str) -> String {
-    let file = file.map_or("'<file>'".into(), text::document_argument);
-    format!("jq '{{document: .}}' {file} | {add}")
+/// The route for an OpenAPI 3.0 or 3.1 description: `add`, the ob source add
+/// command that reads it with --from.
+pub(crate) fn openapi_r3_route(add: &str) -> String {
+    stands_for(add)
 }
 /// For `value`, the content of `file`, that is an OpenAPI description, the
 /// route that embeds it: `add`, the ob source add command that takes the data

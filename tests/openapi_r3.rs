@@ -197,9 +197,11 @@ fn raw_openapi_hints_use_the_edition_of_the_description() {
     );
     work.file("raw.json", description.to_string());
     let checked = work.run(&["validate", "raw.json"], 1);
-    assert!(notes(&checked).contains(
-        "jq '{document: .}' raw.json | ob source add '<obi>' '<key>' --kind local.openapi-3.0.r3 --data -"
-    ), "{}", notes(&checked));
+    assert!(
+        notes(&checked).contains("ob source add '<obi>' '<key>' --from raw.json"),
+        "{}",
+        notes(&checked)
+    );
     work.run(&["init", "sample.obi.json"], 0);
     let added = work.run(
         &[
@@ -214,9 +216,11 @@ fn raw_openapi_hints_use_the_edition_of_the_description() {
         ],
         2,
     );
-    assert!(notes(&added).contains(
-        "jq '{document: .}' raw.json | ob source add sample.obi.json api --kind local.openapi-3.0.r3 --data -"
-    ), "{}", notes(&added));
+    assert!(
+        notes(&added).contains("ob source add sample.obi.json api --from raw.json"),
+        "{}",
+        notes(&added)
+    );
 }
 
 #[test]

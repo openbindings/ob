@@ -69,6 +69,8 @@ pub(super) fn cmd_source_add() -> Command {
     .arg(positional("key", true, false))
     .arg(text("kind").value_name("kind"))
     .arg(text("data").value_name("value"))
+    .arg(text("from").value_name("URL|FILE|-"))
+    .arg(text("location").value_name("URI"))
     .arg(boolean("replace"))
     .arg(boolean("yes"))
     .arg(text("context").value_name("@FILE|-"))
@@ -103,6 +105,20 @@ terminal, ob prompts from the schema, where a JSON value may be given as
 --data. A kind with no source-data schema takes no --data. ob records the
 description the kind's check derives, if any. Write a description of
 your own in your editor.
+
+--from adds an OpenAPI description, JSON or YAML, from a URL, a file or
+standard input, under the built-in kind its openapi version selects,
+local.openapi-3.0.r3 or local.openapi-3.1.r3 (a --kind must agree; Swagger
+2.0 and OpenAPI 3.2 are refused). ob reads a URL with no credentials and
+takes only a complete 200 response; for a description behind sign-in,
+fetch it with a tool that can sign in and give it as --from -. The data
+is the description's JSON value and its location: the URL that served it,
+after redirects, or --location for a file or standard input. ob warns of
+a location with a query, which the document stores; of relative servers
+with no location, where calls ask for a base URL; and of files the
+description refers to but does not hold, whose operations cannot be
+called.
+
 A kind's check may need context, such as a token to read a description
 behind sign-in. Stored context belongs to one exact source entry, its
 key, kind and data (ob context --help), so the check gets what is stored
@@ -173,6 +189,10 @@ Options:
                                omitted
       --data <value>           The source's data, as the kind's schema
                                describes it: JSON, @FILE, or -
+      --from <URL|FILE|->      An OpenAPI description to add, JSON or
+                               YAML, in place of --data
+      --location <URI>         Where the description --from reads from a
+                               file or - is served: its base URL
       --replace                Replace a source already under <key>
       --yes                    Run a check that executes something without
                                asking
@@ -189,26 +209,34 @@ Examples:
   # At a terminal: pick the kind, then answer its schema
   ob source add tasks.obi.json httpApi
 
-  # In a script: an OpenAPI description at a URL, with the built-in kind
-  ob source add tasks.obi.json httpApi --kind example.openapi@1 \
-      --data '{"fetch":"https://api.example.com/openapi.json"}'
+  # In a script: an OpenAPI description published at a URL
+  ob source add tasks.obi.json httpApi \
+      --from https://api.example.com/openapi.yaml
 
-  # A description you already have, embedded in the form the kind takes
-  jq '{artifact: .}' openapi.json | ob source add tasks.obi.json httpApi \
-      --kind example.openapi@1 --data -
+  # A description in your repository, with the URL it is served from
+  ob source add tasks.obi.json httpApi --from openapi.yaml \
+      --location https://api.example.com/openapi.yaml
+
+  # Behind sign-in: fetch it with a tool that can sign in
+  curl -fsS -H "Authorization: Bearer $TOKEN" \
+      https://internal.example.com/openapi.json |
+    ob source add tasks.obi.json httpApi --from - \
+      --location https://internal.example.com/openapi.json
 
   # Take a newer description, then pull what changed
-  ob source add tasks.obi.json httpApi --kind example.openapi@1 \
-      --data '{"fetch":"https://api.example.com/openapi.json"}' --replace
+  ob source add tasks.obi.json httpApi \
+      --from https://api.example.com/openapi.yaml --replace
   ob source pull tasks.obi.json httpApi
 
 Exit status:
   0    the source was added or replaced, or an identical one was there
   2    bad arguments, such as a missing --kind or required --data without
        a terminal, or data the kind does not take. <obi> is a URL or
-       cannot be read, or the kind's check failed, saying what is wrong
+       cannot be read, --from cannot be read as an OpenAPI description,
+       or the kind's check failed, saying what is wrong
   3    refused: <key> names a different source and --replace was not
-       given, this ob supports no such kind or cannot run its check,
+       given, this ob supports no such kind, or none for the edition of
+       the description --from reads, or cannot run its check,
        the check needs context ob cannot ask for, a check that executes
        was not confirmed, the result would break a rule, or the document
        declares no OpenBindings version, or one outside the 0.2 line;

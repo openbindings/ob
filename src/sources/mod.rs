@@ -3,6 +3,7 @@ mod add;
 mod context;
 mod document;
 mod edit;
+mod from;
 mod prompt;
 mod pull;
 
@@ -306,7 +307,9 @@ fn dispatch(
     };
     let registry = || installed(kinds.as_deref()).map_err(Error::from);
     match id {
-        SourceAdd => add::run(&loaded, doc, m, &registry()?, io, warnings),
+        // The kind a description --from gives selects is known only once it
+        // is read, after the key is checked.
+        SourceAdd => add::run(&loaded, doc, m, installed, io, warnings),
         SourcePull => pull::run(&loaded, doc, m, &registry()?, io, warnings),
         _ => Err(Error::usage("unknown source command")),
     }
