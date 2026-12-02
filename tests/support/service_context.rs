@@ -111,7 +111,8 @@ fn a_nested_challenge_is_asked_for_value_by_value() {
 
 /// C1: the server a challenge says the attempt applied, a constant beside
 /// the alternatives, is kept in the answer without asking; a choice of
-/// servers is a menu, and so are a member's several allowed values.
+/// servers is a menu, each declared server by its URL beside a base URL of
+/// the caller's own, and so are a member's several allowed values.
 #[cfg(unix)]
 #[test]
 fn constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu() {
@@ -148,7 +149,6 @@ fn constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu() {
         &d,
         &["invoke", "api", "call"],
         &[
-            ("> ", "1"),
             ("> ", "2"),
             ("[Y/n] ", "y"),
             ("api_key (not echoed):", "good-key"),
@@ -158,7 +158,7 @@ fn constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu() {
     assert_eq!(r.value()["origin"], "https://b.test", "{}", r.err);
     assert_eq!(
         r.err,
-        "using binding call\ncall needs context; fixture.echo says: Choose the operation server to send the request to.\n  server: 1) A declared server   2) A base URL of the caller's own\n> 1\n  A declared server: 1) https://a.test   2) https://b.test\n> 2\nStore this for s in config/contexts? [Y/n] y\nstored context for api s\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://b.test.\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares\n  api_key (not echoed):\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; added 2 members: credentials, security; kept 1 member: server\n"
+        "using binding call\ncall needs context; fixture.echo says: Choose the operation server to send the request to.\n  server: 1) https://a.test   2) https://b.test   3) A base URL of the caller's own\n> 2\nStore this for s in config/contexts? [Y/n] y\nstored context for api s\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://b.test.\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares\n  api_key (not echoed):\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; added 2 members: credentials, security; kept 1 member: server\n"
     );
 }
 
@@ -268,7 +268,7 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
         &d,
         &["invoke", "api", "call"],
         &[
-            ("> ", "2"),
+            ("> ", "3"),
             ("(baseUrl): ", "https://own.test"),
             ("[Y/n] ", "y"),
             ("api_key (not echoed):", "good-key"),

@@ -1468,7 +1468,8 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
         said.contains(&format!("\nwarning: api: bindings/r00.api: {lost}\n")),
         "{said}"
     );
-    // What the pull leaves out alike is one warning too, naming each item.
+    // What the pull leaves out alike is one warning too, naming each item:
+    // here what a kind rule excludes, with the rule.
     let mut paths = serde_json::Map::new();
     for i in 0..6 {
         for name in ["a", "b"] {
@@ -1488,7 +1489,7 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
     );
     let said = notes(&work.run(&args, 0)).to_owned();
     assert!(
-        said.contains("\nwarning: api: implementation-unsupported 12 items: Another Paths key equals this one once template names are disregarded, so both are unusable (OA31-027).\n  operations/g0a\n"),
+        said.contains("\nwarning: api: excluded 12 items under OA31-027: Another Paths key equals this one once template names are disregarded, so both are unusable (OA31-027).\n  operations/g0a\n"),
         "{said}"
     );
     assert!(

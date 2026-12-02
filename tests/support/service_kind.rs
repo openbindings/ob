@@ -446,8 +446,9 @@ impl BindingInvoker for Fixture {
 /// a `+`-joined set of scheme names, empty for the anonymous one; a scheme
 /// named `basic` takes a user name and password, one named `oauth` an
 /// access token with the context interface's `oauth2` annotation. A
-/// `servers:` binding's operation has two declared servers and admits a
-/// base URL of the caller's own; any other is sent to its `@origin`, or
+/// `servers:` binding's operation has two declared servers, each offered
+/// as a branch titled by its URL, the first with a description, and admits
+/// a base URL of the caller's own; any other is sent to its `@origin`, or
 /// to https://api.test. Its server accepts a credential that starts with
 /// "good" (a password, for `basic`) and answers 401 to any other, and to a
 /// request that carries none.
@@ -514,7 +515,8 @@ impl Secured {
             _ => Err(challenge_of(serde_json::json!({
                 "message": "Choose the operation server to send the request to.",
                 "schema": {"type": "object", "properties": {"server": {"oneOf": [
-                    {"title": "A declared server", "type": "object", "properties": {"url": {"type": "string", "enum": DECLARED}}, "required": ["url"], "additionalProperties": false},
+                    {"title": DECLARED[0], "description": "The production server", "type": "object", "properties": {"url": {"type": "string", "enum": [DECLARED[0]]}}, "required": ["url"], "additionalProperties": false},
+                    {"title": DECLARED[1], "type": "object", "properties": {"url": {"type": "string", "enum": [DECLARED[1]]}}, "required": ["url"], "additionalProperties": false},
                     {"title": "A base URL of the caller's own", "type": "object", "properties": {"baseUrl": {"type": "string", "format": "uri", "description": "An absolute http or https URL with no userinfo, query or fragment; it replaces the operation's servers."}}, "required": ["baseUrl"], "additionalProperties": false}
                 ]}}, "required": ["server"]}
             }))),
