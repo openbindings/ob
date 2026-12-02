@@ -780,6 +780,16 @@ impl Delegate {
         value: Option<JsonValue>,
         control: CancellationToken,
     ) -> Result<JsonValue, Fault> {
+        let may_ask = crate::kinds::Exchange::may_ask();
+        crate::kinds::Exchange::observe(may_ask, self.one_observed(key, value, control)).await
+    }
+
+    async fn one_observed(
+        &self,
+        key: &'static str,
+        value: Option<JsonValue>,
+        control: CancellationToken,
+    ) -> Result<JsonValue, Fault> {
         let invocation = self
             .invoker
             .invoke(self.request(key), control)

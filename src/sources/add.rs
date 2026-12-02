@@ -81,6 +81,10 @@ pub(super) fn run(
             return Err(prompt::unconfirmed());
         }
     }
+    let data = match data {
+        Some(data) if is_r3(provider) => Some(as_written(doc, key, provider.kind(), &data)?),
+        data => data,
+    };
     let (checked, acquired) = checked(provider, &rt, data, ctx, m).map_err(|e| {
         // A check that could not say what the data stands for cannot show
         // the entry identical; the key stays taken.
@@ -130,6 +134,79 @@ struct Checked<'a> {
     provider: &'a Provider,
     schema: Option<JsonValue>,
 }
+
+/// The data as source add will write it, laid out in the destination OBI,
+/// so the r3 checker's size limits count the bytes pull will read back
+/// (S15). The writer lays a value out by its place alone, so the entry
+/// written after the check, with any description kept, holds these bytes.
+fn as_written(doc: &Document, key: &str, kind: &str, data: &JsonValue) -> Result<JsonValue> {
+    let kind_value = JsonValue::string(kind).map_err(|e| Error::usage(e.to_string()))?;
+    let fields = std::collections::BTreeMap::from([("data", data.clone()), ("kind", kind_value)]);
+    let source = JsonValue::from_serializable(&fields).map_err(|e| Error::usage(e.to_string()))?;
+    let entry = label("sources", key);
+    let plan = place(doc, &entry, &source)?;
+    plan.doc
+        .value()
+        .at(&entry)
+        .and_then(|source| source.get("data"))
+        .map(|data| data.to_owned())
+        .ok_or_else(|| Error::refuse("cannot locate the written source data"))
+}
+
+/// An r3 source over one of the adapter's byte limits, said of what the
+/// person controls: the data as this OBI lays it out (S15), which can exceed
+/// a limit its compact spelling met. `None` when the limit the adapter met
+/// is not that size, such as its count of values.
+fn too_large(
+    provider: &Provider,
+    error: &std::io::Error,
+    data: Option<&JsonValue>,
+) -> Option<Error> {
+    if !is_r3(provider) {
+        return None;
+    }
+    let code = crate::kinds::kind_code(error)?;
+    let data = data?;
+    let options = openbindings_openapi::Options::default();
+    let (what, size, limit) = match code.strip_prefix("openbindings.openapi.")? {
+        "document-limit" => {
+            let document = data.view().get("document")?;
+            let size = document.as_str().map_or(document.text().len(), str::len);
+            (
+                "the embedded OpenAPI document",
+                size,
+                options.limits.document_bytes,
+            )
+        }
+        "source-limit" => ("the source data", data.text().len(), options.source_bytes),
+        _ => return None,
+    };
+    (size > limit).then(|| {
+        Error::usage(format!(
+            "{what} would take {} bytes in this OBI, over the {} bytes {} reads",
+            crate::findings::grouped(size),
+            crate::findings::grouped(limit),
+            text::visible(provider.kind())
+        ))
+        .coded(code)
+    })
+}
+
+fn place(doc: &Document, entry: &str, source: &JsonValue) -> Result<Plan> {
+    let mut plan = Plan::new(doc);
+    plan.ensure_maps(["sources".into()])?;
+    plan.batch(vec![(entry.to_owned(), Some(source.clone()))])?;
+    Ok(plan)
+}
+
+fn is_r3(provider: &Provider) -> bool {
+    provider.origin() == "built-in"
+        && matches!(
+            provider.kind(),
+            openbindings_openapi::KIND_30 | openbindings_openapi::KIND_31
+        )
+}
+
 /// The description of the replaced entry, when the author wrote it: one the
 /// kind did not derive from that entry's data. A replace keeps it; a
 /// description the kind derived gives way to the one it derives now. ob
@@ -366,13 +443,19 @@ fn proposed_data(
 /// route ob gives for such a document wherever it reads one. The description
 /// is the file given, or `<file>` where none was.
 fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<String> {
-    let kind = provider.kind();
-    if provider.origin() != "built-in" || kind != crate::kinds::OPENAPI {
+    if provider.origin() != "built-in" {
         return None;
     }
     let file = arg(m, "data").and_then(|data| data.strip_prefix('@'));
-    let add = with_context(attempt(m, kind, Some("-")), m);
-    crate::service::openapi_embedding(data.view(), file, &add)
+    let add = |kind| with_context(attempt(m, kind, Some("-")), m);
+    if is_r3(provider) {
+        let edition = openbindings_openapi::kind_for(data.text())?;
+        return Some(crate::service::openapi_r3_embedding(file, &add(edition)));
+    }
+    let kind = provider.kind();
+    (kind == crate::kinds::OPENAPI)
+        .then(|| crate::service::openapi_embedding(data.view(), file, &add(kind)))
+        .flatten()
 }
 /// The attempt with the --context it was given, a file for standard input,
 /// which the attempt's data or document may need.
@@ -439,10 +522,8 @@ fn write_checked(
     {
         return Err(taken(key));
     }
-    let mut plan = Plan::new(doc);
-    plan.ensure_maps(["sources".into()])?;
     let entry = label("sources", key);
-    plan.batch(vec![(entry.clone(), Some(source.value().clone()))])?;
+    let plan = place(doc, &entry, source.value())?;
     let verb = if old.is_none() {
         crate::output::ADD
     } else {
@@ -591,11 +672,10 @@ fn select<'a>(
         return registry.get(kind).ok_or_else(|| {
             // A delegate that could not be asked may know the kind.
             let unasked = unestablished(registry, kind, "check");
-            let close = crate::names::closest_kind(kind, registry.iter().map(|p| p.kind()))
-                .map(|similar| format!("did you mean {}?", text::visible(similar)));
+            let close = crate::names::close_kinds(kind, registry.iter().map(Provider::kind));
             let way = match &unasked {
                 Some(_) => Some(SHOWS_REGISTRATIONS),
-                None if close.is_some() => None,
+                None if !close.is_empty() => None,
                 None => {
                     Some("write the entry in your editor, unchecked; this ob cannot check its data")
                 }
@@ -607,7 +687,11 @@ fn select<'a>(
                     json::quoted(kind)
                 ),
             });
-            e.hints.extend(close);
+            e.hints.extend(
+                close
+                    .into_iter()
+                    .map(|name| format!("did you mean {}?", text::visible(name))),
+            );
             e.hints.extend(way.map(str::to_owned));
             e
         });
@@ -700,7 +784,8 @@ fn checked(
                 .coded(r.code().as_str().unwrap_or("rejected")));
             }
             Err(KindError::Provider(CheckFailure::Operational(e))) => {
-                return Err(failed(failure, &e, provider, CHECK_SOURCE));
+                return Err(too_large(provider, &e, data.as_ref())
+                    .unwrap_or_else(|| failed(failure, &e, provider, CHECK_SOURCE)));
             }
             Err(KindError::KindMismatch) => return Err(unusable("names another kind")),
             Err(KindError::LimitExceeded(resource)) => {

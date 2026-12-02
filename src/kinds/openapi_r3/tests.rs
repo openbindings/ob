@@ -1,0 +1,128 @@
+use super::*;
+use crate::kinds::Hop;
+use openbindings::ConformantDocument;
+use openbindings_invocation::{
+    BindingInvokerExt, BindingRequest, CancellationToken, Invocation, InvocationError, OutputEvent,
+};
+use openbindings_openapi::{
+    Cancellation, Outcome,
+    transport::{
+        BodyState, HeaderDelivery, HostCapabilities, PreparedRequest, Provenance, ResponseInput,
+        TransportResult, UploadState,
+    },
+};
+use serde_json::json;
+use std::{future::Future, sync::Arc};
+
+type Ended = Result<(), InvocationError>;
+
+fn document(server: &str) -> ConformantDocument {
+    let doc = json!({
+        "openbindings":"0.2.0", "operations":{"read":{}},
+        "bindings":{"b":{"operation":"read","source":"s","data":{"method":"get","path":"/read"}}},
+        "sources":{"s":{"kind":KIND_31,"data":{"document":{
+            "openapi":"3.1.0","info":{"title":"API","version":"1"},
+            "servers":[{"url":server}],
+            "paths":{"/read":{"get":{"responses":{"204":{"description":"done"}}}}}
+        }}}}
+    });
+    openbindings::validate_document(doc.to_string())
+        .unwrap()
+        .conformant()
+        .unwrap()
+}
+
+/// A transport that records each request as ob's does, then yields, so
+/// calls polled together interleave, and answers 204.
+async fn answer(request: PreparedRequest, cancellation: Cancellation) -> Outcome {
+    let origin = reqwest::Url::parse(request.target())
+        .unwrap()
+        .origin()
+        .ascii_serialization();
+    Exchange::record(Hop {
+        origin,
+        status: Some(204),
+        dispatched: true,
+        failure: None,
+        credentials: Vec::new(),
+    });
+    tokio::task::yield_now().await;
+    request
+        .invoke(
+            cancellation,
+            &HostCapabilities::programmable(),
+            |_, _| async move {
+                let mut response = ResponseInput::new(
+                    204,
+                    vec![],
+                    Arc::from([]),
+                    BodyState::Complete,
+                    Provenance::Wire,
+                );
+                response.header_delivery = HeaderDelivery::Complete;
+                TransportResult {
+                    upload: UploadState::Complete,
+                    response: Some(response),
+                    error_detail: None,
+                }
+            },
+        )
+        .await
+}
+
+fn provider() -> Provider {
+    let mut registry = Registry::default();
+    register(&mut registry, answer);
+    registry.get(KIND_31).unwrap().clone()
+}
+
+/// Close the input and read the call to its end, giving its terminal event.
+async fn finish(call: Invocation<impl Future<Output = Ended>>) -> String {
+    let (mut input, mut output) = call.split();
+    input.close();
+    while let Some(event) = output.next().await {
+        match event {
+            OutputEvent::Complete => return "complete".into(),
+            OutputEvent::Error(e) => return e.code().to_owned(),
+            _ => {}
+        }
+    }
+    panic!("invocation closed without a terminal event");
+}
+
+fn start<'a>(provider: &'a Provider, server: &str) -> Invocation<impl Future<Output = Ended> + 'a> {
+    provider
+        .invoker()
+        .unwrap()
+        .invoke(
+            BindingRequest::new(document(server), "b"),
+            CancellationToken::new(),
+        )
+        .unwrap()
+}
+
+fn origins(exchange: Option<Exchange>) -> Vec<String> {
+    exchange
+        .unwrap()
+        .hops
+        .into_iter()
+        .map(|hop| hop.origin)
+        .collect()
+}
+
+#[tokio::test]
+async fn overlapping_calls_through_one_provider_keep_separate_records() {
+    let p = provider();
+    let observed = |server| {
+        let p = &p;
+        Exchange::observe(false, async move {
+            let code = finish(start(p, server)).await;
+            (code, Exchange::current())
+        })
+    };
+    let ((a, first), (b, second)) =
+        tokio::join!(observed("http://a.test"), observed("http://b.test"));
+    assert_eq!((a.as_str(), b.as_str()), ("complete", "complete"));
+    assert_eq!(origins(first), ["http://a.test"]);
+    assert_eq!(origins(second), ["http://b.test"]);
+}

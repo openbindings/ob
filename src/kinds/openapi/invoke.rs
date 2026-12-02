@@ -121,7 +121,9 @@ impl<T: Transport> OpenApi<T> {
             }
         };
         let d = projection::describe(&op).map_err(Problem::invocation)?;
-        let security = context::security(&d, req.context.as_ref(), src.origin.as_deref())
+        let servers = op.servers().map_err(|_| PROFILE.invocation())?;
+        let server = servers.first().ok_or_else(|| PROFILE.invocation())?;
+        let security = context::security(&d, server, req.context.as_ref(), src.origin.as_deref())
             .map_err(Problem::invocation)?;
         Ok((op, d, security))
     }

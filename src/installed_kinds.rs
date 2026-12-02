@@ -5,6 +5,10 @@ use crate::{
     obi::Problem,
     output::Warnings,
 };
+pub(crate) fn builtins() -> kinds::Registry {
+    kinds::registry_with_openapi(crate::openapi_transport::Native::default())
+}
+
 pub(crate) fn registry(warnings: &Warnings) -> Result<kinds::Registry, Problem> {
     installed(Need::Descriptor, None, warnings)
 }
@@ -47,7 +51,7 @@ pub(crate) fn survey(
     warnings: &Warnings,
 ) -> Result<(kinds::Registry, Vec<install::resolve::Choice>), Problem> {
     let (registry, jobs, found) =
-        install::runtime()?.block_on(install::resolve::survey(kinds::registry(), kind))?;
+        install::runtime()?.block_on(install::resolve::survey(builtins(), kind))?;
     for warning in found {
         warnings.warn(warning);
     }
@@ -88,7 +92,7 @@ async fn asked(
     wanted: Option<&[String]>,
     warnings: &Warnings,
 ) -> Result<kinds::Registry, Problem> {
-    let (registry, found) = install::resolve::installed(kinds::registry(), need, wanted).await?;
+    let (registry, found) = install::resolve::installed(builtins(), need, wanted).await?;
     for warning in found {
         warnings.warn(warning);
     }

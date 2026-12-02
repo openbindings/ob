@@ -92,57 +92,54 @@ fn close<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Close
     }
 }
 
-/// The kind among `kinds` to suggest for `typed`, which none of them is: the
-/// same kind in another case or at another version; the only one whose name,
-/// without its namespace and version, is the typed one's (`openapi` for
-/// `example.openapi@1`); or a near spelling, within a third of that short
-/// name in edits, at most three ([edits_allowed]), since the namespace and
-/// the version a kind shares with others say nothing of which kind is meant
-/// (`com.acme.rest@1` is not `com.acme.soap@1`). Kinds are still compared
-/// whole: a suggestion is never used in place of the kind given.
-pub(crate) fn closest_kind<'a>(
+/// Every close kind to suggest for `typed`, which none of them is: the same
+/// kind in another case or at another version; then each kind one of whose
+/// words is the typed name (`openapi` for `example.openapi@1` and for
+/// `local.openapi-3.1.r3`); then near spellings, within a third of the
+/// kind's longest word in edits, at most three ([edits_allowed]). Kinds are
+/// still compared whole: a suggestion is never used in place of the kind
+/// given.
+pub(crate) fn close_kinds<'a>(
     typed: &str,
     kinds: impl IntoIterator<Item = &'a str>,
-) -> Option<&'a str> {
+) -> Vec<&'a str> {
     fn unversioned(kind: &str) -> &str {
         kind.rsplit_once('@').map_or(kind, |(name, _)| name)
     }
-    fn short(kind: &str) -> &str {
+    /// The words of a kind's name a person may type for it: the parts after
+    /// the first, without its version, split at `.` and `-`, that hold a
+    /// letter. The first part names who defined the kind, and an edition's
+    /// numbers say nothing of which kind is meant (`com.acme.rest@1` is not
+    /// `com.acme.soap@1`).
+    fn words(kind: &str) -> impl Iterator<Item = &str> {
         let name = unversioned(kind);
-        name.rsplit_once('.').map_or(name, |(_, short)| short)
+        let rest = name.split_once('.').map_or(name, |(_, rest)| rest);
+        rest.split(['.', '-'])
+            .filter(|word| word.chars().any(|c| c.is_ascii_alphabetic()))
     }
+
     let typed = typed.to_ascii_lowercase();
-    let kinds: Vec<(&str, String)> = kinds
+    let mut seen = std::collections::HashSet::new();
+    let mut ranked: Vec<_> = kinds
         .into_iter()
-        .map(|kind| (kind, kind.to_ascii_lowercase()))
+        .filter(|kind| seen.insert(*kind))
+        .filter_map(|kind| {
+            let lower = kind.to_ascii_lowercase();
+            if lower == typed || unversioned(&lower) == unversioned(&typed) {
+                return Some((0, 0, kind));
+            }
+            if words(&lower).any(|word| word == unversioned(&typed)) {
+                return Some((1, 0, kind));
+            }
+            let edits = distance(&typed, &lower);
+            let longest = words(&lower).map(|word| word.chars().count()).max();
+            let allowed = edits_allowed(longest.unwrap_or(0));
+            (edits <= allowed && edits < lower.chars().count().max(typed.chars().count()))
+                .then_some((2, edits, kind))
+        })
         .collect();
-    let same = kinds
-        .iter()
-        .find(|(_, k)| *k == typed || unversioned(k) == unversioned(&typed));
-    if let Some((kind, _)) = same {
-        return Some(kind);
-    }
-    // A registry lists a kind once for each provider of it.
-    let mut named = kinds
-        .iter()
-        .filter(|(_, k)| short(k) == unversioned(&typed))
-        .map(|(kind, _)| *kind);
-    if let Some(first) = named.next()
-        && named.all(|kind| kind == first)
-    {
-        return Some(first);
-    }
-    kinds
-        .iter()
-        .map(|(kind, k)| {
-            let allowed = edits_allowed(short(k).chars().count());
-            (distance(&typed, k), allowed, k.chars().count(), *kind)
-        })
-        .filter(|(edits, allowed, length, _)| {
-            edits <= allowed && *edits < (*length).max(typed.chars().count())
-        })
-        .min_by_key(|(edits, ..)| *edits)
-        .map(|(.., kind)| kind)
+    ranked.sort_by_key(|&(tier, edits, _)| (tier, edits));
+    ranked.into_iter().map(|(_, _, kind)| kind).collect()
 }
 
 /// The optimal string alignment distance between two names, in characters:
@@ -445,10 +442,10 @@ mod tests {
         );
         let kinds = ["com.acme.inventory-service@1"];
         assert_eq!(
-            closest_kind("com.acme.inventry-srvice@1", kinds),
-            Some(kinds[0])
+            close_kinds("com.acme.inventry-srvice@1", kinds),
+            vec![kinds[0]]
         );
-        assert_eq!(closest_kind("com.acme.invntry-srvce@1", kinds), None);
+        assert!(close_kinds("com.acme.invntry-srvce@1", kinds).is_empty());
     }
 
     #[test]
@@ -504,7 +501,7 @@ mod tests {
             "q1",
             "example.openapi@1",
         ];
-        let closest = |typed| closest_kind(typed, kinds);
+        let closest = |typed| close_kinds(typed, kinds).first().copied();
         assert_eq!(closest("EXAMPLE.OPENAPI@1"), Some("example.openapi@1"));
         assert_eq!(closest("example.openapi@2"), Some("example.openapi@1"));
         assert_eq!(closest("example.openapi"), Some("example.openapi@1"));
@@ -519,8 +516,25 @@ mod tests {
         assert_eq!(closest("example.grpc@1"), None);
         assert_eq!(closest("xy"), None);
         assert_eq!(closest("x"), None);
-        // Two kinds have that name: neither is the one meant.
-        assert_eq!(closest_kind("rest", ["a.rest@1", "b.rest@1"]), None);
+        assert_eq!(
+            close_kinds("rest", ["a.rest@1", "b.rest@1", "a.rest@1"]),
+            ["a.rest@1", "b.rest@1"]
+        );
+        assert_eq!(
+            close_kinds(
+                "openapi",
+                [
+                    "example.openapi@1",
+                    "local.openapi-3.1.r3",
+                    "local.openapi-3.0.r3"
+                ]
+            ),
+            [
+                "example.openapi@1",
+                "local.openapi-3.1.r3",
+                "local.openapi-3.0.r3"
+            ]
+        );
     }
 
     #[test]

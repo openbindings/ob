@@ -16,6 +16,7 @@ use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
     cell::Cell,
     future::Future,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -168,7 +169,7 @@ pub(super) fn run(
     let control = CancellationToken::new();
     // The deadline and Ctrl-C cover the whole call: asking delegates and
     // reading the document included.
-    let deadline = Deadline::new(duration);
+    let deadline = Rc::new(Deadline::new(duration));
     runtime()?.block_on(async {
         tokio::select! { biased;
             signal = tokio::signal::ctrl_c() => {
@@ -184,7 +185,12 @@ pub(super) fn run(
                     deadline_error(&opts, deadline.opened.get())
                 })
             }
-            result = call(&opts, &deadline, kinds, &control, warnings) => result,
+            result = INVOKE_DEADLINE.scope(
+                deadline.clone(),
+                kinds::Exchange::observe(
+                    opts.may_ask(), call(&opts, &deadline, kinds, &control, warnings),
+                ),
+            ) => result,
         }
     })
 }
@@ -325,6 +331,18 @@ fn deadline_error(opts: &Options<'_>, opened: bool) -> Error {
 /// ends with, before any words it relays (choice 79): only ERR_REFUSED
 /// asserts that a call had no effect.
 const TAKEN_EFFECT: &str = "; the call may have taken effect";
+tokio::task_local! {
+    static INVOKE_DEADLINE: Rc<Deadline>;
+}
+
+/// The transport's question is part of the same terminal wait as a
+/// context challenge. Delegate queries outside invoke have no such clock.
+pub(crate) async fn confirm_redirect(question: &str) -> Result<bool> {
+    let deadline = INVOKE_DEADLINE.try_with(Rc::clone).ok();
+    let _hold = deadline.as_deref().map(Deadline::hold);
+    prompt::confirm(question, false).await
+}
+
 /// When the call must have finished, if --timeout gave one. The clock
 /// stops while ob waits for a person at the terminal: the deadline is for
 /// the call, not for typing an answer.
@@ -495,10 +513,14 @@ async fn execute(
         )
         .map_err(|e| Error::usage(e.to_string()))?;
         let sent = input::Sent::new();
-        let outcome = crate::install::answer::run(
-            answer,
-            drive(invocation, &mut inputs, opts.frames, &op, warnings, &sent),
-        )
+        let (outcome, exchange) = kinds::Exchange::observe(opts.may_ask(), async {
+            let outcome = crate::install::answer::run(
+                answer,
+                drive(invocation, &mut inputs, opts.frames, &op, warnings, &sent),
+            )
+            .await?;
+            Ok::<_, Error>((outcome, call.provider.exchange()))
+        })
         .await?;
         match outcome {
             None => return Ok(0),
@@ -508,12 +530,12 @@ async fn execute(
                 let carrier = call.provider.carrier(&error);
                 let challenge = error.context_required().filter(|_| carrier.is_none());
                 if let Some(challenge) = challenge {
-                    let rejected = call.rejected();
+                    let rejected = Call::rejected(exchange.as_ref());
                     let next = call.acquire(&challenge, context.as_ref(), rejected, &mut held);
                     context = Some(next.await?);
                 } else {
-                    let explanation =
-                        (carrier.is_none()).then(|| call.explain(&error, context.as_ref(), &sent));
+                    let explanation = (carrier.is_none())
+                        .then(|| call.explain(&error, context.as_ref(), &sent, exchange));
                     let unsent =
                         unreached(&error, call.binding.source().kind(), explanation.as_ref());
                     let mut err = terminal(
@@ -910,9 +932,10 @@ impl Call<'_> {
         error: &InvocationError,
         context: Option<&Context>,
         sent: &input::Sent,
+        exchange: Option<kinds::Exchange>,
     ) -> kinds::Explanation {
         let mut explanation = kinds::Explanation {
-            exchange: self.provider.exchange(),
+            exchange,
             ..Default::default()
         };
         if error.code() == "ERR_REFUSED" && error.data().is_none() && sent.count() <= 1 {
@@ -932,9 +955,8 @@ impl Call<'_> {
     /// longer reuses (I08, panel-ob ruling 5): a person then acquires other
     /// credentials rather than entering the same ones. A request that
     /// carried none rejected none (I09, I10). Read as the call ends.
-    fn rejected(&self) -> Option<Rejected> {
-        let exchange = self.provider.exchange()?;
-        let hop = exchange.rejected()?;
+    fn rejected(exchange: Option<&kinds::Exchange>) -> Option<Rejected> {
+        let hop = exchange?.rejected()?;
         let schemes: Vec<String> = (hop.credentials.iter())
             .map(|carried| text::visible(&carried.scheme).into_owned())
             .collect();

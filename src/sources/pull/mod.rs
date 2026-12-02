@@ -866,22 +866,32 @@ fn unsupported(registry: &Registry, kind: &str, key: &str) -> Skip {
             // as the report lists several.
             // The kind itself, supported for something else, is no other.
             let others = registry.iter().map(|p| p.kind()).filter(|k| *k != kind);
-            match crate::names::closest_kind(kind, others) {
-                Some(close) => {
-                    let close = text::visible(close);
-                    Skip {
-                        row_hints: Some(vec![format!(
-                            "did you mean {close} for source {}?",
-                            text::visible(key)
-                        )]),
-                        ..skip.hint(format!("did you mean {close}?"))
-                    }
-                }
-                None => Skip {
+            let close = crate::names::close_kinds(kind, others);
+            if close.is_empty() {
+                return Skip {
                     row_hints: Some(vec![]),
                     ..skip.hint(SHOWS_KINDS)
-                },
+                };
             }
+            let mut skip = skip;
+            skip.row_hints = Some(
+                close
+                    .iter()
+                    .map(|name| {
+                        format!(
+                            "did you mean {} for source {}?",
+                            text::visible(name),
+                            text::visible(key)
+                        )
+                    })
+                    .collect(),
+            );
+            skip.error.hints.extend(
+                close
+                    .into_iter()
+                    .map(|name| format!("did you mean {}?", text::visible(name))),
+            );
+            skip
         }
         Some(cause) => Skip::refusal("delegate-unavailable", cause, ", so nothing was written")
             .hint(SHOWS_REGISTRATIONS),

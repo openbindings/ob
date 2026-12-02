@@ -37,6 +37,7 @@ mod exchange;
 mod input;
 mod invoke;
 mod openapi;
+mod openapi_r3;
 mod provider;
 
 pub use exchange::{Carried, Exchange, Hop};
@@ -139,6 +140,15 @@ pub fn registry() -> Registry {
     // and 4). A response is that output or an error of the kind's own, so a
     // call carries no error of the operation's.
     registry.register(openapi::provider().marked_one_value().marked_own_errors());
+    registry
+}
+
+/// The CLI's built-ins, with its host policy for the OpenAPI adapter.
+pub fn registry_with_openapi<T: openbindings_openapi::Transport + 'static>(
+    transport: T,
+) -> Registry {
+    let mut registry = registry();
+    openapi_r3::register(&mut registry, transport);
     registry
 }
 

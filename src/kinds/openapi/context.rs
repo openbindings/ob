@@ -200,11 +200,11 @@ fn named_origin(server: &ServerDescription) -> Option<String> {
 
 pub(super) fn security(
     d: &Description,
+    server: &ServerDescription,
     context: Option<&Context>,
     source_origin: Option<&str>,
 ) -> Result<Security> {
     let explicit = server_origin(context)?;
-    let server = d.servers.first().ok_or(PROFILE)?;
     if source_origin.is_none() && explicit.is_none() && !server.url.contains("://") {
         return Ok(Security::Missing(origin_challenge()?));
     }

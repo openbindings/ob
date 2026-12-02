@@ -12,7 +12,11 @@ use std::process::{Command, Output};
 mod warnings;
 
 const KIND: &str = "example.openapi@1";
-const LIST: &str = "KIND                SUPPORTS               PROVIDER\nexample.openapi@1   check, pull, invoke    built in (preview)\n";
+const LIST: &str = "KIND                   SUPPORTS               PROVIDER
+example.openapi@1      check, pull, invoke    built in (preview)
+local.openapi-3.1.r3   check, pull, invoke    built in (preview)
+local.openapi-3.0.r3   check, pull, invoke    built in (preview)
+";
 const ARTIFACT: &str = include_str!("fixtures/kinds/tasks.openapi.json");
 
 /// ob with no registrations: a per-user state directory that holds none,
@@ -66,7 +70,10 @@ fn j27_description_and_j29_builtin_table() {
             "example.openapi@2",
             "hint: did you mean example.openapi@1?\n",
         ),
-        ("openapi", "hint: did you mean example.openapi@1?\n"),
+        (
+            "openapi",
+            "hint: did you mean example.openapi@1?\nhint: did you mean local.openapi-3.1.r3?\nhint: did you mean local.openapi-3.0.r3?\n",
+        ),
         ("example.openapi", "hint: did you mean example.openapi@1?\n"),
     ] {
         // A definite no is the report, with no error line (S1, S13).
@@ -147,11 +154,12 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
     );
     // A document at a URL is not read to check a binding: its target is
     // not checked, and the check says why, as for a document it cannot read.
-    let unchecked = |why| {
+    let unchecked = |why: &str| {
         kinds::BindingCheck::NotChecked(kinds::Unchecked {
             at: "/target",
             what: "target",
-            why,
+            why: why.into(),
+            pull_checks: true,
         })
     };
     for (source, why) in [
@@ -537,9 +545,18 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
         assert_eq!(reported[role]["executes"], false);
     }
     let list: Value = serde_json::from_str(&out(&["kind", "-F", "json"])).unwrap();
+    use openbindings_invocation::INVOKE_BINDING;
+    use openbindings_kind_description::CHECK_SOURCE;
+    use openbindings_source_pull::PULL_SOURCE;
+    let row = |kind, supports| json!({"kind":kind,"supports":supports,"provider":"built-in","preview":true});
+    let r3_support = [INVOKE_BINDING, PULL_SOURCE, CHECK_SOURCE];
     assert_eq!(
         list,
-        json!({"formatVersion":1,"kinds":[{"kind":KIND,"supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in","preview":true}],"unasked":[],"warnings":[]})
+        json!({"formatVersion":1,"kinds":[
+            row(KIND, [CHECK_SOURCE, PULL_SOURCE, INVOKE_BINDING]),
+            row(openbindings_openapi::KIND_31, r3_support),
+            row(openbindings_openapi::KIND_30, r3_support),
+        ],"unasked":[],"warnings":[]})
     );
 }
 

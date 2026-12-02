@@ -105,7 +105,8 @@ fn binding_problem(
         return NotChecked(super::Unchecked {
             at: "/target",
             what: "target",
-            why,
+            why: why.into(),
+            pull_checks: true,
         });
     };
     absent.map_or(Met, |what| {

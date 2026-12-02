@@ -1052,7 +1052,7 @@ fn an_openapi_description_gets_fetchs_route_and_its_fields_read_as_undefined() {
     dir.write("mail-openapi.json", mail);
     let route = |file: &str| {
         format!(
-            "hint: it is an OpenAPI description, which a source of an OBI can stand for:\n    jq '{{artifact: .}}' {file} | ob source add '<obi>' '<key>' --kind example.openapi@1 --data -\n"
+            "hint: it is an OpenAPI description, which a source of an OBI can stand for:\n    jq '{{document: .}}' {file} | ob source add '<obi>' '<key>' --kind local.openapi-3.1.r3 --data -\n"
         )
     };
     let run = dir.run(&["validate", "mail-openapi.json"]);

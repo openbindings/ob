@@ -56,14 +56,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod proxy;
+pub(crate) mod proxy;
 use proxy::Route;
 
 /// How long one retrieval may take, from connecting to the last byte of the
 /// body. A deadline of the command's own, such as `ob invoke --timeout`, can
 /// end it sooner.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(30);
-const USER_AGENT: &str = concat!("ob/", env!("CARGO_PKG_VERSION"));
+pub(crate) const USER_AGENT: &str = concat!("ob/", env!("CARGO_PKG_VERSION"));
 const SCHEMA_ACCEPT: &str = "application/schema+json, application/json";
 const FETCHABLE: &str = "ob fetches only http and https URLs without credentials";
 /// Why ob does not fetch a text that is not a URL at all (STYLE S4).
@@ -884,7 +884,9 @@ async fn request(
         .send()
         .await
         .map_err(|error| match &route {
-            Route::Proxy(proxy) => unreached(proxy, &error).unwrap_or_else(|| transport(error)),
+            Route::Proxy(proxy) => {
+                unreached(proxy.authority(), &error).unwrap_or_else(|| transport(error))
+            }
             Route::Direct => transport(error),
         })?;
     if response.status().is_success()
