@@ -47,6 +47,7 @@ pub(super) fn registry() -> Registry {
             provider = provider
                 .with_refusal_reason(std::rc::Rc::new(refusal))
                 .with_exchange(std::rc::Rc::new(move || Some(role.1.borrow().clone())))
+                .with_unmapped_status("fixture.status")
                 .with_replaced(std::rc::Rc::new(reelected));
         }
         if kind == "fixture.located" {

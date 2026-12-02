@@ -573,6 +573,7 @@ async fn execute(
                         &call.binding,
                         carrier.as_ref(),
                         explanation.as_ref(),
+                        call.provider.unmapped_status(&error),
                     );
                     // The binding's own refusal of a call that gave it
                     // nothing, where the operation needs something, not
@@ -1272,6 +1273,7 @@ impl Call<'_> {
                         &self.binding,
                         carrier.as_ref(),
                         None,
+                        self.provider.unmapped_status(&e),
                     ));
                 }
             };
@@ -1753,7 +1755,9 @@ impl Replaced {
 /// carrying the call to a delegate, which `carrier` names, names the
 /// delegate's own binding, whose kind gave the explanation. `opened`: the
 /// call itself had opened, so one that did not complete may have taken
-/// effect, which ob's sentence says.
+/// effect, which ob's sentence says. `unmapped`: `e` is the built-in kind's
+/// code for a status the binding does not map
+/// ([kinds::Provider::unmapped_status]).
 fn terminal(
     e: &InvocationError,
     preflight: bool,
@@ -1761,12 +1765,19 @@ fn terminal(
     binding: &Binding,
     carrier: Option<&kinds::Carrier>,
     explanation: Option<&kinds::Explanation>,
+    unmapped: bool,
 ) -> Error {
     let (b, explanation) = match carrier {
         Some(c) => (c.subject.as_str().into(), c.explanation.as_ref()),
         None => (text::visible(binding.key()), explanation),
     };
+    // A status the binding does not map, which the service answered: ob
+    // says what happened, and nothing of effects (AL-048).
+    let answered = (carrier.is_none() && !preflight && unmapped)
+        .then(|| explanation?.unmapped_answer(e))
+        .flatten();
     let (status, sentence) = match e.code() {
+        _ if let Some(answered) = &answered => (1, answered.clone()),
         _ if unreached(e, explanation) => (2, format!("{b} could not reach its service")),
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
@@ -1788,13 +1799,14 @@ fn terminal(
     // A call that could not reach a delegate, for want of context ob never
     // sends one, says so in its own sentence, whatever its code.
     let sentence = carrier.and_then(|c| c.unasked.clone()).unwrap_or(sentence);
-    let sentence = if status == 1 && opened {
+    let sentence = if status == 1 && opened && answered.is_none() {
         sentence + TAKEN_EFFECT
     } else {
         sentence
     };
     let relayed = (e.data().and_then(|d| d.view().as_str().map(str::to_owned)))
-        .or_else(|| explanation?.words(e));
+        .or_else(|| explanation?.words(e))
+        .filter(|_| answered.is_none());
     let message = match relayed {
         Some(relayed) => format!("{sentence}: {}", text::visible(&relayed)),
         None => sentence,

@@ -122,6 +122,10 @@ and is not kept.
   placeholder, and keep `--no-input`. Every URL ob shows, and `ob validate
   -F json`'s `document`, leaves out userinfo, query and fragment, and a
   credential echoed in Base64 or Base64url is masked.
+- A call a built-in OpenAPI kind ends on a status the binding does not map
+  says what happened, such as `https://api.test answered with status 404;
+  the call did not succeed (openbindings.openapi.status)`, and no longer
+  that the call may have taken effect. Its exit status is unchanged.
 - `--apply=` with an empty value is a usage error, distinct from `--apply`.
 - `ob source add --replace` keeps a source's `x-` extensions and a
   description its author wrote, across a change of kind too, and says when
