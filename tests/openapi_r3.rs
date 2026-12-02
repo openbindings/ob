@@ -65,7 +65,9 @@ impl Work {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
+        // A command that refuses its arguments may exit before it reads
+        // any of this, closing the pipe.
+        let _ = child.stdin.take().unwrap().write_all(input);
         let output = child.wait_with_output().unwrap();
         expect(&output, code);
         output
