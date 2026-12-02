@@ -231,12 +231,13 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> io::Res
     // Asked once the document is read, only the delegates that could decide
     // which provider serves the kinds the command consults are asked.
     let installed = |kinds: Option<&[String]>| {
-        let job = (id == CommandId::SourcePull).then_some("pull");
+        // ob source add --pull pulls through the provider ob source pull
+        // would use, so both rank providers for the pull job.
+        let pulls = id == CommandId::SourcePull || (id == CommandId::SourceAdd && flag(m, "pull"));
+        let job = pulls.then_some("pull");
         match kinds {
             Some(kinds) => crate::installed_kinds::registry_for_kinds(job, kinds, warnings),
-            None if id == CommandId::SourcePull => {
-                crate::installed_kinds::registry_for("pull", warnings)
-            }
+            None if pulls => crate::installed_kinds::registry_for("pull", warnings),
             None => crate::installed_kinds::registry(warnings),
         }
     };

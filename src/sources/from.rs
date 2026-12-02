@@ -12,7 +12,7 @@ use crate::network;
 use dynamic_openapi_client::{
     Diagnostic, Document as OpenApi,
     diagnostics::{Code, DiagnosticReason, LimitKind, VersionReason, YamlReason},
-    inspect::Edition,
+    inspect::{Edition, ServerDescription},
 };
 use openbindings_openapi::{KIND_30, KIND_31};
 use std::io::Read;
@@ -60,15 +60,14 @@ pub(super) fn ingest(m: &ArgMatches, warnings: &Warnings) -> Result<Option<Inges
     let location = read
         .location
         .or_else(|| arg(m, "location").map(str::to_owned));
-    let options = openbindings_openapi::Options::default();
+    let options = crate::kinds::openapi_options();
     let description = OpenApi::parse(&read.bytes, location.as_deref(), options.limits)
         .map_err(|d| unreadable(&what, &d, &read.bytes))?;
     let kind = kind(&what, &description, arg(m, "kind"))?;
     let data = data(&description, location.as_deref())?;
     let key = one(m, "key");
-    let document = data.view().get("document");
     let mut notes: Vec<Warning> = query(key, location.as_deref()).into_iter().collect();
-    if location.is_none() && document.is_some_and(needs_base) {
+    if location.is_none() && needs_base(&description) {
         notes.push(relative(key));
     }
     notes.extend(unheld(&description));
@@ -143,8 +142,16 @@ fn signed_in(url: &str, m: &ArgMatches) -> String {
         "'<url>'".into()
     };
     let add = add::piped(m, &url);
+    // curl follows redirects with -L. On Windows the shell is PowerShell,
+    // where curl.exe is curl itself and not Windows PowerShell's alias, and
+    // a token in the environment is $env:TOKEN.
+    let curl = if cfg!(windows) {
+        "curl.exe -fsSL -H \"Authorization: Bearer $env:TOKEN\""
+    } else {
+        "curl -fsSL -H \"Authorization: Bearer $TOKEN\""
+    };
     format!(
-        "fetch it with a tool that can sign in, and give it on standard input with its URL:\n    curl -fsS -H \"Authorization: Bearer $TOKEN\" {url} |\n      {add}"
+        "fetch it with a tool that can sign in, and give it on standard input with its URL:\n    {curl} {url} |\n      {add}"
     )
 }
 
@@ -294,9 +301,17 @@ fn position(diagnostic: &Diagnostic, read: &[u8], offset: usize) -> String {
 /// 3.0 for local.openapi-3.0.r3. A `--kind` must agree with it. Swagger 2.0
 /// and 3.2 have no kind in this ob.
 fn kind(what: &str, description: &OpenApi, named: Option<&str>) -> Result<&'static str> {
+    // A version written as a number, as YAML reads `openapi: 3.0`, is shown
+    // as written.
     let version = description
         .version()
         .map(|v| json::quoted(&v))
+        .or_else(|| {
+            description
+                .root()
+                .get("openapi")
+                .map(|v| v.raw().to_owned())
+        })
         .unwrap_or_default();
     let none = |edition: &str| {
         Error::refuse(format!(
@@ -384,45 +399,31 @@ fn relative(key: &str) -> Warning {
     ])
 }
 
-/// The methods an OAS 3.0 or 3.1 Path Item declares operations under.
-const METHODS: [&str; 8] = [
-    "get", "put", "post", "delete", "options", "head", "patch", "trace",
-];
-
-/// Whether a call through an operation of `document` needs a base: an
-/// operation whose effective servers (its own, else its path's, else the
-/// document's, else `/`) hold a URL that is relative once its variables
-/// take their defaults. A Path Item held by reference is not looked into.
-fn needs_base(document: JsonRef<'_>) -> bool {
-    fn declared(holder: JsonRef<'_>) -> Option<Vec<JsonRef<'_>>> {
-        let servers: Vec<_> = holder.get("servers")?.elements()?.collect();
-        (!servers.is_empty()).then_some(servers)
-    }
-    let root = declared(document);
-    entries(document, "paths").any(|(_, item)| {
-        let path = declared(item);
-        METHODS
-            .iter()
-            .filter_map(|method| item.get(method))
-            .any(|operation| {
-                declared(operation)
-                    .or_else(|| path.clone())
-                    .or_else(|| root.clone())
-                    .is_none_or(|servers| servers.into_iter().any(relative_server))
-            })
+/// Whether a call through an operation of the description needs a base: one
+/// whose every effective server, as the client elects them (OAS: its own,
+/// else its Path Item's, else the document's, else `/`, through any Path
+/// Item reference), is a URL that names no scheme once its variables take
+/// their defaults. An operation that offers an absolute server can be called
+/// at it.
+fn needs_base(description: &OpenApi) -> bool {
+    description.operations().any(|operation| {
+        operation
+            .servers()
+            .is_ok_and(|servers| servers.iter().all(relative_server))
     })
 }
 
-/// Whether a Server Object's URL, its variables at their defaults, names no
-/// scheme: a relative reference, resolved against the description's base.
-fn relative_server(server: JsonRef<'_>) -> bool {
-    let Some(url) = server.get("url").and_then(JsonRef::as_str) else {
-        return false;
-    };
-    let mut expanded = url.to_owned();
-    for (name, variable) in entries(server, "variables") {
-        if let Some(default) = variable.get("default").and_then(JsonRef::as_str) {
-            expanded = expanded.replace(&format!("{{{name}}}"), default);
+/// Whether a server's URL, its variables at their defaults, names no scheme:
+/// a relative reference, resolved against the description's base.
+fn relative_server(server: &ServerDescription) -> bool {
+    let mut expanded = server.url.clone();
+    let variables = server.variables.as_ref().and_then(|v| v.members());
+    for (name, variable) in variables.into_iter().flatten() {
+        if let Some(default) = variable
+            .get("default")
+            .and_then(|d| d.as_str().map(str::to_owned))
+        {
+            expanded = expanded.replace(&format!("{{{name}}}"), &default);
         }
     }
     let scheme = expanded.split_once(':').map(|(scheme, _)| scheme);

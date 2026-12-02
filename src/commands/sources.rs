@@ -116,10 +116,10 @@ takes only a complete 200 response; for a description behind sign-in,
 fetch it with a tool that can sign in and give it as --from -. The data
 is the description's JSON value and its location: the URL that served it,
 after redirects, or --location for a file or standard input. ob warns of
-a location with a query, which the document stores; of relative servers
-with no location, where calls ask for a base URL; and of files the
-description refers to but does not hold, whose operations cannot be
-called.
+a location with a query, which the document stores; of an operation whose
+servers are all relative in a source with no location, where calls ask
+for a base URL; and of files its Path Items come from, whose operations
+cannot be called.
 
 A kind's check may need context, such as a token to read a description
 behind sign-in. Stored context belongs to one exact source entry, its
@@ -146,9 +146,9 @@ description: ob reads nothing behind an embedded document on its own, so
 bringing a new version in is your act, and ob source pull then pulls what
 it offers. Context stored for the source belongs to its exact entry, so a
 newer API description, which is new data, removes it, and the summary says
-so; whoever calls through the source acquires it again. Replacing a source
-with one of the same kind, ob asks at a terminal whether to keep it for
-the new entry instead; --keep-context says yes in a script.
+so; whoever calls through the source acquires it again. For a built-in
+OpenAPI kind, which sends a credential only to its origin, ob asks at a
+terminal whether to keep it instead; --keep-context says yes in a script.
 
 The form of the data decides what ob source pull --check compares the
 bindings with. With example.openapi@1, a source in the form "Reference
@@ -234,7 +234,7 @@ Examples:
       --location https://api.example.com/openapi.yaml
 
   # Behind sign-in: fetch it with a tool that can sign in
-  curl -fsS -H "Authorization: Bearer $TOKEN" \
+  curl -fsSL -H "Authorization: Bearer $TOKEN" \
       https://internal.example.com/openapi.json |
     ob source add tasks.obi.json httpApi --from - \
       --location https://internal.example.com/openapi.json

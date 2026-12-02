@@ -1,5 +1,4 @@
 //! CLI acceptance at the boundary between ob and the pinned adapter.
-use openbindings::Document;
 use openbindings_openapi::{KIND_30, KIND_31};
 use serde_json::{Value, json};
 use std::{
@@ -350,77 +349,17 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     );
 }
 
+/// ob gives the OpenAPI kinds byte limits as large as the OBIs it reads,
+/// so what an OBI holds a kind reads, and the OBI's own limit refuses a
+/// description too large for it as the OBI lays it out (S15), where its
+/// compact spelling fit.
 #[test]
-fn source_add_uses_the_layout_that_pull_will_read() {
+fn a_description_over_the_limit_as_the_obi_lays_it_out_writes_nothing() {
     let work = Work::new();
-    let limit = openbindings_openapi::Options::default()
+    let limit = openbindings_cli::kinds::openapi_options()
         .limits
         .document_bytes;
-    let mut description = api(
-        "3.1.0",
-        "https://example.test",
-        json!({"/read":{"get":get()}}),
-    );
-    let add = |file, code| {
-        work.run(
-            &[
-                "source",
-                "add",
-                file,
-                "api",
-                "--kind",
-                KIND_31,
-                "--data",
-                "@source.json",
-            ],
-            code,
-        )
-    };
-    let persisted = |name| {
-        let doc = Document::parse(work.read(name)).unwrap();
-        doc.value()
-            .at("/sources/api/data/document")
-            .unwrap()
-            .text()
-            .len()
-    };
-    let init = |name| {
-        work.run(&["init", name], 0);
-        assert!(work.read(name).lines().count() > 1);
-    };
-    init("probe.obi.json");
-    description["x-padding"] = "x".repeat(1024).into();
-    work.file("source.json", json!({"document":description}).to_string());
-    add("probe.obi.json", 0);
-    let fixed_bytes = persisted("probe.obi.json") - 1024;
-    for (name, bytes, code) in [("at.obi.json", limit, 0), ("over.obi.json", limit + 1, 2)] {
-        init(name);
-        let original = work.read(name);
-        description["x-padding"] = "x".repeat(bytes - fixed_bytes).into();
-        assert!(description.to_string().len() <= limit);
-        work.file("source.json", json!({"document":description}).to_string());
-        let result = add(name, code);
-        if code == 0 {
-            assert_eq!(persisted(name), bytes);
-            work.run(&["source", "pull", name, "api"], 0);
-            work.run(&["source", "pull", name, "api", "--check"], 0);
-        } else {
-            assert!(
-                notes(&result).contains("openbindings.openapi.document-limit"),
-                "{}",
-                notes(&result)
-            );
-            assert_eq!(work.read(name), original);
-        }
-    }
-}
-
-#[test]
-fn a_replacement_over_the_limit_writes_nothing_and_one_at_it_keeps_a_written_description() {
-    let work = Work::new();
-    let limit = openbindings_openapi::Options::default()
-        .limits
-        .document_bytes;
+    assert_eq!(limit, openbindings::JsonLimits::default().max_bytes);
     let grouped = |n: usize| {
         let digits = n.to_string();
         let groups: Vec<_> = digits
@@ -430,16 +369,6 @@ fn a_replacement_over_the_limit_writes_nothing_and_one_at_it_keeps_a_written_des
             .map(|group| std::str::from_utf8(group).unwrap())
             .collect();
         groups.join(",")
-    };
-    let mut description = api(
-        "3.1.0",
-        "https://example.test",
-        json!({"/read":{"get":get()}}),
-    );
-    let mut supply = |padding: usize| {
-        description["x-padding"] = "x".repeat(padding).into();
-        work.file("source.json", json!({"document":description}).to_string());
-        description.to_string().len()
     };
     let add = |extra: &[&str], code| {
         let mut args = vec![
@@ -456,18 +385,14 @@ fn a_replacement_over_the_limit_writes_nothing_and_one_at_it_keeps_a_written_des
         args.extend_from_slice(extra);
         work.run(&args, code)
     };
-    let persisted = || {
-        let doc = Document::parse(work.read("doc.obi.json")).unwrap();
-        doc.value()
-            .at("/sources/api/data/document")
-            .unwrap()
-            .text()
-            .len()
-    };
+    let small = api(
+        "3.1.0",
+        "https://example.test",
+        json!({"/read":{"get":get()}}),
+    );
     work.run(&["init", "doc.obi.json"], 0);
-    supply(1024);
+    work.file("source.json", json!({"document":small}).to_string());
     add(&[], 0);
-    let fixed = persisted() - 1024;
     // A description the author wrote, which a replacement keeps.
     let text = work.read("doc.obi.json");
     let kind = format!("\"kind\": \"{KIND_31}\"");
@@ -477,24 +402,41 @@ fn a_replacement_over_the_limit_writes_nothing_and_one_at_it_keeps_a_written_des
         text.replacen(&kind, &format!("\"description\": \"Ours\", {kind}"), 1),
     );
     let before = work.read("doc.obi.json");
-    assert!(supply(limit + 1 - fixed) <= limit);
+    // Members of 200 characters, each laid out on its own indented line:
+    // under the limit compact, over it in the OBI.
+    let mut big = small.clone();
+    let members = (limit - 4096) / 216;
+    big["x-padding"] = Value::Object(
+        (0..members)
+            .map(|i| (format!("k{i:07}"), Value::String("x".repeat(200))))
+            .collect(),
+    );
+    let compact = json!({"document":big}).to_string();
+    assert!(compact.len() < limit);
+    work.file("source.json", compact);
     for extra in [&["--dry-run"][..], &[]] {
-        let out = add(extra, 2);
+        let out = add(extra, 3);
         let said = notes(&out);
         assert!(
-            said.contains("openbindings.openapi.document-limit")
-                && said.contains(&format!("{} bytes in this OBI", grouped(limit + 1)))
-                && said.contains(&format!("over the {} bytes", grouped(limit))),
+            said.contains(&format!(
+                "the result would exceed the admission limit of 32 MiB ({} bytes); nothing was written",
+                grouped(limit)
+            )),
             "{said}"
         );
         assert_eq!(work.read("doc.obi.json"), before);
     }
-    supply(limit - fixed);
+    // A replacement that fits keeps the written description.
+    let mut newer = small;
+    newer["info"]["version"] = json!("2");
+    work.file("source.json", json!({"document":newer}).to_string());
     add(&[], 0);
-    assert_eq!(persisted(), limit);
     let doc: Value = serde_json::from_str(&work.read("doc.obi.json")).unwrap();
     assert_eq!(doc["sources"]["api"]["description"], "Ours");
-    work.run(&["source", "pull", "doc.obi.json", "api"], 0);
+    assert_eq!(
+        doc["sources"]["api"]["data"]["document"]["info"]["version"],
+        "2"
+    );
 }
 
 #[test]
@@ -1200,7 +1142,7 @@ fn from_refuses_editions_without_a_kind_unquoted_keys_and_other_kinds() {
     );
     // Past the kinds' document limit, refused before it is parsed, with
     // both sizes when the file gives its own.
-    let limit = openbindings_openapi::Options::default()
+    let limit = openbindings_cli::kinds::openapi_options()
         .limits
         .document_bytes;
     let mut big = tasks_yaml("3.1.0", None);
@@ -1591,7 +1533,7 @@ fn from_reads_a_description_by_url_as_the_kinds_retrieve_one() {
     assert!(
         notes(&output).contains("asks for sign-in (401), which ob does not supply")
             && notes(&output).contains(&format!(
-                "curl -fsS -H \"Authorization: Bearer $TOKEN\" {private} |\n      ob source add doc.obi.json private --from - --location {private}"
+                "curl -fsSL -H \"Authorization: Bearer $TOKEN\" {private} |\n      ob source add doc.obi.json private --from - --location {private}"
             )),
         "{}",
         notes(&output)

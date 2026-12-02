@@ -29,6 +29,17 @@ pub(super) fn run(
     let registry = &installed(named.map(|kind| vec![kind.to_owned()]).as_deref())?;
     let rt = runtime()?;
     let provider = select(m, named, registry, &rt)?;
+    if flag(m, "keep-context") && !is_r3(provider) {
+        // The OpenAPI kinds key credentials by origin, so a newer description
+        // cannot carry one to a server the old did not name; another kind's
+        // context makes no such promise (Decision 3).
+        return Err(Error::usage(format!(
+            "--keep-context applies to the built-in OpenAPI kinds, {} and {}; {} context is stored for one exact entry",
+            openbindings_openapi::KIND_31,
+            openbindings_openapi::KIND_30,
+            text::visible(provider.kind())
+        )));
+    }
     let desc = describe(provider, &rt)?;
     let Some(check) = desc.check() else {
         return Err(no_check(provider, &desc, registry, &rt));
@@ -189,45 +200,6 @@ fn as_written(doc: &Document, key: &str, kind: &str, data: &JsonValue) -> Result
         .and_then(|source| source.get("data"))
         .map(|data| data.to_owned())
         .ok_or_else(|| Error::refuse("cannot locate the written source data"))
-}
-
-/// An r3 source over one of the adapter's byte limits, said of what the
-/// person controls: the data as this OBI lays it out (S15), which can exceed
-/// a limit its compact spelling met. `None` when the limit the adapter met
-/// is not that size, such as its count of values.
-fn too_large(
-    provider: &Provider,
-    error: &std::io::Error,
-    data: Option<&JsonValue>,
-) -> Option<Error> {
-    if !is_r3(provider) {
-        return None;
-    }
-    let code = crate::kinds::kind_code(error)?;
-    let data = data?;
-    let options = openbindings_openapi::Options::default();
-    let (what, size, limit) = match code.strip_prefix("openbindings.openapi.")? {
-        "document-limit" => {
-            let document = data.view().get("document")?;
-            let size = document.as_str().map_or(document.text().len(), str::len);
-            (
-                "the embedded OpenAPI document",
-                size,
-                options.limits.document_bytes,
-            )
-        }
-        "source-limit" => ("the source data", data.text().len(), options.source_bytes),
-        _ => return None,
-    };
-    (size > limit).then(|| {
-        Error::usage(format!(
-            "{what} would take {} bytes in this OBI, over the {} bytes {} reads",
-            crate::findings::grouped(size),
-            crate::findings::grouped(limit),
-            text::visible(provider.kind())
-        ))
-        .coded(code)
-    })
 }
 
 fn place(doc: &Document, entry: &str, source: &JsonValue) -> Result<Plan> {
@@ -703,7 +675,8 @@ fn write_checked(
         && (!context::same(o.get("data"), source.value().get("data"))
             || !context::same(o.get("kind"), source.value().get("kind")))
     {
-        let same_kind = context::same(o.get("kind"), source.value().get("kind"));
+        let same_kind =
+            context::same(o.get("kind"), source.value().get("kind")) && is_r3(checked.provider);
         match kept(m, key, o, same_kind)? {
             Some(context) => {
                 let dry = flag(m, "dry-run");
@@ -724,13 +697,13 @@ fn write_checked(
         }
     }
     // The pull reads the new entry with the context --context gave, or the
-    // context the add kept or acquired for it; without any, what is stored
-    // for the entry.
+    // context the add acquired for it now, or the context it kept; without
+    // any, what is stored for the entry.
     let pulling = checked
         .explicit
         .take()
-        .or(kept_context)
-        .or_else(|| acquired.clone());
+        .or_else(|| acquired.clone())
+        .or(kept_context);
     if acquired.is_some()
         && path != "-"
         && !flag(m, "dry-run")
@@ -787,14 +760,16 @@ fn write_checked(
     hints.write(io)?;
     Ok(Status::Done)
 }
-/// The context stored for `old`, the entry a replacement of the same kind
-/// replaces, when it is kept for the new entry (Decision 3): with
-/// --keep-context, or when the answer at a terminal is yes. A dry run asks
-/// nothing, and without either the record is not read, as before. A record
-/// ob cannot read is not kept: removing it then says why. Under the OpenAPI
-/// kinds credentials are keyed by origin, so a newer description cannot
-/// carry one to a server it did not name, and a stored server or security
-/// choice it no longer offers is asked again.
+/// The context stored for `old`, the entry a replacement of the same
+/// OpenAPI kind replaces, when it is kept for the new entry (Decision 3):
+/// with --keep-context, or when the answer at a terminal is yes. A dry run
+/// asks nothing, and without either the record is not read, as before.
+/// Under the OpenAPI kinds credentials are keyed by origin, so a newer
+/// description cannot carry one to a server it did not name, and a stored
+/// server or security choice it no longer offers is asked again. A record
+/// ob cannot read refuses the add when --keep-context asked to keep it, so
+/// nothing is written or removed; asked at a terminal, it is not kept, and
+/// removing it says why.
 fn kept(m: &ArgMatches, key: &str, old: JsonRef<'_>, same_kind: bool) -> Result<Option<Context>> {
     let path = one(m, "obi");
     let flagged = flag(m, "keep-context");
@@ -802,8 +777,11 @@ fn kept(m: &ArgMatches, key: &str, old: JsonRef<'_>, same_kind: bool) -> Result<
     if !same_kind || path == "-" || !(flagged || asked) {
         return Ok(None);
     }
-    let Ok(Some(context)) = context::load(path, key, old) else {
-        return Ok(None);
+    let context = match context::load(path, key, old) {
+        Ok(Some(context)) => context,
+        Ok(None) => return Ok(None),
+        Err(e) if flagged => return Err(e),
+        Err(_) => return Ok(None),
     };
     let keep = flagged
         || prompt::yes(&format!(
@@ -967,8 +945,7 @@ fn checked(
                 .coded(r.code().as_str().unwrap_or("rejected")));
             }
             Err(KindError::Provider(CheckFailure::Operational(e))) => {
-                return Err(too_large(provider, &e, data.as_ref())
-                    .unwrap_or_else(|| failed(failure, &e, provider, CHECK_SOURCE)));
+                return Err(failed(failure, &e, provider, CHECK_SOURCE));
             }
             Err(KindError::KindMismatch) => return Err(unusable("names another kind")),
             Err(KindError::LimitExceeded(resource)) => {

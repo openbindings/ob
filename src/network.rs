@@ -106,11 +106,9 @@ impl Purpose {
     }
 }
 /// The size of the largest OpenAPI description the OpenAPI kinds read: the
-/// adapter's default document limit.
+/// document limit ob gives them.
 pub(crate) fn description_limit() -> usize {
-    openbindings_openapi::Options::default()
-        .limits
-        .document_bytes
+    crate::kinds::openapi_options().limits.document_bytes
 }
 
 /// A retrieved resource and the URI that served it, after any redirects: the
@@ -284,8 +282,10 @@ pub(crate) fn unanswered(place: &str, limit: Duration) -> String {
     format!("cannot read {place}: it did not answer within {n} {unit}{plural}")
 }
 /// A document ob could not read is ERR_DOCUMENT_UNREADABLE, or an origin
-/// ERR_NO_OBI_PUBLISHED (R7). A schema ob bundle fetches is no document,
-/// so its failure has no code, as its other failures have none.
+/// ERR_NO_OBI_PUBLISHED (R7). A schema ob bundle fetches and an OpenAPI
+/// description ob source add --from reads are no document, so their
+/// failures have no code, as their other failures have none: a script
+/// tells an unreadable <obi> from them by the code.
 impl From<Failure> for obi::Problem {
     fn from(failure: Failure) -> Self {
         let problem = match failure.reason {
@@ -303,8 +303,8 @@ impl From<Failure> for obi::Problem {
             Reason::Other(why) => obi::unread(why, failure.status, failure.message),
         };
         match failure.purpose {
-            Purpose::Document | Purpose::Description => problem,
-            Purpose::Schema => obi::Problem {
+            Purpose::Document => problem,
+            Purpose::Schema | Purpose::Description => obi::Problem {
                 code: "",
                 ..problem
             },
