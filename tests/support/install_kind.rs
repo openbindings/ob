@@ -272,12 +272,14 @@ impl BindingInvoker for Local {
                 "unsent" => {
                     *self.record.borrow_mut() = Exchange {
                         hops: vec![hop(None)],
+                        ..Default::default()
                     };
                     return Err(InvocationError::execution_failed());
                 }
                 "answered" => {
                     *self.record.borrow_mut() = Exchange {
                         hops: vec![hop(Some(500))],
+                        ..Default::default()
                     };
                     return Err(InvocationError::new("test.status", None).unwrap());
                 }

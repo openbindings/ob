@@ -33,6 +33,7 @@
 //! of the last call's requests ([Provider::exchange]). Without one, ob
 //! behaves as it does for a kind that says nothing more.
 
+mod diagnosed;
 mod exchange;
 mod input;
 mod invoke;
@@ -40,7 +41,8 @@ mod openapi;
 mod openapi_r3;
 mod provider;
 
-pub use exchange::{Bound, CONNECT_FAILED, Carried, Exchange, Hop};
+pub use diagnosed::{CONTENT_SHOWN, Content, Diagnosed, Shown, credential_parts};
+pub use exchange::{Bound, CONNECT_FAILED, Carried, Exchange, Hop, Response};
 pub use input::{InputMismatch, Takes};
 pub use openapi_r3::options as openapi_options;
 pub use provider::{

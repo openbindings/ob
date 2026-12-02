@@ -2405,6 +2405,32 @@ fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
         ),
     );
 }
+/// AL-006, AL-042: an output that fails its schema is still withheld, and
+/// where it fails a failed anyOf the error names the deepest failing
+/// location, in the alternative that came closest, worded without the
+/// value ob never received. The frame carries the code alone.
+#[test]
+fn a_withheld_output_is_named_at_its_deepest_failing_location() {
+    let d = Dir::new();
+    d.echo(
+        "echo",
+        "fixture.echo",
+        r#""output":{"anyOf":[{"type":"object","properties":{"satellites":{"type":"array","items":{"properties":{"orbit":{"properties":{"planet":{"type":"object"}}}}}}}},{"type":"string"}]}"#,
+    );
+    let galaxy = r#"{"satellites":[{"orbit":{"planet":null}}]}"#;
+    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: the value is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\n";
+    d.run(&["invoke", "echo", "echo", "--input", galaxy], "")
+        .exact(1, "", failed);
+    d.run(
+        &["invoke", "echo", "echo", "--input", galaxy, "--frames"],
+        "",
+    )
+    .exact(
+        1,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n",
+        failed,
+    );
+}
 #[test]
 fn a_streamed_value_that_fails_says_which_value_and_where() {
     let d = Dir::new();
@@ -3042,6 +3068,16 @@ fn what_a_calls_requests_showed_says_what_its_error_does_not() {
         1,
         "",
         "using binding b\nerror: b did not complete; the call may have taken effect: https://api.test answered with status 404 (fixture.status)\n",
+    );
+    // The diagnostics of the response the call ended on (OA31-134): its
+    // Retry-After after the status, as given, and its content on one line
+    // below, controls escaped; never in a frame.
+    let diagnosed = "using binding b\nerror: b did not complete; the call may have taken effect: https://api.test answered with status 429, Retry-After: 7 (fixture.status)\n  content: {\"title\":\"Slow down\", \"token\":\"<masked>\",\"bell\":\"\\u0007\"}\n";
+    call("diagnosed").exact(1, "", diagnosed);
+    d.run(&["invoke", "echo", "echo", "--frames"], "").exact(
+        1,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"fixture.status\"}}\n",
+        diagnosed,
     );
     call("redirected-unsent").exact(
         1,

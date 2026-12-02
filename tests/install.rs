@@ -2173,7 +2173,8 @@ fn a_malformed_preflight_answer_names_where_it_fails() {
         "error: binding preflightBinding.http of delegate d_0001 (Mini Invoker) could not answer \
          preflight: its openbindings.binding-invoker.preflightBinding answer fails the \
          operation's output schema (ERR_EXECUTION_FAILED)\n  \
-         at /: oneOf: the value does not satisfy exactly one of the alternatives\n"
+         at /: required: \"message\" is missing; in oneOf/0 at /, the closest of 2 failing \
+         alternatives\n"
     );
 }
 
@@ -3079,8 +3080,9 @@ fn a_malformed_answer_names_where_it_fails_the_output_schema() {
         text(&pull.stderr),
         "error: mini.text@1 could not read source t through delegate d_0001: its \
          openbindings.source-puller.pullSource answer fails the operation's output schema\n  \
-         at /report: oneOf: the value does not satisfy exactly one of the alternatives\n  \
          at /report: required: \"added\" is missing\n  \
+         at /report/exhaustive: const: the value is not the value the schema requires; in \
+         oneOf/0 at /report, the closest of 2 failing alternatives\n  \
          at /report/exhaustive: type: the value is not a boolean\n\
          hint: ob delegate list shows registration d_0001\n"
     );

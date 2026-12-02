@@ -294,7 +294,7 @@ fn session_j6_checks_values() {
   output 1   satisfies
   output 2   satisfies
   output 3   fails
-             at /: anyOf: the value satisfies none of the alternatives
+             at /: required: \"title\" is missing; in anyOf/0 at /, the closest of 2 failing alternatives
 "
     );
     assert_eq!(code, 1);
@@ -441,7 +441,7 @@ tasks.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
             "createTask
   example basic, input    satisfies
   example basic, output   fails
-                          tasks.obi.json:21:21: anyOf: the value satisfies none of the alternatives (at /)
+                          tasks.obi.json:21:21: required: \"title\" is missing; in anyOf/0 at /, the closest of 2 failing alternatives (at /)
 tasks.obi.json: conformant; 1 of 2 example values fails its schema (OpenBindings 0.2.0, revision c1419c9)
 "
             .to_owned(),

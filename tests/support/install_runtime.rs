@@ -653,7 +653,8 @@ fn a_malformed_frame_is_named_by_where_it_fails_the_frame_schema() {
     assert_eq!(
         failure,
         "its openbindings.binding-invoker.invokeBinding answer fails the operation's output \
-         schema\n  at /: oneOf: the value does not satisfy exactly one of the alternatives"
+         schema\n  at /: required: \"value\" is missing; in oneOf/0 at /, the closest of 4 \
+         failing alternatives"
     );
 }
 

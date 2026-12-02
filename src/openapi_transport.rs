@@ -1,5 +1,5 @@
 use crate::{
-    kinds::{Bound, CONNECT_FAILED, Carried, Exchange, Hop},
+    kinds::{Bound, CONNECT_FAILED, Carried, Exchange, Hop, Response, credential_parts},
     network::{
         self,
         proxy::{self, Route},
@@ -8,7 +8,7 @@ use crate::{
 };
 use dynamic_openapi_client_reqwest::{Client, ClientBuilder, advanced, proxy::Proxy};
 use openbindings_openapi::{
-    Cancellation, Diagnostic, Outcome, Transport,
+    Cancellation, Diagnostic, Outcome, ResponseDiagnostics, Transport,
     diagnostics::{Code, DiagnosticReason, LimitKind},
     transport::{BodyState, DispatchEvidence, PreparedRequest},
 };
@@ -132,6 +132,7 @@ impl Native {
     ) -> Outcome {
         let url = Url::parse(request.target()).expect("the adapter prepared a canonical URL");
         let origin = url.origin().ascii_serialization();
+        Exchange::withhold(carried(&request, route.as_ref().ok()));
         let refusal = if request.body().is_some()
             && let Some(previous) = Exchange::redirected_from(&origin)
         {
@@ -167,6 +168,64 @@ impl Transport for Native {
             builder,
         ))
     }
+
+    fn diagnose(&self, response: &ResponseDiagnostics<'_>) {
+        diagnose(response);
+    }
+}
+
+/// Where the OpenAPI kinds' context keeps credentials (OA31-126): every
+/// string under it is one, keyed by origin and scheme.
+const CREDENTIALS: &str = "/credentials";
+
+/// Keep the diagnostics of the response a call ends on, which the adapter
+/// gives ob alone when the call ends with its code for a status the
+/// binding does not map, or for a response that cannot become a value
+/// (OA31-134), for ob's message about the call ([Exchange::diagnose]),
+/// with every credential the call's context holds masked. A 407 that came
+/// through a proxy is the proxy's: ob names the proxy it sent the request
+/// through, as it decides one for each request.
+pub(crate) fn diagnose(response: &ResponseDiagnostics<'_>) {
+    let proxy = (response.status() == 407)
+        .then(|| proxy::route(response.origin()).ok())
+        .flatten()
+        .and_then(|route| match route {
+            Route::Proxy(endpoint) => Some(endpoint.authority().to_owned()),
+            Route::Direct => None,
+        });
+    Exchange::diagnose(Response {
+        origin: response.origin(),
+        status: response.status(),
+        retry_after: response.retry_after(),
+        content: response.content(),
+        proxy,
+        credentials: Some(CREDENTIALS),
+    });
+}
+
+/// What a request carries as credentials beyond what the call's context
+/// holds, which no diagnostics ob shows may repeat: each field the client
+/// marks as credential-bearing, whole and, after an authorization scheme,
+/// its credential alone, and the proxy's Basic authorization when the
+/// request goes through a proxy that has one.
+pub(crate) fn carried(request: &PreparedRequest, route: Option<&Route>) -> Vec<String> {
+    let proxy = match route {
+        Some(Route::Proxy(endpoint)) => endpoint.auth.as_ref(),
+        _ => None,
+    };
+    let fields = (request.headers().iter())
+        .filter(|header| header.is_sensitive())
+        .map(|header| header.value())
+        .chain(proxy.map(|auth| auth.as_bytes()));
+    fields
+        .map(String::from_utf8_lossy)
+        .flat_map(|value| {
+            credential_parts(&value)
+                .into_iter()
+                .map(|part| part.into_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 fn unsent(failure: String, cancellation: &Cancellation) -> Outcome {
@@ -227,7 +286,7 @@ async fn confirm_redirect(previous: &str, origin: &str) -> Option<String> {
 mod tests {
     use super::*;
     use dynamic_openapi_client::{
-        Document, Limits,
+        Document, Header, Limits,
         transport::{
             HeaderDelivery, HostCapabilities, Provenance, ResponseInput, TransportResult,
             UploadState,
@@ -366,5 +425,155 @@ mod tests {
             );
         })
         .await;
+    }
+
+    /// A transport that sends nothing: it notes each request as ob's own
+    /// does, then answers with `status`, `Retry-After: 7` and `body`.
+    struct Scripted {
+        status: u16,
+        body: &'static [u8],
+    }
+
+    impl Transport for Scripted {
+        type Execution<'a> = Pin<Box<dyn Future<Output = Outcome> + 'a>>;
+
+        fn execute(
+            &self,
+            request: PreparedRequest,
+            cancellation: Cancellation,
+        ) -> Self::Execution<'_> {
+            Box::pin(async move {
+                // The credentials the context holds were applied.
+                assert!(request.target().ends_with("/read?key=k%261"));
+                let authorization = request
+                    .headers()
+                    .iter()
+                    .find(|h| h.name() == "Authorization");
+                assert_eq!(
+                    authorization.map(|h| h.value()),
+                    Some(&b"Bearer tok-1/2"[..])
+                );
+                let origin = Url::parse(request.target())
+                    .unwrap()
+                    .origin()
+                    .ascii_serialization();
+                Exchange::withhold(carried(&request, None));
+                let (status, body) = (self.status, self.body);
+                let outcome = request
+                    .invoke(
+                        cancellation,
+                        &HostCapabilities::programmable(),
+                        move |_, _| async move {
+                            let headers = vec![
+                                Header::new("Retry-After", "7"),
+                                Header::new("Content-Type", "application/json"),
+                            ];
+                            let mut response = ResponseInput::new(
+                                status,
+                                headers,
+                                Arc::from(body),
+                                BodyState::Complete,
+                                Provenance::Wire,
+                            );
+                            response.header_delivery = HeaderDelivery::Complete;
+                            TransportResult {
+                                upload: UploadState::Complete,
+                                response: Some(response),
+                                error_detail: None,
+                            }
+                        },
+                    )
+                    .await;
+                Exchange::record(hop(&request, origin, &outcome, None));
+                outcome
+            })
+        }
+
+        fn diagnose(&self, response: &ResponseDiagnostics<'_>) {
+            diagnose(response);
+        }
+    }
+
+    /// A call through the adapter that ends with its code for a status no
+    /// binding maps, or for content that cannot become a value, leaves ob
+    /// the response's diagnostics (OA31-134): the status with its
+    /// Retry-After, and the content with every credential the call held
+    /// masked, the bearer token in the form a JSON encoder escapes it and
+    /// the query key as the request's URL carried it. The error carries
+    /// none of it.
+    #[tokio::test]
+    async fn the_diagnostics_of_the_response_a_call_ended_on_are_kept_masked() {
+        use openbindings_invocation::{
+            BindingInvokerExt, BindingRequest, CancellationToken, Context, OutputEvent,
+        };
+        let document = serde_json::json!({
+            "openbindings":"0.2.0", "operations":{"read":{}},
+            "bindings":{"b":{"operation":"read","source":"s","data":{"method":"get","path":"/read"}}},
+            "sources":{"s":{"kind":openbindings_openapi::KIND_31,"data":{"document":{
+                "openapi":"3.1.0","info":{"title":"API","version":"1"},
+                "servers":[{"url":"https://api.test"}],
+                "components":{"securitySchemes":{
+                    "bearer":{"type":"http","scheme":"bearer"},
+                    "key":{"type":"apiKey","in":"query","name":"key"}}},
+                "security":[{"bearer":[],"key":[]}],
+                "paths":{"/read":{"get":{"responses":{"200":{"description":"done",
+                    "content":{"application/json":{}}}}}}}
+            }}}}
+        });
+        let document = openbindings::validate_document(document.to_string())
+            .unwrap()
+            .conformant()
+            .unwrap();
+        let context = openbindings::JsonValue::parse(
+            r#"{"credentials":{"https://api.test":{"bearer":"tok-1/2","key":"k&1"}}}"#,
+        )
+        .unwrap();
+        let call = |status, body| {
+            let (document, context) = (document.clone(), context.clone());
+            Exchange::observe(false, async move {
+                let registry = crate::kinds::registry_with_openapi(Scripted { status, body });
+                let provider = registry.get(openbindings_openapi::KIND_31).unwrap();
+                let mut request = BindingRequest::new(document, "b");
+                request.context = Some(Context::try_from(context).unwrap());
+                let invocation = (provider.invoker().unwrap())
+                    .invoke(request, CancellationToken::new())
+                    .unwrap();
+                let (mut input, mut output) = invocation.split();
+                input.close();
+                let mut error = None;
+                while let Some(event) = output.next().await {
+                    if let OutputEvent::Error(e) = event {
+                        error = Some(e);
+                    }
+                }
+                (error.unwrap(), Exchange::current().unwrap())
+            })
+        };
+        let echo = br#"{"title":"Unavailable","auth":"Bearer tok-1\/2",
+            "url":"https://api.test/read?key=k%261","key":"k&1"}"#;
+        let (error, exchange) = call(503, echo).await;
+        assert_eq!(
+            (error.code(), error.data().is_none()),
+            ("openbindings.openapi.status", true)
+        );
+        assert_eq!(
+            exchange.said().as_deref(),
+            Some("https://api.test answered with status 503, Retry-After: 7")
+        );
+        assert_eq!(
+            exchange.content().as_deref(),
+            Some(
+                r#"content: {"title":"Unavailable","auth":"<masked>", "url":"https://api.test/read?key=<masked>","key":"<masked>"}"#
+            )
+        );
+        let (error, exchange) = call(200, br#"{"auth":"tok-1/2""#).await;
+        assert_eq!(
+            (error.code(), error.data().is_none()),
+            ("openbindings.openapi.response", true)
+        );
+        assert_eq!(
+            exchange.content().as_deref(),
+            Some(r#"content: {"auth":"<masked>""#)
+        );
     }
 }

@@ -12,7 +12,9 @@ use std::{
     pin::Pin,
 };
 
-use crate::kinds::{Carried, Exchange, Hop, KindRefusal, Provider, Registry};
+use crate::kinds::{
+    Carried, Content, Diagnosed, Exchange, Hop, KindRefusal, Provider, Registry, Shown,
+};
 /// A test kind, and what its transport recorded of the requests of the
 /// last call it carried.
 struct Fixture(&'static str, std::cell::RefCell<Exchange>);
@@ -159,7 +161,10 @@ fn hop(origin: &str, status: Option<u16>, credentials: &[(&str, &str)]) -> Hop {
 impl Fixture {
     /// Record the requests of the call it is carrying.
     fn record(&self, hops: Vec<Hop>) {
-        *self.1.borrow_mut() = Exchange { hops };
+        *self.1.borrow_mut() = Exchange {
+            hops,
+            ..Default::default()
+        };
     }
 }
 fn behavior(req: &BindingRequest) -> String {
@@ -299,6 +304,23 @@ impl BindingInvoker for Fixture {
                 }
                 "answered" => {
                     self.record(vec![hop("https://api.test", Some(404), &[])]);
+                    return Err(InvocationError::new("fixture.status", None).unwrap());
+                }
+                // A response the kind gives ob the diagnostics of, as the
+                // OpenAPI kinds do (OA31-134): kept masked, a control
+                // character left for ob's message to escape.
+                "diagnosed" => {
+                    self.record(vec![hop("https://api.test", Some(429), &[])]);
+                    let shown = |text: &str| Shown::of(text.as_bytes(), &[], 1024).unwrap();
+                    self.1.borrow_mut().diagnosed = Some(Box::new(Diagnosed {
+                        origin: "https://api.test".into(),
+                        status: 429,
+                        retry_after: Some(shown("7")),
+                        content: Some(Content::Text(shown(
+                            "{\"title\":\"Slow down\",\n \"token\":\"<masked>\",\"bell\":\"\u{7}\"}",
+                        ))),
+                        proxy: None,
+                    }));
                     return Err(InvocationError::new("fixture.status", None).unwrap());
                 }
                 "redirected-unsent" => {
