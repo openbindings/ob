@@ -353,9 +353,13 @@ pub(crate) fn admitted(reader: impl Read) -> io::Result<Vec<u8>> {
     Ok(text)
 }
 
-/// A document argument ob could not read (STYLE S4).
+/// A document argument ob could not read (STYLE S4). An argument that is
+/// empty, or written as a URL of a scheme ob does not read, says so whatever
+/// error reading it met: that error differs by system, as Windows refuses
+/// `ftp://x` as a malformed name where Unix finds no such file.
 pub(crate) fn unreadable(argument: &str, error: &io::Error) -> Problem {
-    if error.kind() == io::ErrorKind::NotFound && argument != "-" {
+    let unnamed = argument.is_empty() || other_scheme(argument).is_some();
+    if argument != "-" && (unnamed || error.kind() == io::ErrorKind::NotFound) {
         return missing(argument);
     }
     let source = if argument == "-" {
@@ -449,5 +453,33 @@ mod tests {
                 "fetch it with a tool that holds the credential, then give ob the file or the document on standard input"
             ]
         );
+    }
+
+    /// An empty argument, or a URL of a scheme ob does not read, reads the
+    /// same whatever error the system gave for it (Windows gives a malformed
+    /// name, os error 123, where Unix gives no such file).
+    #[test]
+    fn an_unread_argument_that_names_no_file_reads_alike_on_every_system() {
+        for error in [
+            io::Error::from(io::ErrorKind::NotFound),
+            io::Error::from(io::ErrorKind::InvalidFilename),
+            io::Error::from(io::ErrorKind::InvalidInput),
+            io::Error::from(io::ErrorKind::PermissionDenied),
+        ] {
+            let problem = unreadable("ftp://user:secret@example.test/x.json", &error);
+            assert_eq!(
+                problem.message,
+                "cannot read ftp://example.test/x.json: ob reads http and https URLs, not ftp ones",
+                "{error:?}"
+            );
+            let problem = unreadable("", &error);
+            assert_eq!(
+                problem.message, "the document argument is empty, so it names no document",
+                "{error:?}"
+            );
+        }
+        // A path keeps the system's reason.
+        let denied = unreadable("x.json", &io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(denied.message, "cannot read x.json: permission denied");
     }
 }
