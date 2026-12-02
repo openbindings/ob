@@ -55,14 +55,18 @@ impl RequestLimits {
             .timeout(self.total.unwrap_or(Duration::MAX))
     }
     /// The limit that ended a request whose outcome is `outcome`, as the
-    /// client reports it, when one did: a connection that failed, within
-    /// the connection limit or by missing it; a deadline the total set,
-    /// when there is one; and a body the client cut off at its limit on a
-    /// response body, which names that limit. A deadline without a total
-    /// is the network's own, and is not named.
-    fn reached(self, outcome: &Outcome) -> Option<Bound> {
+    /// client reports it, when one did: a connection that failed once the
+    /// request had taken as long as the connection limit, which the client
+    /// reports as any other failure to connect, so one that failed sooner,
+    /// such as one refused at once, names no limit; a deadline the total
+    /// set, when there is one; and a body the client cut off at its limit
+    /// on a response body, which names that limit. A deadline without a
+    /// total is the network's own, and is not named.
+    fn reached(self, outcome: &Outcome, took: Duration) -> Option<Bound> {
         match outcome.host_error_detail() {
-            Some(CONNECT_FAILED) => return Some(Bound::Connect(self.connect)),
+            Some(CONNECT_FAILED) => {
+                return (took >= self.connect).then_some(Bound::Connect(self.connect));
+            }
             Some(REQUEST_DEADLINE | BODY_DEADLINE) => return self.total.map(Bound::Request),
             _ => {}
         }
@@ -133,6 +137,10 @@ impl Native {
         let url = Url::parse(request.target()).expect("the adapter prepared a canonical URL");
         let origin = url.origin().ascii_serialization();
         Exchange::withhold(carried(&request, route.as_ref().ok()));
+        let proxy = match &route {
+            Ok(Route::Proxy(endpoint)) => Some(endpoint.authority().to_owned()),
+            _ => None,
+        };
         let refusal = if request.body().is_some()
             && let Some(previous) = Exchange::redirected_from(&origin)
         {
@@ -144,12 +152,13 @@ impl Native {
             Some(failure) => Err(failure),
             None => route.and_then(|route| self.client(route, limits, builder)),
         };
+        let started = std::time::Instant::now();
         let outcome = match client {
             Ok(client) => advanced::execute(&client, &request, cancellation).await,
             Err(failure) => unsent(failure, &cancellation),
         };
-        let bound = limits.reached(&outcome);
-        Exchange::record(hop(&request, origin, &outcome, bound));
+        let bound = limits.reached(&outcome, started.elapsed());
+        Exchange::record(hop(&request, origin, &outcome, bound, proxy));
         outcome
     }
 }
@@ -236,7 +245,13 @@ fn unsent(failure: String, cancellation: &Cancellation) -> Outcome {
     )
 }
 
-fn hop(request: &PreparedRequest, origin: String, outcome: &Outcome, bound: Option<Bound>) -> Hop {
+fn hop(
+    request: &PreparedRequest,
+    origin: String,
+    outcome: &Outcome,
+    bound: Option<Bound>,
+    proxy: Option<String>,
+) -> Hop {
     let escape = |token: &str| token.replace('~', "~0").replace('/', "~1");
     let credentials = request
         .credential_schemes()
@@ -257,6 +272,7 @@ fn hop(request: &PreparedRequest, origin: String, outcome: &Outcome, bound: Opti
         failure: outcome.host_error_detail().map(str::to_owned),
         bound,
         credentials,
+        proxy,
     };
     // A request that made no connection sent nothing.
     hop.dispatched &= !hop.unconnected();
@@ -348,8 +364,9 @@ mod tests {
     }
 
     /// ob names the limit a request reached from what the client reports:
-    /// a connection that failed, whether at once or by missing its
-    /// deadline, reached the connection limit; a deadline reached the
+    /// a connection that failed once the request had taken as long as the
+    /// connection limit reached it, and one that failed sooner, such as one
+    /// refused at once, reached none; a deadline reached the
     /// total, unless the call's own deadline replaces it, when it is the
     /// network's; and a body the client cut off at its limit names that
     /// limit, where one cut short otherwise names none.
@@ -374,6 +391,8 @@ mod tests {
         let cut = ended(None, b"[1,2", BodyState::Truncated).await;
         let short = ended(None, b"[1", BodyState::Truncated).await;
         let whole = ended(None, b"[1]", complete).await;
+        let took = s(10);
+        assert_eq!(limits.reached(&unconnected, s(1)), None);
         for (limits, outcome, reached) in [
             (limits, &unconnected, connect),
             (given, &unconnected, connect),
@@ -386,7 +405,7 @@ mod tests {
             (limits, &short, None),
             (limits, &whole, None),
         ] {
-            assert_eq!(limits.reached(outcome), reached, "{outcome:?}");
+            assert_eq!(limits.reached(outcome, took), reached, "{outcome:?}");
         }
         assert_eq!(RequestLimits::current(), limits, "outside ob invoke");
         assert!(given.configure(Client::builder()).build().is_ok());
@@ -421,6 +440,7 @@ mod tests {
                     failure: Some(failure),
                     bound: None,
                     credentials: vec![],
+                    proxy: None,
                 }]
             );
         })
@@ -484,7 +504,7 @@ mod tests {
                         },
                     )
                     .await;
-                Exchange::record(hop(&request, origin, &outcome, None));
+                Exchange::record(hop(&request, origin, &outcome, None, None));
                 outcome
             })
         }

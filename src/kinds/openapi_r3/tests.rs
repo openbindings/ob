@@ -46,6 +46,7 @@ async fn answer(request: PreparedRequest, cancellation: Cancellation) -> Outcome
         failure: None,
         bound: None,
         credentials: Vec::new(),
+        proxy: None,
     });
     tokio::task::yield_now().await;
     request

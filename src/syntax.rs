@@ -361,6 +361,11 @@ impl Usage {
     fn syntax(message: impl Into<String>, path: &str) -> Self {
         Usage::new(message, Some(syntax_hint(path)))
     }
+    /// A usage error of the command `path` names, with the hint every one
+    /// gives: its syntax.
+    pub(crate) fn named(message: impl Into<String>, path: &str) -> Self {
+        Usage::syntax(message, path)
+    }
 }
 
 pub(crate) fn syntax_hint(path: &str) -> String {
@@ -482,7 +487,11 @@ pub(crate) fn misread_dash<S: AsRef<str>>(root: &Command, words: &[S]) -> Option
             continue;
         }
         let letters = cluster.chars().all(|c| c.is_ascii_alphanumeric());
-        if cluster.len() == 1 || letters && first != 'h' {
+        // A cluster of the command's own switches, -h among them, is those
+        // switches, as -hq and -qh are: one that holds anything else after
+        // h, such as a file named -h.obi.json, is refused.
+        let switches = cluster.chars().all(|c| c == 'h' || short_flag(leaf, c));
+        if cluster.len() == 1 || letters && (first != 'h' || switches) {
             continue;
         }
         return Some(unknown_option(&path, leaf, word));
@@ -616,6 +625,24 @@ fn needs_value(arg: &clap::Arg) -> bool {
         && !arg.is_require_equals_set()
 }
 
+/// The value name of the option the parser refused, `display` as clap
+/// shows it (`--apply[=<entry>]`), when its value is optional and follows
+/// `=`: `entry`.
+fn optional_value<'a>(command: &'a Command, display: &str) -> Option<&'a str> {
+    let long = display
+        .trim_start_matches('-')
+        .split(['=', '[', ' '])
+        .next()?;
+    let arg = command
+        .get_arguments()
+        .find(|arg| arg.get_long() == Some(long))?;
+    let optional =
+        arg.is_require_equals_set() && arg.get_num_args().is_some_and(|n| n.min_values() == 0);
+    optional
+        .then(|| arg.get_value_names().and_then(|names| names.first()))?
+        .map(|name| name.as_str())
+}
+
 /// How an option is written in a message: its short form when it has one,
 /// as the pages and the draft write `-F`.
 fn option_name(command: &Command, display: &str) -> String {
@@ -734,6 +761,17 @@ pub(crate) fn parser_error<S: AsRef<str>>(
         // as a switch (section 3, choice 79).
         ErrorKind::TooManyValues if flag(leaf, &arg) => {
             Usage::syntax(takes_no_value(&typed_argument(words, &arg)), &path)
+        }
+        // An option whose value is optional, given an empty one after `=`,
+        // names nothing: it is not the option alone, which may do more.
+        ErrorKind::InvalidValue if let Some(value) = optional_value(leaf, &arg) => {
+            let name = option_name(leaf, &arg);
+            Usage::new(
+                format!("{name}= is empty, so it names no {value}"),
+                Some(format!(
+                    "give one after =, as {name}=<{value}>, or {name} alone, with no ="
+                )),
+            )
         }
         ErrorKind::InvalidValue => {
             let name = option_name(leaf, &arg);
@@ -911,6 +949,8 @@ fn unknown_command<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], word:
         };
         format!("did you mean {suggested}?")
     });
+    // With no name close to it, the page that lists the commands.
+    let hint = hint.or_else(|| Some(format!("{path} --help lists the commands")));
     let group = &path["ob".len()..];
     let shown = crate::text::visible(word);
     Usage::new(format!("ob has no{group} {shown} command"), hint)

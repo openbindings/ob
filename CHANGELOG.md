@@ -100,6 +100,30 @@ and is not kept.
   credentials it holds, or asks for them alone. It says the server rejected
   credentials only when the request carried some. A built-in kind's record
   of a call's requests says where the call's context held each credential.
+- A reader of standard output that goes away early, such as `grep -q`,
+  leaves a command's answer as its exit status: a non-conformant document,
+  an incompatible comparison or drift found still exits 1, and a call
+  whose output went unread exits 1. It is still said nowhere.
+- At a terminal, ob asks for context at most three times in one call, and
+  an empty answer to a required value is asked for again once, then ends
+  the call with `CONTEXT_REQUIRED`; nothing from it is sent or stored.
+- A retry after a challenge ob answers from what it holds sends the input
+  values read from `--input @FILE` or `-` again, as it does at a terminal.
+  ob keeps them in a temporary file that only its user can read, which
+  has no name another process could open and goes when ob ends.
+- ob answers a challenge unasked only where the answer keeps every value
+  the caller gave, or the kind names what it replaced: a `server.url` that
+  names no declared server is refused with why, not replaced.
+- Hints never repeat an inline `--input` value, which they give as a
+  placeholder, and keep `--no-input`. Every URL ob shows, and `ob validate
+  -F json`'s `document`, leaves out userinfo, query and fragment, and a
+  credential echoed in Base64 or Base64url is masked.
+- `--apply=` with an empty value is a usage error, distinct from `--apply`.
+- `ob source add --replace` keeps a source's `x-` extensions and a
+  description its author wrote, across a change of kind too, and says when
+  `--keep-context` is set aside for a change of kind.
+- A bare group such as `ob source`, and an unknown command, are errors with
+  a next step; grouped short switches such as `-qh` work as their parts.
 
 ### Removed
 

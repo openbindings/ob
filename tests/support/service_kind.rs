@@ -50,7 +50,7 @@ pub(super) fn registry() -> Registry {
                 .with_replaced(std::rc::Rc::new(reelected));
         }
         if kind == "fixture.located" {
-            provider = provider.with_destination("its host as the context member host");
+            provider = provider.with_destination("its host as the context member host", "/host");
         }
         registry.register(provider);
     }
@@ -156,6 +156,7 @@ fn hop(origin: &str, status: Option<u16>, credentials: &[(&str, &str)]) -> Hop {
                 context: Some(at.to_string()),
             })
             .collect(),
+        proxy: None,
     }
 }
 impl Fixture {
@@ -276,6 +277,42 @@ impl BindingInvoker for Fixture {
                         return Err(InvocationError::challenge(challenge()));
                     }
                     io.send(first).await?;
+                }
+                // A challenge, after the first input value, that the
+                // schema answers whole, so ob answers it unasked and calls
+                // again, without a terminal: the call gets the value again.
+                "constant-after-input" => {
+                    let first = io
+                        .next()
+                        .await
+                        .ok_or_else(InvocationError::execution_failed)?;
+                    if r.context.is_none() {
+                        return Err(challenge_of(serde_json::json!({
+                            "message": "Choose the region.",
+                            "schema": {"const": {"region": "eu"}}
+                        })));
+                    }
+                    io.send(first).await?;
+                }
+                // One declared server, which a challenge offers whenever
+                // context names another, as the OpenAPI kinds do of a
+                // server.url that names none (OA31-089).
+                "one-server" => {
+                    let url = r.context.as_ref().and_then(|c| {
+                        let url = c.value().value().get("server")?.get("url")?;
+                        url.as_str().map(str::to_owned)
+                    });
+                    if url.as_deref() != Some("https://a.test") {
+                        return Err(challenge_of(serde_json::json!({
+                            "message": "Choose the operation server to send the request to.",
+                            "schema": {"type": "object", "properties": {"server": {
+                                "type": "object",
+                                "properties": {"url": {"const": "https://a.test"}},
+                                "required": ["url"]
+                            }}, "required": ["server"]}
+                        })));
+                    }
+                    io.send(output(r#""https://a.test""#)).await?;
                 }
                 "late-refusal" => {
                     io.send(output("1")).await?;

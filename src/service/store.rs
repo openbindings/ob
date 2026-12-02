@@ -84,6 +84,7 @@ impl Place {
     fn damaged(&self) -> Unreadable {
         Unreadable {
             path: self.path.clone(),
+            repair: None,
             cause: if self.native {
                 "its record in the system credential store is not a valid context record".into()
             } else {
@@ -127,6 +128,9 @@ type Read<T> = std::result::Result<T, Unread>;
 struct Unreadable {
     path: PathBuf,
     cause: String,
+    /// The command that makes the record readable again, when one does,
+    /// such as the chmod that closes a file opened to others.
+    repair: Option<String>,
 }
 impl Unreadable {
     /// The error, for the record of `source` in `document`.
@@ -135,7 +139,8 @@ impl Unreadable {
         Error::usage(message).hint(removes)
     }
     /// That ob cannot read the context stored for `source` in `document`,
-    /// the store's key for it, and the command that removes the record.
+    /// the store's key for it, and the command that repairs the record, or
+    /// else removes it.
     fn said(&self, document: &str, source: &str) -> (String, String) {
         let typed = context::as_typed(document);
         let message = format!(
@@ -144,7 +149,9 @@ impl Unreadable {
             text::visible(source),
             self.cause
         );
-        let removes = if self.directory() {
+        let removes = if let Some(repair) = &self.repair {
+            repair.clone()
+        } else if self.directory() {
             self.removed_by_hand()
         } else {
             format!(
@@ -424,11 +431,15 @@ impl Store {
         let unread = |cause| Unreadable {
             path: path.clone(),
             cause,
+            repair: None,
         };
         let failed = |error: io::Error| unread(format!("{shown}: {}", obi::reason(&error)));
         let check = |meta: &fs::Metadata, part| match exposure(meta, part, false) {
             Err(Exposure::Owner | Exposure::Open(_)) if exposed => Ok(()),
-            checked => checked.map_err(|exposure| unread(format!("{shown} {}", exposure.is()))),
+            checked => checked.map_err(|exposure| Unreadable {
+                repair: exposure.repair(&path),
+                ..unread(format!("{shown} {}", exposure.is()))
+            }),
         };
         // Before it is opened, since it may not be a file at all, and once it
         // is, so one put in its place between is refused too.
@@ -472,6 +483,7 @@ impl Store {
                 cause: format!(
                     "{shown} marks a record in the system credential store, which ob does not use under OB_CONFIG_DIR"
                 ),
+                repair: None,
             }
             .into());
         }
@@ -825,7 +837,13 @@ fn check_private(meta: &fs::Metadata, part: Part<'_>, path: &Path, dir: bool) ->
     let shown = text::visible(&path.to_string_lossy()).into_owned();
     exposure(meta, part, dir).map_err(|exposure| match &exposure {
         Exposure::Other(what) => {
-            Error::usage(format!("the context store expects {shown} to be {what}"))
+            let error = Error::usage(format!("the context store expects {shown} to be {what}"));
+            match exposure.moved_aside(path).filter(|_| dir) {
+                Some(moved) => error.hint(format!(
+                    "{moved}; ob makes the directory again when it stores context"
+                )),
+                None => error,
+            }
         }
         Exposure::Owner => Error::usage(format!(
             "{shown} belongs to another user; the context store must belong to the user running ob"
@@ -857,6 +875,21 @@ impl Exposure {
             Self::Owner => "belongs to another user".to_owned(),
             Self::Open(_) => "is open to other users".to_owned(),
         }
+    }
+    /// For a part that is not what it should be, such as a file where a
+    /// directory belongs, the command that moves it aside, so ob can make
+    /// the part again; nothing of it is lost.
+    pub(crate) fn moved_aside(&self, path: &Path) -> Option<String> {
+        let Self::Other(_) = self else {
+            return None;
+        };
+        let from = path.to_string_lossy();
+        let to = format!("{from}.old");
+        Some(format!(
+            "mv {} {} moves it aside",
+            text::shell(&from),
+            text::shell(&to)
+        ))
     }
     /// The command that repairs the part at `path`, when one does.
     pub(crate) fn repair(&self, path: &Path) -> Option<String> {

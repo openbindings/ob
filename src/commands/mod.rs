@@ -183,18 +183,28 @@ fn choice(name: &'static str, allowed: &'static [&'static str]) -> Arg {
     ))
 }
 
-/// `--name` alone, or `--name=<value>`, repeatable: `--force` applies every
-/// proposal and `--force=<entry>` a named one. An empty value stands for
-/// "every"; the grammar refuses the two forms together.
+/// `--name` alone, or `--name=<value>`, repeatable: `--apply` applies every
+/// proposal and `--apply=<entry>` a named one. The option alone reaches the
+/// command as an empty value, which stands for "every". An empty value
+/// typed after `=`, as `--apply="$EMPTY"` gives one, names nothing, so the
+/// parser refuses it rather than read it as the option alone.
 fn optional_value(name: &'static str, value: &'static str) -> Arg {
     Arg::new(name)
         .long(name)
         .value_name(value)
         .num_args(0..=1)
         .require_equals(true)
-        .default_missing_value("")
+        .default_missing_value(ALONE)
+        .value_parser(clap::builder::TypedValueParser::map(
+            clap::builder::NonEmptyStringValueParser::new(),
+            |value| if value == ALONE { String::new() } else { value },
+        ))
         .action(ArgAction::Append)
 }
+
+/// What an optional-value option given alone parses from. A command-line
+/// word cannot hold a NUL, so no value typed after `=` is this one.
+const ALONE: &str = "\0";
 
 fn format(allowed: &'static [&'static str]) -> Arg {
     text("format")

@@ -39,6 +39,8 @@ pub fn options() -> Options {
 /// where ob's options accept a caller's base URL, which is also when the
 /// kind's description, as ob kind shows it, names the member.
 const BASE_URL: &str = r#"its base URL as the context member server.baseUrl, such as {"server":{"baseUrl":"https://api.example.com"}}"#;
+/// Where that context holds the base URL (OA31-126).
+const BASE_URL_AT: &str = "/server/baseUrl";
 
 /// The security alternative an answer elects in place of the one the
 /// context elected (OA31-100 step 1), as a set of scheme names: `the
@@ -143,7 +145,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_exchange(Rc::new(Exchange::current))
             .with_replaced(Rc::new(reelected));
         registry.register(match base_url {
-            true => provider.with_destination(BASE_URL),
+            true => provider.with_destination(BASE_URL, BASE_URL_AT),
             false => provider,
         });
     }

@@ -1773,6 +1773,27 @@ fn document_url_credentials_are_refused_without_disclosure() {
         assert_eq!(text(&refused.stderr), expected);
     }
     assert_eq!(s.json(&["delegate", "list"])["delegates"], json!([]));
+    // A report names a refused URL as every message does, its userinfo and
+    // query left out, and a hint never repeats them.
+    let url = "http://user:DO_NOT_ECHO@localhost/doc?token=DO_NOT_ECHO";
+    let refused = s.call(&["validate", url, "-F", "json"], 2);
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["documents"][0]["document"], "http://localhost/doc");
+    assert!(!text(&refused.stdout).contains("DO_NOT_ECHO"));
+    assert!(!text(&refused.stderr).contains("DO_NOT_ECHO"));
+    let canonical = s.call(
+        &[
+            "fmt",
+            "--canonical",
+            "http://user:DO_NOT_ECHO@localhost/doc",
+        ],
+        2,
+    );
+    assert_eq!(
+        text(&canonical.stderr),
+        "error: ob fmt --canonical reads a path or -, not a URL\n\
+         hint: ob show '<url>' -F json | ob fmt --canonical -\n"
+    );
 }
 
 #[test]
@@ -4042,7 +4063,8 @@ fn registrations_open_to_other_users_are_refused() {
     assert_eq!(
         text(&s.call(list, 2).stderr),
         format!(
-            "error: cannot read delegate registrations: {} is not a directory (ERR_DELEGATE)\n",
+            "error: cannot read delegate registrations: {0} is not a directory (ERR_DELEGATE)\n\
+             hint: mv {0} {0}.old moves it aside; ob makes the directory again when it registers a delegate\n",
             store.display()
         )
     );

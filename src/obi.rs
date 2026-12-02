@@ -253,6 +253,17 @@ pub(crate) fn shown_name(argument: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// A document argument as a report gives it: as given, but a URL without
+/// the parts that can hold a secret ([text::uncredentialed]), as every
+/// message names it.
+pub(crate) fn reported(argument: &str) -> std::borrow::Cow<'_, str> {
+    if is_url(argument) || other_scheme(argument).is_some() {
+        text::uncredentialed(argument)
+    } else {
+        std::borrow::Cow::Borrowed(argument)
+    }
+}
+
 /// [shown_name] as text prints it (STYLE S3): controls escaped, so every
 /// message that names a document argument names it alike.
 pub(crate) fn label(argument: &str) -> std::borrow::Cow<'_, str> {
@@ -342,9 +353,13 @@ pub(crate) fn admitted(reader: impl Read) -> io::Result<Vec<u8>> {
     Ok(text)
 }
 
-/// A document argument ob could not read (STYLE S4).
+/// A document argument ob could not read (STYLE S4). An argument that is
+/// empty, or written as a URL of a scheme ob does not read, says so whatever
+/// error reading it met: that error differs by system, as Windows refuses
+/// `ftp://x` as a malformed name where Unix finds no such file.
 pub(crate) fn unreadable(argument: &str, error: &io::Error) -> Problem {
-    if error.kind() == io::ErrorKind::NotFound && argument != "-" {
+    let unnamed = argument.is_empty() || other_scheme(argument).is_some();
+    if argument != "-" && (unnamed || error.kind() == io::ErrorKind::NotFound) {
         return missing(argument);
     }
     let source = if argument == "-" {
@@ -357,13 +372,43 @@ pub(crate) fn unreadable(argument: &str, error: &io::Error) -> Problem {
 }
 
 /// A document argument that names no file, which reads one way in every
-/// command (J19, STYLE S4), also where ob finds it before the command runs.
+/// command (J19, STYLE S4), also where ob finds it before the command runs:
+/// an empty argument says it is empty, and a URL of a scheme ob does not
+/// read says which ones it reads, rather than read as a missing file.
 pub(crate) fn missing(path: &str) -> Problem {
+    if path.is_empty() {
+        let message = "the document argument is empty, so it names no document";
+        return unread(Unread::NotFound, None, message.to_owned());
+    }
+    if let Some(scheme) = other_scheme(path) {
+        return unread(
+            Unread::NotAUrl,
+            None,
+            format!(
+                "cannot read {}: ob reads http and https URLs, not {} ones",
+                text::public_url(path),
+                text::visible(scheme)
+            ),
+        );
+    }
     unread(
         Unread::NotFound,
         None,
         format!("{} does not exist", text::name(path)),
     )
+}
+
+/// The scheme of an argument written as a URL whose scheme is neither http
+/// nor https, such as ftp://example.com/x or file:///tmp/x: a scheme (RFC
+/// 3986 section 3.1) of two characters or more, so a Windows drive letter
+/// is none, followed by `://`.
+fn other_scheme(argument: &str) -> Option<&str> {
+    let (scheme, _) = argument.split_once("://")?;
+    let mut chars = scheme.chars();
+    let named = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && scheme.len() >= 2;
+    (named && !is_url(argument)).then_some(scheme)
 }
 
 /// Why a file could not be read, in a few words (STYLE S4): the system's
@@ -408,5 +453,33 @@ mod tests {
                 "fetch it with a tool that holds the credential, then give ob the file or the document on standard input"
             ]
         );
+    }
+
+    /// An empty argument, or a URL of a scheme ob does not read, reads the
+    /// same whatever error the system gave for it (Windows gives a malformed
+    /// name, os error 123, where Unix gives no such file).
+    #[test]
+    fn an_unread_argument_that_names_no_file_reads_alike_on_every_system() {
+        for error in [
+            io::Error::from(io::ErrorKind::NotFound),
+            io::Error::from(io::ErrorKind::InvalidFilename),
+            io::Error::from(io::ErrorKind::InvalidInput),
+            io::Error::from(io::ErrorKind::PermissionDenied),
+        ] {
+            let problem = unreadable("ftp://user:secret@example.test/x.json", &error);
+            assert_eq!(
+                problem.message,
+                "cannot read ftp://example.test/x.json: ob reads http and https URLs, not ftp ones",
+                "{error:?}"
+            );
+            let problem = unreadable("", &error);
+            assert_eq!(
+                problem.message, "the document argument is empty, so it names no document",
+                "{error:?}"
+            );
+        }
+        // A path keeps the system's reason.
+        let denied = unreadable("x.json", &io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(denied.message, "cannot read x.json: permission denied");
     }
 }

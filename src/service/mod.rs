@@ -147,7 +147,7 @@ impl Error {
         }
         // The call's own error is the run's, its frame unwritten or not.
         if let Err(error) = &shown
-            && error.kind() != io::ErrorKind::BrokenPipe
+            && !output::gone(error)
         {
             details.push(obi::reason(error));
         }
@@ -155,10 +155,9 @@ impl Error {
             let line = output::error_line(&self.message, &self.code);
             output::message(&mut err, "error", line, &details, &self.hints)?;
         }
-        match shown {
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Err(error),
-            _ => Ok(self.status),
-        }
+        // A reader that went away leaves the run's status, as it leaves
+        // its error line.
+        Ok(self.status)
     }
 }
 impl From<crate::error::Error> for Error {
@@ -197,18 +196,20 @@ impl From<io::Error> for Error {
 }
 impl Error {
     fn output(error: io::Error) -> Self {
-        if error.kind() == io::ErrorKind::BrokenPipe {
+        if output::gone(&error) {
             Self::new(0, "", "")
         } else {
             error.into()
         }
     }
     /// Output of a call that has opened, which could not be written (STYLE
-    /// S4).
+    /// S4). A reader that went away is not said, but ob stops the call
+    /// before its end, so the run fails all the same: it reached no
+    /// answer, and the call may have taken effect.
     fn undelivered(error: io::Error) -> Self {
         let mut error = Self::output(error);
+        error.status = 1;
         if !error.message.is_empty() {
-            error.status = 1;
             error.message.push_str("; the call may have taken effect");
         }
         error

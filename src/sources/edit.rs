@@ -94,6 +94,9 @@ pub(super) struct Finish {
     pub warnings: Vec<Warning>,
     /// Next-step hints, printed after the summary of an edit that wrote.
     pub hints: Vec<String>,
+    /// How to keep the stored context the edit removes, or with --dry-run
+    /// would remove, where an option keeps it: given beside that removal.
+    pub keeps: Option<String>,
 }
 impl Finish {
     pub fn new(fields: Fields, summary: String) -> Self {
@@ -104,6 +107,7 @@ impl Finish {
             stored: vec![],
             warnings: vec![],
             hints: vec![],
+            keeps: None,
         }
     }
 }
@@ -138,7 +142,8 @@ pub(super) fn finish(
         if !would.is_empty() {
             result.fields.push(("contextRemoved", Json::Bool(true)));
         }
-        found.extend(would);
+        let keeps: Vec<String> = result.keeps.iter().cloned().collect();
+        found.extend(would.into_iter().map(|w| w.hints(keeps.clone())));
     }
     found.append(&mut result.warnings);
     if !dry {
@@ -158,6 +163,7 @@ pub(super) fn finish(
                 }
                 result.summary.push_str("removed stored context");
                 result.fields.push(("contextRemoved", Json::Bool(true)));
+                result.hints.extend(result.keeps.take());
             }
         }
     }

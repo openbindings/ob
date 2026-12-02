@@ -72,6 +72,19 @@ impl<'a> Options<'a> {
         }
         cmd
     }
+    /// The `i`th --input as a command ob prints gives it: a file or standard
+    /// input as given, and an inline value as a placeholder, since it may
+    /// hold a secret, such as a password, that a hint would copy into a log
+    /// (`'<value>'`, or with several, `'<value 2>'`).
+    fn input<'s>(&self, i: usize, input: &'s str) -> std::borrow::Cow<'s, str> {
+        if input == "-" || crate::values::file(input).is_some() {
+            return text::shell(input);
+        }
+        match crate::values::position(i, self.inputs.len()) {
+            Some(n) => format!("'<value {n}>'").into(),
+            None => "'<value>'".into(),
+        }
+    }
     /// The call again through `binding`, with every other option as given, so
     /// a hint never turns a preflight into a call (STYLE S6).
     fn retry(&self, binding: &Binding) -> String {
@@ -89,14 +102,15 @@ impl<'a> Options<'a> {
     }
     fn again(&self, binding: &Binding, same_source: bool) -> String {
         let mut cmd = self.command(Some(binding.key()));
-        for input in &self.inputs {
-            cmd.push_str(&format!(" --input {}", text::shell(input)));
+        for (i, input) in self.inputs.iter().enumerate() {
+            cmd.push_str(&format!(" --input {}", self.input(i, input)));
         }
         if let Some(context) = self.context.filter(|_| same_source) {
             cmd.push_str(&format!(" --context {}", text::shell(context)));
         }
         for (given, flag) in [
             (self.yes && same_source, " --yes"),
+            (self.no_input, " --no-input"),
             (self.frames, " --frames"),
             (self.preflight, " --preflight"),
         ] {
@@ -477,6 +491,7 @@ async fn execute(
         other_entry: Default::default(),
         stored: Default::default(),
         replaced: Default::default(),
+        asked: Default::default(),
     };
     if !opts.preflight {
         // A deprecated operation or binding is warned of before the call
@@ -581,7 +596,8 @@ async fn execute(
                     {
                         err.hints.push(LONGER.into());
                     }
-                    err.hints.extend(call.elsewhere(explanation.as_ref()));
+                    err.hints
+                        .extend(call.elsewhere(explanation.as_ref(), context.as_ref()));
                     err.hints.extend(call.fetched(explanation.as_ref()));
                     return Err(call.other_bindings(err, unsent, &op, registry));
                 }
@@ -590,6 +606,14 @@ async fn execute(
     }
 }
 
+/// Why ob does not answer a challenge from what it holds when that changes
+/// the value the caller gave at `place`.
+fn changes(place: &str) -> String {
+    format!(
+        "the context gives a {} the binding does not accept, and ob does not choose another in its place",
+        text::visible(place)
+    )
+}
 /// The hint after a call ob's limit on a request ended.
 const LONGER: &str = "--timeout gives the call a deadline of its own, such as --timeout 2m, in place of ob's limit on a request";
 
@@ -866,7 +890,14 @@ struct Call<'a> {
     /// ob has said that an answer it gave from what it holds replaced a
     /// choice the context made.
     replaced: Cell<bool>,
+    /// How many times ob has asked a person for context in this call.
+    asked: Cell<usize>,
 }
+/// The most times ob asks a person for context in one call. A service that
+/// rejects every answer would otherwise be asked, and sent a request,
+/// without end, and a real one may lock the account; ob then stops with
+/// the challenge and how to supply what it asks for.
+const ASKS: usize = 3;
 /// What a call holds for its source across its attempts: the context
 /// stored for it or given by --context, with each answer added as its
 /// challenge describes it ([context::merged]). An attempt after a challenge
@@ -951,9 +982,19 @@ impl Call<'_> {
     /// kind's words for the context that names another destination, and
     /// how to give it. The one server a description declares can be wrong
     /// or a placeholder, and its kind asks for nothing then. ob context set
-    /// replaces the stored object, so the hint names what it holds.
-    fn elsewhere(&self, explanation: Option<&kinds::Explanation>) -> Option<String> {
+    /// replaces the stored object, so the hint names what it holds. None
+    /// when a proxy was to carry the call, whose connection it was, or when
+    /// the context the call carried, `context`, already names another
+    /// destination.
+    fn elsewhere(
+        &self,
+        explanation: Option<&kinds::Explanation>,
+        context: Option<&Context>,
+    ) -> Option<String> {
         let hop = explanation?.unsent()?;
+        if hop.proxy.is_some() || self.provider.destination_given(context) {
+            return None;
+        }
         let words = self.provider.destination().filter(|_| hop.unconnected())?;
         let how = match self.one_call() {
             Some(given) => format!("add it to {given}"),
@@ -1036,6 +1077,19 @@ impl Call<'_> {
             explanation.refusal = self
                 .provider
                 .refusal_reason(&request, sent.value(1).as_ref());
+        } else if error.code() == "ERR_REFUSED"
+            && error.data().is_none()
+            && self.provider.one_value_per_call()
+        {
+            // A built-in kind that carries one input value per call refuses
+            // a second before anything is sent. ob sent them, so it says so.
+            explanation.refusal = Some(kinds::KindRefusal {
+                code: String::new(),
+                words: format!(
+                    "it takes one input value per call, and {} were given",
+                    sent.count()
+                ),
+            });
         }
         explanation
     }
@@ -1238,6 +1292,7 @@ impl Call<'_> {
                     ));
                 }
             };
+            let mut unchosen = None;
             if let Some(ch) = &challenge {
                 // What ob holds answers it, so the binding is asked again
                 // with that, as the call would be (panel-ob ruling 3); or a
@@ -1246,6 +1301,10 @@ impl Call<'_> {
                     Unasked::Next(answer) => {
                         self.say_replaced(context.as_ref(), &answer);
                         Some(held.answered(answer)?)
+                    }
+                    Unasked::Changes(place) => {
+                        unchosen = Some(changes(&place));
+                        None
                     }
                     _ if self.opts.may_ask() => {
                         Some(self.acquire(ch, context.as_ref(), None, held).await?)
@@ -1272,9 +1331,13 @@ impl Call<'_> {
                     quoted(self.binding.key()),
                     quoted(self.binding.source_key())
                 );
-                crate::output::result(answer, self.warnings).map_err(Error::output)?;
+                // A reader that went away leaves the answer's status.
+                let written = crate::output::result(answer, self.warnings);
+                crate::output::unless_gone(written).map_err(Error::output)?;
                 if let Some(ch) = &challenge {
-                    return Err(self.unmet(ch, context.as_ref()));
+                    let mut err = self.unmet(ch, context.as_ref());
+                    err.details.splice(0..0, unchosen);
+                    return Err(err);
                 }
                 return Ok(Some(0));
             }
@@ -1359,10 +1422,21 @@ impl Call<'_> {
             id if id != "built-in" => self.delegate_hint(id),
             _ => {
                 let b_arg = (!self.opts.bindings.is_empty()).then(|| self.binding.key());
+                // After the server rejected the credentials, what the stored
+                // object lacks of the challenge is not why the call failed,
+                // so the hint does not say it; what replacing the object
+                // drops it still says.
+                let replaced = self.replaced(ch).map(|replaced| match rejected {
+                    Some(_) => Replaced {
+                        lacks: Vec::new(),
+                        ..replaced
+                    },
+                    None => replaced,
+                });
                 let supply = match self.one_call() {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-                    None => self.set_stores(self.replaced(ch)),
+                    None => self.set_stores(replaced),
                 };
                 // Preflight answers from the context the call would get, so
                 // after the server rejected it, preflight finds nothing
@@ -1370,8 +1444,13 @@ impl Call<'_> {
                 if rejected.is_some() {
                     supply
                 } else {
+                    let no_input = if self.opts.no_input {
+                        " --no-input"
+                    } else {
+                        ""
+                    };
                     format!(
-                        "{} --preflight prints what to supply; {supply}",
+                        "{}{no_input} --preflight prints what to supply; {supply}",
                         self.opts.command(b_arg)
                     )
                 }
@@ -1393,11 +1472,31 @@ impl Call<'_> {
         let Some(answer) = prompt::held(ch, held.values.as_ref(), document) else {
             return Ok(Unasked::Lacking);
         };
-        Ok(if held.carried(&answer.value) {
-            Unasked::Given
-        } else {
-            Unasked::Next(answer)
-        })
+        if held.carried(&answer.value) {
+            return Ok(Unasked::Given);
+        }
+        // An answer that gives another value where the caller gave one,
+        // such as the one server a description declares in place of a
+        // server.url that names none, changes the caller's choice: ob gives
+        // it only where the kind can say what it replaced, as it can of a
+        // security alternative, and otherwise answers nothing.
+        if let Some(held) = &held.values
+            && let Some(place) = changed(
+                held.value().value().view(),
+                answer.value.value().value().view(),
+            )
+        {
+            let source = self.binding.source().data();
+            let carried = held.value().value();
+            let answer_value = answer.value.value().value();
+            if (self.provider)
+                .replaced(source.as_ref(), carried, answer_value)
+                .is_none()
+            {
+                return Ok(Unasked::Changes(place));
+            }
+        }
+        Ok(Unasked::Next(answer))
     }
     /// Say, once a call, when an answer ob gives from what it holds,
     /// unasked, replaces a choice the context the attempt carried,
@@ -1454,12 +1553,25 @@ impl Call<'_> {
                 self.say_replaced(context, &answer);
                 return held.answered(answer);
             }
+            Unasked::Changes(place) => {
+                let mut err = self.missing(ch, context, rejected);
+                err.details.insert(0, changes(&place));
+                return Err(err);
+            }
             Unasked::Given => true,
             Unasked::Lacking => false,
         };
         if !self.opts.may_ask() {
             return Err(self.missing(ch, context, rejected));
         }
+        if self.asked.get() >= ASKS {
+            let mut err = self.missing(ch, context, rejected);
+            err.details.push(format!(
+                "ob asked {ASKS} times in this call and asks no more"
+            ));
+            return Err(err);
+        }
+        self.asked.set(self.asked.get() + 1);
         let _asking = self.deadline.hold();
         let from = prompt::speaker(self.provider);
         let b = text::visible(self.binding.key());
@@ -1471,7 +1583,7 @@ impl Call<'_> {
             )?,
             None => writeln!(crate::output::stderr(), "{b} needs context")?,
         }
-        if let Some(rejected) = rejected {
+        if let Some(rejected) = &rejected {
             writeln!(crate::output::stderr(), "  {rejected}")?;
         }
         // A delegate gets the answer itself, and once (ob delegate --help).
@@ -1485,7 +1597,16 @@ impl Call<'_> {
         // An answer made of what ob holds that the binding was given and
         // asked again for is wanted otherwise: nothing ob holds is used.
         let reused = held.values.as_ref().filter(|_| !given);
-        let answer = prompt::acquire(ch, &from, self.binding.document(), reused).await?;
+        let answer = match prompt::acquire(ch, &from, self.binding.document(), reused).await {
+            // No value was given: nothing is sent or stored, and the call
+            // stops with the challenge and how to supply it.
+            Err(unanswered) if unanswered.code == prompt::UNANSWERED => {
+                let mut err = self.missing(ch, context, rejected);
+                err.details.insert(0, unanswered.message);
+                return Err(err);
+            }
+            answer => answer?,
+        };
         if answer.acquired
             && let Some(key) = self.key()?
         {
@@ -1542,6 +1663,32 @@ enum Unasked {
     Given,
     /// No answer, or more than one.
     Lacking,
+    /// One answer, which changes the value the caller gave at this member,
+    /// by its dotted name, and which the kind cannot describe.
+    Changes(String),
+}
+/// The first member, by its dotted name, where `answer` gives another
+/// value than `held` does; a member only one of them holds is not compared.
+fn changed(held: openbindings::JsonRef<'_>, answer: openbindings::JsonRef<'_>) -> Option<String> {
+    let (Some(members), Some(_)) = (held.members(), answer.members()) else {
+        let same = held.to_owned().semantic_eq(&answer.to_owned()) == Some(true);
+        return (!same).then(String::new);
+    };
+    for member in members {
+        let Some(name) = member.name.as_str() else {
+            continue;
+        };
+        let Some(given) = answer.get(name) else {
+            continue;
+        };
+        if let Some(below) = changed(member.value, given) {
+            return Some(match below.is_empty() {
+                true => name.to_owned(),
+                false => format!("{name}.{below}"),
+            });
+        }
+    }
+    None
 }
 /// A stored object that ob context set would replace, as a hint
 /// describes it beside the challenge: set stores a whole object, so a
@@ -1749,7 +1896,10 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             }
             Some(OutputEvent::Complete) => {
                 if frames {
-                    writeln!(out, "{{\"kind\":\"complete\"}}").map_err(Error::undelivered)?;
+                    // The call is over, so a reader that went away leaves
+                    // its answer.
+                    let written = writeln!(out, "{{\"kind\":\"complete\"}}");
+                    crate::output::unless_gone(written).map_err(Error::undelivered)?;
                 }
                 return Ok(None);
             }

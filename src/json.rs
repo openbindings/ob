@@ -287,9 +287,16 @@ impl Documents {
         }
     }
 
-    pub(crate) fn finish(self, warnings: &Warnings) -> io::Result<bool> {
+    /// Whether the report's reader went away.
+    pub(crate) fn gone(&self) -> bool {
+        self.disconnected
+    }
+
+    /// Close the report, unless its reader went away, which ends it
+    /// quietly: the run's exit status stays its answer.
+    pub(crate) fn finish(self, warnings: &Warnings) -> io::Result<()> {
         if self.disconnected {
-            return Ok(false);
+            return Ok(());
         }
         let mut end = if self.started {
             "\n  ]"
@@ -298,8 +305,7 @@ impl Documents {
         }
         .to_owned();
         end.push_str(&closing(warnings));
-        stdout().write_all(end.as_bytes())?;
-        Ok(true)
+        crate::output::unless_gone(stdout().write_all(end.as_bytes()))
     }
 }
 

@@ -51,7 +51,10 @@ pub(super) fn check(
 /// `--at` gave (section 5).
 pub(super) fn entry(argument: &str, pointer: &str) -> Vec<(&'static str, Json)> {
     vec![
-        ("document", Json::string(argument)),
+        (
+            "document",
+            Json::string(obi::reported(argument).into_owned()),
+        ),
         ("at", Json::string(pointer)),
     ]
 }

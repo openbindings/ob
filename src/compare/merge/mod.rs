@@ -445,7 +445,9 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         // (section 5, choice 77).
         Err(conflicts) => {
             if arg(args, "format") == "json" {
-                report::write(conflicts.report(&ours, &from), warnings)?;
+                // A reader that went away leaves the refusal.
+                let written = report::write(conflicts.report(&ours, &from), warnings);
+                crate::output::unless_gone(written)?;
             }
             return Err(conflicts.refusal(&merge, &merge.ways(&keys, &conflicts)));
         }

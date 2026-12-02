@@ -389,6 +389,28 @@ pub(crate) fn private_file(file: &fs::File, path: &Path) -> io::Result<()> {
     }
 }
 
+/// A file for bytes ob keeps only while it runs, such as the input a call
+/// read, which it sends again after a challenge and which can hold a
+/// secret: its owner's alone, named nowhere another process could open it
+/// by, and removed when it is closed, at the end of the run or when the
+/// process ends however it ends.
+pub(crate) fn scratch() -> io::Result<fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Unlinked as it is made; where the system makes it with no name
+        // at all, its mode follows the umask, so ob sets it.
+        let file = tempfile::tempfile()?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        access::unlisted(Part::Open(&file))?;
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        windows::scratch()
+    }
+}
+
 /// A name in a message as [text::name] shows it (STYLE S3).
 fn unwritable(path: &str, e: &io::Error) -> Error {
     Error::usage(format!(
@@ -773,6 +795,25 @@ mod tests {
         };
         assert_eq!(problem.code, "ERR_DOCUMENT_CHANGED");
         assert_eq!(problem.status, Status::Refused);
+    }
+    /// A scratch file, which can hold a secret, is its owner's alone and
+    /// has no name another process could open it by: it goes when closed.
+    #[cfg(unix)]
+    #[test]
+    fn a_scratch_file_is_private_and_nameless() {
+        use std::{
+            io::{Read, Seek, SeekFrom, Write},
+            os::unix::fs::MetadataExt,
+        };
+        let mut file = scratch().unwrap();
+        file.write_all(b"secret").unwrap();
+        let meta = file.metadata().unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o600);
+        assert_eq!(meta.nlink(), 0);
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut read = String::new();
+        file.read_to_string(&mut read).unwrap();
+        assert_eq!(read, "secret");
     }
     /// `file` holds `text`, and a write left nothing beside it.
     fn alone(file: &Path, text: &str) {

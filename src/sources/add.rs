@@ -134,7 +134,7 @@ pub(super) fn run(
             e
         }
     })?;
-    let kept = old.and_then(|old| custom_description(old, &checked, provider, &rt, m));
+    let kept = old.and_then(|old| custom_description(old, &checked, provider, registry, &rt, m));
     write_checked(
         loaded,
         doc,
@@ -220,28 +220,68 @@ fn is_r3(provider: &Provider) -> bool {
 /// The description of the replaced entry, when the author wrote it: one the
 /// kind did not derive from that entry's data. A replace keeps it; a
 /// description the kind derived gives way to the one it derives now. ob
-/// asks the kind for the old data's description, quietly and only for a
-/// check that runs nothing, under the same kind; when that cannot be told,
-/// the kind's new description stands.
+/// asks the kind the old entry was read under for the old data's
+/// description, quietly and only for a check that runs nothing: the same
+/// kind, or for a change of kind the provider this ob has for the old one.
+/// When that cannot be told, ob cannot tell the description from one the
+/// author wrote, so it keeps it, and the write warns, naming both.
 fn custom_description(
     old: JsonRef<'_>,
     checked: &CheckedSource,
     provider: &Provider,
+    registry: &Registry,
     rt: &tokio::runtime::Runtime,
     m: &ArgMatches,
 ) -> Option<String> {
     let written = old.get("description")?.as_str()?;
     let new = checked.value().value().view();
     let derived_now = new.get("description").and_then(JsonRef::as_str);
-    if derived_now == Some(written) || old.get("kind")?.as_str()? != provider.kind() {
+    if derived_now == Some(written) {
         return None;
     }
-    let derived_then = if context::same(old.get("data"), new.get("data")) {
-        derived_now.map(str::to_owned)
+    let old_kind = old.get("kind").and_then(JsonRef::as_str);
+    let same_kind = old_kind == Some(provider.kind());
+    let derived_then = if same_kind && context::same(old.get("data"), new.get("data")) {
+        Some(derived_now.map(str::to_owned))
     } else {
-        derived(old, provider, rt, m)?
+        let deriver = match old_kind {
+            _ if same_kind => Some(provider),
+            Some(kind) => registry.get(kind),
+            None => None,
+        };
+        deriver.and_then(|deriver| derived(old, deriver, rt, m))
     };
-    (derived_then.as_deref() != Some(written)).then(|| written.to_owned())
+    match derived_then {
+        Some(derived) if derived.as_deref() == Some(written) => None,
+        _ => Some(written.to_owned()),
+    }
+}
+/// The extensions (OpenBindings §12) of the replaced entry, `old`, which
+/// are its author's, carried into the entry the kind returned, `source`,
+/// where it gives none of the same name; and the names of those it gives
+/// another value, whose old value the replacement discards.
+fn extensions(old: JsonRef<'_>, source: Document) -> Result<(Document, Vec<String>)> {
+    let mut source = source;
+    let mut discarded = Vec::new();
+    let members = old.members().into_iter().flatten();
+    for member in members {
+        let Some(name) = member.name.as_str().filter(|name| name.starts_with("x-")) else {
+            continue;
+        };
+        match source.value().get(name) {
+            None => {
+                let at = format!("/{}", name.replace('~', "~0").replace('/', "~1"));
+                source = source
+                    .set(at.as_str(), &member.value.to_owned())
+                    .map_err(|e| Error::usage(e.to_string()))?;
+            }
+            Some(given) if given.to_owned().semantic_eq(&member.value.to_owned()) != Some(true) => {
+                discarded.push(name.to_owned());
+            }
+            Some(_) => {}
+        }
+    }
+    Ok((source, discarded))
 }
 /// The description the kind derives for an entry's data, asked without a
 /// prompt: Some(None) when it derives none, None when it cannot be told.
@@ -458,6 +498,17 @@ fn unprompted(option: &str, m: &ArgMatches, kind: Option<&str>) -> Error {
         ),
     };
     let add = with_context(attempt(m, kind.unwrap_or("<kind>"), data), m);
+    // With no data given, an OpenAPI description, whose edition chooses the
+    // kind, is the other way to add one, and the first named.
+    if option == "--kind" && arg(m, "data").is_none() {
+        let from = with_context(command(m, None, " --from '<file-or-url>'"), m);
+        return Error::usage("--from or --kind is required without a terminal")
+            .hint(format!(
+                "{from} adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects"
+            ))
+            .hint(format!("{add} runs without a terminal{qualifier}"))
+            .hint(shows);
+    }
     Error::usage(format!("{option} is required without a terminal"))
         .hint(format!("{add} runs without a terminal{qualifier}"))
         .hint(shows)
@@ -578,6 +629,12 @@ fn write_checked(
             .set("/description", &string(desc)?)
             .map_err(|e| Error::usage(e.to_string()))?;
     }
+    // A refresh keeps what the author added beside the kind's fields, as it
+    // keeps a description the author wrote.
+    let mut discarded = Vec::new();
+    if let Some(old) = old {
+        (source, discarded) = extensions(old, source)?;
+    }
     let identical = old.is_some_and(|old| old.to_owned().semantic_eq(source.value()) == Some(true));
     if !identical
         && old.is_some()
@@ -644,6 +701,26 @@ fn write_checked(
             .warnings
             .extend(unbound(&plan.doc, loaded, m, key, checked.provider));
     }
+    // An extension the kind's entry gives another value replaces the
+    // author's, which the replacement discards: said, never silent.
+    if !identical && !discarded.is_empty() {
+        let fields = discarded
+            .iter()
+            .map(|name| text::visible(name).into_owned());
+        let fields: Vec<String> = fields.collect();
+        let would = if flag(m, "dry-run") {
+            "would take"
+        } else {
+            "takes"
+        };
+        result.warnings.push(Warning::new(format!(
+            "source {} {would} the {} {} gives in place of its own, which {} not kept",
+            text::visible(key),
+            text::series(&fields, "and"),
+            text::visible(checked.provider.kind()),
+            if fields.len() == 1 { "is" } else { "are" }
+        )));
+    }
     // A kept description that differs from the one the kind derives now may
     // be the author's or the kind's from earlier data, such as a version a
     // live description has since moved past: ob cannot tell the two apart,
@@ -685,6 +762,38 @@ fn write_checked(
     {
         let same_kind =
             context::same(o.get("kind"), source.value().get("kind")) && is_r3(checked.provider);
+        let dry = flag(m, "dry-run");
+        if flag(m, "keep-context")
+            && !same_kind
+            && path != "-"
+            && matches!(context::load(path, key, o), Ok(Some(_)))
+        {
+            // --keep-context keeps context for one kind's entries only: a
+            // kind reads its context by its own definition. Said, never
+            // set aside in silence.
+            let goes = if dry {
+                "would be removed"
+            } else {
+                "is removed"
+            };
+            result.warnings.push(
+                Warning::new(format!(
+                    "--keep-context keeps context only for a source whose kind stays the same, and source {} changes from {} to {}, so its stored context {goes}",
+                    text::visible(key),
+                    text::visible(o.get("kind").and_then(JsonRef::as_str).unwrap_or_default()),
+                    text::visible(checked.provider.kind()),
+                ))
+                .hints(vec![format!(
+                    "ob context set {} {} - stores context for the new entry",
+                    hint_document(path),
+                    text::shell(key)
+                )]),
+            );
+        } else if same_kind && !flag(m, "keep-context") {
+            result.keeps = Some(
+                "--keep-context keeps a replaced source's stored context for its new entry".into(),
+            );
+        }
         match kept(m, key, o, same_kind)? {
             Some(context) => {
                 let dry = flag(m, "dry-run");

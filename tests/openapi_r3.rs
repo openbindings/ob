@@ -547,6 +547,35 @@ fn live_refusal_uses_the_actual_input_and_keeps_portable_error_data_empty() {
     );
 }
 
+/// A binding takes one input value a call; a second is refused before
+/// anything is sent, and ob says so, with how many were given.
+#[test]
+fn a_second_input_value_is_refused_with_its_count() {
+    let work = Work::new();
+    let doc = document(
+        KIND_31,
+        json!({"document":api(
+            "3.1.0", "https://example.test", json!({"/read":{"get":get()}}),
+        )}),
+        json!({"path":"/read","method":"get"}),
+    );
+    work.file("sample.obi.json", doc.to_string());
+    let args = [
+        "invoke",
+        "sample.obi.json",
+        "read",
+        "--input",
+        "{}",
+        "--input",
+        "{}",
+    ];
+    let result = work.run(&args, 3);
+    assert_eq!(
+        notes(&result),
+        "using binding read.http\nerror: read.http refused the call: it takes one input value per call, and 2 were given (ERR_REFUSED)\n"
+    );
+}
+
 // The listener never forwards a request. It records the received request
 // and answers it locally, including when acting as an HTTP proxy.
 #[derive(Debug)]
@@ -759,6 +788,28 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     assert_eq!(direct.field("user-agent"), Some(agent));
     assert_eq!(direct.field("proxy-authorization"), None);
     proxy.empty();
+
+    // A proxy that cannot be reached is named, and no base URL is offered:
+    // the service's address was never the trouble.
+    let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = reserved.local_addr().unwrap();
+    drop(reserved);
+    let unreached = work
+        .ob(INVOKE)
+        .env("HTTP_PROXY", format!("http://{closed}"))
+        .output()
+        .unwrap();
+    expect(&unreached, 2);
+    let said = notes(&unreached);
+    assert!(
+        said.contains(&format!(
+            "nothing was sent to {} through the proxy {closed}: connection or TLS establishment failed (ERR_EXECUTION_FAILED)",
+            destination.origin
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("server.baseUrl"), "{said}");
+    destination.empty();
 
     for invalid in ["socks5://127.0.0.1:3", "http://127.0.0.1:65536"] {
         let failed = work.ob(INVOKE).env("HTTP_PROXY", invalid).output().unwrap();
@@ -1044,6 +1095,81 @@ fn written(work: &Work, name: &str) -> Value {
 fn run_owned(work: &Work, args: &[String], code: i32) -> Output {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     work.run(&args, code)
+}
+
+/// A replaced source keeps what its author added beside the kind's fields:
+/// its extensions (OpenBindings §12) and a description of the author's,
+/// through a newer description and a change of edition alike.
+#[test]
+fn a_replaced_source_keeps_its_authors_extensions_and_description() {
+    let work = Work::new();
+    let server = Some("https://api.example.test/v1");
+    work.run(&["init", "doc.obi.json"], 0);
+    work.file("v30.yaml", tasks_yaml("3.0.4", server));
+    work.file("v31.yaml", tasks_yaml("3.1.0", server));
+    run_owned(&work, &add_from("doc.obi.json", "api", "v30.yaml"), 0);
+    let mut doc = written(&work, "doc.obi.json");
+    doc["sources"]["api"]["x-owner"] = json!({"team": "tasks"});
+    doc["sources"]["api"]["description"] = json!("The tasks service");
+    work.file("doc.obi.json", serde_json::to_string_pretty(&doc).unwrap());
+    let replace = |from: &str| {
+        let args = [
+            &add_from("doc.obi.json", "api", from)[..],
+            &["--replace".into()],
+        ]
+        .concat();
+        run_owned(&work, &args, 0)
+    };
+    // The same description again changes nothing.
+    assert_eq!(notes(&replace("v30.yaml")), "no change\n");
+    replace("v31.yaml");
+    let source = &written(&work, "doc.obi.json")["sources"]["api"];
+    assert_eq!(source["kind"], KIND_31);
+    assert_eq!(source["x-owner"], json!({"team": "tasks"}));
+    assert_eq!(source["description"], "The tasks service");
+}
+
+/// A pull names every schema it writes, the first ten on the report's row
+/// and the count of the rest, which JSON lists: a description with hundreds
+/// makes no line of thousands of characters.
+#[test]
+fn the_schemas_a_pull_adds_are_capped_on_their_row() {
+    let work = Work::new();
+    let properties: serde_json::Map<String, Value> = (0..14)
+        .map(|i| {
+            (
+                format!("p{i}"),
+                json!({"$ref": format!("#/components/schemas/S{i:02}")}),
+            )
+        })
+        .collect();
+    let schemas: serde_json::Map<String, Value> = (0..14)
+        .map(|i| (format!("S{i:02}"), json!({"type": "object"})))
+        .collect();
+    let mut description = api(
+        "3.1.0",
+        "https://api.example.test",
+        json!({"/x": {"get": {
+            "operationId": "getX",
+            "responses": {"200": {"description": "ok", "content": {"application/json": {
+                "schema": {"type": "object", "properties": properties}
+            }}}}
+        }}}),
+    );
+    description["components"] = json!({ "schemas": schemas });
+    work.file("many.json", description.to_string());
+    work.run(&["init", "doc.obi.json"], 0);
+    let mut args = add_from("doc.obi.json", "api", "many.json");
+    args.push("--pull".into());
+    let added = run_owned(&work, &args, 0);
+    let first: Vec<String> = (0..10).map(|i| format!("schemas/S{i:02}")).collect();
+    let row = format!(
+        "  added       {} and 4 more; -F json lists them all\n",
+        first.join(", ")
+    );
+    assert!(notes(&added).contains(&row), "{}", notes(&added));
+    let doc = written(&work, "doc.obi.json");
+    assert_eq!(doc["schemas"].as_object().unwrap().len(), 14);
 }
 
 #[test]
@@ -1690,14 +1816,22 @@ fn keep_context_carries_the_stored_record_and_without_it_the_record_goes() {
         }
     };
     listed(Some(false));
-    let replace = |version: &str, extra: &[&str], code| {
+    let replace_said = |version: &str, extra: &[&str], code| {
         work.file("api.yaml", tasks_yaml(version, server));
         let mut args = add_from("doc.obi.json", "api", "api.yaml");
         args.extend(["--replace", "-F", "json"].map(str::to_owned));
         args.extend(extra.iter().map(|s| (*s).to_owned()));
         let output = run_owned(&work, &args, code);
-        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        let report = serde_json::from_slice::<Value>(&output.stdout).unwrap();
+        (report, notes(&output).to_owned())
     };
+    let replace = |version: &str, extra: &[&str], code| replace_said(version, extra, code).0;
+    // What would remove the record says how to keep it.
+    let (_, said) = replace_said("3.1.1", &["--dry-run"], 0);
+    assert!(
+        said.contains("would be removed; ob context list doc.obi.json api shows it\nhint: --keep-context keeps a replaced source's stored context for its new entry\n"),
+        "{said}"
+    );
     // A dry run says the record would be kept, and moves nothing.
     let report = replace("3.1.1", &["--keep-context", "--dry-run"], 0);
     assert_eq!(report["contextKept"], true, "{report}");
@@ -1708,10 +1842,26 @@ fn keep_context_carries_the_stored_record_and_without_it_the_record_goes() {
     assert_eq!(report["contextKept"], true, "{report}");
     assert!(report.get("contextRemoved").is_none(), "{report}");
     listed(Some(false));
-    // Without --keep-context and a terminal, today's rule: it goes.
-    let report = replace("3.1.2", &[], 0);
+    // A change of kind sets --keep-context aside, and says so.
+    let (report, said) = replace_said("3.0.4", &["--keep-context"], 0);
+    assert_eq!(report["contextRemoved"], true, "{report}");
+    assert!(
+        said.contains("warning: --keep-context keeps context only for a source whose kind stays the same, and source api changes from local.openapi-3.1.r3 to local.openapi-3.0.r3, so its stored context is removed\nhint: ob context set doc.obi.json api - stores context for the new entry\n"),
+        "{said}"
+    );
+    listed(None);
+    work.run(&["context", "set", "doc.obi.json", "api", "@held.json"], 0);
+    // Without --keep-context and a terminal, today's rule: it goes, and the
+    // hint says how to keep it.
+    let (report, said) = replace_said("3.0.3", &[], 0);
     assert_eq!(report["contextRemoved"], true, "{report}");
     assert!(report.get("contextKept").is_none(), "{report}");
+    assert!(
+        said.contains(
+            "hint: --keep-context keeps a replaced source's stored context for its new entry\n"
+        ),
+        "{said}"
+    );
     listed(None);
 }
 

@@ -2645,8 +2645,10 @@ fn json_has_one_shape_and_quiet_prints_nothing() {
     );
 }
 
+/// A reader that went away ends the output quietly and leaves the verdict:
+/// a draft that does not conform exits 1, piped to grep -q or not.
 #[test]
-fn a_closed_output_pipe_ends_quietly() {
+fn a_closed_output_pipe_ends_quietly_and_keeps_the_verdict() {
     let dir = Dir::new();
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
@@ -2657,7 +2659,7 @@ fn a_closed_output_pipe_ends_quietly() {
         .output()
         .unwrap();
     assert!(output.stderr.is_empty(), "{output:?}");
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(1));
 }
 
 // ---- Help

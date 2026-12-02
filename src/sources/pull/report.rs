@@ -378,7 +378,7 @@ fn entries(p: &Pulled, mode: Mode) -> Vec<Entry> {
                 let mut detail = what_changed(p, e, label);
                 let proposal = p.proposals.iter().find(|q| &q.label == label);
                 if let Some(judged) = judgment(e, proposal) {
-                    detail.push_str(&format!("  ({judged})"));
+                    detail.push_str(&format!(" ({judged})"));
                 }
                 detail
             })
@@ -419,11 +419,23 @@ fn entries(p: &Pulled, mode: Mode) -> Vec<Entry> {
         // S10).
         rows.push((if chosen { makes } else { "a pull would add" }, value));
     }
-    // Every schema the pull writes is named, so nothing is applied unsaid.
+    // Every schema the pull writes is named, so nothing is applied unsaid:
+    // in text the first of them on the row, which a description with
+    // hundreds would otherwise make one line of thousands of characters,
+    // and every one in JSON, as a capped warning does.
     let check = mode == Mode::Check;
-    let schemas: Vec<_> = additions(p).flat_map(|a| a.schemas(check)).collect();
-    if !schemas.is_empty() {
-        rows.push((makes, schemas.join(", ")));
+    let schemas: Vec<String> = (additions(p).flat_map(|a| a.schemas(check)))
+        .map(str::to_owned)
+        .collect();
+    let shown = crate::output::capped(&schemas, |n| {
+        format!("and {n} more; -F json lists them all")
+    });
+    match shown.split_last() {
+        Some((rest, first)) if shown.len() < schemas.len() => {
+            rows.push((makes, format!("{} {rest}", first.join(", "))));
+        }
+        Some(_) => rows.push((makes, schemas.join(", "))),
+        None => {}
     }
     rows
 }
@@ -460,7 +472,7 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
     let proposal = p.proposals.iter().find(|p| p.label == label);
     let mut detail = format!("{label}{}", what_changed(p, e, &label));
     if let Some(judged) = judgment(e, proposal) {
-        detail.push_str(&format!("  (proposal, {judged}"));
+        detail.push_str(&format!(" (proposal, {judged}"));
         for note in proposal.map(ProposalEdit::notes).unwrap_or_default() {
             detail.push_str("; ");
             detail.push_str(&note);

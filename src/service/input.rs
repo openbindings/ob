@@ -334,9 +334,12 @@ impl Stream {
         Ok(chunk)
     }
 
-    // Only an interactive attempt can be retried. Retain the bytes it has
-    // actually read in a private, unnamed file. On a guaranteed no-effect
-    // challenge, replay that prefix then resume the same file or live stdin.
+    // Any attempt can be retried: after an answer typed at a terminal, or
+    // one ob gives from what it holds or the schema fixes, with no terminal
+    // at all. Retain the bytes it has actually read in a private, unnamed
+    // file. On a guaranteed no-effect challenge, replay that prefix then
+    // resume the same file or live stdin, so the next attempt gets exactly
+    // the values this one read.
     async fn send(&mut self, sink: &mut InvocationInput, sent: &Sent) -> Result<()> {
         let mut cached = if let Some(file) = &mut self.cache {
             let end = file.metadata()?.len();
@@ -360,9 +363,9 @@ impl Stream {
                 chunk
             } else {
                 let chunk = tokio::select! { biased; _=sink.closed()=>return Ok(()), chunk=self.next()=>chunk? };
-                if !chunk.is_empty() && prompt::interactive() {
+                if !chunk.is_empty() {
                     if self.cache.is_none() {
-                        self.cache = Some(tempfile::tempfile()?);
+                        self.cache = Some(crate::storage::scratch()?);
                     }
                     self.cache
                         .as_mut()

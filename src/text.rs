@@ -3,9 +3,27 @@
 use openbindings::{Pointer, SourceLocation};
 use std::{borrow::Cow, fmt::Write};
 
-/// Display an admitted HTTP URL without its potentially private query or fragment.
+/// A URL without the parts that can hold a secret, as the fetcher gives a
+/// URL it refuses: its userinfo (`user:password@`), its query and its
+/// fragment, unescaped, for a report's exact string.
+pub(crate) fn uncredentialed(url: &str) -> Cow<'_, str> {
+    let url = url.split(['?', '#']).next().unwrap_or(url);
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let authority = &rest[..rest.find('/').unwrap_or(rest.len())];
+        if let Some(at) = authority.rfind('@') {
+            return Cow::Owned(format!("{scheme}://{}", &rest[at + 1..]));
+        }
+    }
+    Cow::Borrowed(url)
+}
+
+/// Display a URL as every message and hint ob prints gives it:
+/// [uncredentialed], with control characters escaped.
 pub(crate) fn public_url(url: &str) -> Cow<'_, str> {
-    visible(url.split(['?', '#']).next().unwrap_or(url))
+    match uncredentialed(url) {
+        Cow::Borrowed(url) => visible(url),
+        Cow::Owned(url) => Cow::Owned(visible(&url).into_owned()),
+    }
 }
 
 /// A URL in a command a hint gives: quoted for the shell, or the

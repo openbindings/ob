@@ -182,10 +182,10 @@ fn formatted(text: &str) -> String {
 // refuses a value the old one accepted (e2e2-provider: show both scales).
 // Others rely on createTask, so a plain --apply leaves the proposal, and the
 // row gives each reason (choice 77).
-const STALE_CREATE: &str = "  stale       bindings/createTask.http: the operation's input gained the optional property dueDate  (proposal, non-breaking; compat: incompatible with the current createTask; createTask is also realized by createTask.mcp and carries the alias acme.tasks.createTask)\n";
+const STALE_CREATE: &str = "  stale       bindings/createTask.http: the operation's input gained the optional property dueDate (proposal, non-breaking; compat: incompatible with the current createTask; createTask is also realized by createTask.mcp and carries the alias acme.tasks.createTask)\n";
 const APPLY_CREATE: &str = "hint: ob source pull tasks.obi.json httpApi --apply=bindings/createTask.http applies this incompatible change to createTask\n";
 const APPLY_OTHERS: &str = "hint: ob source pull tasks.obi.json httpApi --apply applies the other proposals, --apply=<entry> the named ones\n";
-const STALE_COMPLETE: &str = "  stale       bindings/completeTask.http: target moved to POST /tasks/{id}/done  (proposal, non-breaking)\n";
+const STALE_COMPLETE: &str = "  stale       bindings/completeTask.http: target moved to POST /tasks/{id}/done (proposal, non-breaking)\n";
 #[test]
 fn j11_check_drift() {
     let s = Session::new();
@@ -432,7 +432,7 @@ fn j16_partial_apply_all_and_repull() {
         .code(0)
         .stderr,
         format!(
-            "{header}  applied     bindings/completeTask.http: target moved to POST /tasks/{{id}}/done  (non-breaking)\n{STALE_CREATE}  current     bindings/listTasks.http\n  current     bindings/deleteTask.httpApi\napplied 1 proposal; 1 proposal left as it is\n{APPLY_CREATE}"
+            "{header}  applied     bindings/completeTask.http: target moved to POST /tasks/{{id}}/done (non-breaking)\n{STALE_CREATE}  current     bindings/listTasks.http\n  current     bindings/deleteTask.httpApi\napplied 1 proposal; 1 proposal left as it is\n{APPLY_CREATE}"
         )
     );
     let doc: Value = serde_json::from_str(&s.text(file)).unwrap();
@@ -456,7 +456,7 @@ fn j16_partial_apply_all_and_repull() {
             .code(0)
             .stderr,
         format!(
-            "{header}  applied     bindings/createTask.http: the operation's input gained the optional property dueDate  (non-breaking; compat: incompatible with the current createTask)\n{others}applied 1 proposal\nwarning: the proposal for bindings/createTask.http changed createTask's input, which createTask.mcp also realizes and the alias acme.tasks.createTask names; check that the change is right for createTask\n"
+            "{header}  applied     bindings/createTask.http: the operation's input gained the optional property dueDate (non-breaking; compat: incompatible with the current createTask)\n{others}applied 1 proposal\nwarning: the proposal for bindings/createTask.http changed createTask's input, which createTask.mcp also realizes and the alias acme.tasks.createTask names; check that the change is right for createTask\n"
         )
     );
     let current = format!("{header}{current}no change\n");
@@ -545,6 +545,11 @@ fn grammar_stdin_and_filters() {
         let r = s.cmd(&args).code(2);
         assert!(!r.stderr.contains("secret-val"));
     }
+    // An empty entry, as --apply="$EMPTY" gives, names nothing: it is
+    // refused, never read as --apply alone, which applies more.
+    let before = s.text("doc");
+    s.cmd(&["pull", "doc", "--apply="]).code(2);
+    assert_eq!(s.text("doc"), before);
     // Item 32: a context word without @ keeps its error, and the hint says
     // how to read a file without repeating the word.
     for args in [
@@ -1643,7 +1648,8 @@ fn a_context_cleanup_failure_keeps_the_document() {
     // The record's own words, in every command that would use it (STYLE S4).
     let unread = format!(
         "error: cannot read the context stored for doc p: {} is open to other users\n\
-         hint: ob context remove doc p removes it\n",
+         hint: chmod 600 {}\n",
+        file.display(),
         file.display()
     );
     let r = s.cmd(&["pull", "doc", "p", "--check"]).code(2);
@@ -2403,7 +2409,7 @@ fn report_lines_name_entries_and_say_what_is_left() {
     s.put("doc", &d.to_string());
     assert_eq!(
         s.cmd(&["pull", "doc", "s"]).code(0).stderr,
-        "s   test@1   read in full\n  stale       bindings/b: new binding data  (proposal, non-breaking)\n  current     schemas/S\nno change; 1 proposal left as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        "s   test@1   read in full\n  stale       bindings/b: new binding data (proposal, non-breaking)\n  current     schemas/S\nno change; 1 proposal left as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     let report = json!({"added":[],"exhaustive":true,
         "existing":[{"binding":"b","status":"unmatched","message":"target removed","reasonCode":"gone"}],
@@ -2592,7 +2598,7 @@ fn add_errors_name_the_value_and_the_way_out() {
         // kept, what it still needs, and where ob shows the kind's data.
         (
             vec!["add", "doc", "x"],
-            "error: --kind is required without a terminal\nhint: ob source add doc x --kind '<kind>' runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n",
+            "error: --from or --kind is required without a terminal\nhint: ob source add doc x --from '<file-or-url>' adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects\nhint: ob source add doc x --kind '<kind>' runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n",
         ),
         (
             vec![
@@ -2657,7 +2663,7 @@ fn add_without_a_kind_hints_a_command_for_sources_that_take_no_data() {
         .code(2);
     assert_eq!(
         missing_kind.stderr,
-        "error: --kind is required without a terminal\nhint: ob source add doc x --kind '<kind>' --dry-run -F json runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n"
+        "error: --from or --kind is required without a terminal\nhint: ob source add doc x --from '<file-or-url>' --dry-run -F json adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects\nhint: ob source add doc x --kind '<kind>' --dry-run -F json runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n"
     );
     let no_data = s
         .cmd(&[
@@ -2763,7 +2769,7 @@ fn a_schema_only_a_proposal_needs_comes_only_with_that_proposal() {
     let r = s.cmd(&["pull", "doc", "s"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  stale       bindings/existing: declares old's output  (proposal, non-breaking)\n  added       operations/new, bindings/b\n  added       schemas/Public\nadded 1 operation, 1 schema and 1 binding; 1 proposal left as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        "s   test@1   read in full\n  stale       bindings/existing: declares old's output (proposal, non-breaking)\n  added       operations/new, bindings/b\n  added       schemas/Public\nadded 1 operation, 1 schema and 1 binding; 1 proposal left as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     let schemas: Vec<_> = s.doc()["schemas"]
         .as_object()
@@ -2778,7 +2784,7 @@ fn a_schema_only_a_proposal_needs_comes_only_with_that_proposal() {
         .code(0);
     assert!(
         r.stderr
-            .contains("  applied     bindings/existing: declares old's output  (non-breaking)\n")
+            .contains("  applied     bindings/existing: declares old's output (non-breaking)\n")
             && r.stderr
                 .contains("  added       schemas/Only, schemas/Public\n"),
         "{}",
@@ -3324,7 +3330,7 @@ fn a_dry_run_heads_its_report_as_a_check_does_and_hints_whole_commands() {
     // name the command to run, not this one again (STYLE S6).
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  stale       bindings/b: new binding data  (proposal, non-breaking)\n  unmatched   bindings/gone: target removed (g)\nno change; 1 proposal left as it is; 1 unmatched binding left\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        "s   test@1   read in full\n  stale       bindings/b: new binding data (proposal, non-breaking)\n  unmatched   bindings/gone: target removed (g)\nno change; 1 proposal left as it is; 1 unmatched binding left\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
     );
     assert_eq!(r.stdout, "");
     // e2e6-provider C5: the label column is three spaces past the longest
@@ -3332,7 +3338,7 @@ fn a_dry_run_heads_its_report_as_a_check_does_and_hints_whole_commands() {
     let r = s.cmd(&["pull", "doc", "s", "--prune", "--dry-run"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  stale         bindings/b: new binding data  (proposal, non-breaking)\n  would prune   bindings/gone\nwould prune 1 binding; 1 proposal left as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        "s   test@1   read in full\n  stale         bindings/b: new binding data (proposal, non-breaking)\n  would prune   bindings/gone\nwould prune 1 binding; 1 proposal left as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
 }
 
@@ -3352,7 +3358,7 @@ fn warnings_come_before_the_next_steps() {
     // hint last. The summary counts what was applied (e2e2-newcomer).
     assert_eq!(
         s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
-        "s   test@1   read in full\n  applied     bindings/c: declares op's output  (non-breaking)\n  stale       bindings/b: op's input: replaces the schema  (proposal, breaking; op is also realized by c, x)\n  unmatched   bindings/d: gone (g)\napplied 1 proposal; 1 proposal left for --apply=<entry>; 1 unmatched binding left\nwarning: the proposal for bindings/c changed op's output, which b, x also realize; check that it still does\nhint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        "s   test@1   read in full\n  applied     bindings/c: declares op's output (non-breaking)\n  stale       bindings/b: op's input: replaces the schema (proposal, breaking; op is also realized by c, x)\n  unmatched   bindings/d: gone (g)\napplied 1 proposal; 1 proposal left for --apply=<entry>; 1 unmatched binding left\nwarning: the proposal for bindings/c changed op's output, which b, x also realize; check that it still does\nhint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
     );
 }
 
@@ -3468,7 +3474,7 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
     );
     assert_eq!(
         s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
-        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (breaking)\n  applied     bindings/c: new binding data  (non-breaking)\napplied 2 proposals (1 breaking)\n"
+        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema (breaking)\n  applied     bindings/c: new binding data (non-breaking)\napplied 2 proposals (1 breaking)\n"
     );
     assert_eq!(s.doc()["operations"]["op"]["input"], false);
 }
@@ -3491,7 +3497,7 @@ fn plain_apply_also_leaves_a_dangerous_proposal_others_rely_on() {
     let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  applied     bindings/c: new binding data  (non-breaking)\n  stale       bindings/b: op's input: replaces the schema  (proposal, dangerous; op is also realized by x and is consumed by calls)\napplied 1 proposal; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/b applies this dangerous change to op\n"
+        "s   test@1   read in full\n  applied     bindings/c: new binding data (non-breaking)\n  stale       bindings/b: op's input: replaces the schema (proposal, dangerous; op is also realized by x and is consumed by calls)\napplied 1 proposal; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/b applies this dangerous change to op\n"
     );
     assert_eq!(s.doc()["operations"]["op"]["input"], true);
     s.put("doc", &doc.to_string());
@@ -3509,7 +3515,7 @@ fn plain_apply_also_leaves_a_dangerous_proposal_others_rely_on() {
     let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (dangerous)\n  stale       bindings/c: new binding data  (proposal, non-breaking)\napplied 1 proposal (1 dangerous); 1 proposal left as it is\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema (dangerous)\n  stale       bindings/c: new binding data (proposal, non-breaking)\napplied 1 proposal (1 dangerous); 1 proposal left as it is\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     assert_eq!(s.doc()["operations"]["op"]["input"], false);
 }
@@ -3800,7 +3806,7 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_that_carries_an_alias
     let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  applied     bindings/c: declares createNote's output  (non-breaking)\n  stale       bindings/b: createNote's input: replaces the schema  (proposal, dangerous; createNote is also realized by c and carries the alias acme.notes.createNote)\napplied 1 proposal; 1 proposal left for --apply=<entry>\nwarning: the proposal for bindings/c changed createNote's output, which b also realizes; check that it still does\nhint: ob source pull doc s --apply=bindings/b applies this dangerous change to createNote\n"
+        "s   test@1   read in full\n  applied     bindings/c: declares createNote's output (non-breaking)\n  stale       bindings/b: createNote's input: replaces the schema (proposal, dangerous; createNote is also realized by c and carries the alias acme.notes.createNote)\napplied 1 proposal; 1 proposal left for --apply=<entry>\nwarning: the proposal for bindings/c changed createNote's output, which b also realizes; check that it still does\nhint: ob source pull doc s --apply=bindings/b applies this dangerous change to createNote\n"
     );
     assert_eq!(s.doc()["operations"]["createNote"]["input"], true);
     let mut doc: Value = doc;
@@ -3815,7 +3821,7 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_that_carries_an_alias
         .code(0);
     assert!(
         r.stderr.contains(
-            "  (proposal, breaking; createNote carries the aliases acme.notes.createNote, acme.notes.other)\nno change; 1 proposal left for --apply=<entry>\n"
+            " (proposal, breaking; createNote carries the aliases acme.notes.createNote, acme.notes.other)\nno change; 1 proposal left for --apply=<entry>\n"
         ),
         "{}",
         r.stderr
@@ -3830,7 +3836,7 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_that_carries_an_alias
     let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  applied     bindings/b: createNote's input: replaces the schema  (breaking)\napplied 1 proposal (1 breaking)\nwarning: the proposal for bindings/b changed createNote's input, which the aliases acme.notes.createNote, acme.notes.other name; check that the change is right for createNote\n"
+        "s   test@1   read in full\n  applied     bindings/b: createNote's input: replaces the schema (breaking)\napplied 1 proposal (1 breaking)\nwarning: the proposal for bindings/b changed createNote's input, which the aliases acme.notes.createNote, acme.notes.other name; check that the change is right for createNote\n"
     );
     assert_eq!(s.doc()["operations"]["createNote"]["input"], false);
 }
@@ -3860,7 +3866,7 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_the_source_does_not_b
         .code(0);
     assert_eq!(
         r.stderr,
-        "httpApi   test@1   read in full\n  stale       schemas/Token: type string becomes object  (proposal, dangerous; compat: incompatible with the current exchange and signIn; exchange has no binding through httpApi)\n  current     bindings/b\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc httpApi --apply=schemas/Token applies this dangerous change to exchange\n"
+        "httpApi   test@1   read in full\n  stale       schemas/Token: type string becomes object (proposal, dangerous; compat: incompatible with the current exchange and signIn; exchange has no binding through httpApi)\n  current     bindings/b\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc httpApi --apply=schemas/Token applies this dangerous change to exchange\n"
     );
     assert_eq!(
         r.json()["sources"][0]["affected"],
@@ -3904,7 +3910,7 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_the_source_does_not_b
         .code(0);
     assert_eq!(
         r.stderr,
-        "httpApi   test@1   read in full\n  applied     schemas/Token: adds pattern  (non-breaking)\n  current     bindings/b\napplied 1 proposal\n"
+        "httpApi   test@1   read in full\n  applied     schemas/Token: adds pattern (non-breaking)\n  current     bindings/b\napplied 1 proposal\n"
     );
     assert_eq!(r.json()["sources"][0]["affected"][0]["bound"], false);
 }
@@ -3934,7 +3940,7 @@ fn a_proposal_changes_every_operation_that_reaches_what_it_writes() {
     let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  stale       bindings/complete.s: complete's input: type integer becomes object  (proposal, breaking; compat: incompatible with the current complete, audit and queue; queue is consumed by worker and has no binding through s)\n  current     bindings/audit.s\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/complete.s applies this breaking change to queue\n"
+        "s   test@1   read in full\n  stale       bindings/complete.s: complete's input: type integer becomes object (proposal, breaking; compat: incompatible with the current complete, audit and queue; queue is consumed by worker and has no binding through s)\n  current     bindings/audit.s\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/complete.s applies this breaking change to queue\n"
     );
     assert_eq!(
         s.doc()["operations"]["complete"]["input"],
@@ -3996,7 +4002,7 @@ fn a_proposal_changes_every_operation_that_reaches_what_it_writes() {
     s.put("doc", &doc.to_string());
     assert_eq!(
         s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
-        "s   test@1   read in full\n  stale       bindings/complete.s: removes complete's input  (proposal, non-breaking; queue is consumed by worker and has no binding through s)\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/complete.s applies this removal of queue's input\n"
+        "s   test@1   read in full\n  stale       bindings/complete.s: removes complete's input (proposal, non-breaking; queue is consumed by worker and has no binding through s)\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/complete.s applies this removal of queue's input\n"
     );
 }
 
@@ -4028,7 +4034,7 @@ fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_s
         json!({}),
     );
     s.put("doc", &before.to_string());
-    let row = "bindings/b: a small change  (proposal, non-breaking; compat: incompatible with the current report; report is consumed by cons and carries the alias acme.report)\n";
+    let row = "bindings/b: a small change (proposal, non-breaking; compat: incompatible with the current report; report is consumed by cons and carries the alias acme.report)\n";
     let hint = "hint: ob source pull doc s --apply=bindings/b applies this incompatible change to report\n";
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert!(r.stdout.contains(row), "{}", r.stdout);
@@ -4044,7 +4050,7 @@ fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_s
     assert_eq!(
         r.stderr,
         format!(
-            "s   test@1   read in full\n  applied     bindings/o: a small change  (non-breaking; compat: incompatible with the current own)\n  stale       {row}applied 1 proposal; 1 proposal left for --apply=<entry>\n{hint}"
+            "s   test@1   read in full\n  applied     bindings/o: a small change (non-breaking; compat: incompatible with the current own)\n  stale       {row}applied 1 proposal; 1 proposal left for --apply=<entry>\n{hint}"
         )
     );
     let source = &r.json()["sources"][0];
@@ -4093,7 +4099,7 @@ fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_s
     let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  applied     bindings/o: a small change  (non-breaking)\n  stale       bindings/b: a small change  (proposal, non-breaking; removes report's input and output; report is consumed by cons and carries the alias acme.report)\napplied 1 proposal; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/b applies this removal of report's input and output\n"
+        "s   test@1   read in full\n  applied     bindings/o: a small change (non-breaking)\n  stale       bindings/b: a small change (proposal, non-breaking; removes report's input and output; report is consumed by cons and carries the alias acme.report)\napplied 1 proposal; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/b applies this removal of report's input and output\n"
     );
     assert!(s.doc()["operations"]["own"].get("input").is_none());
     let mut unsaid = removed.clone();
@@ -4101,7 +4107,7 @@ fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_s
     s.put("doc", &unsaid.to_string());
     let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert!(
-        r.stderr.contains("bindings/b: removes report's output  (proposal, non-breaking; report is consumed by cons and carries the alias acme.report)\n  current     bindings/o\nno change; 1 proposal left for --apply=<entry>\n"),
+        r.stderr.contains("bindings/b: removes report's output (proposal, non-breaking; report is consumed by cons and carries the alias acme.report)\n  current     bindings/o\nno change; 1 proposal left for --apply=<entry>\n"),
         "{}",
         r.stderr
     );
@@ -4636,7 +4642,7 @@ fn an_apply_warns_of_each_schema_it_leaves_with_no_references() {
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert!(!r.stderr.contains("no references left"), "{}", r.stderr);
     assert!(
-        r.stdout.contains("  stale       bindings/b: op's output: changes anyOf: $ref #/schemas/Renamed becomes #/schemas/New  (proposal, non-breaking)\n"),
+        r.stdout.contains("  stale       bindings/b: op's output: changes anyOf: $ref #/schemas/Renamed becomes #/schemas/New (proposal, non-breaking)\n"),
         "{}",
         r.stdout
     );
@@ -4828,7 +4834,7 @@ fn operations_that_share_a_reason_share_one_clause_of_a_row() {
     let r = s.cmd(&["pull", "doc", "stock", "--check"]).code(1);
     assert!(
         r.stdout.contains(
-            "  stale       schemas/Item: type integer becomes string  (proposal, dangerous; compat: incompatible with the current cancelOrder, createOrder, getOrder and listOrders; cancelOrder, createOrder, getOrder and 1 more are also realized through orders and have no binding through stock; listOrders is consumed by calls)\n"
+            "  stale       schemas/Item: type integer becomes string (proposal, dangerous; compat: incompatible with the current cancelOrder, createOrder, getOrder and listOrders; cancelOrder, createOrder, getOrder and 1 more are also realized through orders and have no binding through stock; listOrders is consumed by calls)\n"
         ),
         "{}",
         r.stdout
@@ -4865,7 +4871,7 @@ fn a_source_entrys_proposal_waits_for_its_own_apply_whatever_its_class() {
         assert_eq!(
             r.stderr,
             format!(
-                "s   test@1   read in full\n  applied     bindings/b: new binding data  (non-breaking)\n  stale       sources/s: {}  (proposal, {change}; only --apply=sources/s applies it)\napplied 1 proposal; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=sources/s {does} the data of source s\n",
+                "s   test@1   read in full\n  applied     bindings/b: new binding data (non-breaking)\n  stale       sources/s: {} (proposal, {change}; only --apply=sources/s applies it)\napplied 1 proposal; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=sources/s {does} the data of source s\n",
                 if does == "replaces" {
                     "new source data"
                 } else {
