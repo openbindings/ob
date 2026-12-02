@@ -3,6 +3,7 @@ mod add;
 mod context;
 mod document;
 mod edit;
+mod from;
 mod prompt;
 mod pull;
 
@@ -230,12 +231,13 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> io::Res
     // Asked once the document is read, only the delegates that could decide
     // which provider serves the kinds the command consults are asked.
     let installed = |kinds: Option<&[String]>| {
-        let job = (id == CommandId::SourcePull).then_some("pull");
+        // ob source add --pull pulls through the provider ob source pull
+        // would use, so both rank providers for the pull job.
+        let pulls = id == CommandId::SourcePull || (id == CommandId::SourceAdd && flag(m, "pull"));
+        let job = pulls.then_some("pull");
         match kinds {
             Some(kinds) => crate::installed_kinds::registry_for_kinds(job, kinds, warnings),
-            None if id == CommandId::SourcePull => {
-                crate::installed_kinds::registry_for("pull", warnings)
-            }
+            None if pulls => crate::installed_kinds::registry_for("pull", warnings),
             None => crate::installed_kinds::registry(warnings),
         }
     };
@@ -280,19 +282,9 @@ fn dispatch(
     }
     let loaded = document::read(arg)?;
     if id == SourcePull
-        && let Some(reason) = diagnosis(&loaded)
+        && let Some(refusal) = unpulled(&loaded, arg)
     {
-        let hint = format!("ob validate {} lists the findings", hint_document(arg));
-        let code = if loaded.validation.report().conclusion == Conformance::Undetermined {
-            "ERR_DOCUMENT_UNDETERMINED"
-        } else {
-            "ERR_DOCUMENT_NON_CONFORMANT"
-        };
-        return Err(
-            Error::refuse(format!("{reason}, so its sources cannot be pulled"))
-                .coded(code)
-                .hint(hint),
-        );
+        return Err(refusal);
     }
     let doc = readable(&loaded, arg)?;
     // source add consults the kind it names, or offers every kind at a
@@ -306,7 +298,9 @@ fn dispatch(
     };
     let registry = || installed(kinds.as_deref()).map_err(Error::from);
     match id {
-        SourceAdd => add::run(&loaded, doc, m, &registry()?, io, warnings),
+        // The kind a description --from gives selects is known only once it
+        // is read, after the key is checked.
+        SourceAdd => add::run(&loaded, doc, m, installed, io, warnings),
         SourcePull => pull::run(&loaded, doc, m, &registry()?, io, warnings),
         _ => Err(Error::usage("unknown source command")),
     }
@@ -327,6 +321,22 @@ fn syntax(id: CommandId) -> String {
         _ => "pull",
     };
     format!("ob source {name} --help shows the syntax")
+}
+/// The refusal to pull the sources of a document that does not conform,
+/// `arg` as given: ob source pull's, and ob source add --pull's.
+fn unpulled(loaded: &Loaded, arg: &str) -> Option<Error> {
+    let reason = diagnosis(loaded)?;
+    let hint = format!("ob validate {} lists the findings", hint_document(arg));
+    let code = if loaded.validation.report().conclusion == Conformance::Undetermined {
+        "ERR_DOCUMENT_UNDETERMINED"
+    } else {
+        "ERR_DOCUMENT_NON_CONFORMANT"
+    };
+    Some(
+        Error::refuse(format!("{reason}, so its sources cannot be pulled"))
+            .coded(code)
+            .hint(hint),
+    )
 }
 fn diagnosis(loaded: &Loaded) -> Option<String> {
     let report = loaded.validation.report();
@@ -359,8 +369,12 @@ fn one<'a>(m: &'a ArgMatches, k: &str) -> &'a str {
 fn flag(m: &ArgMatches, k: &str) -> bool {
     m.try_get_one::<bool>(k).ok().flatten() == Some(&true)
 }
+/// The values of `k`, none when the command has no such option: ob source
+/// add --pull reads its options as ob source pull does.
 fn many<'a>(m: &'a ArgMatches, k: &str) -> Vec<&'a str> {
-    m.get_many::<String>(k)
+    m.try_get_many::<String>(k)
+        .ok()
+        .flatten()
         .into_iter()
         .flatten()
         .map(String::as_str)

@@ -52,11 +52,6 @@ mandatory host job fails, is cancelled, or is skipped. CI needs only this
 repository and its locked Cargo dependencies; it does not check out Go SDKs or
 trigger a project-wide integration run.
 
-The Go implementation, its tests, and its former release process are preserved
-on `legacy/go-cli`. They no longer define this branch's checks. See
-[the preservation record](docs/legacy-go.md) when consulting or recovering that
-code. Do not infer operational parity from the Rust shell's passing tests.
-
 ## Architecture and releases
 
 The CLI does not include a terminal UI (TUI). Terminal commands remain native

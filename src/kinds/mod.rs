@@ -42,6 +42,7 @@ mod provider;
 
 pub use exchange::{Carried, Exchange, Hop};
 pub use input::{InputMismatch, Takes};
+pub use openapi_r3::options as openapi_options;
 pub use provider::{
     BindingCheck, BindingProblem, Carrier, Explained, Explanation, KindFailure, Provider,
     ProviderError, Uncallable, Unchecked, explanation, invocation_error, kind_code,

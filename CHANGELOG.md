@@ -11,9 +11,8 @@ is tagged.
 ## 0.2.0 (working draft)
 
 This is the canonical Rust implementation of `ob`, built on the maintained
-Rust SDK (pinned by git revision). The former Go 0.2 working-draft changelog is
-preserved on
-[`legacy/go-cli`](https://github.com/openbindings/ob/blob/legacy/go-cli/CHANGELOG.md).
+Rust SDK (pinned by git revision). The Go 0.2 working draft was never released
+and is not kept.
 
 ### Added
 
@@ -61,9 +60,8 @@ preserved on
 
 ### Changed
 
-- Rust replaces Go as the maintained source on `release/0.2`. The complete Go
-  implementation is preserved at `103087368e1363bae66841487a038616ab7a8f85` on
-  `legacy/go-cli`; see [the preservation record](docs/legacy-go.md).
+- Rust replaces Go as the maintained source on `release/0.2`. The released Go
+  CLI remains at the `v0.1.0` tag; the unreleased Go 0.2 work is not kept.
 - Current documentation describes the Rust preview. Existing release history
   remains historical and does not establish this preview's capabilities.
 - Stored context names the source entry it was stored for by a SHA-256

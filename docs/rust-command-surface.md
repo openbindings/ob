@@ -165,8 +165,6 @@ behavior, cross-platform distribution, performance targets, or a Rust release.
 
 ## History
 
-The first Rust surface (2026-10-09) transcribed the frozen Go surface of the
-`codex/cli-surface-lab` branch, 73 commands, as the canonical development CLI.
-That transcription was replaced on 2026-10-30 by the generated draft surface
-described above. The Go implementation is preserved on `legacy/go-cli`; see
-[the preservation record](legacy-go.md).
+The first Rust surface (2026-10-09) transcribed the frozen Go surface, 73
+commands, as the canonical development CLI. That transcription was replaced on
+2026-10-30 by the generated draft surface described above.
