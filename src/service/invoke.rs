@@ -343,6 +343,15 @@ pub(crate) async fn confirm_redirect(question: &str) -> Result<bool> {
     prompt::confirm(question, false).await
 }
 
+/// Whether the call has a deadline of its own, from --timeout, which then
+/// bounds each request of the built-in OpenAPI kinds in place of ob's
+/// limit on one. False outside ob invoke.
+pub(crate) fn has_deadline() -> bool {
+    INVOKE_DEADLINE
+        .try_with(|deadline| deadline.end.get().is_some())
+        .unwrap_or(false)
+}
+
 /// When the call must have finished, if --timeout gave one. The clock
 /// stops while ob waits for a person at the terminal: the deadline is for
 /// the call, not for typing an answer.
@@ -557,12 +566,23 @@ async fn execute(
                     {
                         err.hints.extend(input_hint(opts, &op));
                     }
+                    // ob's limit on a request ended the call, which a
+                    // deadline of the call's own replaces.
+                    let exchange = explanation.as_ref().and_then(|e| e.exchange.as_ref());
+                    if let Some(kinds::Bound::Request(_)) =
+                        exchange.and_then(kinds::Exchange::bound)
+                    {
+                        err.hints.push(LONGER.into());
+                    }
                     return Err(call.other_bindings(err, unsent, &op, registry));
                 }
             }
         }
     }
 }
+
+/// The hint after a call ob's limit on a request ended.
+const LONGER: &str = "--timeout gives the call a deadline of its own, such as --timeout 2m, in place of ob's limit on a request";
 
 /// Whether the operation's input schema establishes that a call must give
 /// more than the empty object, which is what ob itself can tell of one that

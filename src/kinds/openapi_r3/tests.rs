@@ -44,6 +44,7 @@ async fn answer(request: PreparedRequest, cancellation: Cancellation) -> Outcome
         status: Some(204),
         dispatched: true,
         failure: None,
+        bound: None,
         credentials: Vec::new(),
     });
     tokio::task::yield_now().await;
@@ -133,5 +134,6 @@ fn the_adapter_accepts_obs_options_and_they_hold_an_obi_worth() {
     let obi = openbindings::JsonLimits::default().max_bytes;
     assert!(OpenApi::new(options.clone()).is_ok());
     assert_eq!(options.limits.document_bytes, obi);
+    assert_eq!(options.limits.body_bytes, obi);
     assert_eq!((options.source_bytes, options.result_bytes), (obi, obi));
 }

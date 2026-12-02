@@ -9,11 +9,14 @@ use std::{io, rc::Rc};
 /// byte budget as large as the OBIs ob reads, so a description an OBI can
 /// hold is one these kinds read, and a pull of it fits. GitHub's REST
 /// description takes about 15 MB in an OBI, past the adapter's own default
-/// of 8 MiB, which suits a host with tighter limits.
+/// of 8 MiB, which suits a host with tighter limits. A request or response
+/// body may be as large as a value ob reads, past the client's default of
+/// 4 MiB. ob's limits on time are its transport's.
 pub fn options() -> Options {
     let obi = openbindings::JsonLimits::default().max_bytes;
     let mut options = Options::default();
     options.limits.document_bytes = obi;
+    options.limits.body_bytes = obi;
     options.source_bytes = obi;
     options.result_bytes = obi;
     options

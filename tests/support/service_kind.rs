@@ -129,6 +129,7 @@ fn hop(origin: &str, status: Option<u16>, credentials: &[(&str, &str)]) -> Hop {
         status,
         dispatched: status.is_some(),
         failure: status.is_none().then(|| CONNECT.to_owned()),
+        bound: None,
         credentials: (credentials.iter())
             .map(|(scheme, at)| Carried {
                 scheme: scheme.to_string(),

@@ -82,6 +82,7 @@ fn hop(status: Option<u16>) -> Hop {
         failure: status
             .is_none()
             .then(|| "connection or TLS establishment failed".to_owned()),
+        bound: None,
         credentials: Vec::new(),
     }
 }
