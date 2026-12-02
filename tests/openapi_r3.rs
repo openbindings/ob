@@ -475,6 +475,7 @@ fn replacing_source_data_and_checking_pulled_bindings_answer_different_questions
     );
     assert!(notes(&dry_run).contains("would replace source api"));
     assert_eq!(work.read("sample.obi.json"), original);
+    let unbound = "the source add left 1 binding of source api failing";
     let replace_then_check = |code| {
         let replaced = work.filter(
             &[&add("-")[..], &["--replace"]].concat(),
@@ -486,13 +487,35 @@ fn replacing_source_data_and_checking_pulled_bindings_answer_different_questions
             &replaced.stdout,
             code,
         );
+        notes(&replaced).to_owned()
     };
-    replace_then_check(0);
+    assert!(!replace_then_check(0).contains(unbound));
     let mut moved = get();
     moved["operationId"] = "moved".into();
     description["paths"] = json!({"/moved":{"get":moved}});
     work.file("source.json", json!({"document":description}).to_string());
-    replace_then_check(1);
+    // The replace says which binding the new description no longer has a
+    // target for, as ob validate --kinds does, and the check finds it.
+    let said = replace_then_check(1);
+    assert!(
+        said.contains(&format!(
+            "warning: {unbound} {KIND_31}'s check, so a call through it is refused\n  "
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains(": binding read.api: the embedded OpenAPI document has no path /read (at /bindings/read.api/data/path)\n"),
+        "{said}"
+    );
+    let dry_run = work.run(
+        &[&add("sample.obi.json")[..], &["--replace", "--dry-run"]].concat(),
+        0,
+    );
+    assert!(
+        notes(&dry_run).contains("warning: the source add would leave 1 binding of source api failing local.openapi-3.1.r3's check, so a call through it is refused\n  binding read.api: the embedded OpenAPI document has no path /read (at /bindings/read.api/data/path)\n"),
+        "{}",
+        notes(&dry_run)
+    );
 }
 
 #[test]
