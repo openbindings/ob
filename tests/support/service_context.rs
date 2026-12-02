@@ -111,7 +111,8 @@ fn a_nested_challenge_is_asked_for_value_by_value() {
 
 /// C1: the server a challenge says the attempt applied, a constant beside
 /// the alternatives, is kept in the answer without asking; a choice of
-/// servers is a menu, and so are a member's several allowed values.
+/// servers is a menu, each declared server by its URL beside a base URL of
+/// the caller's own, and so are a member's several allowed values.
 #[cfg(unix)]
 #[test]
 fn constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu() {
@@ -148,7 +149,6 @@ fn constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu() {
         &d,
         &["invoke", "api", "call"],
         &[
-            ("> ", "1"),
             ("> ", "2"),
             ("[Y/n] ", "y"),
             ("api_key (not echoed):", "good-key"),
@@ -158,7 +158,7 @@ fn constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu() {
     assert_eq!(r.value()["origin"], "https://b.test", "{}", r.err);
     assert_eq!(
         r.err,
-        "using binding call\ncall needs context; fixture.echo says: Choose the operation server to send the request to.\n  server: 1) A declared server   2) A base URL of the caller's own\n> 1\n  A declared server: 1) https://a.test   2) https://b.test\n> 2\nStore this for s in config/contexts? [Y/n] y\nstored context for api s\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://b.test.\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares\n  api_key (not echoed):\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; added 2 members: credentials, security; kept 1 member: server\n"
+        "using binding call\ncall needs context; fixture.echo says: Choose the operation server to send the request to.\n  server: 1) https://a.test   2) https://b.test   3) A base URL of the caller's own\n> 2\nStore this for s in config/contexts? [Y/n] y\nstored context for api s\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://b.test.\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares\n  api_key (not echoed):\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; added 2 members: credentials, security; kept 1 member: server\n"
     );
 }
 
@@ -268,7 +268,7 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
         &d,
         &["invoke", "api", "call"],
         &[
-            ("> ", "2"),
+            ("> ", "3"),
             ("(baseUrl): ", "https://own.test"),
             ("[Y/n] ", "y"),
             ("api_key (not echoed):", "good-key"),
@@ -294,8 +294,10 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
 /// newly acquire. Two operations with different security alternatives,
 /// called in turn by a script with no terminal, both succeed, though the
 /// stored security set names only one of them; --preflight, which then
-/// predicts nothing missing, says so. Values that answer two alternatives
-/// are no one answer, so ob does not choose between them.
+/// predicts nothing missing, says so. An answer that elects another
+/// alternative than the stored set is said once, in the kind's words, since
+/// the caller elected that set. Values that answer two alternatives are no
+/// one answer, so ob does not choose between them.
 #[test]
 fn what_ob_holds_answers_a_challenge_without_asking() {
     let d = Dir::new();
@@ -309,12 +311,14 @@ fn what_ob_holds_answers_a_challenge_without_asking() {
         r#"{"security":["api_key"],"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
     )
     .exact(0, "", "stored context for api s\n");
+    let replaced = "warning: ob answered the challenge of token from the context it holds: the security set [\"bearer\"] replaces [\"api_key\"]\n";
     for operation in ["token", "key", "token", "key"] {
         let r = d.run(&["invoke", "api", operation], "");
-        assert_eq!(r.err, format!("using binding {operation}\n"));
         let scheme = if operation == "key" {
+            assert_eq!(r.err, "using binding key\n");
             "api_key"
         } else {
+            assert_eq!(r.err, format!("using binding token\n{replaced}"));
             "bearer"
         };
         assert_eq!(r.value()["security"], serde_json::json!([scheme]));
@@ -322,7 +326,7 @@ fn what_ob_holds_answers_a_challenge_without_asking() {
     d.run(&["invoke", "api", "token", "--preflight"], "").exact(
         0,
         "{\"binding\":\"token\",\"source\":\"s\",\"challenge\":null}\n",
-        "",
+        replaced,
     );
     // What was stored is as it was: nothing was acquired.
     assert_eq!(
@@ -366,7 +370,13 @@ fn a_terminal_asks_only_for_what_ob_does_not_hold() {
     )
     .exact(0, "", "stored context for api s\n");
     let r = terminal(&d, &["invoke", "api", "key"], &[]);
-    assert_eq!((r.code, r.err.as_str()), (0, "using binding key\n"));
+    assert_eq!(
+        (r.code, r.err.as_str()),
+        (
+            0,
+            "using binding key\nwarning: ob answered the challenge of key from the context it holds: the security set [\"api_key\"] replaces [\"bearer\"]\n"
+        )
+    );
     d.run(
         &["context", "set", "api", "s", "-"],
         r#"{"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
@@ -488,7 +498,7 @@ fn an_attempt_after_a_challenge_carries_only_the_answer() {
     d.run(&["invoke", "api", "key"], "").exact(
         3,
         "",
-        "using binding key\nerror: key needs different context for s: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  the server at https://api.test rejected the credentials for api_key, answering 401\nhint: ob context set api s - stores it in place of the stored object, which holds note, a member this challenge does not ask for\n",
+        "using binding key\nwarning: ob answered the challenge of key from the context it holds: the security set [\"api_key\"] replaces [\"basic\"]\nerror: key needs different context for s: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  the server at https://api.test rejected the credentials for api_key, answering 401\nhint: ob context set api s - stores it in place of the stored object, which holds note, a member this challenge does not ask for\n",
     );
 }
 
@@ -518,7 +528,13 @@ fn after_a_rejection_ob_asks_again_for_exactly_the_credentials_carried() {
     d.run(&["context", "set", "api", "s", "-"], stored)
         .exact(0, "", "stored context for api s\n");
     let r = d.run(&["invoke", "api", "either"], "");
-    assert_eq!((r.code, r.err.as_str()), (0, "using binding either\n"));
+    assert_eq!(
+        (r.code, r.err.as_str()),
+        (
+            0,
+            "using binding either\nwarning: ob answered the challenge of either from the context it holds: the security set [\"bearer\"] replaces [\"api_key\"]\n"
+        )
+    );
     assert_eq!(r.value()["security"], serde_json::json!(["bearer"]));
     let r = d.run(&["invoke", "api", "key"], "");
     assert_eq!(r.code, 3, "{}", r.err);
@@ -594,7 +610,14 @@ fn a_rejection_names_credentials_only_when_the_request_carried_some() {
         r#"{"security":[],"credentials":{"https://api.test":{"api_key":"good-k"}}}"#,
     );
     let r = d.run(&["invoke", "api", "anon", "--context", &unsent], "");
-    assert_eq!((r.code, r.err.as_str()), (0, "using binding anon\n"));
+    // The caller elected the anonymous alternative, which ob replaced.
+    assert_eq!(
+        (r.code, r.err.as_str()),
+        (
+            0,
+            "using binding anon\nwarning: ob answered the challenge of anon from the context it holds: the security set [\"api_key\"] replaces []\n"
+        )
+    );
     assert_eq!(r.value()["security"], serde_json::json!(["api_key"]));
     assert_eq!(
         requests(&d),

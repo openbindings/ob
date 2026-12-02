@@ -2364,6 +2364,47 @@ fn copyable_commands_name_standard_input_by_its_placeholder() {
         "error: <stdin> is non-conformant (OBI-02), so nothing was sent (ERR_DOCUMENT_NON_CONFORMANT)\nhint: ob validate '<obi>' lists the findings\n",
     );
 }
+/// AL-047: a value's problems are capped as warnings are, ten in text
+/// and then how many more, with the ob validate command that lists them
+/// all for the value in a file; eleven show whole, as a line counting one
+/// would take its place. Inputs and outputs alike.
+#[test]
+fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
+    let d = Dir::new();
+    let strings = |n: usize| {
+        let items: Vec<String> = (0..n).map(|i| format!("\"s{i}\"")).collect();
+        format!("[{}]", items.join(","))
+    };
+    // An output value the SDK withholds is "the value".
+    let lines = |n: usize, what: &str| -> String {
+        (0..n)
+            .map(|i| format!("  at /{i}: type: the {what} is not an integer\n"))
+            .collect()
+    };
+    let integers = r#"{"type":"array","items":{"type":"integer"}}"#;
+    d.echo("echo", "fixture.echo", &format!(r#""input":{integers}"#));
+    let input = |n: usize| d.run(&["invoke", "echo", "echo", "--input", &strings(n)], "");
+    let refused = "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n";
+    let hint = "hint: ob show echo echo shows its input schema\n";
+    input(12).exact(
+        3,
+        "",
+        &format!(
+            "{refused}{}  and 2 more; ob validate echo --operation echo --input @FILE lists them all\n{hint}",
+            lines(10, "string")
+        ),
+    );
+    input(11).exact(3, "", &format!("{refused}{}{hint}", lines(11, "string")));
+    d.echo("echo", "fixture.echo", &format!(r#""output":{integers}"#));
+    input(13).exact(
+        1,
+        "",
+        &format!(
+            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}  and 3 more; ob validate echo --operation echo --output @FILE lists them all\n",
+            lines(10, "value")
+        ),
+    );
+}
 #[test]
 fn a_streamed_value_that_fails_says_which_value_and_where() {
     let d = Dir::new();
@@ -2901,6 +2942,61 @@ fn a_connection_the_kind_could_not_make_is_a_network_failure() {
         "",
         "using binding b\nerror: b did not complete; the call may have taken effect: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n",
     );
+}
+/// A call that could make no connection gets its kind's words for the
+/// context that sends it elsewhere, since a sole declared destination can
+/// be wrong or a placeholder, with how to give that context: stored, in
+/// place of what is stored, which the hint names, or for one call.
+#[test]
+fn a_call_that_could_not_connect_hints_the_context_that_sends_it_elsewhere() {
+    let d = Dir::new();
+    fs::write(
+        d.path("far"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.located"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unsent"}}}"#,
+    )
+    .unwrap();
+    let failed = "using binding echo.api
+error: echo.api could not reach its service: nothing was sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)
+hint: if the service is elsewhere, give its host as the context member host: ";
+    let one_call = "or --context @FILE gives it for one call
+";
+    d.run(&["invoke", "far", "echo"], "").exact(
+        2,
+        "",
+        &format!("{failed}ob context set far api - stores it, {one_call}"),
+    );
+    d.run(&["context", "set", "far", "api", "-"], r#"{"token":"t"}"#)
+        .exact(
+            0,
+            "",
+            "stored context for far api
+",
+        );
+    d.run(&["invoke", "far", "echo"], "").exact(
+        2,
+        "",
+        &format!(
+            "{failed}ob context set far api - stores it in place of the stored object, which holds token, {one_call}"
+        ),
+    );
+    fs::write(d.path("ctx.json"), "{}").unwrap();
+    d.run(&["invoke", "far", "echo", "--context", "@ctx.json"], "")
+        .exact(
+            2,
+            "",
+            &format!(
+                "{failed}add it to the object in ctx.json
+"
+            ),
+        );
+    // A request that reached a server is no failure to connect.
+    fs::write(
+        d.path("far"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.located"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"redirected-unsent"}}}"#,
+    )
+    .unwrap();
+    let run = d.run(&["invoke", "far", "echo"], "");
+    assert!(!run.err.contains("hint:"), "{}", run.err);
 }
 /// What a built-in kind's transport recorded of a call's requests says
 /// what an error carrying nothing does not. A call none of whose requests

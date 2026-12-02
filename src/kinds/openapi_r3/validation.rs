@@ -28,8 +28,8 @@ struct Checks {
 struct Source {
     api: OpenApi,
     /// Why the source cannot be read, naming the adapter's code when it
-    /// gave one; `None` when the source check passed.
-    unreadable: Option<String>,
+    /// gave one, and the code; `None` when the source check passed.
+    unreadable: Option<(String, Option<String>)>,
     embedded_text: OnceCell<Option<JsonValue>>,
 }
 
@@ -37,8 +37,11 @@ impl Source {
     fn check(kind: &str, data: Option<JsonValue>) -> Self {
         let api = super::adapter();
         let why = |code: Option<&str>| match code {
-            Some(code) => format!("holds a description this ob cannot read ({code})"),
-            None => "holds a description this ob cannot read".to_owned(),
+            Some(code) => (
+                format!("holds a description this ob cannot read ({code})"),
+                Some(code.to_owned()),
+            ),
+            None => ("holds a description this ob cannot read".to_owned(), None),
         };
         let unreadable = match CheckSourceRequest::new(kind, data, None) {
             Ok(request) => match api
@@ -111,12 +114,13 @@ impl Checks {
             .sources
             .entry(source.key().to_owned())
             .or_insert_with(|| Source::check(source.kind(), source.data()));
-        if let Some(why) = &prepared.unreadable {
+        if let Some((why, code)) = &prepared.unreadable {
             return BindingCheck::NotChecked(Unchecked {
                 at: "/path",
                 what: "target",
                 why: why.clone(),
                 pull_checks: false,
+                code: code.clone(),
             });
         }
         let request = BindingRequest::new(document.clone(), key);

@@ -44,6 +44,7 @@ async fn answer(request: PreparedRequest, cancellation: Cancellation) -> Outcome
         status: Some(204),
         dispatched: true,
         failure: None,
+        bound: None,
         credentials: Vec::new(),
     });
     tokio::task::yield_now().await;
@@ -130,8 +131,82 @@ async fn overlapping_calls_through_one_provider_keep_separate_records() {
 #[test]
 fn the_adapter_accepts_obs_options_and_they_hold_an_obi_worth() {
     let options = options();
-    let obi = openbindings::JsonLimits::default().max_bytes;
+    let limits = openbindings::JsonLimits::default();
+    assert_eq!(options.limits.nodes, limits.max_nodes);
+    let obi = limits.max_bytes;
     assert!(OpenApi::new(options.clone()).is_ok());
     assert_eq!(options.limits.document_bytes, obi);
+    assert_eq!(options.limits.body_bytes, obi);
     assert_eq!((options.source_bytes, options.result_bytes), (obi, obi));
+}
+
+/// A call that could make no connection is offered the context member
+/// that sends it to a base URL of the caller's own (OA31-126), in the
+/// form the member takes: the member ob's options accept, and the one the
+/// kind's description, which ob kind shows, names.
+#[test]
+fn the_destination_words_name_the_base_url_member_ob_accepts() {
+    use openbindings_kind_description::{DescribeKindRequest, KindDescriptor};
+    assert!(options().caller_base_url);
+    let words = provider().destination().unwrap();
+    let example = words.split_once("such as ").unwrap().1;
+    let value: serde_json::Value = serde_json::from_str(example).unwrap();
+    assert!(words.contains("the context member server.baseUrl"));
+    assert!(value["server"]["baseUrl"].is_string());
+    for kind in [KIND_31, KIND_30] {
+        let described = adapter()
+            .handle_describe_kind(
+                DescribeKindRequest::new(kind).unwrap(),
+                CancellationToken::new(),
+            )
+            .into_inner()
+            .unwrap();
+        let text = described.description().as_str().unwrap().to_owned();
+        assert!(text.contains(" server.baseUrl, "), "{text}");
+    }
+}
+
+/// An answer that elects another security alternative than the context
+/// did is named by its schemes and the context's election (OA31-100 step
+/// 1). The context's names are said only when the description declares
+/// each, in an embedded object or JSON text; otherwise it is "the
+/// alternative the context elected". The same set, or no election, is no
+/// replacement.
+#[test]
+fn a_replaced_election_names_only_what_the_description_declares() {
+    let parse = |text: &str| JsonValue::parse(text).unwrap();
+    let schemes = r#"{"components":{"securitySchemes":{"key":{},"bearer":{},"basic":{}}}}"#;
+    let embedded = parse(&format!(r#"{{"document":{schemes}}}"#));
+    let text = parse(&json!({ "document": schemes }).to_string());
+    let yaml = parse(r#"{"document":"components: {}\n"}"#);
+    let answer = parse(r#"{"security":["bearer"],"credentials":{}}"#);
+    let said = |source: &JsonValue, carried: &str, answer: &JsonValue| {
+        reelected(Some(source), &parse(carried), answer)
+    };
+    let named = "the security alternative bearer replaces key, which the context elected";
+    let unnamed = "the security alternative bearer replaces the alternative the context elected";
+    let key = r#"{"security":["key"]}"#;
+    assert_eq!(said(&embedded, key, &answer).as_deref(), Some(named));
+    assert_eq!(said(&text, key, &answer).as_deref(), Some(named));
+    assert_eq!(said(&yaml, key, &answer).as_deref(), Some(unnamed));
+    assert_eq!(
+        said(&embedded, r#"{"security":["sk-not-a-name"]}"#, &answer).as_deref(),
+        Some(unnamed)
+    );
+    assert_eq!(
+        said(&embedded, r#"{"security":[]}"#, &answer).as_deref(),
+        Some(
+            "the security alternative bearer replaces the anonymous alternative, which the context elected"
+        )
+    );
+    assert_eq!(
+        said(&embedded, key, &parse(r#"{"security":["basic","key"]}"#)).as_deref(),
+        Some("the security alternative basic and key replaces key, which the context elected")
+    );
+    assert_eq!(
+        said(&embedded, key, &parse(r#"{"security":[]}"#)).as_deref(),
+        Some("the anonymous alternative replaces key, which the context elected")
+    );
+    assert_eq!(said(&embedded, r#"{"security":["bearer"]}"#, &answer), None);
+    assert_eq!(said(&embedded, r#"{"credentials":{}}"#, &answer), None);
 }

@@ -343,6 +343,15 @@ pub(crate) async fn confirm_redirect(question: &str) -> Result<bool> {
     prompt::confirm(question, false).await
 }
 
+/// Whether the call has a deadline of its own, from --timeout, which then
+/// bounds each request of the built-in OpenAPI kinds in place of ob's
+/// limit on one. False outside ob invoke.
+pub(crate) fn has_deadline() -> bool {
+    INVOKE_DEADLINE
+        .try_with(|deadline| deadline.end.get().is_some())
+        .unwrap_or(false)
+}
+
 /// When the call must have finished, if --timeout gave one. The clock
 /// stops while ob waits for a person at the terminal: the deadline is for
 /// the call, not for typing an answer.
@@ -451,6 +460,12 @@ async fn execute(
         if e.code == "ERR_OPERATION_VALIDATION_FAILED" && e.hints.is_empty() {
             e.hints.extend(input_hint(opts, &op));
         }
+        if matches!(
+            e.code.as_str(),
+            "ERR_OPERATION_VALIDATION_FAILED" | "ERR_SCHEMA_UNRESOLVED"
+        ) {
+            e.details = listed(opts, &op, "input", e.details);
+        }
         e
     })?;
     let call = Call {
@@ -461,6 +476,7 @@ async fn execute(
         warnings,
         other_entry: Default::default(),
         stored: Default::default(),
+        replaced: Default::default(),
     };
     if !opts.preflight {
         // A deprecated operation or binding is warned of before the call
@@ -516,7 +532,7 @@ async fn execute(
         let (outcome, exchange) = kinds::Exchange::observe(opts.may_ask(), async {
             let outcome = crate::install::answer::run(
                 answer,
-                drive(invocation, &mut inputs, opts.frames, &op, warnings, &sent),
+                drive(invocation, &mut inputs, opts, &op, warnings, &sent),
             )
             .await?;
             Ok::<_, Error>((outcome, call.provider.exchange()))
@@ -557,12 +573,25 @@ async fn execute(
                     {
                         err.hints.extend(input_hint(opts, &op));
                     }
+                    // ob's limit on a request ended the call, which a
+                    // deadline of the call's own replaces.
+                    let exchange = explanation.as_ref().and_then(|e| e.exchange.as_ref());
+                    if let Some(kinds::Bound::Request(_)) =
+                        exchange.and_then(kinds::Exchange::bound)
+                    {
+                        err.hints.push(LONGER.into());
+                    }
+                    err.hints.extend(call.elsewhere(explanation.as_ref()));
+                    err.hints.extend(call.fetched(explanation.as_ref()));
                     return Err(call.other_bindings(err, unsent, &op, registry));
                 }
             }
         }
     }
 }
+
+/// The hint after a call ob's limit on a request ended.
+const LONGER: &str = "--timeout gives the call a deadline of its own, such as --timeout 2m, in place of ob's limit on a request";
 
 /// Whether the operation's input schema establishes that a call must give
 /// more than the empty object, which is what ob itself can tell of one that
@@ -834,6 +863,9 @@ struct Call<'a> {
     /// The context stored for the source when the call began, which ob
     /// context set would replace.
     stored: std::cell::OnceCell<Context>,
+    /// ob has said that an answer it gave from what it holds replaced a
+    /// choice the context made.
+    replaced: Cell<bool>,
 }
 /// What a call holds for its source across its attempts: the context
 /// stored for it or given by --context, with each answer added as its
@@ -914,6 +946,65 @@ impl Call<'_> {
                 }),
         );
         err
+    }
+    /// Where a call that could make no connection may go instead: the
+    /// kind's words for the context that names another destination, and
+    /// how to give it. The one server a description declares can be wrong
+    /// or a placeholder, and its kind asks for nothing then. ob context set
+    /// replaces the stored object, so the hint names what it holds.
+    fn elsewhere(&self, explanation: Option<&kinds::Explanation>) -> Option<String> {
+        let hop = explanation?.unsent()?;
+        let words = self.provider.destination().filter(|_| hop.unconnected())?;
+        let how = match self.one_call() {
+            Some(given) => format!("add it to {given}"),
+            None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
+            None => {
+                let held: Vec<String> = (self.stored.get().map(context::members))
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|(name, _)| text::visible(name).into_owned())
+                    .collect();
+                let replaced = match held.is_empty() {
+                    true => String::new(),
+                    false => format!(
+                        " in place of the stored object, which holds {}",
+                        text::series(&held, "and")
+                    ),
+                };
+                format!(
+                    "ob context set {} {} - stores it{replaced}, or --context @FILE gives it for one call",
+                    copyable(self.opts.doc),
+                    text::shell(self.binding.source_key())
+                )
+            }
+        };
+        Some(format!("if the service is elsewhere, give {words}: {how}"))
+    }
+    /// The way on after the kind refused a call because its source holds
+    /// only a location, which the OpenAPI kinds read by dereferencing it
+    /// (OA31-011) and this adapter never does: the add with --from that
+    /// embeds the description, as ob source add and pull give it. None for
+    /// a document ob source add cannot write, read from standard input or
+    /// a URL.
+    fn fetched(&self, explanation: Option<&kinds::Explanation>) -> Option<String> {
+        let refusal = explanation?.refusal.as_ref()?;
+        if self.opts.doc == "-" || obi::is_url(self.opts.doc) {
+            return None;
+        }
+        let source = self.binding.source();
+        let data = source.data();
+        crate::sources::unfetched(
+            source.kind(),
+            &refusal.code,
+            data.as_ref().map(JsonValue::view),
+            |from| {
+                format!(
+                    "ob source add {} {}{from} --replace",
+                    text::hint_document(self.opts.doc),
+                    text::shell(self.binding.source_key())
+                )
+            },
+        )
     }
     fn request(&self, context: Option<Context>) -> OperationRequest {
         let mut request =
@@ -1152,7 +1243,10 @@ impl Call<'_> {
                 // with that, as the call would be (panel-ob ruling 3); or a
                 // person answers it.
                 let next = match self.unasked(ch, held)? {
-                    Unasked::Next(answer) => Some(held.answered(answer)?),
+                    Unasked::Next(answer) => {
+                        self.say_replaced(context.as_ref(), &answer);
+                        Some(held.answered(answer)?)
+                    }
                     _ if self.opts.may_ask() => {
                         Some(self.acquire(ch, context.as_ref(), None, held).await?)
                     }
@@ -1305,6 +1399,30 @@ impl Call<'_> {
             Unasked::Next(answer)
         })
     }
+    /// Say, once a call, when an answer ob gives from what it holds,
+    /// unasked, replaces a choice the context the attempt carried,
+    /// `carried`, made, such as the security alternative it elected: the
+    /// caller made that choice, and ob changed it without asking. The kind
+    /// names the choice, whose member is its own.
+    fn say_replaced(&self, carried: Option<&Context>, answer: &prompt::Answer) {
+        let Some(carried) = carried.filter(|_| !self.replaced.get()) else {
+            return;
+        };
+        let source = self.binding.source().data();
+        let words = self.provider.replaced(
+            source.as_ref(),
+            carried.value().value(),
+            answer.value.value().value(),
+        );
+        if let Some(words) = words {
+            self.replaced.set(true);
+            self.warnings.warn(format!(
+                "ob answered the challenge of {} from the context it holds: {}",
+                text::visible(self.binding.key()),
+                text::visible(&words)
+            ));
+        }
+    }
     /// Acquire what the challenge asks for: from what the call holds,
     /// `held`, when that answers it whole ([Call::unasked]), with or without
     /// a terminal; otherwise at a terminal, where ob asks only for what what
@@ -1332,7 +1450,10 @@ impl Call<'_> {
             None => None,
         };
         let given = match self.unasked(ch, held)? {
-            Unasked::Next(answer) => return held.answered(answer),
+            Unasked::Next(answer) => {
+                self.say_replaced(context, &answer);
+                return held.answered(answer);
+            }
             Unasked::Given => true,
             Unasked::Lacking => false,
         };
@@ -1577,11 +1698,12 @@ fn unreached(e: &InvocationError, kind: &str, explanation: Option<&kinds::Explan
 async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     invocation: Invocation<F>,
     inputs: &mut [input::Input],
-    frames: bool,
+    opts: &Options<'_>,
     op: &Operation,
     warnings: &Warnings,
     sent: &input::Sent,
 ) -> Result<Option<InvocationError>> {
+    let frames = opts.frames;
     let control = invocation.control();
     let (input, mut output) = invocation.split();
     let mut sending = std::pin::pin!(input::feed(inputs, input, sent));
@@ -1644,7 +1766,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                         }
                         Direction::Output => (outputs + 1, None),
                     };
-                    return Err(invalid_value(&e, &failure, (n, value.as_ref()), op));
+                    return Err(invalid_value(&e, &failure, (n, value.as_ref()), op, opts));
                 }
                 return Ok(Some(e));
             }
@@ -1666,6 +1788,7 @@ fn invalid_value(
     failure: &ValidationFailure,
     (n, value): (usize, Option<&JsonValue>),
     op: &Operation,
+    opts: &Options<'_>,
 ) -> Error {
     let side = failure.direction().as_str();
     let problem = match e.code() {
@@ -1686,13 +1809,28 @@ fn invalid_value(
             text::visible(op.key())
         ),
     );
-    error.details = input::details(match failure.evidence() {
+    let details = input::details(match failure.evidence() {
         ValidationEvidence::Evaluation(outcome) => {
             crate::values::judged(outcome, value, op.document())
         }
         ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
     });
+    error.details = listed(opts, op, side, details);
     error
+}
+/// The lines under a value's error, at most ten in text, as warnings are
+/// capped (STYLE S5), then how many more and the ob validate command that
+/// lists every one, for the value given it in a file. `side`: input or
+/// output, its option.
+fn listed(opts: &Options<'_>, op: &Operation, side: &str, details: Vec<String>) -> Vec<String> {
+    crate::output::capped(&details, |n| {
+        format!(
+            "and {n} more; ob validate {} --operation {} --{side} @FILE lists them all",
+            copyable(opts.doc),
+            text::shell(op.key())
+        )
+    })
+    .into_owned()
 }
 
 #[cfg(test)]

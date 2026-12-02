@@ -12,7 +12,7 @@ use std::{
     pin::Pin,
 };
 
-use crate::kinds::{Carried, Exchange, Hop, Provider, Registry};
+use crate::kinds::{Carried, Exchange, Hop, KindRefusal, Provider, Registry};
 /// A test kind, and what its transport recorded of the requests of the
 /// last call it carried.
 struct Fixture(&'static str, std::cell::RefCell<Exchange>);
@@ -21,7 +21,10 @@ struct Fixture(&'static str, std::cell::RefCell<Exchange>);
 /// provider), beside the test-only fixture kinds. fixture.delegate is
 /// invoked through delegate d_91c2, a registration an earlier ob wrote and
 /// this ob's delegate add refuses (choice 74): it tests ob's handling of an
-/// invoke delegate and stands for no session.
+/// invoke delegate and stands for no session. fixture.located is
+/// fixture.echo with words for the context that sends a call elsewhere.
+/// The built-in fixtures say, as the OpenAPI kinds do, when an answer ob
+/// gives from what it holds replaces the security set the context elected.
 pub(super) fn registry() -> Registry {
     let mut registry = Registry::default();
     for kind in [
@@ -29,6 +32,7 @@ pub(super) fn registry() -> Registry {
         "fixture.echo",
         "fixture.exec",
         "fixture.delegate",
+        "fixture.located",
     ] {
         let origin = if kind == "fixture.delegate" {
             "d_91c2"
@@ -40,21 +44,35 @@ pub(super) fn registry() -> Registry {
         if origin == "built-in" {
             provider = provider
                 .with_refusal_reason(std::rc::Rc::new(refusal))
-                .with_exchange(std::rc::Rc::new(move || Some(role.1.borrow().clone())));
+                .with_exchange(std::rc::Rc::new(move || Some(role.1.borrow().clone())))
+                .with_replaced(std::rc::Rc::new(reelected));
+        }
+        if kind == "fixture.located" {
+            provider = provider.with_destination("its host as the context member host");
         }
         registry.register(provider);
     }
     registry
 }
+/// The security set an answer elects in place of the one the context
+/// elected, in the fixture's words.
+fn reelected(_: Option<&JsonValue>, carried: &JsonValue, answer: &JsonValue) -> Option<String> {
+    let set = |context: &JsonValue| Some(context.get("security")?.text().to_owned());
+    let (was, now) = (set(carried)?, set(answer)?);
+    (was != now).then(|| format!("the security set {now} replaces {was}"))
+}
 /// The fixture's reason for refusing a call of `req`'s binding with `input`
 /// as its one value, which a refusal whose error carries nothing says
 /// instead of ob's bare sentence, as a built-in kind gives one.
-fn refusal(req: &BindingRequest, input: Option<&JsonValue>) -> Option<String> {
+fn refusal(req: &BindingRequest, input: Option<&JsonValue>) -> Option<KindRefusal> {
     match behavior(req).as_str() {
         "refused-quietly" | "refused-before-sending" | "late-refusal" | "preflight-refused" => {
-            Some(match input {
-                Some(value) => format!("the fixture does not take {}", value.text()),
-                None => "the fixture takes one value".to_owned(),
+            Some(KindRefusal {
+                code: "fixture.refused".into(),
+                words: match input {
+                    Some(value) => format!("the fixture does not take {}", value.text()),
+                    None => "the fixture takes one value".to_owned(),
+                },
             })
         }
         _ => None,
@@ -129,6 +147,7 @@ fn hop(origin: &str, status: Option<u16>, credentials: &[(&str, &str)]) -> Hop {
         status,
         dispatched: status.is_some(),
         failure: status.is_none().then(|| CONNECT.to_owned()),
+        bound: None,
         credentials: (credentials.iter())
             .map(|(scheme, at)| Carried {
                 scheme: scheme.to_string(),
@@ -430,8 +449,9 @@ impl BindingInvoker for Fixture {
 /// a `+`-joined set of scheme names, empty for the anonymous one; a scheme
 /// named `basic` takes a user name and password, one named `oauth` an
 /// access token with the context interface's `oauth2` annotation. A
-/// `servers:` binding's operation has two declared servers and admits a
-/// base URL of the caller's own; any other is sent to its `@origin`, or
+/// `servers:` binding's operation has two declared servers, each offered
+/// as a branch titled by its URL, the first with a description, and admits
+/// a base URL of the caller's own; any other is sent to its `@origin`, or
 /// to https://api.test. Its server accepts a credential that starts with
 /// "good" (a password, for `basic`) and answers 401 to any other, and to a
 /// request that carries none.
@@ -498,7 +518,8 @@ impl Secured {
             _ => Err(challenge_of(serde_json::json!({
                 "message": "Choose the operation server to send the request to.",
                 "schema": {"type": "object", "properties": {"server": {"oneOf": [
-                    {"title": "A declared server", "type": "object", "properties": {"url": {"type": "string", "enum": DECLARED}}, "required": ["url"], "additionalProperties": false},
+                    {"title": DECLARED[0], "description": "The production server", "type": "object", "properties": {"url": {"type": "string", "enum": [DECLARED[0]]}}, "required": ["url"], "additionalProperties": false},
+                    {"title": DECLARED[1], "type": "object", "properties": {"url": {"type": "string", "enum": [DECLARED[1]]}}, "required": ["url"], "additionalProperties": false},
                     {"title": "A base URL of the caller's own", "type": "object", "properties": {"baseUrl": {"type": "string", "format": "uri", "description": "An absolute http or https URL with no userinfo, query or fragment; it replaces the operation's servers."}}, "required": ["baseUrl"], "additionalProperties": false}
                 ]}}, "required": ["server"]}
             }))),

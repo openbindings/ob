@@ -187,6 +187,22 @@ pub(crate) fn error_line(message: &str, code: &str) -> String {
 /// The most detail lines a capped warning shows in text.
 const SHOWN: usize = 10;
 
+/// The first [SHOWN] of `lines`, then a line counting the rest, worded by
+/// `rest` from how many there are, such as `and 5 more; -F json lists them
+/// all`, naming where they all are. A line counting one more line would
+/// take that line's place, so all of them show then.
+pub(crate) fn capped(
+    lines: &[String],
+    rest: impl FnOnce(usize) -> String,
+) -> std::borrow::Cow<'_, [String]> {
+    if lines.len() <= SHOWN + 1 {
+        return std::borrow::Cow::Borrowed(lines);
+    }
+    let mut shown = lines[..SHOWN].to_vec();
+    shown.push(rest(lines.len() - SHOWN));
+    std::borrow::Cow::Owned(shown)
+}
+
 /// A warning (STYLE S5): its sentence, the detail lines that belong to it
 /// and the hints that explain it, none with its prefix or indent.
 #[derive(Clone, Debug)]
@@ -225,15 +241,12 @@ impl Warning {
     /// counting one more detail would take the place of that detail, so
     /// it shows instead.
     fn print(&self, err: &mut impl Write) -> io::Result<()> {
-        let mut details = std::borrow::Cow::Borrowed(&self.details[..]);
-        if self.capped && self.details.len() > SHOWN + 1 {
-            let mut shown = self.details[..SHOWN].to_vec();
-            shown.push(format!(
-                "and {} more; -F json lists them all",
-                self.details.len() - SHOWN
-            ));
-            details = std::borrow::Cow::Owned(shown);
-        }
+        let details = match self.capped {
+            true => capped(&self.details, |n| {
+                format!("and {n} more; -F json lists them all")
+            }),
+            false => std::borrow::Cow::Borrowed(&self.details[..]),
+        };
         message(err, "warning", &self.message, &details, &self.hints)
     }
     /// Its entry in a report, which has no hints (section 5).

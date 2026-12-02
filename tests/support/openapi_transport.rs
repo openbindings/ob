@@ -952,6 +952,10 @@ async fn context_challenges_offer_titled_one_of_branches_with_the_needed_scopes(
         schema["oneOf"][2]["properties"]["machine"]["oauth2"],
         json!({"tokenUrl":"https://auth.example.com/cc"})
     );
+    // An alternative naming a scheme the description does not declare
+    // lists no requirement, yet is no anonymous one: only the key is asked.
+    let schema = challenge(json!({"apiKey":key}), json!([{"nosuch":[]},{"apiKey":[]}])).await;
+    assert_eq!(schema["required"], json!(["apiKey"]), "{schema}");
 }
 
 #[tokio::test]

@@ -24,16 +24,20 @@ pub(super) enum Security {
     Outside(String),
 }
 
+/// An alternative naming a scheme the description does not declare is
+/// unusable, and is never the anonymous one, though it lists no
+/// requirement: OpenAPI requires each name to have a scheme.
 fn usable(alt: &SecurityAlternative) -> bool {
-    alt.requirements.iter().all(|r| {
-        !matches!(r.name.as_str(), "documentToken" | "serverOrigin")
-            && matches!(
-                r.scheme,
-                SecurityScheme::Bearer { .. }
-                    | SecurityScheme::OAuth2 { .. }
-                    | SecurityScheme::ApiKey { .. }
-            )
-    })
+    alt.undefined_schemes.is_empty()
+        && alt.requirements.iter().all(|r| {
+            !matches!(r.name.as_str(), "documentToken" | "serverOrigin")
+                && matches!(
+                    r.scheme,
+                    SecurityScheme::Bearer { .. }
+                        | SecurityScheme::OAuth2 { .. }
+                        | SecurityScheme::ApiKey { .. }
+                )
+        })
 }
 pub(super) fn supported(d: &Description) -> Result<()> {
     if d.security.is_empty() || d.security.iter().any(usable) {

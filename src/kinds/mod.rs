@@ -40,12 +40,12 @@ mod openapi;
 mod openapi_r3;
 mod provider;
 
-pub use exchange::{Carried, Exchange, Hop};
+pub use exchange::{Bound, CONNECT_FAILED, Carried, Exchange, Hop};
 pub use input::{InputMismatch, Takes};
 pub use openapi_r3::options as openapi_options;
 pub use provider::{
-    BindingCheck, BindingProblem, Carrier, Explained, Explanation, KindFailure, Provider,
-    ProviderError, Uncallable, Unchecked, explanation, invocation_error, kind_code,
+    BindingCheck, BindingProblem, Carrier, Explained, Explanation, KindFailure, KindRefusal,
+    Provider, ProviderError, Uncallable, Unchecked, explanation, invocation_error, kind_code,
 };
 
 /// The built-in kind whose sources stand for OpenAPI descriptions.

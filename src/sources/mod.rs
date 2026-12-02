@@ -6,6 +6,7 @@ mod edit;
 mod from;
 mod prompt;
 mod pull;
+pub(crate) use from::unfetched;
 
 use crate::{
     command_id::CommandId,

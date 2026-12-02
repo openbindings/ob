@@ -1,22 +1,108 @@
 //! The private OpenAPI editions, over the adapter's shared SDK roles.
 mod validation;
 
-use super::{Exchange, KindFailure, Provider, ProviderError, Registry, Takes};
+use super::{Exchange, KindFailure, KindRefusal, Provider, ProviderError, Registry, Takes};
+use openbindings::{JsonRef, JsonValue};
 use openbindings_openapi::{Error, KIND_30, KIND_31, OpenApi, Options, PreRequest, Transport};
-use std::{io, rc::Rc};
+use std::{collections::BTreeSet, io, rc::Rc};
 
 /// The limits ob gives the OpenAPI kinds, a host's choice (OA31-112): every
 /// byte budget as large as the OBIs ob reads, so a description an OBI can
 /// hold is one these kinds read, and a pull of it fits. GitHub's REST
 /// description takes about 15 MB in an OBI, past the adapter's own default
-/// of 8 MiB, which suits a host with tighter limits.
+/// of 8 MiB, which suits a host with tighter limits. A request or response
+/// body may be as large as a value ob reads, past the client's default of
+/// 4 MiB. ob's limits on time are its transport's.
+///
+/// The count of values matches an OBI's too. The client counts a YAML
+/// description's mapping keys as values and a JSON one's not; an OBI counts
+/// member names, so the most an OBI holds is the most a description in
+/// either form may hold. GitHub's REST description has about 279,000 values
+/// and 235,000 member names: its JSON form passed the client's default of
+/// 500,000, and its YAML form, about 514,000 by the client's count, did not.
 pub fn options() -> Options {
-    let obi = openbindings::JsonLimits::default().max_bytes;
+    let obi = openbindings::JsonLimits::default();
     let mut options = Options::default();
+    options.limits.nodes = obi.max_nodes;
+    let obi = obi.max_bytes;
     options.limits.document_bytes = obi;
+    options.limits.body_bytes = obi;
     options.source_bytes = obi;
     options.result_bytes = obi;
     options
+}
+
+/// The context that sends a call to a base URL of the caller's own in place
+/// of the servers the description declares (OA31-088, OA31-126), which a
+/// call that could not connect may need: one sole declared server can be
+/// wrong or a placeholder, and the kind asks for nothing then. Offered only
+/// where ob's options accept a caller's base URL, which is also when the
+/// kind's description, as ob kind shows it, names the member.
+const BASE_URL: &str = r#"its base URL as the context member server.baseUrl, such as {"server":{"baseUrl":"https://api.example.com"}}"#;
+
+/// The security alternative an answer elects in place of the one the
+/// context elected (OA31-100 step 1), as a set of scheme names: `the
+/// security alternative bearer replaces key, which the context elected`.
+/// None when the context elected none or the answer elects the same.
+/// The answer's names are ones the kind's challenge admits, which the
+/// description declares; the context's are named only when the
+/// description declares each, since context holds what the caller gave.
+fn reelected(
+    source: Option<&JsonValue>,
+    carried: &JsonValue,
+    answer: &JsonValue,
+) -> Option<String> {
+    let set = |value: JsonRef<'_>| -> Option<BTreeSet<String>> {
+        (value.elements()?)
+            .map(|name| name.as_str().map(str::to_owned))
+            .collect()
+    };
+    let elected = carried.get("security")?;
+    let chosen = set(answer.get("security")?)?;
+    let elected = set(elected);
+    if elected.as_ref() == Some(&chosen) {
+        return None;
+    }
+    let declared = declared_schemes(source);
+    let was = match elected {
+        Some(set) if set.iter().all(|name| declared.contains(name)) => {
+            format!("{}, which the context elected", names(&set))
+        }
+        _ => "the alternative the context elected".to_owned(),
+    };
+    let now = match chosen.is_empty() {
+        true => "the anonymous alternative".to_owned(),
+        false => format!("the security alternative {}", names(&chosen)),
+    };
+    Some(format!("{now} replaces {was}"))
+}
+
+/// A security alternative by its scheme names, or the anonymous one.
+fn names(schemes: &BTreeSet<String>) -> String {
+    let names: Vec<&str> = schemes.iter().map(String::as_str).collect();
+    match names.split_last() {
+        None => "the anonymous alternative".to_owned(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The security scheme names an embedded description declares, read from
+/// its JSON; none when it is YAML text or not embedded.
+fn declared_schemes(source: Option<&JsonValue>) -> BTreeSet<String> {
+    let document = source.and_then(|data| data.get("document"));
+    let parsed = document
+        .and_then(JsonRef::as_str)
+        .and_then(|text| JsonValue::parse(text).ok());
+    let document = match &parsed {
+        Some(parsed) => Some(parsed.view()),
+        None => document,
+    };
+    (document.and_then(|d| d.get("components")?.get("securitySchemes")?.members()))
+        .into_iter()
+        .flatten()
+        .filter_map(|member| member.name.as_str().map(str::to_owned))
+        .collect()
 }
 
 /// The adapter over ob's options, which are constants the adapter accepts
@@ -28,32 +114,38 @@ pub(crate) fn adapter() -> OpenApi {
 pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transport: T) {
     let api = Rc::new(adapter().with_transport(transport));
     let check = validation::rule();
+    let base_url = options().caller_base_url;
     for kind in [KIND_31, KIND_30] {
         let explain = api.clone();
-        registry.register(
-            Provider::new(kind, "built-in", api.clone())
-                .with_checker(api.clone())
-                .with_puller(api.clone(), 0)
-                .with_invoker(api.clone(), 0)
-                .marked_preview()
-                .marked_one_value()
-                .marked_own_errors()
-                .with_binding_check(check.clone())
-                .with_target_input(Rc::new(|_, data| {
-                    data.get("input").is_none().then(|| Takes {
-                        types: vec!["object".into()],
-                        what: "the native HTTP request: path, query, header, cookie and body"
-                            .into(),
-                    })
-                }))
-                .with_refusal_reason(Rc::new(move |request, input| {
-                    match explain.pre_request(request, input) {
-                        Ok(PreRequest::Refused(reason)) => Some(reason.to_string()),
-                        _ => None,
-                    }
-                }))
-                .with_exchange(Rc::new(Exchange::current)),
-        );
+        let provider = Provider::new(kind, "built-in", api.clone())
+            .with_checker(api.clone())
+            .with_puller(api.clone(), 0)
+            .with_invoker(api.clone(), 0)
+            .marked_preview()
+            .marked_one_value()
+            .marked_own_errors()
+            .with_binding_check(check.clone())
+            .with_target_input(Rc::new(|_, data| {
+                data.get("input").is_none().then(|| Takes {
+                    types: vec!["object".into()],
+                    what: "the native HTTP request: path, query, header, cookie and body".into(),
+                })
+            }))
+            .with_refusal_reason(Rc::new(move |request, input| {
+                match explain.pre_request(request, input) {
+                    Ok(PreRequest::Refused(reason)) => Some(KindRefusal {
+                        code: qualified(reason.code()),
+                        words: reason.to_string(),
+                    }),
+                    _ => None,
+                }
+            }))
+            .with_exchange(Rc::new(Exchange::current))
+            .with_replaced(Rc::new(reelected));
+        registry.register(match base_url {
+            true => provider.with_destination(BASE_URL),
+            false => provider,
+        });
     }
 }
 

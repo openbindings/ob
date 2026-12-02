@@ -24,10 +24,13 @@ type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
-type RefusalReason = Rc<dyn Fn(&BindingRequest, Option<&JsonValue>) -> Option<String>>;
+type RefusalReason = Rc<dyn Fn(&BindingRequest, Option<&JsonValue>) -> Option<KindRefusal>>;
 type ExchangeOf = Rc<dyn Fn() -> Option<Exchange>>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
+/// Given a binding's source data, the context an attempt carried and the
+/// answer ob gives the challenge after it, what the answer replaces.
+type Replaced = Rc<dyn Fn(Option<&JsonValue>, &JsonValue, &JsonValue) -> Option<String>>;
 /// Why a delegate's operation cannot be called, None where it can.
 type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
 
@@ -55,6 +58,15 @@ pub struct Carrier {
     pub explanation: Option<Explanation>,
 }
 
+/// A built-in kind's reason for refusing a call, which its ERR_REFUSED
+/// carries nothing of: the code the kind gives the reason, qualified as its
+/// codes are, and its words, the code and what failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindRefusal {
+    pub code: String,
+    pub words: String,
+}
+
 /// What a built-in kind tells ob of a call that failed, beyond the call's
 /// error, through its ob-only hooks: why it refused
 /// ([Provider::refusal_reason]), and what the call's requests showed
@@ -62,8 +74,8 @@ pub struct Carrier {
 /// call has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Explanation {
-    /// The kind's reason for refusing the call, in its own words.
-    pub refusal: Option<String>,
+    /// The kind's reason for refusing the call.
+    pub refusal: Option<KindRefusal>,
     /// What the call's requests showed.
     pub exchange: Option<Exchange>,
 }
@@ -78,7 +90,7 @@ impl Explanation {
             return None;
         }
         let refusal = match error.code() {
-            "ERR_REFUSED" => self.refusal.clone(),
+            "ERR_REFUSED" => self.refusal.as_ref().map(|r| r.words.clone()),
             _ => None,
         };
         refusal.or_else(|| self.exchange.as_ref()?.said())
@@ -183,6 +195,9 @@ pub struct Unchecked {
     pub why: String,
     /// Whether pull could check what validate left unchecked.
     pub pull_checks: bool,
+    /// The code the kind gave for why, when it gave one, such as
+    /// `openbindings.openapi.document-retrieval-unimplemented`.
+    pub code: Option<String>,
 }
 
 impl Unchecked {
@@ -210,6 +225,8 @@ pub struct Provider {
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
     unrouted: Option<Unrouted>,
+    destination: Option<&'static str>,
+    replaced: Option<Replaced>,
     preview: bool,
     one_value: bool,
     own_errors: bool,
@@ -313,6 +330,8 @@ impl Provider {
             target_input: None,
             carrier: None,
             unrouted: None,
+            destination: None,
+            replaced: None,
             preview: false,
             one_value: false,
             own_errors: false,
@@ -429,16 +448,16 @@ impl Provider {
     }
 
     /// The kind's reason for refusing a call of `request`'s binding with
-    /// `input` as the call's one input value, or with none, in its own
-    /// words; None where it gives none, as a provider without the hook
-    /// does. A reason is about one value at most, so ob asks after a call
-    /// that sent no more than one and ended with an ERR_REFUSED that
-    /// carries nothing of the kind's own.
+    /// `input` as the call's one input value, or with none; None where it
+    /// gives none, as a provider without the hook does. A reason is about
+    /// one value at most, so ob asks after a call that sent no more than
+    /// one and ended with an ERR_REFUSED that carries nothing of the kind's
+    /// own.
     pub fn refusal_reason(
         &self,
         request: &BindingRequest,
         input: Option<&JsonValue>,
-    ) -> Option<String> {
+    ) -> Option<KindRefusal> {
         self.refusal_reason.as_ref()?(request, input)
     }
 
@@ -459,6 +478,46 @@ impl Provider {
     /// preflight, which sends nothing.
     pub fn exchange(&self) -> Option<Exchange> {
         self.exchange.as_ref()?()
+    }
+
+    /// Attach a built-in kind's words for the context that sends a call to
+    /// another destination, such as `its base URL as the context member
+    /// server.baseUrl`, which ob offers when a call could make no
+    /// connection. Context members are the kind's, and no interface carries
+    /// them, so installation code attaches none to a delegate's provider.
+    #[must_use]
+    pub fn with_destination(mut self, words: &'static str) -> Self {
+        self.destination = Some(words);
+        self
+    }
+
+    /// The kind's words for the context that sends a call elsewhere, when
+    /// it gave any ([Provider::with_destination]).
+    pub fn destination(&self) -> Option<&'static str> {
+        self.destination
+    }
+
+    /// Attach what says, in a built-in kind's words, which choice of the
+    /// caller's an answer ob gives a challenge from what it holds replaces,
+    /// such as the security alternative the context elected. Context
+    /// members are the kind's, and no interface carries this either.
+    #[must_use]
+    pub fn with_replaced(mut self, replaced: Replaced) -> Self {
+        self.replaced = Some(replaced);
+        self
+    }
+
+    /// The choice the context an attempt carried made, `carried`, that
+    /// `answer`, the next attempt's context, replaces, in the kind's words,
+    /// given the binding's `source` data; None when it replaces none the
+    /// kind names, or the provider has no hook.
+    pub fn replaced(
+        &self,
+        source: Option<&JsonValue>,
+        carried: &JsonValue,
+        answer: &JsonValue,
+    ) -> Option<String> {
+        self.replaced.as_ref()?(source, carried, answer)
     }
 
     /// Attach what a built-in kind's binding target takes as input, given
