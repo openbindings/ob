@@ -980,6 +980,21 @@ fn a_late_challenge_replays_input_without_consuming_the_terminal_answer() {
     }
 }
 
+/// A challenge ob answers from what it holds, with no terminal, calls again
+/// with the same input values, from a file or standard input as from the
+/// command line: the first attempt's are replayed, never dropped.
+#[test]
+fn a_challenge_answered_unasked_replays_file_and_standard_input() {
+    let d = Dir::new();
+    d.echo("constant-after-input", "fixture.echo", "");
+    let value = "{\"number\":9007199254740993}";
+    fs::write(d.path("pending"), value).unwrap();
+    for (source, stdin) in [("@pending", ""), ("-", value), (value, "")] {
+        let call = ["invoke", "echo", "echo", "--input", source, "--no-input"];
+        d.run(&call, stdin)
+            .exact(0, &format!("{value}\n"), "using binding b\n");
+    }
+}
 /// `@file`, as a hint gives it: quoted for the shell it is written for, as
 /// PowerShell, on Windows, needs a leading `@` to be.
 fn at(file: &str) -> String {

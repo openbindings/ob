@@ -278,6 +278,22 @@ impl BindingInvoker for Fixture {
                     }
                     io.send(first).await?;
                 }
+                // A challenge, after the first input value, that the
+                // schema answers whole, so ob answers it unasked and calls
+                // again, without a terminal: the call gets the value again.
+                "constant-after-input" => {
+                    let first = io
+                        .next()
+                        .await
+                        .ok_or_else(InvocationError::execution_failed)?;
+                    if r.context.is_none() {
+                        return Err(challenge_of(serde_json::json!({
+                            "message": "Choose the region.",
+                            "schema": {"const": {"region": "eu"}}
+                        })));
+                    }
+                    io.send(first).await?;
+                }
                 "late-refusal" => {
                     io.send(output("1")).await?;
                     return Err(InvocationError::new(
