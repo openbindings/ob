@@ -639,7 +639,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
     // apart from what was applied.
     assert!(
         r.stderr
-            .contains("  applied     schemas/Task: adds property dueDate  (dangerous)\n")
+            .contains("  applied     schemas/Task: adds property dueDate (dangerous)\n")
             && r.stderr.contains(
                 "  added       operations/searchTasks, bindings/searchTasks.httpApi\nadded 1 operation and 1 binding; applied 1 proposal (1 dangerous); 1 omitted\n"
             ),
@@ -1040,7 +1040,7 @@ fn a_pull_that_undoes_a_rename_says_so() {
     );
     let row = |verb: &str, binding: &str, operation: &str| {
         format!(
-            "  {verb:<14}bindings/{binding}: {operation}'s output: changes anyOf: $ref #/schemas/StockItem becomes #/schemas/Item  (non-breaking)\n"
+            "  {verb:<14}bindings/{binding}: {operation}'s output: changes anyOf: $ref #/schemas/StockItem becomes #/schemas/Item (non-breaking)\n"
         )
     };
     let apply = ["source", "pull", "c.json", "httpApi", "--apply"];

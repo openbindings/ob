@@ -1129,6 +1129,49 @@ fn a_replaced_source_keeps_its_authors_extensions_and_description() {
     assert_eq!(source["description"], "The tasks service");
 }
 
+/// A pull names every schema it writes, the first ten on the report's row
+/// and the count of the rest, which JSON lists: a description with hundreds
+/// makes no line of thousands of characters.
+#[test]
+fn the_schemas_a_pull_adds_are_capped_on_their_row() {
+    let work = Work::new();
+    let properties: serde_json::Map<String, Value> = (0..14)
+        .map(|i| {
+            (
+                format!("p{i}"),
+                json!({"$ref": format!("#/components/schemas/S{i:02}")}),
+            )
+        })
+        .collect();
+    let schemas: serde_json::Map<String, Value> = (0..14)
+        .map(|i| (format!("S{i:02}"), json!({"type": "object"})))
+        .collect();
+    let mut description = api(
+        "3.1.0",
+        "https://api.example.test",
+        json!({"/x": {"get": {
+            "operationId": "getX",
+            "responses": {"200": {"description": "ok", "content": {"application/json": {
+                "schema": {"type": "object", "properties": properties}
+            }}}}
+        }}}),
+    );
+    description["components"] = json!({ "schemas": schemas });
+    work.file("many.json", description.to_string());
+    work.run(&["init", "doc.obi.json"], 0);
+    let mut args = add_from("doc.obi.json", "api", "many.json");
+    args.push("--pull".into());
+    let added = run_owned(&work, &args, 0);
+    let first: Vec<String> = (0..10).map(|i| format!("schemas/S{i:02}")).collect();
+    let row = format!(
+        "  added       {} and 4 more; -F json lists them all\n",
+        first.join(", ")
+    );
+    assert!(notes(&added).contains(&row), "{}", notes(&added));
+    let doc = written(&work, "doc.obi.json");
+    assert_eq!(doc["schemas"].as_object().unwrap().len(), 14);
+}
+
 #[test]
 fn from_reads_json_and_yaml_from_a_file_and_standard_input() {
     let work = Work::new();
