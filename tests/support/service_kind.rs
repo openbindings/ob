@@ -23,6 +23,8 @@ struct Fixture(&'static str, std::cell::RefCell<Exchange>);
 /// this ob's delegate add refuses (choice 74): it tests ob's handling of an
 /// invoke delegate and stands for no session. fixture.located is
 /// fixture.echo with words for the context that sends a call elsewhere.
+/// The built-in fixtures say, as the OpenAPI kinds do, when an answer ob
+/// gives from what it holds replaces the security set the context elected.
 pub(super) fn registry() -> Registry {
     let mut registry = Registry::default();
     for kind in [
@@ -42,7 +44,8 @@ pub(super) fn registry() -> Registry {
         if origin == "built-in" {
             provider = provider
                 .with_refusal_reason(std::rc::Rc::new(refusal))
-                .with_exchange(std::rc::Rc::new(move || Some(role.1.borrow().clone())));
+                .with_exchange(std::rc::Rc::new(move || Some(role.1.borrow().clone())))
+                .with_replaced(std::rc::Rc::new(reelected));
         }
         if kind == "fixture.located" {
             provider = provider.with_destination("its host as the context member host");
@@ -50,6 +53,13 @@ pub(super) fn registry() -> Registry {
         registry.register(provider);
     }
     registry
+}
+/// The security set an answer elects in place of the one the context
+/// elected, in the fixture's words.
+fn reelected(_: Option<&JsonValue>, carried: &JsonValue, answer: &JsonValue) -> Option<String> {
+    let set = |context: &JsonValue| Some(context.get("security")?.text().to_owned());
+    let (was, now) = (set(carried)?, set(answer)?);
+    (was != now).then(|| format!("the security set {now} replaces {was}"))
 }
 /// The fixture's reason for refusing a call of `req`'s binding with `input`
 /// as its one value, which a refusal whose error carries nothing says

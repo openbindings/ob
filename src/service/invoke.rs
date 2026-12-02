@@ -470,6 +470,7 @@ async fn execute(
         warnings,
         other_entry: Default::default(),
         stored: Default::default(),
+        replaced: Default::default(),
     };
     if !opts.preflight {
         // A deprecated operation or binding is warned of before the call
@@ -855,6 +856,9 @@ struct Call<'a> {
     /// The context stored for the source when the call began, which ob
     /// context set would replace.
     stored: std::cell::OnceCell<Context>,
+    /// ob has said that an answer it gave from what it holds replaced a
+    /// choice the context made.
+    replaced: Cell<bool>,
 }
 /// What a call holds for its source across its attempts: the context
 /// stored for it or given by --context, with each answer added as its
@@ -1206,7 +1210,10 @@ impl Call<'_> {
                 // with that, as the call would be (panel-ob ruling 3); or a
                 // person answers it.
                 let next = match self.unasked(ch, held)? {
-                    Unasked::Next(answer) => Some(held.answered(answer)?),
+                    Unasked::Next(answer) => {
+                        self.say_replaced(context.as_ref(), &answer);
+                        Some(held.answered(answer)?)
+                    }
                     _ if self.opts.may_ask() => {
                         Some(self.acquire(ch, context.as_ref(), None, held).await?)
                     }
@@ -1359,6 +1366,30 @@ impl Call<'_> {
             Unasked::Next(answer)
         })
     }
+    /// Say, once a call, when an answer ob gives from what it holds,
+    /// unasked, replaces a choice the context the attempt carried,
+    /// `carried`, made, such as the security alternative it elected: the
+    /// caller made that choice, and ob changed it without asking. The kind
+    /// names the choice, whose member is its own.
+    fn say_replaced(&self, carried: Option<&Context>, answer: &prompt::Answer) {
+        let Some(carried) = carried.filter(|_| !self.replaced.get()) else {
+            return;
+        };
+        let source = self.binding.source().data();
+        let words = self.provider.replaced(
+            source.as_ref(),
+            carried.value().value(),
+            answer.value.value().value(),
+        );
+        if let Some(words) = words {
+            self.replaced.set(true);
+            self.warnings.warn(format!(
+                "ob answered the challenge of {} from the context it holds: {}",
+                text::visible(self.binding.key()),
+                text::visible(&words)
+            ));
+        }
+    }
     /// Acquire what the challenge asks for: from what the call holds,
     /// `held`, when that answers it whole ([Call::unasked]), with or without
     /// a terminal; otherwise at a terminal, where ob asks only for what what
@@ -1386,7 +1417,10 @@ impl Call<'_> {
             None => None,
         };
         let given = match self.unasked(ch, held)? {
-            Unasked::Next(answer) => return held.answered(answer),
+            Unasked::Next(answer) => {
+                self.say_replaced(context, &answer);
+                return held.answered(answer);
+            }
             Unasked::Given => true,
             Unasked::Lacking => false,
         };

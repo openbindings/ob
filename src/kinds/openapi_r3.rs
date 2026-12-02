@@ -2,8 +2,9 @@
 mod validation;
 
 use super::{Exchange, KindFailure, Provider, ProviderError, Registry, Takes};
+use openbindings::{JsonRef, JsonValue};
 use openbindings_openapi::{Error, KIND_30, KIND_31, OpenApi, Options, PreRequest, Transport};
-use std::{io, rc::Rc};
+use std::{collections::BTreeSet, io, rc::Rc};
 
 /// The limits ob gives the OpenAPI kinds, a host's choice (OA31-112): every
 /// byte budget as large as the OBIs ob reads, so a description an OBI can
@@ -36,6 +37,71 @@ pub fn options() -> Options {
 /// call that could not connect may need: one sole declared server can be
 /// wrong or a placeholder, and the kind asks for nothing then.
 const DESTINATION: &str = r#"its base URL as the context member server.baseUrl, such as {"server":{"baseUrl":"https://api.example.com"}}"#;
+
+/// The security alternative an answer elects in place of the one the
+/// context elected (OA31-100 step 1), as a set of scheme names: `the
+/// security alternative bearer replaces key, which the context elected`.
+/// None when the context elected none or the answer elects the same.
+/// The answer's names are ones the kind's challenge admits, which the
+/// description declares; the context's are named only when the
+/// description declares each, since context holds what the caller gave.
+fn reelected(
+    source: Option<&JsonValue>,
+    carried: &JsonValue,
+    answer: &JsonValue,
+) -> Option<String> {
+    let set = |value: JsonRef<'_>| -> Option<BTreeSet<String>> {
+        (value.elements()?)
+            .map(|name| name.as_str().map(str::to_owned))
+            .collect()
+    };
+    let elected = carried.get("security")?;
+    let chosen = set(answer.get("security")?)?;
+    let elected = set(elected);
+    if elected.as_ref() == Some(&chosen) {
+        return None;
+    }
+    let declared = declared_schemes(source);
+    let was = match elected {
+        Some(set) if set.iter().all(|name| declared.contains(name)) => {
+            format!("{}, which the context elected", names(&set))
+        }
+        _ => "the alternative the context elected".to_owned(),
+    };
+    let now = match chosen.is_empty() {
+        true => "the anonymous alternative".to_owned(),
+        false => format!("the security alternative {}", names(&chosen)),
+    };
+    Some(format!("{now} replaces {was}"))
+}
+
+/// A security alternative by its scheme names, or the anonymous one.
+fn names(schemes: &BTreeSet<String>) -> String {
+    let names: Vec<&str> = schemes.iter().map(String::as_str).collect();
+    match names.split_last() {
+        None => "the anonymous alternative".to_owned(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The security scheme names an embedded description declares, read from
+/// its JSON; none when it is YAML text or not embedded.
+fn declared_schemes(source: Option<&JsonValue>) -> BTreeSet<String> {
+    let document = source.and_then(|data| data.get("document"));
+    let parsed = document
+        .and_then(JsonRef::as_str)
+        .and_then(|text| JsonValue::parse(text).ok());
+    let document = match &parsed {
+        Some(parsed) => Some(parsed.view()),
+        None => document,
+    };
+    (document.and_then(|d| d.get("components")?.get("securitySchemes")?.members()))
+        .into_iter()
+        .flatten()
+        .filter_map(|member| member.name.as_str().map(str::to_owned))
+        .collect()
+}
 
 /// The adapter over ob's options, which are constants the adapter accepts
 /// (a unit test holds them to it).
@@ -71,7 +137,8 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                     }
                 }))
                 .with_exchange(Rc::new(Exchange::current))
-                .with_destination(DESTINATION),
+                .with_destination(DESTINATION)
+                .with_replaced(Rc::new(reelected)),
         );
     }
 }
