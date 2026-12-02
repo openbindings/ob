@@ -833,7 +833,7 @@ impl Command<'_> {
                     if let Some(error) = unasked(&e, provider) {
                         return Err(Skip::new("delegate-unavailable", error));
                     }
-                    return Err(unreadable(failed(
+                    let mut error = failed(
                         format!(
                             "{} could not read source {}",
                             text::visible(kind),
@@ -842,7 +842,21 @@ impl Command<'_> {
                         &e,
                         provider,
                         openbindings_source_pull::PULL_SOURCE,
-                    )));
+                    );
+                    // A source that holds only a location gets the way to
+                    // embed its description, in place of what the kind reads.
+                    let code = crate::kinds::kind_code(&e).unwrap_or_default();
+                    let data = source.value().get("data");
+                    if let Some(fetch) = from::unfetched(kind, code, data, |from| {
+                        format!(
+                            "ob source add {} {}{from} --replace",
+                            hint_document(path),
+                            text::shell(key)
+                        )
+                    }) {
+                        error.hints = vec![fetch];
+                    }
+                    return Err(unreadable(error));
                 }
                 Err(_) => {
                     return Err(unreadable(Error::usage(format!(

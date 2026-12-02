@@ -938,11 +938,18 @@ fn checked(
                     .filter(|m| !m.trim().is_empty())
                     .map(|m| format!(": {}", text::visible(m)))
                     .unwrap_or_default();
-                return Err(Error::usage(format!(
+                let code = r.code().as_str().unwrap_or("rejected").to_owned();
+                let fetch =
+                    from::unfetched(kind, &code, data.as_ref().map(JsonValue::view), |from| {
+                        with_context(command(m, None, from), m)
+                    });
+                let mut error = Error::usage(format!(
                     "{} rejected the source{reason}",
                     text::visible(kind)
                 ))
-                .coded(r.code().as_str().unwrap_or("rejected")));
+                .coded(code);
+                error.hints.extend(fetch);
+                return Err(error);
             }
             Err(KindError::Provider(CheckFailure::Operational(e))) => {
                 return Err(failed(failure, &e, provider, CHECK_SOURCE));

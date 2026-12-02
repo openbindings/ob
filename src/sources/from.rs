@@ -92,6 +92,35 @@ fn shown(from: &str) -> String {
     }
 }
 
+/// The code the built-in OpenAPI kinds refuse a source with whose data holds
+/// a `location` and no `document`: the kinds read such a source by
+/// dereferencing the location (OA31-011), which the adapter never does.
+const UNFETCHED: &str = "openbindings.openapi.document-retrieval-unimplemented";
+
+/// The way on after the OpenAPI kinds refuse a source that holds only a
+/// location: `--from` fetches the description there and embeds it, with
+/// the URL that served it as its location. `add`
+/// makes the `ob source add` command from the `--from` it is given. None
+/// for another kind or failure, or a location `--from` would not fetch.
+pub(super) fn unfetched(
+    kind: &str,
+    code: &str,
+    data: Option<JsonRef<'_>>,
+    add: impl FnOnce(&str) -> String,
+) -> Option<String> {
+    if !KINDS.contains(&kind) || code != UNFETCHED {
+        return None;
+    }
+    let location = data?.get("location")?.as_str()?;
+    if !obi::is_url(location) {
+        return None;
+    }
+    let command = add(&format!(" --from {}", text::hint_url(location)));
+    Some(format!(
+        "--from fetches the description at the location and embeds it:\n    {command}"
+    ))
+}
+
 /// The refusal of `--from` for a kind without ingestion, before anything is
 /// read: the kind's data is given as `--data`.
 fn not_ingested(kind: &str) -> Error {

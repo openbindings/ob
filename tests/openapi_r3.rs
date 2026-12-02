@@ -1294,6 +1294,54 @@ fn from_warns_of_relative_servers_without_a_location_and_resources_it_lacks() {
     );
 }
 
+/// The kinds read a source that holds only a location by fetching it, which
+/// this ob's adapter never does: the refusal, at add and at pull, names
+/// --from with that location, the placeholder for one whose query messages
+/// hide, and nothing for a location --from would not fetch.
+#[test]
+fn a_location_only_source_is_refused_with_the_way_to_embed_it() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let before = work.read("doc.obi.json");
+    let refused = |location: &str| {
+        let data = json!({"location": location}).to_string();
+        let output = work.run(
+            &[
+                "source",
+                "add",
+                "doc.obi.json",
+                "api",
+                "--kind",
+                KIND_31,
+                "--data",
+                &data,
+            ],
+            2,
+        );
+        assert_eq!(work.read("doc.obi.json"), before);
+        notes(&output).to_owned()
+    };
+    let said = refused("https://api.example.test/openapi.json");
+    assert!(
+        said.contains("(openbindings.openapi.document-retrieval-unimplemented)\nhint: --from fetches the description at the location and embeds it:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.json\n"),
+        "{said}"
+    );
+    let said = refused("https://api.example.test/openapi.json?key=secret");
+    assert!(said.contains("--from '<url>'\n"), "{said}");
+    assert!(!said.contains("secret"), "{said}");
+    assert!(!refused("urn:example:api").contains("--from"));
+
+    let mut doc: Value = serde_json::from_str(&before).unwrap();
+    doc["sources"] = json!({"api": {"kind": KIND_31, "data": {"location": "https://api.example.test/openapi.json"}}});
+    work.file("doc.obi.json", doc.to_string());
+    let output = work.run(&["source", "pull", "doc.obi.json", "api"], 2);
+    assert!(
+        notes(&output).contains("hint: --from fetches the description at the location and embeds it:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.json --replace\n"),
+        "{}",
+        notes(&output)
+    );
+}
+
 #[test]
 fn pull_with_add_writes_once_and_reports_both() {
     let work = Work::new();
