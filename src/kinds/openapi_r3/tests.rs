@@ -131,7 +131,9 @@ async fn overlapping_calls_through_one_provider_keep_separate_records() {
 #[test]
 fn the_adapter_accepts_obs_options_and_they_hold_an_obi_worth() {
     let options = options();
-    let obi = openbindings::JsonLimits::default().max_bytes;
+    let limits = openbindings::JsonLimits::default();
+    assert_eq!(options.limits.nodes, limits.max_nodes);
+    let obi = limits.max_bytes;
     assert!(OpenApi::new(options.clone()).is_ok());
     assert_eq!(options.limits.document_bytes, obi);
     assert_eq!(options.limits.body_bytes, obi);

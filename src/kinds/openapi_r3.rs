@@ -12,9 +12,18 @@ use std::{io, rc::Rc};
 /// of 8 MiB, which suits a host with tighter limits. A request or response
 /// body may be as large as a value ob reads, past the client's default of
 /// 4 MiB. ob's limits on time are its transport's.
+///
+/// The count of values matches an OBI's too. The client counts a YAML
+/// description's mapping keys as values and a JSON one's not; an OBI counts
+/// member names, so the most an OBI holds is the most a description in
+/// either form may hold. GitHub's REST description has about 279,000 values
+/// and 235,000 member names: its JSON form passed the client's default of
+/// 500,000, and its YAML form, about 514,000 by the client's count, did not.
 pub fn options() -> Options {
-    let obi = openbindings::JsonLimits::default().max_bytes;
+    let obi = openbindings::JsonLimits::default();
     let mut options = Options::default();
+    options.limits.nodes = obi.max_nodes;
+    let obi = obi.max_bytes;
     options.limits.document_bytes = obi;
     options.limits.body_bytes = obi;
     options.source_bytes = obi;
