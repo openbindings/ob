@@ -120,9 +120,8 @@ and is not kept.
 - `ob source add --replace` keeps a source's `x-` extensions and a
   description its author wrote, across a change of kind too, and says when
   `--keep-context` is set aside for a change of kind.
-- `ob kind <kind>` for a kind nothing supports, a bare group such as `ob
-  source`, and an unknown command are errors with a next step; grouped
-  short switches such as `-qh` work as their parts.
+- A bare group such as `ob source`, and an unknown command, are errors with
+  a next step; grouped short switches such as `-qh` work as their parts.
 
 ### Removed
 

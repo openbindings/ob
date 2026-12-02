@@ -295,24 +295,28 @@ async fn describe(
         )?;
         Ok(Status::NoVerdict)
     } else {
-        // A kind nothing supports is named as every unknown name is: an
-        // error line, with the kind close to it or the command that lists
-        // them, and the definite no's status. It prints no result.
-        let mut hints: Vec<String> =
-            crate::names::close_kinds(kind, registry.iter().map(Provider::kind))
-                .into_iter()
-                .map(|close| format!("did you mean {}?", visible(close)))
-                .collect();
-        if hints.is_empty() {
-            hints.push("ob kind lists the kinds this ob supports".to_owned());
+        // A definite no is a report, as validate's and compat's are, and
+        // not an error (S1, S13): the kind with nothing in its supports.
+        // No verdict above is a failure to answer, so it prints none.
+        if as_json {
+            json::report(
+                out,
+                vec![
+                    ("kind", Json::string(kind)),
+                    ("supports", Json::Array(Vec::new())),
+                ],
+                warnings,
+            )?;
+        } else {
+            writeln!(out, "{}\n\nSupports   none", visible(kind))?;
         }
-        crate::output::message(
-            err,
-            "error",
-            format_args!("this ob supports no kind {}", json::quoted(kind)),
-            &[],
-            &hints,
-        )?;
+        for close in crate::names::close_kinds(kind, registry.iter().map(Provider::kind)) {
+            crate::output::diagnostic(
+                err,
+                "hint",
+                format_args!("did you mean {}?", visible(close)),
+            )?;
+        }
         Ok(Status::No)
     }
 }

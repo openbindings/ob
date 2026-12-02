@@ -59,10 +59,9 @@ fn j27_description_and_j29_builtin_table() {
     );
     // Kinds are compared whole. A kind close to a supported one gets a
     // did-you-mean: another case or version, or the name alone.
-    let listed = "hint: ob kind lists the kinds this ob supports\n";
     for (unknown, hint) in [
-        ("example.grpc@1", listed),
-        ("example.mcp@1", listed),
+        ("example.grpc@1", ""),
+        ("example.mcp@1", ""),
         (
             "Example.openapi@1",
             "hint: did you mean example.openapi@1?\n",
@@ -77,15 +76,14 @@ fn j27_description_and_j29_builtin_table() {
         ),
         ("example.openapi", "hint: did you mean example.openapi@1?\n"),
     ] {
-        // A kind nothing supports is named as every unknown name is: an
-        // error line and a hint, with the definite no's status.
+        // A definite no is the report, with no error line (S1, S13).
         let result = ob(&["kind", unknown]);
         assert_eq!(result.status.code(), Some(1));
-        assert!(result.stdout.is_empty());
         assert_eq!(
-            String::from_utf8(result.stderr).unwrap(),
-            format!("error: this ob supports no kind \"{unknown}\"\n{hint}")
+            String::from_utf8(result.stdout).unwrap(),
+            format!("{unknown}\n\nSupports   none\n")
         );
+        assert_eq!(String::from_utf8(result.stderr).unwrap(), hint);
     }
 }
 
@@ -443,12 +441,7 @@ fn parser_and_help_cover_the_published_surface() {
     assert!(page.starts_with("See which kinds this ob supports, or describe one\n"));
     assert!(page.contains("Exit status:") && out(&["kind", "-h"]).len() < page.len());
     let result = ob(&["kind", "x\n\u{1b}[2J"]);
-    assert!(result.stdout.is_empty());
-    assert!(
-        String::from_utf8(result.stderr)
-            .unwrap()
-            .starts_with("error: this ob supports no kind \"x\\n\\u001b[2J\"\n")
-    );
+    assert_eq!(result.stdout, b"x\\u000a\\u001b[2J\n\nSupports   none\n");
 }
 
 #[test]
@@ -467,15 +460,15 @@ fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
     assert!(out(&["kind"]).contains("   built in (preview)\n"));
     let list: Value = serde_json::from_str(&out(&["kind", "-F", "json"])).unwrap();
     assert_eq!(list["kinds"][0]["preview"], true);
-    // A kind nothing supports is an error line, with -F json too, which
-    // prints no result.
+    // A definite no carries its fact in JSON too, as validate's does, and
+    // no jobs, since there is nothing to choose.
     let result = ob(&["kind", "example.grpc@1", "-F", "json"]);
     assert_eq!(result.status.code(), Some(1));
-    assert!(result.stdout.is_empty());
     assert_eq!(
-        String::from_utf8(result.stderr).unwrap(),
-        "error: this ob supports no kind \"example.grpc@1\"\nhint: ob kind lists the kinds this ob supports\n"
+        String::from_utf8(result.stdout).unwrap(),
+        "{\n  \"formatVersion\": 1,\n  \"kind\": \"example.grpc@1\",\n  \"supports\": [],\n  \"warnings\": []\n}\n"
     );
+    assert!(result.stderr.is_empty());
 }
 
 #[test]
@@ -927,8 +920,10 @@ fn schema_accepts(schema: JsonValue, instance: &JsonValue) -> bool {
 fn versioned_reports_and_both_published_data_schemas_validate_real_values() {
     let listing = JsonValue::parse(out(&["kind", "-F", "json"])).unwrap();
     let descriptor = JsonValue::parse(out(&["kind", KIND, "-F", "json"])).unwrap();
+    let none = ob(&["kind", "example.grpc@1", "-F", "json"]);
+    let none = JsonValue::parse(none.stdout).unwrap();
     let schema = include_str!("../schemas/reports/1/kind.json");
-    for report in [&listing, &descriptor] {
+    for report in [&listing, &descriptor, &none] {
         assert!(schema_accepts(JsonValue::parse(schema).unwrap(), report));
         // Every report ends with its run's warnings (choice 76).
         let mut without: Value = serde_json::from_str(report.text()).unwrap();
