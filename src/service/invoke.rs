@@ -606,6 +606,14 @@ async fn execute(
     }
 }
 
+/// Why ob does not answer a challenge from what it holds when that changes
+/// the value the caller gave at `place`.
+fn changes(place: &str) -> String {
+    format!(
+        "the context gives a {} the binding does not accept, and ob does not choose another in its place",
+        text::visible(place)
+    )
+}
 /// The hint after a call ob's limit on a request ended.
 const LONGER: &str = "--timeout gives the call a deadline of its own, such as --timeout 2m, in place of ob's limit on a request";
 
@@ -1284,6 +1292,7 @@ impl Call<'_> {
                     ));
                 }
             };
+            let mut unchosen = None;
             if let Some(ch) = &challenge {
                 // What ob holds answers it, so the binding is asked again
                 // with that, as the call would be (panel-ob ruling 3); or a
@@ -1292,6 +1301,10 @@ impl Call<'_> {
                     Unasked::Next(answer) => {
                         self.say_replaced(context.as_ref(), &answer);
                         Some(held.answered(answer)?)
+                    }
+                    Unasked::Changes(place) => {
+                        unchosen = Some(changes(&place));
+                        None
                     }
                     _ if self.opts.may_ask() => {
                         Some(self.acquire(ch, context.as_ref(), None, held).await?)
@@ -1322,7 +1335,9 @@ impl Call<'_> {
                 let written = crate::output::result(answer, self.warnings);
                 crate::output::unless_gone(written).map_err(Error::output)?;
                 if let Some(ch) = &challenge {
-                    return Err(self.unmet(ch, context.as_ref()));
+                    let mut err = self.unmet(ch, context.as_ref());
+                    err.details.splice(0..0, unchosen);
+                    return Err(err);
                 }
                 return Ok(Some(0));
             }
@@ -1457,11 +1472,31 @@ impl Call<'_> {
         let Some(answer) = prompt::held(ch, held.values.as_ref(), document) else {
             return Ok(Unasked::Lacking);
         };
-        Ok(if held.carried(&answer.value) {
-            Unasked::Given
-        } else {
-            Unasked::Next(answer)
-        })
+        if held.carried(&answer.value) {
+            return Ok(Unasked::Given);
+        }
+        // An answer that gives another value where the caller gave one,
+        // such as the one server a description declares in place of a
+        // server.url that names none, changes the caller's choice: ob gives
+        // it only where the kind can say what it replaced, as it can of a
+        // security alternative, and otherwise answers nothing.
+        if let Some(held) = &held.values
+            && let Some(place) = changed(
+                held.value().value().view(),
+                answer.value.value().value().view(),
+            )
+        {
+            let source = self.binding.source().data();
+            let carried = held.value().value();
+            let answer_value = answer.value.value().value();
+            if (self.provider)
+                .replaced(source.as_ref(), carried, answer_value)
+                .is_none()
+            {
+                return Ok(Unasked::Changes(place));
+            }
+        }
+        Ok(Unasked::Next(answer))
     }
     /// Say, once a call, when an answer ob gives from what it holds,
     /// unasked, replaces a choice the context the attempt carried,
@@ -1517,6 +1552,11 @@ impl Call<'_> {
             Unasked::Next(answer) => {
                 self.say_replaced(context, &answer);
                 return held.answered(answer);
+            }
+            Unasked::Changes(place) => {
+                let mut err = self.missing(ch, context, rejected);
+                err.details.insert(0, changes(&place));
+                return Err(err);
             }
             Unasked::Given => true,
             Unasked::Lacking => false,
@@ -1623,6 +1663,32 @@ enum Unasked {
     Given,
     /// No answer, or more than one.
     Lacking,
+    /// One answer, which changes the value the caller gave at this member,
+    /// by its dotted name, and which the kind cannot describe.
+    Changes(String),
+}
+/// The first member, by its dotted name, where `answer` gives another
+/// value than `held` does; a member only one of them holds is not compared.
+fn changed(held: openbindings::JsonRef<'_>, answer: openbindings::JsonRef<'_>) -> Option<String> {
+    let (Some(members), Some(_)) = (held.members(), answer.members()) else {
+        let same = held.to_owned().semantic_eq(&answer.to_owned()) == Some(true);
+        return (!same).then(String::new);
+    };
+    for member in members {
+        let Some(name) = member.name.as_str() else {
+            continue;
+        };
+        let Some(given) = answer.get(name) else {
+            continue;
+        };
+        if let Some(below) = changed(member.value, given) {
+            return Some(match below.is_empty() {
+                true => name.to_owned(),
+                false => format!("{name}.{below}"),
+            });
+        }
+    }
+    None
 }
 /// A stored object that ob context set would replace, as a hint
 /// describes it beside the challenge: set stores a whole object, so a

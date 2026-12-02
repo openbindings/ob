@@ -192,16 +192,6 @@ pub(crate) fn held(
         _ => None,
     }
 }
-/// Ask for the object a challenge's schema describes, walking the schema as
-/// ob reads it ([challenge], C1): a value the schema fixes is supplied as it
-/// is, as is one ob holds, `held`, that the schema accepts where what it
-/// holds settles it; a choice among titled alternatives is a menu; and
-/// every other value is asked for on its own, a nested one too, a secret
-/// without echo. What ob cannot walk is asked for whole, without echo. An
-/// answer that fails the schema the challenge gives it, or that is not the
-/// JSON its type needs, is never used or stored: ob says why, without the
-/// value, and asks for it again. What the schema says of a value is
-/// `from`'s ([speaker]).
 /// The code of the error [acquire] ends with when a person gives no value
 /// for one the challenge requires: the challenge's own, since it is still
 /// unmet.
@@ -223,6 +213,16 @@ fn empty(shown: &str, again: &mut bool) -> Result<()> {
     )?;
     Ok(())
 }
+/// Ask for the object a challenge's schema describes, walking the schema as
+/// ob reads it ([challenge], C1): a value the schema fixes is supplied as it
+/// is, as is one ob holds, `held`, that the schema accepts where what it
+/// holds settles it; a choice among titled alternatives is a menu; and
+/// every other value is asked for on its own, a nested one too, a secret
+/// without echo. What ob cannot walk is asked for whole, without echo. An
+/// answer that fails the schema the challenge gives it, or that is not the
+/// JSON its type needs, is never used or stored: ob says why, without the
+/// value, and asks for it again. What the schema says of a value is
+/// `from`'s ([speaker]).
 pub(crate) async fn acquire(
     challenge: &ContextChallenge,
     from: &str,

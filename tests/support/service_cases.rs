@@ -995,6 +995,31 @@ fn a_challenge_answered_unasked_replays_file_and_standard_input() {
             .exact(0, &format!("{value}\n"), "using binding b\n");
     }
 }
+/// ob answers a challenge from what it holds and what the schema fixes, but
+/// never by changing a value the caller gave: a server the caller named
+/// that the binding does not accept is refused with why, not swapped for
+/// the one the binding offers.
+#[test]
+fn an_unasked_answer_never_changes_a_value_the_caller_gave() {
+    let d = Dir::new();
+    d.echo("one-server", "fixture.echo", "");
+    d.run(&["invoke", "echo", "echo", "--no-input"], "").exact(
+        0,
+        "\"https://a.test\"\n",
+        "using binding b\n",
+    );
+    fs::write(
+        d.path("ctx.json"),
+        r#"{"server":{"url":"https://elsewhere.test"}}"#,
+    )
+    .unwrap();
+    let call = ["invoke", "echo", "echo", "--context", "@ctx.json"];
+    d.run(&call, "").exact(
+        3,
+        "",
+        "using binding b\nerror: b needs different context for s: Choose the operation server to send the request to. (CONTEXT_REQUIRED)\n  the context gives a server.url the binding does not accept, and ob does not choose another in its place\nhint: ob invoke echo echo --preflight prints what to supply; correct the object in ctx.json\n",
+    );
+}
 /// `@file`, as a hint gives it: quoted for the shell it is written for, as
 /// PowerShell, on Windows, needs a leading `@` to be.
 fn at(file: &str) -> String {

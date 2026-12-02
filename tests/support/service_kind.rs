@@ -294,6 +294,26 @@ impl BindingInvoker for Fixture {
                     }
                     io.send(first).await?;
                 }
+                // One declared server, which a challenge offers whenever
+                // context names another, as the OpenAPI kinds do of a
+                // server.url that names none (OA31-089).
+                "one-server" => {
+                    let url = r.context.as_ref().and_then(|c| {
+                        let url = c.value().value().get("server")?.get("url")?;
+                        url.as_str().map(str::to_owned)
+                    });
+                    if url.as_deref() != Some("https://a.test") {
+                        return Err(challenge_of(serde_json::json!({
+                            "message": "Choose the operation server to send the request to.",
+                            "schema": {"type": "object", "properties": {"server": {
+                                "type": "object",
+                                "properties": {"url": {"const": "https://a.test"}},
+                                "required": ["url"]
+                            }}, "required": ["server"]}
+                        })));
+                    }
+                    io.send(output(r#""https://a.test""#)).await?;
+                }
                 "late-refusal" => {
                     io.send(output("1")).await?;
                     return Err(InvocationError::new(
