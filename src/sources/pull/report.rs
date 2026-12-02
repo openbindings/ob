@@ -868,11 +868,16 @@ impl Steps {
         // that moved passes it (panel g16, Opus 2). Whether the data follows
         // the service or holds a copy is the kind's to say, and the Kind
         // Descriptor says it only in words, so the route is a purpose the
-        // reader takes or leaves. ob reads no URL from the data, so <data>
-        // stands for it. The hint is the re-add's, so it is given only where
-        // ob source add can run, for a kind whose check this ob runs
-        // (e2e8-ci F3).
-        if mode == Mode::Check && super::verdict(&p.report) == Status::Done && p.re_add {
+        // reader takes or leaves. A source of a kind --from adds under that
+        // holds a location is re-added from the description there, which
+        // --from fetches again; otherwise <data> stands for the data, since
+        // ob reads no URL from it. The hint is the re-add's, so it is given
+        // only where ob source add can run, for a kind whose check this ob
+        // runs (e2e8-ci F3).
+        if mode == Mode::Check
+            && super::verdict(&p.report) == Status::Done
+            && let Some(re_add) = &p.re_add
+        {
             let mut what = format!(
                 "the check compared {}'s bindings with the source data the document holds",
                 text::visible(&row.key)
@@ -883,12 +888,21 @@ impl Steps {
                     json::quoted(&form.title)
                 ));
             }
-            self.compared.push(format!(
-                "{what}; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add {} {} --kind {} --replace --data '<data>' --dry-run",
+            let add = format!(
+                "ob source add {} {}",
                 hint_document(one(m, "obi")),
-                text::shell(&row.key),
-                text::shell(&row.kind)
-            ));
+                text::shell(&row.key)
+            );
+            self.compared.push(match re_add {
+                ReAdd::From(location) => format!(
+                    "{what}; to see whether the description at its location now changes the source, re-add it from there with --dry-run:\n    {add} --from {} --replace --dry-run",
+                    text::hint_url(location)
+                ),
+                ReAdd::Data => format!(
+                    "{what}; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    {add} --kind {} --replace --data '<data>' --dry-run",
+                    text::shell(&row.kind)
+                ),
+            });
         }
     }
     /// The remedy for a conflict, as the pull page lists them (item 27). When

@@ -1342,6 +1342,48 @@ fn a_location_only_source_is_refused_with_the_way_to_embed_it() {
     );
 }
 
+/// A passing check re-adds a source that holds a location from the
+/// description there, which --from fetches again, a location whose query
+/// messages hide as the placeholder; one with no location keeps the data's
+/// placeholder.
+#[test]
+fn a_passing_check_re_adds_a_located_source_from_its_location() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    work.file(
+        "api.yaml",
+        tasks_yaml("3.1.0", Some("https://api.example.test/v1")),
+    );
+    let compared =
+        "hint: the check compared api's bindings with the source data the document holds";
+    for (location, again) in [
+        (
+            Some("https://api.example.test/openapi.yaml"),
+            "to see whether the description at its location now changes the source, re-add it from there with --dry-run:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.yaml --replace --dry-run\n",
+        ),
+        (
+            Some("https://api.example.test/openapi.yaml?key=secret"),
+            "re-add it from there with --dry-run:\n    ob source add doc.obi.json api --from '<url>' --replace --dry-run\n",
+        ),
+        (
+            None,
+            "to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add doc.obi.json api --kind local.openapi-3.1.r3 --replace --data '<data>' --dry-run\n",
+        ),
+    ] {
+        let mut args = add_from("doc.obi.json", "api", "api.yaml");
+        args.extend(["--replace".into(), "--pull".into()]);
+        if let Some(location) = location {
+            args.extend(["--location".into(), location.into()]);
+        }
+        run_owned(&work, &args, 0);
+        let output = work.run(&["source", "pull", "doc.obi.json", "--check"], 0);
+        let said = notes(&output);
+        assert!(said.contains(compared), "{location:?}: {said}");
+        assert!(said.ends_with(again), "{location:?}: {said}");
+        assert!(!said.contains("secret"), "{said}");
+    }
+}
+
 #[test]
 fn pull_with_add_writes_once_and_reports_both() {
     let work = Work::new();

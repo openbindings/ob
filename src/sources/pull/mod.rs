@@ -45,10 +45,10 @@ struct Pulled {
     /// The titled form of the kind's source-data schema the source's data
     /// takes, by the kind's title, read for --check.
     form: Option<Form>,
-    /// Whether a passing --check offers to re-add the source with other
-    /// data: the document holds data for it, and this ob runs the kind's
-    /// check, which ob source add needs.
-    re_add: bool,
+    /// How a passing --check offers to re-add the source with other data,
+    /// when it does: the document holds data for it, and this ob runs the
+    /// kind's check, which ob source add needs.
+    re_add: Option<ReAdd>,
     /// The pull run again once the proposals a conflict waited on were applied.
     after: Option<After>,
     /// For each entry the latest report omits, in its order, what a conflict
@@ -56,6 +56,13 @@ struct Pulled {
     differs: Vec<Option<Differs>>,
     /// The kind's schemas of the data the run may write.
     schemas: data::Schemas,
+}
+/// How a passing --check re-adds a source: from the description at its
+/// stored location, which --from fetches again, for a kind --from adds
+/// under; or with other data, which ob cannot read from the source's.
+enum ReAdd {
+    From(String),
+    Data,
 }
 /// A titled alternative of the kind's source-data schema: its title, as
 /// the kind wrote it.
@@ -82,7 +89,7 @@ struct Observed {
     acquired: Option<Context>,
     used: Option<Context>,
     form: Option<Form>,
-    re_add: bool,
+    re_add: Option<ReAdd>,
     schemas: data::Schemas,
 }
 /// Why a source was not pulled: the reason a skipped row's JSON gives, and
@@ -746,7 +753,14 @@ impl Command<'_> {
             .ok_or_else(|| unreadable(Error::usage("missing source")))?;
         // ob source add refuses a kind whose description, from the provider
         // pull uses too, has no check.
-        let re_add = source.value().get("data").is_some() && kind_description.check().is_some();
+        let data = source.value().get("data");
+        let re_add = (data.is_some() && kind_description.check().is_some()).then(|| {
+            let location = data
+                .and_then(|data| data.get("location"))
+                .and_then(JsonRef::as_str)
+                .filter(|location| from::KINDS.contains(&kind) && obi::is_url(location));
+            location.map_or(ReAdd::Data, |location| ReAdd::From(location.to_owned()))
+        });
         // A check reads the form the source's data takes; a run that writes
         // keeps the schemas of what it writes.
         let (form, schemas) = if flag(m, "check") {
@@ -846,7 +860,6 @@ impl Command<'_> {
                     // A source that holds only a location gets the way to
                     // embed its description, in place of what the kind reads.
                     let code = crate::kinds::kind_code(&e).unwrap_or_default();
-                    let data = source.value().get("data");
                     if let Some(fetch) = from::unfetched(kind, code, data, |from| {
                         format!(
                             "ob source add {} {}{from} --replace",
