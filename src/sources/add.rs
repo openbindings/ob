@@ -392,8 +392,10 @@ fn unrouted(delegate: &Provider, cause: &crate::kinds::Cause) -> Error {
 }
 /// The command that makes this attempt again, as given (STYLE S6): the
 /// data inline or as @FILE, as typed, and `'<data>'` for data read from
-/// standard input, which cannot be read twice, or `data` in its place; and
-/// each option that decides what the attempt writes.
+/// standard input, which cannot be read twice, or `data` in its place; or
+/// the description --from read, `'<file>'` for standard input, with its
+/// --location, a URL whose query messages hide being `'<url>'`; and each
+/// option that decides what the attempt writes.
 fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>) -> String {
     let given = match (arg(m, "from"), data) {
         (Some(from), None) => {
@@ -403,7 +405,14 @@ fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>) -> String {
                 from => text::document_argument(from),
             };
             let location = arg(m, "location")
-                .map(|location| format!(" --location {}", text::shell(location)))
+                .map(|location| {
+                    let location = if text::public_url(location) == location {
+                        text::shell(location)
+                    } else {
+                        "'<url>'".into()
+                    };
+                    format!(" --location {location}")
+                })
                 .unwrap_or_default();
             format!(" --from {from}{location}")
         }
@@ -445,7 +454,7 @@ fn command(m: &ArgMatches, kind: Option<&str>, given: &str) -> String {
         command.push_str(&format!(" --kind {}", text::shell(kind)));
     }
     command.push_str(given);
-    for option in ["replace", "keep-context", "yes", "dry-run"] {
+    for option in ["replace", "keep-context", "pull", "yes", "dry-run"] {
         if flag(m, option) {
             command.push_str(&format!(" --{option}"));
         }

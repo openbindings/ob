@@ -82,8 +82,9 @@ pub(crate) enum Purpose {
     Document,
     Schema,
     /// An OpenAPI description, read as the OpenAPI kinds retrieve one
-    /// (OA31-014, OA31-015): no `Accept`, and only a complete final `200`
-    /// gives it.
+    /// (OA31-014, OA31-015): no `Accept` of ob's own, and only a complete
+    /// final `200` gives it. The client's default `Accept: */*` may go out,
+    /// which RFC 9110 §12.5.1 reads as no preference.
     Description,
 }
 impl Purpose {
