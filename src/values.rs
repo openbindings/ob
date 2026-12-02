@@ -406,7 +406,10 @@ impl Side {
 /// The SDK's verdict on a value, in one wording for one situation (STYLE
 /// S4): each problem worded from `value`, the value checked, when ob holds
 /// it; otherwise, as for an output value the SDK withheld during a call,
-/// a problem names it only as "the value". Problems are in [pointer_order].
+/// a problem names it only as "the value". A failed `anyOf`, or a `oneOf`
+/// no alternative satisfied, is followed down to the problems of the
+/// alternative that came closest ([reached]), each saying where it was
+/// reached. Problems are in [pointer_order].
 pub(crate) fn judged(
     outcome: &ValueOutcome,
     value: Option<&JsonValue>,
@@ -414,21 +417,40 @@ pub(crate) fn judged(
 ) -> Outcome {
     match outcome {
         ValueOutcome::Satisfies => Outcome::Satisfies,
-        ValueOutcome::Fails { problems, .. } => {
-            let mut problems: Vec<Problem> = problems
+        ValueOutcome::Fails {
+            problems,
+            problems_complete,
+            ..
+        } => {
+            let mut leaves = Vec::new();
+            for p in problems {
+                reached(p, &mut Vec::new(), &mut leaves);
+            }
+            let mut problems: Vec<Problem> = leaves
                 .iter()
-                .map(|p| match value {
-                    Some(value) => problem(p, value, document),
-                    None => Problem {
-                        pointer: p.instance.clone(),
-                        place: None,
-                        code: p.code.clone(),
-                        keyword: keyword(p).to_owned(),
-                        message: described(p, "the value".to_owned(), schemas(p, document))
-                            .unwrap_or_else(|| p.message.clone()),
-                        // The value is not at hand to tell an object.
-                        scalar: None,
-                    },
+                .map(|(p, through)| {
+                    let mut worded = match value {
+                        Some(value) => problem(p, value, document),
+                        None => Problem {
+                            pointer: p.instance.clone(),
+                            place: None,
+                            code: p.code.clone(),
+                            keyword: keyword(p).to_owned(),
+                            message: described(p, "the value".to_owned(), schemas(p, document))
+                                .unwrap_or_else(|| p.message.clone()),
+                            // The value is not at hand to tell an object.
+                            scalar: None,
+                        },
+                    };
+                    worded
+                        .message
+                        .push_str(&within(p, through, *problems_complete));
+                    // One alternative's type is not what the whole value
+                    // must be, which the hint after a scalar says.
+                    if !through.is_empty() {
+                        worded.scalar = None;
+                    }
+                    worded
                 })
                 .collect();
             // Stable, so problems at one place keep the SDK's order.
@@ -438,6 +460,114 @@ pub(crate) fn judged(
         ValueOutcome::Undefined { detail } => undefined(detail.clone()),
         ValueOutcome::NoVerdict { detail } => no_verdict(detail, document),
     }
+}
+
+/// An alternative a problem was reached through: the failed `anyOf` or
+/// `oneOf`, the index of the alternative followed, and how many it has.
+#[derive(Clone, Copy)]
+struct Through<'a> {
+    applicator: &'a ValueProblem,
+    index: usize,
+    of: usize,
+}
+
+/// The problems `problem` comes down to (AL-006), each with the
+/// alternatives it was reached through, outermost first, added to `out`: a
+/// failed `anyOf`, or a `oneOf` no alternative satisfied, whose
+/// alternatives the evaluator gave, comes down to the problems of the one
+/// that came closest ([closest]), each followed the same way; any other
+/// problem comes down to itself. The evaluator nests at most 30 lists.
+fn reached<'a>(
+    problem: &'a ValueProblem,
+    through: &mut Vec<Through<'a>>,
+    out: &mut Vec<(&'a ValueProblem, Vec<Through<'a>>)>,
+) {
+    if let Some(ValueProblemDetails::Alternatives { problems }) = &problem.details
+        && let Some(index) = closest(problems)
+    {
+        through.push(Through {
+            applicator: problem,
+            index,
+            of: problems.len(),
+        });
+        for nested in &problems[index] {
+            reached(nested, through, out);
+        }
+        through.pop();
+    } else {
+        out.push((problem, through.clone()));
+    }
+}
+
+/// The alternative that came closest, by a simple rule: the one whose
+/// problems, nested ones included, reach the deepest location in the value
+/// ([reach]); of those, the one with the fewest problems of its own; of
+/// those, the first. One with no problems listed, whose evidence the
+/// evaluator could not keep, is never chosen; None when none has any.
+fn closest(alternatives: &[Vec<ValueProblem>]) -> Option<usize> {
+    (alternatives.iter().enumerate())
+        .filter(|(_, problems)| !problems.is_empty())
+        .max_by(|(i, a), (j, b)| {
+            (reach(a).cmp(&reach(b)))
+                .then(b.len().cmp(&a.len()))
+                .then(j.cmp(i))
+        })
+        .map(|(index, _)| index)
+}
+
+/// How deep in the value `problems` and the problems nested in their
+/// alternatives reach: the most reference tokens in a location, where a
+/// missing member's location is the one it would have, one below the
+/// object `required` is reported at, so an alternative the value lacks a
+/// member of reaches as deep as one that rejects a member it has.
+fn reach(problems: &[ValueProblem]) -> usize {
+    let slash = u16::from(b'/');
+    let reached = |p: &ValueProblem| {
+        let missing = usize::from(p.code == "required");
+        let own = missing + p.instance.utf16_units().filter(|u| *u == slash).count();
+        let nested = match &p.details {
+            Some(ValueProblemDetails::Alternatives { problems }) => {
+                problems.iter().map(|list| reach(list)).max().unwrap_or(0)
+            }
+            _ => 0,
+        };
+        own.max(nested)
+    };
+    problems.iter().map(reached).max().unwrap_or(0)
+}
+
+/// What a problem's message says after its own words of where it was
+/// reached ([reached]), each alternative outermost first, by its keyword
+/// and zero-based index as the schema's pointer names it: `; in anyOf/0 at
+/// /, the closest of 2 failing alternatives`. When the evaluator's detail
+/// is incomplete, it says so: for an `anyOf` or `oneOf` it gave no
+/// alternatives of, that it gave none; for a problem reached through
+/// alternatives, that another may be closer.
+fn within(problem: &ValueProblem, through: &[Through<'_>], complete: bool) -> String {
+    let mut said: Vec<String> = through
+        .iter()
+        .map(|t| {
+            let which = match t.of {
+                1 => "its only alternative".to_owned(),
+                of => format!("the closest of {of} failing alternatives"),
+            };
+            format!(
+                "in {}/{} at {}, {which}",
+                crate::text::visible(&t.applicator.code),
+                t.index,
+                crate::text::at(&t.applicator.instance)
+            )
+        })
+        .collect();
+    let applicator = matches!(problem.code.as_str(), "anyOf" | "oneOf");
+    if !complete && applicator && problem.details.is_none() {
+        said.push("the evaluator gave no detail of its alternatives within its limits".into());
+    } else if !complete && !through.is_empty() {
+        said.push(
+            "the evaluator's detail is incomplete, so another alternative may be closer".into(),
+        );
+    }
+    said.iter().map(|s| format!("; {s}")).collect()
 }
 
 /// Pointers in the order a reader looks for them: token by token, array
@@ -619,6 +749,13 @@ fn described(problem: &ValueProblem, it: String, schemas: Option<JsonRef<'_>>) -
         }
         ("uniqueItems", _) => format!("{it} has repeated items"),
         ("anyOf", _) => "the value satisfies none of the alternatives".to_owned(),
+        ("oneOf", Some(D::Matched { alternatives })) => {
+            let named: Vec<String> = alternatives.iter().map(|i| format!("oneOf/{i}")).collect();
+            format!(
+                "the value satisfies {}, and must satisfy only one",
+                crate::text::series(&named, "and")
+            )
+        }
         ("oneOf", _) => "the value does not satisfy exactly one of the alternatives".to_owned(),
         ("not", _) => "the value satisfies a schema it must not".to_owned(),
         ("falseSchema", _) => disallowed_member(problem, schemas)
@@ -1207,5 +1344,195 @@ mod tests {
             error,
             "--input 1 is not JSON: expected a JSON value at byte 3"
         );
+    }
+
+    /// Each problem's line for one value checked against an operation's
+    /// output schema in a document with `schemas`, by ob with the value at
+    /// hand and as the SDK reports it during a call.
+    fn lines(output: &str, schemas: &str, value: &str) -> (Vec<String>, Vec<String>) {
+        let text = format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"o":{{"output":{output}}}}},"schemas":{schemas}}}"#
+        );
+        let loaded = crate::obi::Versioned::from_bytes(text.into_bytes())
+            .loaded("doc")
+            .expect("a 0.2 document");
+        let document = loaded.validation.conformant().expect("conformant");
+        let side = Side::output(&document.operations()[0]);
+        let value = JsonValue::parse(value).unwrap();
+        let lines = |outcome| match outcome {
+            Outcome::Fails(problems) => problems.iter().map(|p| p.line(None)).collect(),
+            _ => panic!("the value fails"),
+        };
+        let Some(Ok(prepared)) = &side.0 else {
+            panic!("prepared")
+        };
+        (
+            lines(side.check(&value, &document)),
+            lines(judged(&prepared.explain(&value), None, &document)),
+        )
+    }
+
+    /// AL-006, AL-042: an output that fails a failed anyOf, or a oneOf no
+    /// alternative satisfied, is named at its deepest failing location, in
+    /// the alternative that came closest, which is said with the others'
+    /// failing, with the value at hand or not. The shapes are adoption
+    /// round 2's: Galaxy's planet, GitHub's archived_by beside type null,
+    /// GitHub's contents in another representation, and NWS's forecast.
+    #[test]
+    fn a_failed_alternative_is_named_at_its_deepest_failing_location() {
+        let galaxy = r##"{"anyOf":[{"type":"object","required":["satellites"],"properties":{"satellites":{"type":"array","items":{"$ref":"#/schemas/satellite"}}}},{"type":"string"}]}"##;
+        let satellite = r#"{"satellite":{"type":"object","properties":{"orbit":{"type":"object","properties":{"planet":{"type":"object"}}}}}}"#;
+        let (at_hand, during_call) = lines(
+            galaxy,
+            satellite,
+            r#"{"satellites":[{"orbit":{"planet":null}}]}"#,
+        );
+        let within = "; in anyOf/0 at /, the closest of 2 failing alternatives";
+        assert_eq!(
+            (at_hand, during_call),
+            (
+                vec![format!(
+                    "at /satellites/0/orbit/planet: type: null is not an object{within}"
+                )],
+                vec![format!(
+                    "at /satellites/0/orbit/planet: type: the value is not an object{within}"
+                )],
+            )
+        );
+        let labels = r##"{"type":"array","items":{"type":"object","properties":{"labels":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"name":{"type":"string"},"archived_by":{"allOf":[{"$ref":"#/schemas/user"}],"type":"null"}}}]}}}}}"##;
+        let (at_hand, _) = lines(
+            labels,
+            r#"{"user":{"type":"object","properties":{"login":{"type":"string"}}}}"#,
+            r#"[{"labels":[{"name":"bug","archived_by":null}]}]"#,
+        );
+        assert_eq!(
+            at_hand,
+            [
+                "at /0/labels/0/archived_by: type: null is not an object; in oneOf/1 at /0/labels/0, the closest of 2 failing alternatives"
+            ]
+        );
+        // Every alternative reaches /type but the directory's, which is an
+        // array; of those, the symlink's has the fewest problems and comes
+        // before the submodule's.
+        let entry = |kind: &str, extra: &str| {
+            format!(
+                r#"{{"type":"object","required":["type","name"{extra}],"properties":{{"type":{{"enum":["{kind}"]}},"name":{{"type":"string"}}}}}}"#
+            )
+        };
+        let contents = format!(
+            r#"{{"anyOf":[{{"type":"string"}},{{"oneOf":[{{"type":"array"}},{},{},{}]}}]}}"#,
+            entry("file", r#","encoding","content""#),
+            entry("symlink", r#","target""#),
+            entry("submodule", r#","submodule_git_url""#),
+        );
+        let (at_hand, _) = lines(
+            &contents,
+            "{}",
+            r#"{"type":"dir","name":"api","entries":[]}"#,
+        );
+        let within = "; in anyOf/1 at /, the closest of 2 failing alternatives; in oneOf/2 at /, the closest of 4 failing alternatives";
+        assert_eq!(
+            at_hand,
+            [
+                format!(r#"at /: required: "target" is missing{within}"#),
+                format!(r#"at /type: enum: the string is not one of "symlink"{within}"#),
+            ]
+        );
+        let forecast = r#"{"anyOf":[
+            {"type":"object","properties":{"properties":{"type":"object","properties":{"periods":{"type":"array","items":{"type":"object","properties":{
+                "temperatureTrend":{"enum":["rising","falling"]},"windDirection":{"enum":["N","S"]}}}}}}}},
+            {"type":"object","required":["@context","periods"]},
+            {"type":"string","contentEncoding":"base64"}]}"#;
+        let (at_hand, _) = lines(
+            forecast,
+            "{}",
+            r#"{"properties":{"periods":[{"temperatureTrend":null,"windDirection":"N"},{"temperatureTrend":null,"windDirection":""}]}}"#,
+        );
+        let within = "; in anyOf/0 at /, the closest of 3 failing alternatives";
+        assert_eq!(
+            at_hand,
+            [
+                format!(
+                    r#"at /properties/periods/0/temperatureTrend: enum: null is not one of "rising", "falling"{within}"#
+                ),
+                format!(
+                    r#"at /properties/periods/1/temperatureTrend: enum: null is not one of "rising", "falling"{within}"#
+                ),
+                format!(
+                    r#"at /properties/periods/1/windDirection: enum: the string is not one of "N", "S"{within}"#
+                ),
+            ]
+        );
+    }
+
+    /// The closest alternative reaches deepest, then has the fewest
+    /// problems of its own, then comes first. A oneOf several alternatives
+    /// satisfy names them, and an alternative that is the only one says so.
+    #[test]
+    fn the_closest_alternative_is_the_deepest_then_the_fewest_then_the_first() {
+        let only = |output: &str, value: &str| lines(output, "{}", value).0;
+        assert_eq!(
+            only(
+                r#"{"anyOf":[{"required":["a","b"]},{"required":["c"]}]}"#,
+                "{}"
+            ),
+            [
+                r#"at /: required: "c" is missing; in anyOf/1 at /, the closest of 2 failing alternatives"#
+            ]
+        );
+        assert_eq!(
+            only(r#"{"anyOf":[{"type":"string"},{"type":"integer"}]}"#, "{}"),
+            [
+                "at /: type: the object is not a string; in anyOf/0 at /, the closest of 2 failing alternatives"
+            ]
+        );
+        assert_eq!(
+            only(
+                r#"{"oneOf":[{"type":"integer"},{"minimum":0},{"type":"string"}]}"#,
+                "1"
+            ),
+            ["at /: oneOf: the value satisfies oneOf/0 and oneOf/1, and must satisfy only one"]
+        );
+        assert_eq!(
+            only(
+                r#"{"anyOf":[{"properties":{"a":{"type":"string"}}}],"type":"object"}"#,
+                r#"{"a":1}"#
+            ),
+            ["at /a: type: 1 is not a string; in anyOf/0 at /, its only alternative"]
+        );
+    }
+
+    /// When the evaluator's detail is incomplete, ob says so: an anyOf
+    /// whose alternatives it could not keep says it gave none, and a
+    /// problem reached through alternatives that another may be closer.
+    #[test]
+    fn incomplete_detail_of_alternatives_is_said() {
+        let wide = (0..1000)
+            .map(|i| format!(r#"{{"const":{i}}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let (at_hand, _) = lines(&format!(r#"{{"anyOf":[{wide}]}}"#), "{}", r#""x""#);
+        assert_eq!(
+            at_hand,
+            [
+                "at /: anyOf: the value satisfies none of the alternatives; the evaluator gave no detail of its alternatives within its limits"
+            ]
+        );
+        // 34 items and two alternatives each pass the evaluator's 100
+        // problems: 33 items keep their alternatives.
+        let items = r#"{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"null"}]}}"#;
+        let value = format!("[{}]", vec!["1"; 34].join(","));
+        let (at_hand, _) = lines(items, "{}", &value);
+        let reached = "; in anyOf/0 at /0, the closest of 2 failing alternatives; the evaluator's detail is incomplete, so another alternative may be closer";
+        assert_eq!(at_hand.len(), 34);
+        assert_eq!(
+            at_hand[0],
+            format!("at /0: type: 1 is not a string{reached}")
+        );
+        let cut: Vec<_> = at_hand
+            .iter()
+            .filter(|line| line.contains("gave no detail"))
+            .collect();
+        assert_eq!(cut.len(), 1, "{at_hand:?}");
     }
 }

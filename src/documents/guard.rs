@@ -539,6 +539,28 @@ mod tests {
         );
     }
 
+    // AL-006: an example that fails a failed anyOf is named at its deepest
+    // failing location, in the alternative that came closest, located in
+    // the document there, as ob validate and ob invoke name it.
+    #[test]
+    fn an_example_failing_its_alternatives_is_located_where_it_fails_deepest() {
+        let op = r#""output":{"anyOf":[{"type":"object","properties":{"orbit":{"type":"object","properties":{"planet":{"type":"object"}}}}},{"type":"string"}]}"#;
+        let before = loaded(&format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"o":{{{op}}}}}}}"#
+        ));
+        let after = Document::parse(format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"o":{{{op},"examples":{{"e":{{"output":{{"orbit":{{"planet":null}}}}}}}}}}}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            lines(&Guard::named("pull").check(&before, &after).unwrap()),
+            [
+                "warning: example e of o: the pull added its output value, which fails the output schema",
+                "  doc:1:229: type: null is not an object; in anyOf/0 at /, the closest of 2 failing alternatives (at /orbit/planet)",
+            ]
+        );
+    }
+
     // An example that satisfied its schema and fails after the edit keeps
     // the place in the value where it fails (e2e-provider: at /notes), and is
     // located in the edited document.
