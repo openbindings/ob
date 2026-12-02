@@ -48,7 +48,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                 }))
                 .with_refusal_reason(Rc::new(move |request, input| {
                     match explain.pre_request(request, input) {
-                        Ok(PreRequest::Refused(reason)) => Some(reason.into()),
+                        Ok(PreRequest::Refused(reason)) => Some(reason.to_string()),
                         _ => None,
                     }
                 }))

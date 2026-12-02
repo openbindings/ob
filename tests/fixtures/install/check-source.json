@@ -101,7 +101,7 @@
     },
     "SourceEntry": {
       "type": "object",
-      "description": "A sources entry as an OpenBindings 0.2 document carries it: the kind, the data the kind stands behind, and a description the kind derives. Absent data and present JSON null are distinct. Only core source fields and x- extensions may appear; the open carrier schema does not fully check that boundary.",
+      "description": "A sources entry as an OpenBindings 0.2 document carries it: the kind, the data the kind stands behind, and a description the kind derives. Absent data and present JSON null are distinct. Only OpenBindings source fields and x- extensions may appear; the open carrier schema does not fully check that boundary.",
       "properties": {
         "kind": {
           "type": "string",

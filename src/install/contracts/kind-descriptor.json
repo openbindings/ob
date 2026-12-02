@@ -167,7 +167,7 @@
         },
         "SourceEntry": {
             "type": "object",
-            "description": "A sources entry as an OpenBindings 0.2 document carries it: the kind, the data the kind stands behind, and a description the kind derives. Absent data and present JSON null are distinct. Only core source fields and x- extensions may appear; the open carrier schema does not fully check that boundary.",
+            "description": "A sources entry as an OpenBindings 0.2 document carries it: the kind, the data the kind stands behind, and a description the kind derives. Absent data and present JSON null are distinct. Only OpenBindings source fields and x- extensions may appear; the open carrier schema does not fully check that boundary.",
             "properties": {
                 "kind": {
                     "type": "string",
@@ -190,7 +190,7 @@
     },
     "operations": {
         "openbindings.kind-descriptor.listKinds": {
-            "description": "Return the kinds this implementation reads, each with the operations it performs under it, named by their keys. The list is this implementation's claim about itself: a listed kind and key mean the implementation performs that operation under that kind; absence makes no claim. Kind equality is the core's exact string equality. This is a capability query and performs no operation under any kind.",
+            "description": "Return the kinds this implementation reads, each with the operations it performs under it, named by their keys. The list is this implementation's claim about itself: a listed kind and key mean the implementation performs that operation under that kind; absence makes no claim. OpenBindings compares kinds by exact string equality. This is a capability query and performs no operation under any kind.",
             "output": {
                 "type": "array",
                 "items": {
@@ -240,7 +240,7 @@
             }
         },
         "openbindings.kind-descriptor.describeKind": {
-            "description": "Describe one kind this implementation reads: its description, the operations this implementation performs under it, what its check and its pull do, and the schemas of its source data and binding data. The schemas are the two shapes the kind reads and are written to be filled: an application renders them as prompts, an agent fills them as it fills any schema. An absent sourceData means sources of the kind carry no data; an absent bindingData means its bindings carry none; an absent check means this implementation does not check entries of the kind. A kind this implementation does not read completes unsuccessfully. Kind equality is the core's exact string equality. This is a capability query and performs no operation under the kind.",
+            "description": "Describe one kind this implementation reads: its description, the operations this implementation performs under it, what its check and its pull do, and the schemas of its source data and binding data. The schemas are the two shapes the kind reads and are written to be filled: an application renders them as prompts, an agent fills them as it fills any schema. An absent sourceData means sources of the kind carry no data; an absent bindingData means its bindings carry none; an absent check means this implementation does not check entries of the kind. A kind this implementation does not read completes unsuccessfully. OpenBindings compares kinds by exact string equality. This is a capability query and performs no operation under the kind.",
             "input": {
                 "type": "object",
                 "properties": {

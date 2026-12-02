@@ -1110,7 +1110,7 @@ fn from_reads_json_and_yaml_from_a_file_and_standard_input() {
 }
 
 #[test]
-fn from_refuses_editions_without_a_kind_unquoted_keys_and_other_kinds() {
+fn from_refuses_editions_without_a_kind_composite_keys_and_other_kinds() {
     let work = Work::new();
     work.run(&["init", "doc.obi.json"], 0);
     let before = work.read("doc.obi.json");
@@ -1134,13 +1134,27 @@ fn from_refuses_editions_without_a_kind_unquoted_keys_and_other_kinds() {
         next.contains("api.yaml is an OpenAPI 3.2 description, which this ob has no kind for"),
         "{next}"
     );
-    // Decision 7: an unquoted status code is refused at its line, with the fix.
-    let unquoted = tasks_yaml("3.1.0", None).replace("'200':", "200:");
-    let said = refused(&unquoted, 2);
+    // A key that is a sequence names no member, and is refused at its line.
+    let composite = tasks_yaml("3.1.0", None).replace("'200':", "? [200, 201]\n        :");
+    let said = refused(&composite, 2);
     assert!(
-        said.contains("cannot read api.yaml: at line 10, column 9, a mapping key is not a string")
-            && said.contains("hint: quote it, as '200'"),
+        said.contains(
+            "cannot read api.yaml: at line 10, column 11, a mapping key is a sequence or a mapping"
+        ),
         "{said}"
+    );
+    // A status code written unquoted is the key "200", as the kind reads it.
+    work.file(
+        "api.yaml",
+        tasks_yaml("3.1.0", None).replace("'200':", "200:"),
+    );
+    work.run(&["init", "unquoted.obi.json"], 0);
+    run_owned(&work, &add_from("unquoted.obi.json", "api", "api.yaml"), 0);
+    let added: Value = serde_json::from_str(&work.read("unquoted.obi.json")).unwrap();
+    assert!(
+        added["sources"]["api"]["data"]["document"]["paths"]["/tasks"]["get"]["responses"]["200"]
+            .is_object(),
+        "{added}"
     );
     // Past the kinds' document limit, refused before it is parsed, with
     // both sizes when the file gives its own.

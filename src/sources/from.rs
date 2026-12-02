@@ -12,6 +12,7 @@ use crate::network;
 use dynamic_openapi_client::{
     Diagnostic, Document as OpenApi,
     diagnostics::{Code, DiagnosticReason, LimitKind, VersionReason, YamlReason},
+    graph::{DocumentBuilder, ResourceInput, YamlKeys},
     inspect::{Edition, ServerDescription},
 };
 use openbindings_openapi::{KIND_30, KIND_31};
@@ -61,7 +62,7 @@ pub(super) fn ingest(m: &ArgMatches, warnings: &Warnings) -> Result<Option<Inges
         .location
         .or_else(|| arg(m, "location").map(str::to_owned));
     let options = crate::kinds::openapi_options();
-    let description = OpenApi::parse(&read.bytes, location.as_deref(), options.limits)
+    let description = parse(&read.bytes, location.as_deref(), &options)
         .map_err(|d| unreadable(&what, &d, &read.bytes))?;
     let kind = kind(&what, &description, arg(m, "kind"))?;
     let data = data(&description, location.as_deref())?;
@@ -204,14 +205,30 @@ fn too_large(what: &str, size: Option<u64>, limit: usize) -> Error {
     ))
 }
 
+/// The description read as the kind reads it (OA31-012): JSON as JSON, else
+/// one YAML document, each scalar mapping key as its text, so a status code
+/// written `200:` is the key "200", the tolerance the kind names (adoption
+/// round, ruling 3). `location` is its retrieval URI and base.
+fn parse(
+    bytes: &[u8],
+    location: Option<&str>,
+    options: &openbindings_openapi::Options,
+) -> std::result::Result<OpenApi, Diagnostic> {
+    let input = match location {
+        Some(uri) => ResourceInput::at(uri, bytes.to_vec())?,
+        None => ResourceInput::anonymous(bytes.to_vec()),
+    }
+    .yaml_keys(YamlKeys::ScalarText);
+    let mut builder = DocumentBuilder::new(options.limits.clone(), options.graph_limits.clone());
+    let entry = builder.add(input)?;
+    builder.build(entry)
+}
+
 /// Why the loader could not read the description, in ob's words (STYLE
 /// S4), where it is: the line and column of the text read, counted in
 /// characters.
 fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
     use YamlReason as Y;
-    if let Some(refusal) = unquoted_key(what, diagnostic, read) {
-        return refusal;
-    }
     let why: String = match (diagnostic.code(), diagnostic.reason()) {
         (Code::UnsupportedYaml, Some(DiagnosticReason::Yaml(reason))) => match reason {
             Y::MultipleDocuments => "the text holds more than one YAML document".into(),
@@ -223,6 +240,9 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
             }
             Y::AliasCycle => "a YAML alias refers to the node that holds it".into(),
             Y::UnknownAlias => "a YAML alias names no anchor before it".into(),
+            // Scalar keys are read as their text; a sequence or mapping is
+            // no name.
+            Y::NonStringKey => "a mapping key is a sequence or a mapping".into(),
             _ => "it uses YAML that has no JSON value".into(),
         },
         (Code::InvalidUtf8, _) => "the text is not UTF-8".into(),
@@ -254,21 +274,6 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         _ => "it is not an OpenAPI description ob can read".into(),
     };
     Error::usage(format!("cannot read {what}: {}{why}", at(diagnostic, read)))
-}
-
-/// The refusal of a mapping key that is not a string, such as a status code
-/// written `200:` unquoted, at its line, with the fix: OAS §4.8.16.2 asks
-/// for the quotes, and the loader reads no other key (Decision 7). None for
-/// another failure.
-fn unquoted_key(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Option<Error> {
-    let reason = Some(&DiagnosticReason::Yaml(YamlReason::NonStringKey));
-    (diagnostic.reason() == reason).then(|| {
-        Error::usage(format!(
-            "cannot read {what}: {}a mapping key is not a string",
-            at(diagnostic, read)
-        ))
-        .hint("quote it, as '200'")
-    })
 }
 
 /// Where the loader found what it reports, before what it found: `at line
