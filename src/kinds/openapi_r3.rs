@@ -35,8 +35,10 @@ pub fn options() -> Options {
 /// The context that sends a call to a base URL of the caller's own in place
 /// of the servers the description declares (OA31-088, OA31-126), which a
 /// call that could not connect may need: one sole declared server can be
-/// wrong or a placeholder, and the kind asks for nothing then.
-const DESTINATION: &str = r#"its base URL as the context member server.baseUrl, such as {"server":{"baseUrl":"https://api.example.com"}}"#;
+/// wrong or a placeholder, and the kind asks for nothing then. Offered only
+/// where ob's options accept a caller's base URL, which is also when the
+/// kind's description, as ob kind shows it, names the member.
+const BASE_URL: &str = r#"its base URL as the context member server.baseUrl, such as {"server":{"baseUrl":"https://api.example.com"}}"#;
 
 /// The security alternative an answer elects in place of the one the
 /// context elected (OA31-100 step 1), as a set of scheme names: `the
@@ -112,34 +114,35 @@ pub(crate) fn adapter() -> OpenApi {
 pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transport: T) {
     let api = Rc::new(adapter().with_transport(transport));
     let check = validation::rule();
+    let base_url = options().caller_base_url;
     for kind in [KIND_31, KIND_30] {
         let explain = api.clone();
-        registry.register(
-            Provider::new(kind, "built-in", api.clone())
-                .with_checker(api.clone())
-                .with_puller(api.clone(), 0)
-                .with_invoker(api.clone(), 0)
-                .marked_preview()
-                .marked_one_value()
-                .marked_own_errors()
-                .with_binding_check(check.clone())
-                .with_target_input(Rc::new(|_, data| {
-                    data.get("input").is_none().then(|| Takes {
-                        types: vec!["object".into()],
-                        what: "the native HTTP request: path, query, header, cookie and body"
-                            .into(),
-                    })
-                }))
-                .with_refusal_reason(Rc::new(move |request, input| {
-                    match explain.pre_request(request, input) {
-                        Ok(PreRequest::Refused(reason)) => Some(reason.to_string()),
-                        _ => None,
-                    }
-                }))
-                .with_exchange(Rc::new(Exchange::current))
-                .with_destination(DESTINATION)
-                .with_replaced(Rc::new(reelected)),
-        );
+        let provider = Provider::new(kind, "built-in", api.clone())
+            .with_checker(api.clone())
+            .with_puller(api.clone(), 0)
+            .with_invoker(api.clone(), 0)
+            .marked_preview()
+            .marked_one_value()
+            .marked_own_errors()
+            .with_binding_check(check.clone())
+            .with_target_input(Rc::new(|_, data| {
+                data.get("input").is_none().then(|| Takes {
+                    types: vec!["object".into()],
+                    what: "the native HTTP request: path, query, header, cookie and body".into(),
+                })
+            }))
+            .with_refusal_reason(Rc::new(move |request, input| {
+                match explain.pre_request(request, input) {
+                    Ok(PreRequest::Refused(reason)) => Some(reason.to_string()),
+                    _ => None,
+                }
+            }))
+            .with_exchange(Rc::new(Exchange::current))
+            .with_replaced(Rc::new(reelected));
+        registry.register(match base_url {
+            true => provider.with_destination(BASE_URL),
+            false => provider,
+        });
     }
 }
 

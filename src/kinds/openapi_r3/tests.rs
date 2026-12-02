@@ -142,14 +142,28 @@ fn the_adapter_accepts_obs_options_and_they_hold_an_obi_worth() {
 
 /// A call that could make no connection is offered the context member
 /// that sends it to a base URL of the caller's own (OA31-126), in the
-/// form the member takes.
+/// form the member takes: the member ob's options accept, and the one the
+/// kind's description, which ob kind shows, names.
 #[test]
-fn the_destination_words_name_the_base_url_member_in_its_form() {
+fn the_destination_words_name_the_base_url_member_ob_accepts() {
+    use openbindings_kind_description::{DescribeKindRequest, KindDescriptor};
+    assert!(options().caller_base_url);
     let words = provider().destination().unwrap();
     let example = words.split_once("such as ").unwrap().1;
     let value: serde_json::Value = serde_json::from_str(example).unwrap();
     assert!(words.contains("the context member server.baseUrl"));
     assert!(value["server"]["baseUrl"].is_string());
+    for kind in [KIND_31, KIND_30] {
+        let described = adapter()
+            .handle_describe_kind(
+                DescribeKindRequest::new(kind).unwrap(),
+                CancellationToken::new(),
+            )
+            .into_inner()
+            .unwrap();
+        let text = described.description().as_str().unwrap().to_owned();
+        assert!(text.contains(" server.baseUrl, "), "{text}");
+    }
 }
 
 /// An answer that elects another security alternative than the context
