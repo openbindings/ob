@@ -790,23 +790,26 @@ fn write_checked(
 /// The context stored for `old`, the entry a replacement of the same kind
 /// replaces, when it is kept for the new entry (Decision 3): with
 /// --keep-context, or when the answer at a terminal is yes. A dry run asks
-/// nothing. Under the OpenAPI kinds credentials are keyed by origin, so a
-/// newer description cannot carry one to a server it did not name, and a
-/// stored server or security choice it no longer offers is asked again.
+/// nothing, and without either the record is not read, as before. A record
+/// ob cannot read is not kept: removing it then says why. Under the OpenAPI
+/// kinds credentials are keyed by origin, so a newer description cannot
+/// carry one to a server it did not name, and a stored server or security
+/// choice it no longer offers is asked again.
 fn kept(m: &ArgMatches, key: &str, old: JsonRef<'_>, same_kind: bool) -> Result<Option<Context>> {
     let path = one(m, "obi");
-    if !same_kind || path == "-" {
+    let flagged = flag(m, "keep-context");
+    let asked = !flag(m, "dry-run") && prompt::terminal();
+    if !same_kind || path == "-" || !(flagged || asked) {
         return Ok(None);
     }
-    let Some(context) = context::load(path, key, old)? else {
+    let Ok(Some(context)) = context::load(path, key, old) else {
         return Ok(None);
     };
-    let keep = flag(m, "keep-context")
-        || (!flag(m, "dry-run")
-            && prompt::yes(&format!(
-                "Keep the context stored for source {} for the new entry?",
-                text::visible(key)
-            ))?);
+    let keep = flagged
+        || prompt::yes(&format!(
+            "Keep the context stored for source {} for the new entry?",
+            text::visible(key)
+        ))?;
     Ok(keep.then_some(context))
 }
 /// What the add wrote, in one line: the entry's kind, description and size,
