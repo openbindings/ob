@@ -380,7 +380,7 @@
       }
     },
     "openbindings.kind-descriptor.listKinds": {
-      "description": "Return the kinds this implementation reads, each with the operations it performs under it, named by their keys. The list is this implementation's claim about itself: a listed kind and key mean the implementation performs that operation under that kind; absence makes no claim. Kind equality is the core's exact string equality. This is a capability query and performs no operation under any kind.",
+      "description": "Return the kinds this implementation reads, each with the operations it performs under it, named by their keys. The list is this implementation's claim about itself: a listed kind and key mean the implementation performs that operation under that kind; absence makes no claim. OpenBindings compares kinds by exact string equality. This is a capability query and performs no operation under any kind.",
       "output": {
         "type": "array",
         "items": {
@@ -430,7 +430,7 @@
       }
     },
     "openbindings.kind-descriptor.describeKind": {
-      "description": "Describe one kind this implementation reads: its description, the operations this implementation performs under it, what its check and its pull do, and the schemas of its source data and binding data. The schemas are the two shapes the kind reads and are written to be filled: an application renders them as prompts, an agent fills them as it fills any schema. An absent sourceData means sources of the kind carry no data; an absent bindingData means its bindings carry none; an absent check means this implementation does not check entries of the kind. A kind this implementation does not read completes unsuccessfully. Kind equality is the core's exact string equality. This is a capability query and performs no operation under the kind.",
+      "description": "Describe one kind this implementation reads: its description, the operations this implementation performs under it, what its check and its pull do, and the schemas of its source data and binding data. The schemas are the two shapes the kind reads and are written to be filled: an application renders them as prompts, an agent fills them as it fills any schema. An absent sourceData means sources of the kind carry no data; an absent bindingData means its bindings carry none; an absent check means this implementation does not check entries of the kind. A kind this implementation does not read completes unsuccessfully. OpenBindings compares kinds by exact string equality. This is a capability query and performs no operation under the kind.",
       "input": {
         "type": "object",
         "properties": {
@@ -614,7 +614,7 @@
     },
     "Binding": {
       "type": "object",
-      "description": "A binding as an OpenBindings 0.2 document carries it. It names a source; the source's kind gives the binding's data meaning. Absent data and present JSON null are distinct. Only core binding fields and x- extensions may appear; the open carrier schema does not fully check that boundary. Handling malformed carriers is implementation policy.",
+      "description": "A binding as an OpenBindings 0.2 document carries it. It names a source; the source's kind gives the binding's data meaning. Absent data and present JSON null are distinct. Only OpenBindings binding fields and x- extensions may appear; the open carrier schema does not fully check that boundary. Handling malformed carriers is implementation policy.",
       "properties": {
         "operation": {
           "type": "string",
@@ -893,7 +893,7 @@
             "dangerous",
             "non-breaking"
           ],
-          "description": "Only on a stale entry: the kind's judgment of the proposal's effect on a caller of the affected operation. breaking: a caller that satisfied the old input or relied on the old output may fail. dangerous: a caller may fail depending on how it was written. non-breaking: no caller is affected; a non-breaking proposal of only the input or output leaves the existing binding realizing its operation as core section 5.3 states realization, so the author may decline it without breaking the claim, while a proposal of data says the existing data may no longer reach what the source offers. A kind that cannot classify a change says dangerous. For a schema several operations reach, as an input of one and an output of another, the label is the most severe across them. A label for agents and policy, not an instruction to apply."
+          "description": "Only on a stale entry: the kind's judgment of the proposal's effect on a caller of the affected operation. breaking: a caller that satisfied the old input or relied on the old output may fail. dangerous: a caller may fail depending on how it was written. non-breaking: no caller is affected; a non-breaking proposal of only the input or output leaves the existing binding realizing its operation as defined in OpenBindings §5.3, so the author may decline it without breaking the claim, while a proposal of data says the existing data may no longer reach what the source offers. A kind that cannot classify a change says dangerous. For a schema several operations reach, as an input of one and an output of another, the label is the most severe across them. A label for agents and policy, not an instruction to apply."
         },
         "proposal": {
           "description": "Only on a stale entry: what the puller would write now, carrying only what the kind owns. For a binding, a PullBindingProposal; for a schema, a PullSchemaProposal; for the source, a PullSourceProposal."
