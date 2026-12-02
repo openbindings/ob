@@ -109,6 +109,8 @@ and is not kept.
   the call with `CONTEXT_REQUIRED`; nothing from it is sent or stored.
 - A retry after a challenge ob answers from what it holds sends the input
   values read from `--input @FILE` or `-` again, as it does at a terminal.
+  ob keeps them in a temporary file that only its user can read, which
+  has no name another process could open and goes when ob ends.
 - ob answers a challenge unasked only where the answer keeps every value
   the caller gave, or the kind names what it replaced: a `server.url` that
   names no declared server is refused with why, not replaced.

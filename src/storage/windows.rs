@@ -28,8 +28,9 @@ use windows_sys::Win32::{
         DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorControl,
         GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION,
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
-        SECURITY_ATTRIBUTES, SetFileSecurityW, TOKEN_QUERY, TOKEN_USER, TokenUser,
-        UNPROTECTED_DACL_SECURITY_INFORMATION, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        SECURITY_ATTRIBUTES, SetFileSecurityW, SetKernelObjectSecurity, TOKEN_QUERY, TOKEN_USER,
+        TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION, WinBuiltinAdministratorsSid,
+        WinLocalSystemSid,
     },
     Storage::FileSystem::{
         CreateDirectoryW, DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO,
@@ -308,6 +309,52 @@ pub(crate) fn private(path: &Path) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// A file in the temporary directory for bytes ob keeps only while it runs
+/// ([super::scratch]): opened by no other handle while ob holds it, made
+/// the user's alone as [Alone] says before anything is written, and deleted
+/// when its handle closes, however the process ends.
+pub(crate) fn scratch() -> io::Result<fs::File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        WRITE_DAC, WRITE_OWNER,
+    };
+    let dir = std::env::temp_dir();
+    loop {
+        let mut random = [0u8; 12];
+        getrandom::fill(&mut random).map_err(io::Error::other)?;
+        let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | WRITE_DAC | WRITE_OWNER)
+            .share_mode(0)
+            .custom_flags(FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE)
+            .open(dir.join(format!(".ob-{name}.tmp")));
+        let file = match opened {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let alone = Alone::new(false)?;
+        // SAFETY: the handle is open until `file` is dropped, and the
+        // descriptor until `alone` is.
+        let set = unsafe {
+            SetKernelObjectSecurity(
+                file.as_raw_handle() as _,
+                OWNER_SECURITY_INFORMATION
+                    | DACL_SECURITY_INFORMATION
+                    | PROTECTED_DACL_SECURITY_INFORMATION,
+                alone.0,
+            )
+        };
+        if set == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        return Ok(file);
+    }
 }
 
 /// Make the directory `dir` of ob's per-user state, and each missing one

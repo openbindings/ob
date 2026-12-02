@@ -365,7 +365,7 @@ impl Stream {
                 let chunk = tokio::select! { biased; _=sink.closed()=>return Ok(()), chunk=self.next()=>chunk? };
                 if !chunk.is_empty() {
                     if self.cache.is_none() {
-                        self.cache = Some(tempfile::tempfile()?);
+                        self.cache = Some(crate::storage::scratch()?);
                     }
                     self.cache
                         .as_mut()
