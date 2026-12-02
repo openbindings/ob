@@ -644,7 +644,7 @@ fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
     let r = terminal(
         &d,
         &["invoke", "echo", "echo"],
-        &[("region: ", "eu-west"), ("[Y/n] ", "n")],
+        &[("  region: ", "eu-west"), ("[Y/n] ", "n")],
     );
     assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
     assert!(r.err.ends_with("[Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it in place of the stored object, which lacks region, and holds apiKey, a member this challenge does not ask for\n"), "{}", r.err);
@@ -2050,7 +2050,7 @@ fn only_a_write_only_value_is_typed_without_echo() {
     let r = terminal(
         &d,
         &["invoke", "echo", "echo"],
-        &[("region: ", "eu-west"), ("[Y/n] ", "n")],
+        &[("  region: ", "eu-west"), ("[Y/n] ", "n")],
     );
     r.exact(
         0,
@@ -2083,7 +2083,7 @@ fn a_prompt_names_a_member_by_its_schema_title() {
         &["invoke", "echo", "echo"],
         &[
             ("not echoed):", "private-fixture"),
-            ("region: ", "eu"),
+            ("  region: ", "eu"),
             ("[Y/n] ", "n"),
         ],
     )
@@ -2158,7 +2158,7 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
         r#"{"apiKey":"private-kept"}"#,
     )
     .exact(0, "", "stored context for echo s\n");
-    let region = [("region: ", "eu-west"), ("[Y/n] ", "y")];
+    let region = [("  region: ", "eu-west"), ("[Y/n] ", "y")];
     terminal(&d, &["invoke", "echo", "echo"], &region).exact(
         0,
         "\"eu-west\"\n",
@@ -3363,7 +3363,7 @@ fn the_deadline_stops_while_a_person_answers() {
         &d,
         0.6,
         &["invoke", "echo", "echo", "--timeout", "300ms"],
-        &[("region: ", "eu-west"), ("[Y/n] ", "n")],
+        &[("  region: ", "eu-west"), ("[Y/n] ", "n")],
     );
     assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
     // As above: a deadline that passes during the call, not during the read.
