@@ -120,9 +120,10 @@ impl Checks {
             });
         }
         let request = BindingRequest::new(document.clone(), key);
-        let Ok(PreRequest::Refused(code)) = prepared.api.pre_request(&request, None) else {
+        let Ok(PreRequest::Refused(refusal)) = prepared.api.pre_request(&request, None) else {
             return BindingCheck::Met;
         };
+        let code = refusal.code();
         let problem = |at, message| BindingCheck::Problem(BindingProblem { at, message });
         let warning = |at| {
             BindingCheck::Uncallable(Uncallable {
@@ -175,6 +176,7 @@ impl Checks {
             | "literal-unicode-path-unimplemented"
             | "operation-description-unavailable"
             | "operation-responses-absent"
+            | "parameter-list-unusable"
             | "parameter-name-unusable"
             | "parameter-representation-unimplemented"
             | "parameter-style-unusable"
