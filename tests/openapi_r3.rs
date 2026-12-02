@@ -1097,6 +1097,38 @@ fn run_owned(work: &Work, args: &[String], code: i32) -> Output {
     work.run(&args, code)
 }
 
+/// A replaced source keeps what its author added beside the kind's fields:
+/// its extensions (OpenBindings §12) and a description of the author's,
+/// through a newer description and a change of edition alike.
+#[test]
+fn a_replaced_source_keeps_its_authors_extensions_and_description() {
+    let work = Work::new();
+    let server = Some("https://api.example.test/v1");
+    work.run(&["init", "doc.obi.json"], 0);
+    work.file("v30.yaml", tasks_yaml("3.0.4", server));
+    work.file("v31.yaml", tasks_yaml("3.1.0", server));
+    run_owned(&work, &add_from("doc.obi.json", "api", "v30.yaml"), 0);
+    let mut doc = written(&work, "doc.obi.json");
+    doc["sources"]["api"]["x-owner"] = json!({"team": "tasks"});
+    doc["sources"]["api"]["description"] = json!("The tasks service");
+    work.file("doc.obi.json", serde_json::to_string_pretty(&doc).unwrap());
+    let replace = |from: &str| {
+        let args = [
+            &add_from("doc.obi.json", "api", from)[..],
+            &["--replace".into()],
+        ]
+        .concat();
+        run_owned(&work, &args, 0)
+    };
+    // The same description again changes nothing.
+    assert_eq!(notes(&replace("v30.yaml")), "no change\n");
+    replace("v31.yaml");
+    let source = &written(&work, "doc.obi.json")["sources"]["api"];
+    assert_eq!(source["kind"], KIND_31);
+    assert_eq!(source["x-owner"], json!({"team": "tasks"}));
+    assert_eq!(source["description"], "The tasks service");
+}
+
 #[test]
 fn from_reads_json_and_yaml_from_a_file_and_standard_input() {
     let work = Work::new();
