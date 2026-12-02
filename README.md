@@ -57,9 +57,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for checks and branching, and the
 from (the project's CLI design draft and its generator), the current checks,
 and the path to handlers.
 
-The complete Go implementation is preserved on
-[`legacy/go-cli`](https://github.com/openbindings/ob/tree/legacy/go-cli), outside
-the maintained source tree. Its commands and capability claims describe that
-historical implementation. See [the preservation record](docs/legacy-go.md)
-for exact revisions, original documentation, and recovery instructions.
-The historical surface-lab branch also remains unchanged.
+The Go CLI released as 0.1.0 remains available from the `v0.1.0` tag and
+release. It is not maintained.
