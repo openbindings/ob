@@ -176,21 +176,51 @@ pub(crate) fn disclosure(provider: &Provider, job: &str, source: &str, sentence:
 /// they make none, or more than one, between which ob does not choose. A
 /// value ob holds is used only where the schema accepts it, and the answer
 /// holds nothing the schema does not describe.
+///
+/// `choices` names the members through which the kind elects among the
+/// operation's alternatives ([Provider::choices]). Where held values answer
+/// several alternatives, a choice ob holds there selects the one it names,
+/// if one does; otherwise each of `candidates`, the choices stored for the
+/// source's other operations, is offered in its place, and the one answer
+/// those the operation also offers make, if they make one, is the answer.
 pub(crate) fn held(
     challenge: &ContextChallenge,
     held: Option<&Context>,
     document: &ConformantDocument,
+    choices: &[&str],
+    candidates: &[Context],
 ) -> Option<Answer> {
     let schema = challenge.schema();
-    let walk = Walk::new(&schema, held, document, "");
-    match &walk.found()[..] {
+    let answer = |found: &[Asked]| match found {
         [one] => Some(Answer {
             value: context::parse(one.text.as_bytes()).ok()?,
             open: one.open.clone(),
             acquired: false,
         }),
         _ => None,
+    };
+    let found = Walk::new(&schema, held, document, "").found();
+    if found.len() < FOUND || choices.is_empty() {
+        return answer(&found);
     }
+    let selected = Walk::new(&schema, held, document, "")
+        .selecting(choices)
+        .found();
+    if let [_] = &selected[..] {
+        return answer(&selected);
+    }
+    let mut offered: Vec<Asked> = Vec::new();
+    for candidate in candidates {
+        let with = context::merged(held, candidate, &[]).ok()?;
+        let walk = Walk::new(&schema, Some(&with), document, "").selecting(choices);
+        for asked in walk.found() {
+            distinct(&mut offered, asked);
+        }
+        if offered.len() >= FOUND {
+            return None;
+        }
+    }
+    answer(&offered)
 }
 /// The code of the error [acquire] ends with when a person gives no value
 /// for one the challenge requires: the challenge's own, since it is still
@@ -286,6 +316,10 @@ struct Walk<'a> {
     held: Option<JsonRef<'a>>,
     /// Whose words the schema's are ([speaker]).
     from: &'a str,
+    /// The members whose values ob holds select an alternative rather than
+    /// give way to another's ([held]): where the schema fixes another value
+    /// than the one held there, the alternative is not complete.
+    selecting: &'a [&'a str],
 }
 type Walked<'w> = Pin<Box<dyn Future<Output = Result<Option<Asked>>> + 'w>>;
 /// The most complete answers [Walk::found] tells apart: more than one is
@@ -308,7 +342,21 @@ impl<'a> Walk<'a> {
             document,
             held: held.map(|c| c.value().value().view()),
             from,
+            selecting: &[],
         }
+    }
+    /// The walk, with the values ob holds in `members` selecting ([Walk]).
+    fn selecting(mut self, members: &'a [&'a str]) -> Self {
+        self.selecting = members;
+        self
+    }
+    /// Whether `at`, a place in the context, is within a member whose held
+    /// value selects ([Walk::selecting]).
+    fn selects(&self, at: &str) -> bool {
+        self.selecting.iter().any(|member| {
+            let place = format!("/{}", challenge::token(member));
+            at == place || at.starts_with(&format!("{place}/"))
+        })
     }
     /// The whole answer: the one value the schema fixes, such as a constant
     /// object (I03), or the object walked member by member, or else the
@@ -363,6 +411,9 @@ impl<'a> Walk<'a> {
         });
         if let [(place, spec)] = places {
             match challenge::shape(self.root, *spec, place) {
+                Shape::Fixed(_) if held.is_some() && accepted.is_none() && self.selects(at) => {
+                    return Vec::new();
+                }
                 Shape::Fixed(value) => {
                     let value = accepted.map_or(value, |held| held.text().to_owned());
                     return (self.answers.satisfies(place, &value))

@@ -484,12 +484,14 @@ async fn execute(
     })?;
     let call = Call {
         opts,
+        operation: op.key().to_owned(),
         binding,
         provider,
         deadline,
         warnings,
         other_entry: Default::default(),
         stored: Default::default(),
+        candidates: Default::default(),
         replaced: Default::default(),
         asked: Default::default(),
     };
@@ -879,6 +881,9 @@ fn binding_rows(registry: &Registry, bindings: &[Binding]) -> Vec<String> {
 
 struct Call<'a> {
     opts: &'a Options<'a>,
+    /// The key of the operation called, for which a choice a person makes
+    /// among the alternatives the kind elects between is stored.
+    operation: String,
     binding: Binding,
     provider: &'a Provider,
     deadline: &'a Deadline,
@@ -888,6 +893,9 @@ struct Call<'a> {
     /// The context stored for the source when the call began, which ob
     /// context set would replace.
     stored: std::cell::OnceCell<Context>,
+    /// The choices stored for the source's other operations, which ob
+    /// offers where this operation offers the same ([prompt::held]).
+    candidates: std::cell::OnceCell<Vec<Context>>,
     /// ob has said that an answer it gave from what it holds replaced a
     /// choice the context made.
     replaced: Cell<bool>,
@@ -1134,15 +1142,29 @@ impl Call<'_> {
             return Ok(None);
         };
         match read_on_worker(move || store::Store::configured()?.lookup(&k)).await? {
-            store::Lookup::Found(context) => {
-                let _ = self.stored.set(context.clone());
-                Ok(Some(context))
-            }
+            store::Lookup::Found(found) => self.using(found).map(Some),
             store::Lookup::OtherEntry => {
                 self.other_entry.set(true);
                 Ok(None)
             }
             store::Lookup::Absent => Ok(None),
+        }
+    }
+    /// What a binding gets of what is stored for its source: the source's
+    /// context with the choices stored for this operation in place of the
+    /// source's. The other operations' choices are offered where this one
+    /// offers the same ([prompt::held]).
+    fn using(&self, found: store::Found) -> Result<Context> {
+        let store::Found {
+            context,
+            mut choices,
+        } = found;
+        let _ = self.stored.set(context.clone());
+        let chosen = choices.remove(&self.operation);
+        let _ = self.candidates.set(choices.into_values().collect());
+        match chosen {
+            Some(chosen) => context::merged(Some(&context), &chosen, &[]),
+            None => Ok(context),
         }
     }
     /// Why stored context was not used, when the store holds some for the
@@ -1283,10 +1305,7 @@ impl Call<'_> {
                 // with that, as the call would be (panel-ob ruling 3); or a
                 // person answers it.
                 let next = match self.unasked(ch, held)? {
-                    Unasked::Next(answer) => {
-                        self.say_replaced(context.as_ref(), &answer);
-                        Some(held.answered(answer)?)
-                    }
+                    Unasked::Next(answer) => Some(held.answered(answer)?),
                     Unasked::Changes(place) => {
                         unchosen = Some(changes(&place));
                         None
@@ -1454,17 +1473,22 @@ impl Call<'_> {
     /// which would only meet the same challenge again.
     fn unasked(&self, ch: &ContextChallenge, held: &Held) -> Result<Unasked> {
         let document = self.binding.document();
-        let Some(answer) = prompt::held(ch, held.values.as_ref(), document) else {
+        let candidates = self.candidates.get().map_or(&[][..], Vec::as_slice);
+        let choices = self.provider.choices();
+        let found = prompt::held(ch, held.values.as_ref(), document, choices, candidates);
+        let Some(answer) = found else {
             return Ok(Unasked::Lacking);
         };
         if held.carried(&answer.value) {
             return Ok(Unasked::Given);
         }
-        // An answer that gives another value where the caller gave one,
-        // such as the one server a description declares in place of a
-        // server.url that names none, changes the caller's choice: ob gives
-        // it only where the kind can say what it replaced, as it can of a
-        // security alternative, and otherwise answers nothing.
+        // An answer that gives another value where the caller gave one
+        // changes the caller's choice. ob never changes what --context
+        // gives, a security alternative it elects included: the binding's
+        // challenge says what it accepts instead (OA31-100 step 4). Of what
+        // is stored, ob gives another value only where the kind can say
+        // what it replaced, as it can of a security alternative, and so
+        // answers nothing in place of a server.url that names none.
         if let Some(held) = &held.values
             && let Some(place) = changed(
                 held.value().value().view(),
@@ -1474,9 +1498,10 @@ impl Call<'_> {
             let source = self.binding.source().data();
             let carried = held.value().value();
             let answer_value = answer.value.value().value();
-            if (self.provider)
-                .replaced(source.as_ref(), carried, answer_value)
-                .is_none()
+            if self.opts.context.is_some()
+                || (self.provider)
+                    .replaced(source.as_ref(), carried, answer_value)
+                    .is_none()
             {
                 return Ok(Unasked::Changes(place));
             }
@@ -1484,10 +1509,13 @@ impl Call<'_> {
         Ok(Unasked::Next(answer))
     }
     /// Say, once a call, when an answer ob gives from what it holds,
-    /// unasked, replaces a choice the context the attempt carried,
-    /// `carried`, made, such as the security alternative it elected: the
-    /// caller made that choice, and ob changed it without asking. The kind
-    /// names the choice, whose member is its own.
+    /// unasked, after a server rejected the credentials a request carried
+    /// (OA31-125), replaces a choice the context the attempt carried,
+    /// `carried`, made, such as the security alternative it elected: ob
+    /// changed it without asking. The kind names the choice, whose member
+    /// is its own. A choice stored for another operation, or for the
+    /// source, that this operation does not offer is no choice of this
+    /// call's, so nothing is said of it.
     fn say_replaced(&self, carried: Option<&Context>, answer: &prompt::Answer) {
         let Some(carried) = carried.filter(|_| !self.replaced.get()) else {
             return;
@@ -1535,7 +1563,9 @@ impl Call<'_> {
         };
         let given = match self.unasked(ch, held)? {
             Unasked::Next(answer) => {
-                self.say_replaced(context, &answer);
+                if rejected.is_some() {
+                    self.say_replaced(context, &answer);
+                }
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {
@@ -1602,7 +1632,12 @@ impl Call<'_> {
                 store.destination(&key)?
             );
             if prompt::confirm(&question, true).await? {
-                let stored = store.merge(&key, &answer.value, &answer.open)?;
+                // What the person chose among the operation's alternatives
+                // is stored for the operation; the rest, credentials
+                // included, for the source.
+                let (rest, choice) = context::split(&answer.value, self.provider.choices())?;
+                let choice = choice.as_ref().map(|c| (self.operation.as_str(), c));
+                let stored = store.merge(&key, &rest, &answer.open, choice)?;
                 context::stored_message(&stored, self.opts.doc, &key.source)?;
             } else {
                 self.unstored(&store, &key, ch)?;
@@ -1621,7 +1656,7 @@ impl Call<'_> {
         ch: &ContextChallenge,
     ) -> Result<()> {
         let replaced = match store.lookup(key)? {
-            store::Lookup::Found(stored) => Replaced::of(&stored, ch),
+            store::Lookup::Found(found) => Replaced::of(&found.context, ch),
             store::Lookup::OtherEntry | store::Lookup::Absent => None,
         };
         let warning = Warning::new(format!(

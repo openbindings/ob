@@ -14,8 +14,13 @@
           "document": { "type": "string" },
           "source": { "type": "string" },
           "context": {
+            "description": "The object stored for the source: every name, at every depth, as spelled, and each value that is not an object masked.",
+            "$ref": "#/$defs/masked"
+          },
+          "choices": {
+            "description": "The choices stored for each operation of the source, by its key, among the alternatives its kind elects between per call, such as the OpenAPI kinds' security and server, masked as context is. Absent when none is stored.",
             "type": "object",
-            "additionalProperties": { "const": { "masked": true } }
+            "additionalProperties": { "$ref": "#/$defs/masked" }
           },
           "stale": {
             "description": "True when the context no longer matches its source's entry (the document is gone, has no such source, or the source has another kind or data), so no call uses it; false when it matches. Absent when ob cannot tell: for a URL, which ob does not fetch to list, or a document it cannot read.",
@@ -25,5 +30,16 @@
       }
     },
     "warnings": { "$ref": "common.json#/$defs/warnings" }
+  },
+  "$defs": {
+    "masked": {
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [
+          { "const": { "masked": true } },
+          { "$ref": "#/$defs/masked" }
+        ]
+      }
+    }
   }
 }

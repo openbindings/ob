@@ -130,6 +130,16 @@ and is not kept.
   characters or more that the call sent in a header, cookie or query
   parameter, as sent and as decoded, such as a key a description declares
   as a header parameter; body values are shown as the server echoed them.
+- A choice a person makes among an operation's alternatives, the security
+  alternative or server a built-in OpenAPI kind elects per call, is stored
+  for that operation, beside the credentials stored for the source, and
+  ob makes it for another operation only where that one offers it and no
+  other stored choice fits. ob never replaces an election `--context`
+  gives: one the operation does not offer stops the call with the
+  challenge (exit 3), and the warning that ob replaced it is gone.
+- `ob context list` shows the names in each stored object at every depth,
+  such as origins and scheme names, and the choices stored for each
+  operation, masking only values; `-F json` adds `choices`.
 - `--apply=` with an empty value is a usage error, distinct from `--apply`.
 - `ob source add --replace` keeps a source's `x-` extensions and a
   description its author wrote, across a change of kind too, and says when

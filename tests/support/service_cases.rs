@@ -2307,13 +2307,19 @@ fn context_reports_use_the_report_layout() {
     d.run(&["context", "list", "-F", "json"], "").exact(
         0,
         &format!(
-            "{{\n  \"formatVersion\": 1,\n  \"contexts\": [\n    {{\n      \"document\": {document},\n      \"source\": \"httpApi\",\n      \"context\": {{\n        \"secr\\u0065t\": {{ \"masked\": true }},\n        \"scopes\": {{ \"masked\": true }},\n        \"nested\": {{ \"masked\": true }}\n      }},\n      \"stale\": false\n    }}\n  ],\n  \"warnings\": []\n}}\n"
+            "{{\n  \"formatVersion\": 1,\n  \"contexts\": [\n    {{\n      \"document\": {document},\n      \"source\": \"httpApi\",\n      \"context\": {{\n        \"secr\\u0065t\": {{ \"masked\": true }},\n        \"scopes\": {{ \"masked\": true }},\n        \"nested\": {{\n          \"items\": {{ \"masked\": true }},\n          \"empty\": {{}}\n        }}\n      }},\n      \"stale\": false\n    }}\n  ],\n  \"warnings\": []\n}}\n"
         ),
         "",
     );
     let r = d.run(&["context", "list"], "");
     let rows: Vec<_> = r.out.lines().collect();
     assert_eq!(rows[0].find("SOURCE"), rows[1].find("httpApi"), "{}", r.out);
+    // Names at every depth, decoded; never a value.
+    assert!(
+        rows[1].contains(" nested (empty, items), scopes, secret "),
+        "{}",
+        r.out
+    );
     assert!(path.len() > 80);
 }
 /// Every record in the list says whether it is stale: one that no longer

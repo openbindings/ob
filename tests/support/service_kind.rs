@@ -25,8 +25,9 @@ struct Fixture(&'static str, std::cell::RefCell<Exchange>);
 /// this ob's delegate add refuses (choice 74): it tests ob's handling of an
 /// invoke delegate and stands for no session. fixture.located is
 /// fixture.echo with words for the context that sends a call elsewhere.
-/// The built-in fixtures say, as the OpenAPI kinds do, when an answer ob
-/// gives from what it holds replaces the security set the context elected.
+/// The built-in fixtures elect, as the OpenAPI kinds do, through security
+/// and server, and say when an answer ob gives from what it holds replaces
+/// the security set the context elected.
 pub(super) fn registry() -> Registry {
     let mut registry = Registry::default();
     for kind in [
@@ -48,6 +49,7 @@ pub(super) fn registry() -> Registry {
                 .with_refusal_reason(std::rc::Rc::new(refusal))
                 .with_exchange(std::rc::Rc::new(move || Some(role.1.borrow().clone())))
                 .with_unmapped_status("fixture.status")
+                .with_choices(&["security", "server"])
                 .with_replaced(std::rc::Rc::new(reelected));
         }
         if kind == "fixture.located" {

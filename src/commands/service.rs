@@ -237,13 +237,16 @@ the schema marks oauth2, offers to sign in through your browser, naming
 the hosts the sign-in reaches first. What the kind says of a challenge
 or a value follows the kind's name; ob does not know where a kind sends
 a call, and names no host for it. It offers to store the answer for the
-source, beside what is already stored for it: the members it acquired
-are added, and only those it asked for again are replaced, as its
-summary says. An answer you decline to store serves that run alone, and
-a warning says so, with the ob context set command that stores it. Then
-it tries the call again. Without a terminal it stops (exit 3) and gives
-the ob context set command, or --context for one call, and the ob invoke
---preflight command that prints the schema.
+source, beside what is already stored for it: the members it acquired are
+added, and only those it asked for again are replaced, as its summary
+says. A choice among an operation's alternatives, such as the security
+alternative and the server the OpenAPI kinds elect, is stored for that
+operation; ob gives it to another operation only where that one offers it
+and no other stored choice fits. An answer you decline to store serves
+that run alone, and a warning says so, with the ob context set command
+that stores it. Then it tries the call again. Without a terminal it stops
+(exit 3) and gives the ob context set command, or --context for one call,
+and the ob invoke --preflight command that prints the schema.
 
 ob stores context per document and source entry, since context is about
 reaching the service a source stands for: the key is the document's
@@ -251,19 +254,22 @@ path, made absolute, or its URL, and the source's exact entry in it, its
 key, its kind and its data, with absent data distinct from null. A
 source whose key, kind or data changes starts with no stored context,
 and its kind asks again for what it needs. A document read from standard
-input has no key and so no stored context. A binding gets only the
-context stored for its own source's entry, whole; a kind reading a
-source for ob source add or ob source pull gets the same. A source
-renamed, changed or removed in your editor leaves its record unused,
-never handed to another entry: ob context list marks it stale, with the
-ob context remove command that removes it. ob source add --replace keeps
-a source's record only when the kind and data are unchanged, and ob
-source pull --apply drops it when it changes the source entry. A
-document's URL names its records, query included, in listings and
-commands, so keep a secret out of it.
+input has no key and so no stored context. A binding gets only the context
+stored for its own source's entry, whole, with the choices stored for its
+operation in place of the source's; a kind reading a source for ob source
+add or ob source pull gets the source's. A source renamed, changed or
+removed in your editor leaves its record unused, never handed to another
+entry: ob context list marks it stale, with the ob context remove command
+that removes it. ob source add --replace keeps a source's record only when
+the kind and data are unchanged, and ob source pull --apply drops it when
+it changes the source entry. A document's URL names its records, query
+included, in listings and commands, so keep a secret out of it.
 
---context on ob invoke, ob source add and ob source pull gives one run
-its context in place of what is stored; the two never merge.
+--context on ob invoke, ob source add and ob source pull gives one run its
+context in place of what is stored; the two never merge. ob never changes
+a value --context gives: when the binding wants another, such as a
+security alternative the operation offers in place of one it does not, the
+call stops with the challenge (exit 3).
 
 Stored context lives in the OS keychain where there is one (macOS
 Keychain, Windows Credential Manager, the Secret Service), otherwise in
@@ -312,18 +318,21 @@ Store the context object for one source of a document: the JSON object a
 challenge's schema described, read from <value>: - for standard input,
 or @FILE. Secrets never go on the command line, where shell history
 keeps them, so inline JSON is refused (exit 2). At a terminal, give -
-and ob reads until the input ends. Storing what is already stored is
-"no change"; storing replaces the whole object, and when it replaces
-one, the summary names the members added, replaced, kept and removed,
-against what was stored, as ob invoke's does.
+and ob reads until the input ends. Storing what is already stored is "no
+change"; storing replaces the whole object, and when it replaces one, the
+summary names the members added, replaced, kept and removed, against what
+was stored, as ob invoke's does. The choices stored for the source's
+operations stay: they are no member of the object, and ob context remove
+removes them with it.
 
 ob gives this object, whole, to a binding of <source> when it invokes,
-and to the kind when it checks or pulls the source. Which members the
-object needs is what the last challenge's schema said: ob invoke
---preflight prints it, ob source add and ob source pull print it when
-they stop for want of context, and ob invoke, when it stops, gives the
---preflight command and names what the stored object lacks. ob does not
-check the object against that schema here: the kind consumes it on the
+with any choice stored for the binding's operation in place of the
+object's, and to the kind when it checks or pulls the source. Which
+members the object needs is what the last challenge's schema said: ob
+invoke --preflight prints it, ob source add and ob source pull print it
+when they stop for want of context, and ob invoke, when it stops, gives
+the --preflight command and names what the stored object lacks. ob does
+not check the object against that schema here: the kind consumes it on the
 next attempt and challenges again if something is missing.
 
 The document is identified by its path, made absolute, or by its URL;
@@ -382,14 +391,17 @@ const PAGE_CONTEXT_LIST: &str = r####"List the sources that have stored context
 
 Usage: ob context list [options] [<obi> [<source>]]
 
-List each document and source that has stored context, and the members
-of each object, with every value masked; given a document, only its
-sources, and given a source too, that one record. A document under the
+List each document and source that has stored context, the names in each
+object at every depth, such as origins and scheme names, and the choices
+stored for each operation, with every value masked; given a document, only
+its sources, and given a source too, that one record. A document under the
 current directory is shown by its path from there, as you would type it,
 and any other by its absolute path or URL. -F json prints contexts, each
-with document (always the absolute path, or the URL), source and
-context, the object with each value shown as {"masked":true}. ob never
-prints a stored value: the kind that asked for it is its only reader.
+with document (always the absolute path, or the URL), source and context,
+the object as stored but for each value that is not an object, shown as
+{"masked":true}, and choices, when there are any, each operation's object
+masked the same way. ob never prints a stored value: the kind that asked
+for it is its only reader.
 
 STALE says whether a call would still use each record: yes when its
 document is gone or no longer has the source, or the source now has
@@ -448,10 +460,11 @@ const PAGE_CONTEXT_REMOVE: &str = r####"Remove the context stored for a source
 
 Usage: ob context remove <obi> <source>
 
-Remove the context object stored for one source of a document. To change a
-member, store the whole object again with ob context set. A stored record
-is removed whatever the document now holds, so a record ob context list
-marks stale is removed the same way.
+Remove the context object stored for one source of a document, with the
+choices stored for its operations. To change a member, store the whole
+object again with ob context set. A stored record is removed whatever the
+document now holds, so a record ob context list marks stale is removed the
+same way.
 
 When nothing is stored, ob reads the document. For a source it has, the
 record is already absent: ob says so and exits 0, so a script that removes
