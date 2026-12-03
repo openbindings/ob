@@ -7,10 +7,11 @@ use openbindings_source_pull::{
     PullLimits, PullOutcome, PullReport, PullRequest, PullResult, PullValidationError,
     RelationshipErrorKind, SourcePullerExt,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 mod additions;
 mod data;
 mod describe;
+mod kept;
 mod proposal;
 mod report;
 mod unreferenced;
@@ -30,9 +31,11 @@ struct Row {
     provider: Option<String>,
     pulled: Option<Pulled>,
     prefix_changed: bool,
+    records: kept::Records,
     skipped: Option<(&'static str, Error)>,
 }
 struct Pulled {
+    kept: BTreeMap<String, bool>,
     report: PullReport,
     selective_snapshot: Option<ConformantDocument>,
     additions: Additions,
@@ -289,6 +292,10 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
         warnings,
     } = pull;
     let doc = plan.doc.clone();
+    let mut pending = many(m, "keep")
+        .into_iter()
+        .map(|s| s.strip_prefix("bindings/").unwrap_or(s).to_owned())
+        .collect::<BTreeSet<_>>();
     // The delegates a warning has said --context is not sent to.
     let mut unsent = HashSet::new();
     let mut remaining = PullLimits::default().max_relationship_allocation_bytes;
@@ -327,6 +334,7 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
             pulled: None,
             skipped: None,
             prefix_changed: false,
+            records: kept::Records::read(source, key, &doc)?,
         };
         if explicit.is_some()
             && let Some(id) = row.provider.as_deref().filter(|id| *id != "built-in")
@@ -336,10 +344,18 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
         }
         match command.observe(kind, key, &proof, Run::First(explicit)) {
             Ok(observed) => {
-                let mut pulled = stage(key, observed, m, &rows, &mut remaining)?;
+                let mut pulled = stage(
+                    key,
+                    observed,
+                    m,
+                    &rows,
+                    &mut remaining,
+                    &mut row.records,
+                    &mut pending,
+                )?;
                 if flag(m, "check") {
                     pulled.meets = meets(&pulled.report, &doc, key, &mut reach)?;
-                    status = status.and(verdict(&pulled.report, &pulled.meets));
+                    status = status.and(verdict(&pulled));
                 } else {
                     if let Some(value) = requested.filter(|value| Some(*value) != stored) {
                         store_prefix(&mut plan, key, value)?;
@@ -361,6 +377,12 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
             Err(skip) => return Err(skip.error()),
         }
         rows.push(row);
+    }
+    if let Some(name) = pending.first() {
+        return Err(Error::usage(format!(
+            "--keep found no existing binding named {} in the pulled sources",
+            json::quoted(name)
+        )));
     }
     // A later source may have added another realizer of an earlier proposal's
     // operation, or another operation that reaches what a proposal writes.
@@ -391,6 +413,14 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
     proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
     apply(&mut rows, &mut plan, &original, m, result)?;
     repull(&mut rows, &mut plan, command, &mut remaining)?;
+    if !flag(m, "check") {
+        for row in &mut rows {
+            if let Some(p) = &mut row.pulled {
+                row.records.clear_resolved(p);
+            }
+            row.records.write(&mut plan, &row.key)?;
+        }
+    }
     Ok(Pulling { rows, plan, status })
 }
 /// The plain pull ob source add --pull runs once source `key` is checked
@@ -500,8 +530,11 @@ fn prefix<'a>(source: JsonRef<'a>, key: &str) -> Result<Option<&'a str>> {
     let path = format!("{}/{PULL_SETTINGS}", label("sources", key));
     if settings.members().is_none() {
         return Err(Error::usage(format!(
-            "{path} must be an object holding a prefix"
+            "{path} must be an object holding pull settings"
         )));
+    }
+    if settings.get("prefix").is_none() {
+        return Ok(None);
     }
     settings
         .get("prefix")
@@ -545,6 +578,8 @@ fn stage(
     m: &ArgMatches,
     prior: &[Row],
     remaining: &mut usize,
+    records: &mut kept::Records,
+    pending: &mut BTreeSet<String>,
 ) -> Result<Pulled> {
     let Observed {
         result,
@@ -582,6 +617,7 @@ fn stage(
     let mut additions = Additions::select(&result, full.document(), m)?;
     let proposals = proposal::offered(&report, full.document());
     additions.find_unneeded(&report, full.document(), &proposals);
+    let kept = records.compare(pending, &report, &proposals, &additions, full.document())?;
     let selective_snapshot =
         if !proposals.is_empty() && !many(m, "apply").is_empty() && additions.has_unselected() {
             reserve(remaining, full.document().as_bytes().len())?;
@@ -590,6 +626,7 @@ fn stage(
             None
         };
     Ok(Pulled {
+        kept,
         report,
         selective_snapshot,
         additions,
@@ -1183,7 +1220,14 @@ fn incomplete(key: &str, report: &PullReport) -> Error {
     }
     error
 }
-/// What --check answers for one source: a stale entry, an unmatched one in
+fn kept_match(pull: &Pulled, e: &ExistingEntry) -> Option<bool> {
+    if let openbindings_source_pull::ExistingTarget::Binding(key) = e.target() {
+        pull.kept.get(key.as_str()?).copied()
+    } else {
+        None
+    }
+}
+/// What --check answers for one source: a stale entry without a matching record, an unmatched one in
 /// a complete pull, or an item left out as a conflict that meets what the
 /// document binds from the source (`meets`) is a definite no. Such a
 /// conflict is drift too: the source offers, against what the document's
@@ -1191,13 +1235,15 @@ fn incomplete(key: &str, report: &PullReport) -> Error {
 /// pull brings it in until the author decides. A conflict outside that is an
 /// offer the document never took, as an addition is, and fails nothing
 /// (Decision panel 2026-12-02, item 68).
-fn verdict(report: &PullReport, meets: &[bool]) -> Status {
+fn verdict(pull: &Pulled) -> Status {
+    let report = &pull.report;
     let complete = report.is_complete();
-    let conflict = meets.contains(&true);
+    let conflict = pull.meets.contains(&true);
     report.existing().into_iter().flatten().fold(
         if conflict { Status::No } else { Status::Done },
         |status, row| {
             status.and(match row.status() {
+                ExistingStatus::Stale if kept_match(pull, &row) == Some(true) => Status::Done,
                 ExistingStatus::Stale => Status::No,
                 ExistingStatus::Unmatched if complete => Status::No,
                 ExistingStatus::Unmatched | ExistingStatus::Unassessed => Status::NoVerdict,
@@ -1336,6 +1382,15 @@ fn apply(
         for proposal in &p.proposals {
             if !proposal.selected(&flags) {
                 continue;
+            }
+            if many(m, "keep").into_iter().any(|k| {
+                proposal.label.strip_prefix("bindings/")
+                    == Some(k.strip_prefix("bindings/").unwrap_or(k))
+            }) {
+                return Err(Error::usage(format!(
+                    "--keep and --apply select the same entry: {}",
+                    proposal.label
+                )));
             }
             if let Some(full) = &p.selective_snapshot {
                 p.additions.for_proposal(full.document(), proposal)?;

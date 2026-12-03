@@ -273,6 +273,7 @@ pub(super) fn cmd_source_pull() -> Command {
     .arg(repeated("add").value_name("binding"))
     .arg(boolean("yes"))
     .arg(optional_value("apply", "entry"))
+    .arg(repeated("keep").value_name("entry").require_equals(true))
     .arg(boolean("prune"))
     .arg(boolean("check"))
     .arg(boolean("quiet").short('q'))
@@ -365,15 +366,14 @@ the closing line, a rule of the kind, invalid in the source, or not supported
 by this ob. Pulling again changes nothing. Data a pull writes that its kind's
 own schema rejects gets a warning, not a refusal.
 
---check writes nothing: it runs the pull and exits 1 when anything is stale or
-unmatched, or left out as a conflict over what the source's bindings reach,
-and its closing line says what it found; -q prints none of it. What a pull
-would add does not fail it, so a document that binds part of a source passes.
-An unassessed entry gives no verdict (exit 4), and so, in a pull that is not
-complete, does an unmatched one; a stale entry still fails, and a definite
-failure anywhere in the run outranks no verdict. --check compares the bindings
-with the source data the document holds: for an embedded source, that copy. It
-compares operations, schemas and binding data, not the rest of a source's
+--check fails on a stale entry unless its proposal matches the one kept,
+on an unmatched entry in a complete pull, or on a conflict over what the
+source's bindings reach. It writes nothing. With -q it prints nothing.
+--keep records the proposal for a hand-adapted binding. Additions alone pass.
+An unassessed entry or an unmatched entry in an incomplete pull gives no
+verdict unless something fails. --check compares the bindings with the source
+data the document holds: for an embedded source, that copy. It compares
+operations, schemas and binding data, not the rest of a source's
 data, such as a server or a security scheme; re-adding the source with
 --dry-run says whether a newer description changes it, as the last example
 checks (ob source add --help compares a kind's forms). --dry-run writes
@@ -393,7 +393,7 @@ a document, it changes <obi> in place, or filters - to standard output (see
 per source, the kind's report exactly as returned (added, existing, omitted,
 exhaustive, limitation) and ob's members: provider (built-in or a delegate's
 ID), appliedProposals, appliedAdditions, pruned, affected, contested,
-compatibility, differs, reportAfterApply (the pull run again after --apply),
+compatibility, differs, kept, reportAfterApply (the pull run again after --apply),
 droppedAnnotations and skipped, with its code; --check has no change or patch.
 
 Arguments:
@@ -405,6 +405,7 @@ Options:
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)
+      --keep=<entry>           Keep a binding as adapted (repeatable)
       --apply[=<entry>]        Apply the proposals, or the named one:
                                bindings/<key>, schemas/<key> or
                                sources/<key> (repeatable)
@@ -445,8 +446,8 @@ Examples:
 Exit status:
   0    pulled: the selected changes were applied, or no change;
        with --check, the check passed
-  1    with --check: something is stale, unmatched in a complete pull, or
-       left out as a conflict over what the source's bindings reach
+  1    with --check: stale without a matching record, unmatched in a complete
+       pull, or a conflict over what the source's bindings reach
   2    bad arguments, such as an --apply=<entry> that names nothing the
        source offers; a source key that identifies nothing; <obi> is a URL
        or cannot be read; or a source named by <key> could not be read

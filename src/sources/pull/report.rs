@@ -100,6 +100,14 @@ pub(super) fn render(
     };
     let mut prefix_reach = None;
     for (row, entries) in rows.iter().zip(&entries) {
+        for key in &row.records.orphaned {
+            notes.warn(format!(
+                "source {} has a kept record for {}, which is no binding of that source",
+                text::visible(&row.key),
+                text::visible(key)
+            ));
+        }
+        totals.cleared += row.records.cleared;
         let mut fields = vec![
             ("source", Json::string(&row.key)),
             ("kind", Json::string(&row.kind)),
@@ -157,6 +165,20 @@ pub(super) fn render(
             totals.add(p, mode);
             warnings(&mut notes, row, p, &mut contests, m);
             steps.collect(row, p, m, mode);
+            if many(m, "apply").is_empty() && many(m, "add").is_empty() && !flag(m, "prune") {
+                for e in p.report.existing().into_iter().flatten() {
+                    if e.status() == ExistingStatus::Stale
+                        && let ("bindings", key) = proposal::target(&e)
+                        && !p.kept.contains_key(&key)
+                    {
+                        notes.hint(format!(
+                            "ob source pull {} {} --keep=bindings/{key} keeps the binding as adapted",
+                            hint_document(one(m, "obi")),
+                            text::shell(&row.key),
+                        ));
+                    }
+                }
+            }
             shared_prefix_hints(doc, row, p, &mut prefix_reach, &mut notes)?;
         }
         sources.push(Json::Object(fields));
@@ -347,6 +369,22 @@ fn details(p: &Pulled) -> edit::Fields {
         ("droppedAnnotations", Json::Array(dropped)),
         ("differs", Json::Array(differs.collect())),
     ];
+    if !p.kept.is_empty() {
+        fields.push((
+            "kept",
+            Json::Array(
+                p.kept
+                    .iter()
+                    .map(|(key, matches)| {
+                        Json::Object(vec![
+                            ("entry", Json::string(format!("bindings/{key}"))),
+                            ("matches", Json::Bool(*matches)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ));
+    }
     if let Some(after) = &p.after {
         fields.push((
             "reportAfterApply",
@@ -594,7 +632,17 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
     {
         detail.push_str(&format!(" ({})", word(code)));
     }
-    Some((e.status().as_str(), detail))
+    match super::kept_match(p, e) {
+        Some(true) => {
+            detail.push_str("; the proposal matches the one kept");
+            Some(("kept", detail))
+        }
+        Some(false) => {
+            detail.push_str("; the source proposes something else since the binding was kept");
+            Some(("stale", detail))
+        }
+        None => Some((e.status().as_str(), detail)),
+    }
 }
 /// The kind's class for a proposal and, when ob compat's profile finds an
 /// operation it changes incompatible, that verdict beside it, so the two
@@ -642,6 +690,8 @@ struct Totals {
     /// Proposals not applied.
     left: usize,
     stale: usize,
+    kept: usize,
+    cleared: usize,
     unmatched: usize,
     /// Whether an unmatched entry is something other than a binding.
     unmatched_other: bool,
@@ -673,11 +723,13 @@ impl Totals {
             }
         }
         self.pruned += p.pruned.len();
-        self.left += p.proposals.len() - p.applied.len();
+        let kept = p.kept.values().filter(|matches| **matches).count();
+        self.kept += kept;
+        self.left += p.proposals.len() - p.applied.len() - kept;
         for e in p.report.existing().into_iter().flatten() {
             let (map, key) = proposal::target(&e);
             match e.status() {
-                ExistingStatus::Stale => self.stale += 1,
+                ExistingStatus::Stale if super::kept_match(p, &e) != Some(true) => self.stale += 1,
                 ExistingStatus::Unmatched if !(map == "bindings" && p.pruned.contains(&key)) => {
                     self.unmatched += 1;
                     self.unmatched_other |= map != "bindings";
@@ -791,11 +843,22 @@ impl Totals {
                         count(self.pruned, "binding")
                     ));
                 }
-                if parts.is_empty() {
+                if parts.is_empty() && self.kept == 0 && self.cleared == 0 {
                     parts.push("no change".into());
                 }
                 parts.extend(left);
             }
+        }
+        if self.kept > 0 {
+            parts.push(entries(self.kept, "kept"));
+        }
+        if self.cleared > 0 {
+            let tense = Tense::of(!mode.written());
+            parts.push(format!(
+                "{} {}",
+                tense.verb(("clear", "cleared")),
+                count(self.cleared, "kept record")
+            ));
         }
         if self.omitted > 0 {
             parts.push(format!("{} omitted", self.omitted));
@@ -1035,7 +1098,7 @@ impl Steps {
         // only where ob source add can run, for a kind whose check this ob
         // runs (e2e8-ci F3).
         if mode == Mode::Check
-            && super::verdict(&p.report, &p.meets) == Status::Done
+            && super::verdict(p) == Status::Done
             && let Some(re_add) = &p.re_add
         {
             let mut what = format!(
@@ -1231,7 +1294,7 @@ fn counts_text(counts: [usize; 3]) -> Vec<String> {
 }
 /// The report an omission is read from: the pull run again after applying,
 /// when there was one, so a conflict that applying resolved is not repeated.
-fn latest(p: &Pulled) -> &PullReport {
+pub(super) fn latest(p: &Pulled) -> &PullReport {
     p.after.as_ref().map_or(&p.report, |a| &a.report)
 }
 /// An item the pull left out, other than as a conflict: what it is, and the

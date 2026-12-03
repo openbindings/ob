@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- `ob source pull --keep=<entry>` records the source's proposal for a binding
+  adapted by hand. Later checks pass that binding while its proposal matches.
 - `ob source pull <key> --prefix` and `ob source add --pull --prefix` store a
   per-source key prefix for later pulls and checks. A pull that sets one
   names exactly one source. A conflict between two sources with the same

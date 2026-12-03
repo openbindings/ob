@@ -220,6 +220,22 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 return usage("--add requires exactly one source key");
             }
             let apply = values(m, "apply");
+            for entry in values(m, "keep") {
+                if on(m, "check") {
+                    return usage("--keep cannot be used with --check");
+                }
+                let key = entry.strip_prefix("bindings/").unwrap_or(entry);
+                if !openbindings::is_valid_name(key) {
+                    return usage("--keep takes a binding key, with or without bindings/");
+                }
+                if apply
+                    .iter()
+                    .chain(values(m, "add").iter())
+                    .any(|v| v.strip_prefix("bindings/").unwrap_or(v) == key)
+                {
+                    return usage("--keep cannot name the same binding as --apply or --add");
+                }
+            }
             if on(m, "check")
                 && (!apply.is_empty() || present(m, "add") || on(m, "prune") || on(m, "dry-run"))
             {

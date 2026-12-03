@@ -27,6 +27,24 @@
                   "report": {
                     "$ref": "#/$defs/PullReport"
                   },
+                  "kept": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "entry": {
+                          "type": "string"
+                        },
+                        "matches": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "entry",
+                        "matches"
+                      ]
+                    }
+                  },
                   "appliedProposals": {
                     "type": "array",
                     "items": {

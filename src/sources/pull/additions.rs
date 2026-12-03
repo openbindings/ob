@@ -66,6 +66,7 @@ impl Additions {
         });
         let selected = added_names(m);
         let take_all = selected.is_empty()
+            && many(m, "keep").is_empty()
             && !flag(m, "prune")
             && many(m, "apply").iter().all(|entry| entry.is_empty());
         let mut found = BTreeSet::new();
@@ -217,12 +218,37 @@ impl Additions {
             .iter()
             .any(|(key, _)| !self.chosen.contains(key))
     }
+    /// The exact additions this proposal would bring in, including transitive
+    /// schema references and the opaque dependencies the puller declared.
+    pub fn for_digest(
+        &self,
+        full: &Document,
+        proposal: &ProposalEdit,
+    ) -> Result<BTreeMap<String, JsonValue>> {
+        let mut values = BTreeMap::new();
+        if self.values.is_empty() {
+            return Ok(values);
+        }
+        if !self.traced {
+            return Err(Error::refuse(
+                "cannot trace the additions the kept binding needs",
+            ));
+        }
+        let roots = proposal_roots(full, proposal)?;
+        let mut reached = BTreeSet::new();
+        self.reach(&mut reached, roots);
+        for (label, value) in &self.values {
+            if reached.contains(label) {
+                values.insert(label.clone(), value.clone());
+            }
+        }
+        Ok(values)
+    }
     pub fn for_proposal(&mut self, full: &Document, proposal: &ProposalEdit) -> Result<()> {
         if !self.has_unselected() {
             return Ok(());
         }
-        let mut roots = proposal.uses.clone();
-        roots.extend(needed(full, proposal.writes.clone())?);
+        let roots = proposal_roots(full, proposal)?;
         self.include(roots);
         Ok(())
     }
@@ -312,6 +338,12 @@ impl Additions {
             self.written.contains(label)
         }
     }
+}
+/// Both applying and keeping a proposal trace the same roots.
+fn proposal_roots(full: &Document, proposal: &ProposalEdit) -> Result<Vec<String>> {
+    let mut roots = proposal.uses.clone();
+    roots.extend(needed(full, proposal.writes.clone())?);
+    Ok(roots)
 }
 /// What the schemas that `writes`, a pull's proposals, would write refer to,
 /// as labels, read in `full`, the document with the pull's additions.
