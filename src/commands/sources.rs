@@ -406,8 +406,7 @@ Options:
                                sources/<key> (repeatable)
       --prune                  Remove unmatched bindings; needs a complete
                                pull
-      --check                  Write nothing; exit 1 when anything is
-                               stale, unmatched or in conflict
+      --check                  Write nothing; exit 1 when the check fails
   -q, --quiet                  With --check, print nothing; answer
                                through the exit status
       --yes                    Run a pull that executes something without
@@ -441,8 +440,7 @@ Examples:
 
 Exit status:
   0    pulled: additions applied, and the proposals and removals asked
-       for, or no change; with --check, nothing is stale, unmatched,
-       unassessed or in conflict
+       for, or no change; with --check, the check passed
   1    with --check: something is stale, unmatched in a complete pull, or
        left out as a conflict over what the source's bindings reach
   2    bad arguments, such as an --apply=<entry> that names nothing the
