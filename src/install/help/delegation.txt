@@ -1,0 +1,117 @@
+Registering delegates and choosing providers
+
+Registering a delegate checks its document against the job's interface,
+keeps a copy of the document and assigns a registration ID. A delegate
+for either job must list and describe its kinds. That description is
+also what ob source add uses to check a source entry when available.
+
+ob reaches a delegate by calling the operations its OBI declares, through
+bindings of a kind ob invokes built in. The built-in OpenAPI kinds carry
+one value each way per call, so an HTTP API they describe can serve
+every operation of the pull job, and the Kind Descriptor and
+preflightBinding operations of the invoke job, but not invokeBinding,
+which exchanges a stream of frames. ob delegate add refuses a registration
+ob could not call for a job: one where the job's operation (pullSource,
+invokeBinding) or listKinds, which ob asks to choose a delegate, has no
+binding ob would call it through, as a call chooses one: none of a kind
+ob invokes built in, two that nothing chooses between, or, for
+invokeBinding, none that carries a stream of frames. No kind built into
+this ob carries one, so it registers no invoke delegate yet. It warns when
+describeKind has no such binding. A command asks only the delegates it
+needs: ob invoke asks the ones registered for invoke, ob source pull the
+ones registered for pull, and commands that need a kind's descriptor
+(ob kind, ob source add, ob validate --kinds) ask both. Each listKinds
+or describeKind question has 5 seconds: a delegate that has not answered
+by then is skipped as could not be asked, with a warning naming the
+cause, and ob goes on without it. A check or a pull is not a question:
+it has its kind's limits. An answer that is not what its operation
+returns is named by where it fails that operation's output schema, each
+problem on a line, as ob validate lists a failing value's.
+
+ob keeps registrations, with its copy of each delegate's OBI, under its
+per-user config directory. ob refuses a registration, or the directory
+that holds them, that another user owns or that its mode or an access
+list opens to others, as it refuses stored context (ob context --help).
+OB_CONFIG_DIR points ob at another directory for all its per-user state,
+registrations and stored
+context alike, so a CI job can register delegates in a throwaway store.
+
+Jobs. Each job accepts operations copied unchanged, with the schemas
+they reference, from the published interfaces (ob help interfaces): for
+pull, the Source Puller 0.1's pullSource; for invoke, the Binding
+Invoker 0.1's invokeBinding and preflightBinding; and for both, the
+Kind Descriptor 0.1's listKinds and describeKind, for the kinds the
+delegate supports. Their keys:
+
+  pull      openbindings.source-puller.pullSource
+  invoke    openbindings.binding-invoker.invokeBinding
+            openbindings.binding-invoker.preflightBinding
+  both      openbindings.kind-descriptor.listKinds
+            openbindings.kind-descriptor.describeKind
+
+A delegate may also carry the Kind Descriptor's checkSource, which
+ob source add calls. A delegate is admitted for a job when each of the
+job's keys is a key or alias in its OBI and no comparison establishes
+that their contracts are incompatible; a refusal names each difference.
+To start a delegate's OBI, copy the operations in, with every schema
+they reach, then write a binding for each in your editor:
+
+  ob init tool.obi.json
+  ob merge tool.obi.json \
+      https://openbindings.com/interfaces/source-puller/0.1.json
+  ob merge tool.obi.json \
+      https://openbindings.com/interfaces/kind-descriptor/0.1.json \
+      --operation openbindings.kind-descriptor.listKinds \
+      --operation openbindings.kind-descriptor.describeKind
+
+For invoke, merge binding-invoker/0.1.json in place of source-puller's.
+A local copy of a file works as <from> in its place. The operations'
+examples hold whole requests and answers, which a delegate's own answers
+can follow:
+
+  ob show tool.obi.json openbindings.source-puller.pullSource
+
+ob compat checks a tool's OBI against an interface before it is
+registered, but it matches every published name, aliases included, so it
+can report a correspondence that admission, which matches the
+interface's keys only, does not accept; give it --check-as realized, the
+only side admission checks.
+
+Each job chooses a provider by the same rule:
+
+  eligible      Built-in support for the kind, and each delegate
+                registered for the job whose Kind Descriptor says it
+                supports the kind for the job's operation. Kinds enter
+                only here: a registration names jobs, never kinds.
+  rank          By preference for the job, higher first. Built-in
+                support is a fixed candidate at preference 0, and a
+                delegate with no preference counts as 0. At equal
+                preference, built-in support comes first, then the
+                earlier registration.
+  unreachable   A delegate that cannot be asked is skipped, with a
+                warning naming the provider used in its place; ob kind
+                <kind>, whose rows name that provider, says instead when
+                its preference would have ranked it first.
+  use           ob uses the highest-ranked eligible provider. Once a
+                call has begun, it never tries another, and a preference
+                never pins a provider, however large.
+
+So a delegate registered without a preference changes nothing ob already
+does; a positive preference puts it ahead of built-in support, and a
+negative one makes it a last resort. A delegate whose preferences are
+all 0 or below cannot rank above built-in support, so a command that
+consults only kinds built-in support covers does not ask it. A
+preference counts for every kind the delegate supports for the job: ob
+has no per-kind choice of provider; choosing by kind, or by other logic
+of your own, is for an application built on the SDK. ob kind <kind>
+shows the choice for one kind.
+
+Stored context and --context never go to a delegate: they are for ob's
+own calls only, because the interfaces forbid choosing a secret's
+recipient by delegate preference or registration. A delegate acquires
+its own context, so context stored for a source whose kind only a
+delegate supports is never used. One reached through the built-in kinds,
+over HTTP, cannot ask for context: those kinds carry none of the
+delegate's own errors, and an API that needs context makes it a delegate
+ob could not ask. In CI, configure the delegate's own context. A delegate
+that pulls receives the whole document, every source's data included.

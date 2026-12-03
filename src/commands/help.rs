@@ -9,8 +9,8 @@ Usage: ob <command> [options]
 Start here:
   ob init tasks.obi.json --name "Task Manager"
                                             start a document
-  ob source add tasks.obi.json httpApi      add a source (the built-in OpenAPI
-                                            kinds are previews)
+  ob source add tasks.obi.json httpApi \
+      --from openapi.yaml                   add an OpenAPI description
   ob source pull tasks.obi.json             pull its operations in
   ob show tasks.obi.json                    see what a document describes
   ob validate tasks.obi.json                check that it conforms
@@ -45,12 +45,22 @@ Shell:
   completion    Print a shell completion script
 
 Help topics:
-  obi           What an OBI contains, which command does what, and how
-                to write one by hand
-  documents     Paths, standard input, and URLs
-  exit-codes    What each exit status means
-  output        Text and JSON output
-  interfaces    The specification and interfaces ob follows
+  obi              Document parts and how to edit them
+  documents        Paths, standard input, and URLs
+  exit-codes       What each exit status means
+  output           Text and JSON output
+  interfaces       The specification and interfaces ob follows
+  validation       Findings, value checks and validation reports
+  compatibility    How ob matches operations and compares their schemas
+  merging          Conflicts, references and reports when copying operations
+  schemas          Fetching and embedding external schemas
+  formatting       Document layout and canonical JSON
+  adding-sources   Source descriptions, replacement and stored context
+  source-updates   Pull reports, proposals and checks
+  invoking         Binding choice, input checks, request limits and errors
+  credentials      Credentials for the built-in OpenAPI kinds
+  kind-support     Kind descriptions and the provider chosen for each job
+  delegation       Registration, jobs and provider selection
 
 Options:
   -h, --help       Print help (see a summary with '-h')

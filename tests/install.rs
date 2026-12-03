@@ -195,7 +195,7 @@ fn j28_the_group_states_each_job_and_refuses_an_invoke_bridge() {
     // the job rule, which ob delegate jobs printed (choice 70, as revised
     // by choice 73: each job's operations and the interface and version
     // each comes from).
-    let page = text(&s.call(&["delegate", "--help"], 0).stdout).replace('\n', " ");
+    let page = text(&s.call(&["help", "delegation"], 0).stdout).replace('\n', " ");
     for said in [
         "for pull, the Source Puller 0.1's pullSource; for invoke, the Binding Invoker 0.1's \
          invokeBinding and preflightBinding; and for both, the Kind Descriptor 0.1's \
@@ -4514,7 +4514,7 @@ fn the_reach_hint_says_what_the_delegate_pages_say() {
     let s = Install::new();
     let page = |args: &[&str]| text(&s.call(args, 0).stdout).replace('\n', " ");
     let (group, add) = (
-        page(&["delegate", "--help"]),
+        page(&["help", "delegation"]),
         page(&["delegate", "add", "--help"]),
     );
     assert!(add.contains("Registering calls nothing."), "{add}");
@@ -4541,7 +4541,7 @@ fn the_delegate_page_says_what_delegate_add_refuses_and_warns_of() {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let group = page(&["delegate", "--help"]);
+    let group = page(&["help", "delegation"]);
     for said in [
         "ob delegate add refuses a registration ob could not call for a job: one where the \
          job's operation (pullSource, invokeBinding) or listKinds, which ob asks to choose a \
@@ -4574,7 +4574,7 @@ fn the_delegate_page_says_what_delegate_add_refuses_and_warns_of() {
 #[test]
 fn the_delegate_page_names_each_jobs_keys_and_how_to_copy_them() {
     let s = Install::new();
-    let page = text(&s.call(&["delegate", "--help"], 0).stdout).to_owned();
+    let page = text(&s.call(&["help", "delegation"], 0).stdout).to_owned();
     let table = page
         .split_once("Their keys:\n\n")
         .and_then(|(_, rest)| rest.split_once("\n\n"))

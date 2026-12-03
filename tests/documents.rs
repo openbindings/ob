@@ -520,7 +520,7 @@ fn fmt_help_says_a_glob_holding_other_json_exits_3() {
     assert!(!page.contains("never rewrites other JSON files"), "{page}");
     assert!(
         page.contains(
-            "A glob that also matches such a file, as *.json may, therefore makes the run exit 3"
+            "A glob that matches a file without an OpenBindings version makes the run exit 3"
         ),
         "{page}"
     );

@@ -36,7 +36,9 @@ copied from a document keep their exact spelling; numbers are never
 rounded. JSON carries every fact the text shows, though not words ob
 derives from members it holds whole, such as a pull row's summary of a
 proposal: each report's warnings array holds every warning: line the run
-printed, its message and, indented below it in text, its details. hint:
+printed, its message and, indented below it in text, its details.
+When a capped warning lists more than eleven like details, text shows the
+first ten and how many more there are. JSON lists every detail. hint:
 lines, progress lines and questions are not facts of the result and stay
 text. The exit status is the run's answer (ob help exit-codes): a
 validate entry's conclusion is whether the document meets the rules,

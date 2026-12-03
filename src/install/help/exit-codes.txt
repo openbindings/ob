@@ -5,11 +5,10 @@ Exit status
        found, the operation failed, no OBI is published there
   2    ob could not do what was asked as given: bad arguments, a name or
        file that does not exist, input it cannot read
-  3    refused: ob understood the request and declined it; nothing was
-       written but the other documents ob fmt was given, and no
-       operation took effect. Output a binding printed before ERR_REFUSED
-       stays printed, and neither CONTEXT_REQUIRED nor ERR_REFUSED
-       promises that no request was sent
+  3    refused: ob understood the request and declined it. A refused
+       edit leaves that document as it was. Output a binding printed
+       before ERR_REFUSED stays printed. A call that ends with
+       CONTEXT_REQUIRED or ERR_REFUSED may have sent a request.
   4    no verdict: a check could not decide, or ob source pull skipped
        a source and may have written changes
   130  cancelled

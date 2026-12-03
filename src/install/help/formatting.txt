@@ -1,0 +1,80 @@
+How ob formats documents
+
+ob keeps the document's whitespace and makes it consistent: its indent
+unit, the indentation of the root's first member, in spaces or tabs (two
+spaces when no line is indented); its line ending, CRLF where most lines
+end so, otherwise LF; and how it lays out objects and arrays. The root
+object, and each of its top-level maps that is not empty (operations,
+sources, bindings, dependencies, schemas), always puts its members one to
+a line, so the first member added never reflows the file. Below them, an
+object or array is written on one line when that line is at most 80
+columns, and otherwise has its members one to a line, unless most of the
+document's objects that would fit on one line have their members one to a
+line, as jq and JSON.stringify(value, null, 4) write them: then every
+object does. Arrays are judged the same way, on their own. A document on
+one line, as jq -c writes it, gets two spaces, with objects and arrays on
+one line where they fit.
+
+The specification defines no layout, so the whitespace stays the
+document's; the field order is ob's, everywhere, the root included. The
+fields of each object the specification defines come in the order its
+tables list them: openbindings, name, version, description, operations,
+sources, bindings, dependencies, schemas at the top; description,
+deprecated, tags, aliases, input, output, examples in an operation; kind,
+data, description in a source; operation, source, data, idempotent,
+preference, description, deprecated in a binding; and so on for
+dependencies and examples. Unknown fields, such as extensions, follow in
+the order they had. Map entries (operations, sources, bindings and the
+other maps) keep their order, and so do the members of schemas, data and
+every other value.
+
+ob init writes two spaces, with objects and arrays on one line where
+they fit. The other commands that change a document (ob merge, ob
+bundle, ob source add and ob source pull) do not reformat it: they lay
+out only what they insert, in its whitespace as above, or into a
+document on one line, on that line, and keep every other byte (see 'ob help documents'). ob fmt is what makes a whole document consistent and
+puts its fields in ob's order.
+
+Values are kept exactly: every number and string keeps its spelling, so
+1.0 stays 1.0 and 1e3 stays 1e3. Formatting never changes a value.
+
+--check changes nothing: it prints the name of each file that would
+change, with a hint that --dry-run shows each change, and exits 1 if any
+would; -q prints none of it, and answers through the exit status.
+--dry-run writes nothing and prints each change as a unified diff.
+Together, --check --dry-run prints the diffs and exits 1 if any file
+would change, as black --check --diff does. Without --check, a summary
+on standard error says what happened to each document, as every change
+does: formatted <document> and what changed, as in formatted
+tasks.obi.json (field order), (whitespace) or (field order and
+whitespace); or no change (no change to <document> when several are
+given). --dry-run says would format. Give - as <obi> to format standard
+input to standard output; at most one <obi> may be -.
+
+-F json prints, in place of the names or diffs, one report whose documents
+array holds an entry for each document, in the order given, as
+ob validate's does: document, the argument as given; change, changed or
+no-change; formatChanges, what changed (field-order, whitespace); and
+applied, whether fmt wrote it. A document fmt could not format has error
+in their place, with its message, the detail lines printed below it
+(details) and, where ob has one, its code. A name in the report is a
+JSON string, so a file name that holds a newline or a backslash reads
+back exactly. The report holds no patch: formatting changes no value.
+-F json does not combine with --canonical, nor with an <obi> of - unless
+--check or --dry-run is given, since standard output then carries a
+document.
+
+With several documents, ob formats each one it can, and the most serious
+status wins: 2, then 3, then 1, then 0, since a document that could not
+be read or was refused leaves the run incomplete.
+
+--canonical prints the JSON Canonicalization Scheme form (RFC 8785) of one
+document to standard output and writes nothing, for hashing and signing,
+so it excludes
+--check and --dry-run (exit 2). JCS sorts members, removes whitespace, and
+writes each number from its binary64 value, so 1.0 becomes 1, the same
+number. ob refuses a document that JCS cannot carry exactly (exit 3)
+rather than alter it: one with a number whose value that rendering would
+change, such as 1000000000000000128, or other input RFC 8785 does not
+accept, such as a number too large for binary64 or a noncharacter in a
+string.

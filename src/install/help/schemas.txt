@@ -1,0 +1,46 @@
+Fetching and embedding external schemas
+
+This is the one command that fetches external schemas, and it embeds
+what it fetches. Checks never fetch one, so bundling is what lets them
+read one, and lets ob invoke call an operation whose input or output
+schema references one; ob compat can still give no verdict when it cannot compare
+schemas that differ at an $id written by bundling. ob validate names each external schema a
+conformant document references.
+
+ob fetches https and http URIs, sending no credentials of its own. It
+follows redirects, never from https to http, and gives up on a retrieval
+that has not finished within 30 seconds. At a terminal it prints
+fetching <uri> on standard error for each schema it fetches. One run
+fetches at most 100 schemas: a larger closure is refused (exit 3), so
+bundle it a few URIs at a time.
+
+It refuses a fetched schema that declares a $schema other than 2020-12
+(OBI-09), or an $id other than its URI, and names that $id. Nothing is
+written, so every schema stays external; name the other URIs to bundle
+them without it. A URI that cannot be fetched stops the bundle in the
+same way. Either error names each reference that needs the schema: in
+the document by line, column and pointer, or by pointer in a schema
+fetched in the same run. A <uri> the document does not reference is an
+error that names those it does.
+
+Each copy's key comes from its URI, such as date-time for
+https://schemas.example.com/date-time.json, made unique among the
+document's schemas. Renaming the key in your editor changes nothing
+else: references keep resolving through the $id.
+
+A schema served from another URI than the one referenced, after a
+redirect, is embedded under the URI that served it, and the referenced
+URI gets an alias entry, {"$id": <referenced>, "$ref": <served>}, so a
+reference to either resolves to the copy; the summary names both. This
+holds when the fetched schema declares no absolute $id of its own. A
+reference with a fragment, such as <referenced>#/properties/n, cannot
+resolve through an alias, so ob refuses (exit 3) and names each one:
+point them at the served URI first.
+
+Like every command that changes a document, it changes <obi> in place,
+or filters - to standard output, keeps the bytes it does not change,
+refuses a result that breaks a rule the document met, and warns about an
+example it makes fail (see 'ob help documents'). --dry-run still
+fetches, and prints the change instead of writing it, with a summary of
+what it would embed (would embed <uri> as schemas/<key>). With -F json,
+the report adds the array added (the keys of the schemas embedded).

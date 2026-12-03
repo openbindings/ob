@@ -1,0 +1,115 @@
+Validation findings and value results
+
+Checking documents, the default. The result for each document is one of:
+
+  conformant                  every rule is met
+  non-conformant              some rule is violated
+  conformance undetermined    no rule is violated, but some rule could
+                              not be decided
+
+Each finding is one line on standard output:
+
+  <document>:<line>:<column>: <rule>: <message> (at <pointer>)
+
+<document> is the argument as given (<stdin> for standard input), so the
+findings of several documents stay apart; line and column count from 1,
+the column in characters, and <pointer> is a JSON Pointer to the place
+in the document. Findings that differ only in their rule, as past an
+admission limit, share one line naming the rules (OBI-01 to OBI-14);
+JSON gives it under its first rule. Malformed JSON within the read
+limits is non-conformant (OBI-01). A document that declares
+another line, or a prerelease, is refused, not judged: see
+'ob help documents'. When a binding or dependency names its operation by
+an alias (OBI-06, OBI-08), a hint gives the operation's key, which
+bindings and dependencies use; when a field, operation, source or schema
+a finding names is close to one that exists, a hint asks: did you mean
+createTask?
+
+Edited by hand. A document is written in an editor, and ob validate is the
+check that follows: a rename that missed a reference, or a part removed
+while something still names it, is a finding at each reference left behind
+(OBI-06 for a binding, OBI-08 for a dependency, OBI-12 for a schema
+reference). Warnings may follow a conformant document's result line,
+changing neither it nor the exit status: one when any example value fails
+its schema (examples are author claims; --examples lists each); one when
+the data of a source or binding fails the check of a kind built into this
+ob (--kinds lists each, and asks delegates too); and one for each external
+schema the document references, one neither the document nor ob holds,
+with the ob bundle command that embeds it (ob never fetches one).
+
+Checking kind data. --kinds adds a check of each source's data and each
+binding's data against the schema its kind gives for it (what
+ob kind <kind> shows), for data written or edited by hand. The built-in
+OpenAPI kinds also check binding targets in embedded descriptions and
+warn when the operation's input and the binding's input share no JSON
+type. A target they could not check gets a warning. A local source that
+holds only a URL can get an ob source add --from hint to embed the
+description. Warnings appear in the binding's JSON warnings and leave
+its result alone. Data that fails is a finding in
+the format above, the kind in place of the rule; one a delegate's schema
+judged says checked by delegate d_0001, and the result line names it. An
+entry of a kind nothing this ob can ask describes gets a no verdict line.
+
+Checking examples. --examples adds a check of the examples of every
+operation, or with --operation, of that one. An example claims that each
+value it gives satisfies the schema for its side; a value given as null
+is checked like any other. Each value gets a result in the words below,
+labelled by operation, example and side, and by document when there are
+several. Where the operation states no schema for a side, the example
+makes no claim there: the value is no-schema and leaves the exit status
+alone. A failing value's problem is a finding line, its keyword in place
+of the rule and <pointer> a JSON Pointer into the value. --kinds and
+--examples combine, so one run checks the rules, the kind data and the
+examples; a document that does not conform gets its findings and result
+alone, and its result line says what was not checked.
+
+An OBI inside another file. --at <pointer> checks the value at that JSON
+Pointer in each file as an OBI of its own, such as a test fixture's /left:
+its own openbindings member, its references resolved within it, its bytes
+as the file holds them. Findings give the file's line and column and
+pointers from the file's root. The result line names the selected
+pointer (fixture.json at /left: conformant). --at repeats, each pointer
+checked in each file. A pointer
+that reaches no value, or passes through a repeated member, is that
+entry's error (exit 2). It combines with --kinds and --examples only.
+
+Checking values. --operation names the operation by key or alias. Each
+--input is checked against its input schema and each --output against
+its output schema, and one run may check both. A file or standard input
+may hold several values separated by whitespace, each checked in turn;
+only one argument may read standard input. The document must conform: a
+non-conformant one is refused (exit 3), and an undetermined one gets no
+verdict (exit 4). Each result is labelled by side and position (input 1,
+input 2, output 1) and is one of:
+
+  satisfies    the value satisfies the schema
+  fails        it fails the schema, at a JSON Pointer into the value
+  undefined    whether it does is undefined, as for a pattern that is
+               not an ECMA-262 regular expression with Unicode semantics
+  no-verdict   ob could not decide, and says why: a limit reached (not a
+               failure), such as one pattern search's work; an external
+               schema, which ob never fetches (ob bundle embeds it); a
+               capability the evaluator lacks; a cancellation; an
+               evaluator failure; or an evaluation it could not show sound
+  no-schema    the operation states no schema for that side
+
+undefined and no-schema are results of their own, never no-verdict, but a
+value for a side with no schema leaves the run with no verdict.
+--operation takes one document (exit 2 otherwise).
+
+-q prints no report, warning or hint and answers through the exit status;
+an error that stops a check still prints its error: line. -F json prints
+one report whose documents array holds one entry per document, or with
+--at one per document and pointer, the pointer in its at member, in the
+order given, even for one, each with a conclusion (see 'ob help output');
+a finding with a did-you-mean carries suggestion. A conformant document's
+entry lists the external schemas it references in externalSchemas, and
+counts what fails: example values in failingExampleValues, without
+--examples, and sources and bindings in failingKindData, without --kinds
+(0 when none); kinds adds one result per source and binding, examples one
+per example value. A no-verdict result carries reason, the SDK's category
+(an open set, such as limit-exceeded; a script treats one it does not know
+as no verdict), and code, the SDK's detail code, such as
+pattern-search-work-limit.
+
+For failing schema alternatives, see 'ob help invoking'.
