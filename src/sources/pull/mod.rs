@@ -54,6 +54,10 @@ struct Pulled {
     /// For each entry the latest report omits, in its order, what a conflict
     /// over an operation offers differently.
     differs: Vec<Option<Differs>>,
+    /// For a check, for each entry the report omits, in its order, whether it
+    /// is a conflict that meets what the document binds from the source,
+    /// which fails the check; none for a run that writes.
+    meets: Vec<bool>,
     /// The kind's schemas of the data the run may write.
     schemas: data::Schemas,
 }
@@ -209,7 +213,7 @@ pub(super) fn run(
     // -F json changes standard output only, so the warnings and hints stay
     // on standard error (STYLE S1).
     let mut rendered = Output::default();
-    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered)?;
+    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, true)?;
     orphan_hints(doc, &plan.doc, &rows, m, &mut notes);
     if flag(m, "check") {
         for warning in std::mem::take(&mut notes.warnings) {
@@ -301,6 +305,9 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
         m,
         rt: &rt,
     };
+    // What the document's references reach, read once a check meets a
+    // conflict; a check writes nothing, so it holds for the whole run.
+    let mut reach = None;
     for key in keys {
         let source = entry(&doc, m, key)?;
         let kind = source
@@ -327,7 +334,8 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
             Ok(observed) => {
                 let mut pulled = stage(key, observed, m, plan.changed(), &mut remaining)?;
                 if flag(m, "check") {
-                    status = status.and(verdict(&pulled.report));
+                    pulled.meets = meets(&pulled.report, &doc, key, &mut reach)?;
+                    status = status.and(verdict(&pulled.report, &pulled.meets));
                 } else {
                     pulled.additions.apply(&mut plan)?;
                     if pulled.additions.counts(false) != [0, 0, 0] {
@@ -352,10 +360,11 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
         .iter()
         .filter_map(|row| row.pulled.as_ref())
         .any(|pull| !pull.proposals.is_empty());
-    let reach = if proposed {
-        Reach::of(&plan.doc)?
-    } else {
-        Reach::default()
+    // Only a check reads it above, and a check leaves the document as it was.
+    let reach = match (proposed, reach) {
+        (false, _) => Reach::default(),
+        (true, Some(reach)) => reach,
+        (true, None) => Reach::of(&plan.doc)?,
     };
     for row in &mut rows {
         let Some(pull) = row.pulled.as_mut() else {
@@ -440,7 +449,7 @@ pub(super) fn after_add(
         result,
     )?;
     let mut rendered = Output::default();
-    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered)?;
+    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, false)?;
     unreferenced::warn(&doc, &plan.doc, &rows, m, &mut notes);
     data::warn(&rows, &plan.doc, &added, m, &mut notes);
     Ok(AfterAdd {
@@ -537,6 +546,7 @@ fn stage(
         re_add,
         after: None,
         differs,
+        meets: vec![],
         schemas,
         applied: vec![],
         dropped: vec![],
@@ -1113,17 +1123,16 @@ fn incomplete(key: &str, report: &PullReport) -> Error {
     error
 }
 /// What --check answers for one source: a stale entry, an unmatched one in
-/// a complete pull, or an item left out as a conflict is a definite no. A
-/// conflict is drift too: the source offers, under a name the document
-/// holds, something the document holds differently, and no pull brings it
-/// in until the author decides.
-fn verdict(report: &PullReport) -> Status {
+/// a complete pull, or an item left out as a conflict that meets what the
+/// document binds from the source (`meets`) is a definite no. Such a
+/// conflict is drift too: the source offers, against what the document's
+/// bindings of it rest on, something the document holds differently, and no
+/// pull brings it in until the author decides. A conflict outside that is an
+/// offer the document never took, as an addition is, and fails nothing
+/// (Decision panel 2026-12-02, item 68).
+fn verdict(report: &PullReport, meets: &[bool]) -> Status {
     let complete = report.is_complete();
-    let conflict = report
-        .omitted()
-        .into_iter()
-        .flatten()
-        .any(|o| o.status() == OmittedStatus::Conflict);
+    let conflict = meets.contains(&true);
     report.existing().into_iter().flatten().fold(
         if conflict { Status::No } else { Status::Done },
         |status, row| {
@@ -1135,6 +1144,68 @@ fn verdict(report: &PullReport) -> Status {
             })
         },
     )
+}
+/// For each entry `report` omits, in its order, whether it is a conflict
+/// that meets what `doc` binds from source `key`: what it meets or differs
+/// through (its existing, alsoIdentifies and through labels) is an operation
+/// a binding of the source realizes, that operation's input or output, or
+/// what their schemas reach. `reach` is what the document's references
+/// reach, read here the first time it is needed.
+fn meets(
+    report: &PullReport,
+    doc: &Document,
+    key: &str,
+    reach: &mut Option<Reach>,
+) -> Result<Vec<bool>> {
+    let omitted: Vec<_> = report.omitted().into_iter().flatten().collect();
+    let conflicts = || {
+        omitted
+            .iter()
+            .map(|o| o.status() == OmittedStatus::Conflict)
+    };
+    let bound: HashSet<&str> = entries(doc.value().view(), "bindings")
+        .filter(|(_, b)| b.get("source").and_then(JsonRef::as_str) == Some(key))
+        .filter_map(|(_, b)| b.get("operation").and_then(JsonRef::as_str))
+        .collect();
+    if bound.is_empty() || !conflicts().any(|c| c) {
+        return Ok(vec![false; omitted.len()]);
+    }
+    let reach = match reach {
+        Some(reach) => reach,
+        None => reach.insert(Reach::of(doc)?),
+    };
+    let met = |label: &str| {
+        if let Some(rest) = label.strip_prefix("operations/") {
+            let operation = match rest.rsplit_once('/') {
+                Some((operation, "input" | "output")) => operation,
+                _ => rest,
+            };
+            if bound.contains(operation) {
+                return true;
+            }
+        }
+        conflict_pointer(label).is_some_and(|at| {
+            reach
+                .operations(&[&at])
+                .iter()
+                .any(|(operation, _)| bound.contains(operation.as_str()))
+        })
+    };
+    Ok(omitted
+        .iter()
+        .zip(conflicts())
+        .map(|(o, conflict)| {
+            conflict && {
+                let mut labels = o
+                    .existing()
+                    .map(word)
+                    .into_iter()
+                    .chain(o.also_identifies().into_iter().flatten().map(word))
+                    .chain(o.through().into_iter().flatten().map(word));
+                labels.any(|label| met(&label))
+            }
+        })
+        .collect())
 }
 fn apply(
     rows: &mut [Row],

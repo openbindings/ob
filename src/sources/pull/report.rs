@@ -66,12 +66,16 @@ pub(super) fn report<'a>(io: &'a mut Output, m: &ArgMatches) -> Stream<'a> {
 /// its key, its kind and how it was read (or why it was skipped), then a row
 /// for each entry; and the one line that closes it. Returns the JSON
 /// `sources`, the warnings and hints, and that closing line. `doc` is the
-/// document the run writes, or the one a check leaves.
+/// document the run writes, or the one a check leaves. `refresh` is whether
+/// the run is ob source pull's own, whose hints say how to take the
+/// description at a source's location, which ob source add --pull has just
+/// read.
 pub(super) fn render(
     rows: &[Row],
     doc: &Document,
     m: &ArgMatches,
     io: &mut Output,
+    refresh: bool,
 ) -> Result<(Json, Notes, String)> {
     let mode = Mode::of(m);
     let width = rows
@@ -91,6 +95,7 @@ pub(super) fn render(
     let mut contests = contests(rows);
     let mut steps = Steps {
         contested: Contested::find(rows, &contests, doc),
+        refresh,
         ..Steps::default()
     };
     for (row, entries) in rows.iter().zip(&entries) {
@@ -395,10 +400,17 @@ fn entries(p: &Pulled, mode: Mode) -> Vec<Entry> {
         // has its row with them, before what is current.
         if status == ExistingStatus::Current {
             let omitted = latest(p).omitted().into_iter().flatten();
-            for (loss, differs) in omitted.zip(&p.differs) {
+            for (i, (loss, differs)) in omitted.zip(&p.differs).enumerate() {
                 if loss.status() == OmittedStatus::Conflict {
                     let slots = differs.as_ref().map_or(&[][..], |d| &d.slots);
-                    rows.push(("conflict", omission(&loss, slots)));
+                    let mut row = omission(&loss, slots);
+                    // A check says which conflicts it counts apart, so a
+                    // failing one is told from those that fail nothing
+                    // (Decision panel 2026-12-02, item 68).
+                    if mode == Mode::Check && p.meets.get(i) == Some(&false) {
+                        row.push_str("; outside what the document binds");
+                    }
+                    rows.push(("conflict", row));
                 }
             }
         }
@@ -545,6 +557,9 @@ struct Totals {
     unmatched_other: bool,
     unassessed: usize,
     conflicts: usize,
+    /// For a check, the conflicts outside what the document binds, which
+    /// fail nothing and are counted apart.
+    outside: usize,
     /// What the pulls could not represent, conflicts apart.
     omitted: usize,
     /// Sources read, and sources skipped.
@@ -581,11 +596,13 @@ impl Totals {
                 _ => {}
             }
         }
-        for loss in latest(p).omitted().into_iter().flatten() {
-            if loss.status() == OmittedStatus::Conflict {
-                self.conflicts += 1;
-            } else {
+        for (i, loss) in latest(p).omitted().into_iter().flatten().enumerate() {
+            if loss.status() != OmittedStatus::Conflict {
                 self.omitted += 1;
+            } else if mode == Mode::Check && p.meets.get(i) == Some(&false) {
+                self.outside += 1;
+            } else {
+                self.conflicts += 1;
             }
         }
     }
@@ -649,6 +666,12 @@ impl Totals {
                 });
                 if !additions.is_empty() {
                     parts.push(format!("a pull would add {}", series(&additions)));
+                }
+                if self.outside > 0 {
+                    parts.push(format!(
+                        "{} outside what the document binds",
+                        count(self.outside, "conflict")
+                    ));
                 }
             }
             _ => {
@@ -719,6 +742,9 @@ struct Steps {
     proposals: Vec<String>,
     prune: Vec<String>,
     compared: Vec<String>,
+    /// Whether a pull that writes says how to take the description at a
+    /// source's location (ob source pull's own run).
+    refresh: bool,
 }
 /// A proposal whose own `--apply=<entry>` is a next step: one a conflict
 /// waits on, one a plain --apply leaves, or both, which is one step.
@@ -920,7 +946,7 @@ impl Steps {
         // only where ob source add can run, for a kind whose check this ob
         // runs (e2e8-ci F3).
         if mode == Mode::Check
-            && super::verdict(&p.report) == Status::Done
+            && super::verdict(&p.report, &p.meets) == Status::Done
             && let Some(re_add) = &p.re_add
         {
             let mut what = format!(
@@ -948,6 +974,24 @@ impl Steps {
                     text::shell(&row.kind)
                 ),
             });
+        }
+        // A pull reads the description the source holds, so its "no change"
+        // says nothing of the description at the source's location; every
+        // pull that writes, or would, gives the re-add that takes that one,
+        // as a passing check gives the one that compares it (Decision panel
+        // 2026-12-02, item 56). Pulling stays a read of what the document
+        // holds; the re-add is the act that reads the location.
+        if mode != Mode::Check
+            && self.refresh
+            && let Some(ReAdd::From(location)) = &p.re_add
+        {
+            self.compared.push(format!(
+                "the pull read {}'s description as the document holds it; to take the one at its location now, re-add it from there with --pull:\n    ob source add {} {} --from {} --replace --pull",
+                text::visible(&row.key),
+                hint_document(one(m, "obi")),
+                text::shell(&row.key),
+                text::hint_url(location)
+            ));
         }
     }
     /// The remedy for a conflict, as the pull page lists them (item 27). When

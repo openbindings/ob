@@ -1565,6 +1565,60 @@ fn a_passing_check_re_adds_a_located_source_from_its_location() {
     }
 }
 
+/// Decision panel 2026-12-02, item 56: a pull reads the description the
+/// source holds, so every pull that writes, or would, of a source that holds
+/// a location ends with the re-add that takes the description there; one with
+/// no location gets none, nor does the pull ob source add --pull runs, which
+/// has just read it.
+#[test]
+fn a_pull_of_a_located_source_gives_the_re_add_that_takes_its_location() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    work.file(
+        "api.yaml",
+        tasks_yaml("3.1.0", Some("https://api.example.test/v1")),
+    );
+    let refresh = "hint: the pull read api's description as the document holds it; to take the one at its location now, re-add it from there with --pull:\n";
+    for (location, command) in [
+        (
+            Some("https://api.example.test/openapi.yaml"),
+            "    ob source add doc.obi.json api --from https://api.example.test/openapi.yaml --replace --pull\n",
+        ),
+        (
+            Some("https://api.example.test/openapi.yaml?key=secret"),
+            "    ob source add doc.obi.json api --from '<url>' --replace --pull\n",
+        ),
+        (None, ""),
+    ] {
+        let mut args = add_from("doc.obi.json", "api", "api.yaml");
+        args.extend(["--replace".into(), "--pull".into()]);
+        if let Some(location) = location {
+            args.extend(["--location".into(), location.into()]);
+        }
+        let added = run_owned(&work, &args, 0);
+        assert!(
+            !notes(&added).contains("the pull read"),
+            "{}",
+            notes(&added)
+        );
+        for pull in [
+            &["source", "pull", "doc.obi.json"][..],
+            &["source", "pull", "doc.obi.json", "api", "--dry-run"],
+        ] {
+            let output = work.run(pull, 0);
+            let said = notes(&output);
+            if location.is_some() {
+                assert!(said.ends_with(&format!("{refresh}{command}")), "{said}");
+            } else {
+                assert!(!said.contains("the pull read"), "{said}");
+            }
+            assert!(!said.contains("secret"), "{said}");
+        }
+        let checked = work.run(&["source", "pull", "doc.obi.json", "--check"], 0);
+        assert!(!notes(&checked).contains("the pull read"));
+    }
+}
+
 /// What many additions lose alike is one warning naming each binding, as
 /// many as text shows, with a count of the rest; the JSON report lists
 /// every one, and one binding keeps its own line. So is what a pull leaves

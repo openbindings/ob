@@ -124,6 +124,16 @@ and is not kept.
   `--keep-context` is set aside for a change of kind.
 - A bare group such as `ob source`, and an unknown command, are errors with
   a next step; grouped short switches such as `-qh` work as their parts.
+- `ob source pull --check` fails on a conflict only when it meets what the
+  pulled source's bindings reach: an operation one of them realizes, its
+  input or output, or a schema such an operation reaches. A conflict over
+  anything else is an offer the document never took and fails nothing; its
+  row says it is outside what the document binds, and the closing line
+  counts it apart.
+- `ob source pull`, and its `--dry-run`, of a source whose data holds a copy
+  of a description and the location it came from, ends with a hint giving
+  the `ob source add --from <location> --replace --pull` that takes the
+  description at that location now: the pull reads the copy.
 
 ### Removed
 

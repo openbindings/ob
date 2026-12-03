@@ -361,14 +361,14 @@ the closing line, a rule of the kind, invalid in the source, or not supported
 by this ob. Pulling again changes nothing. Data a pull writes that its kind's
 own schema rejects gets a warning, not a refusal.
 
---check writes nothing: it runs the pull and exits 1 when anything is stale
-or unmatched, or an item is left out as a conflict, and its closing line
-says what it found; -q prints none of it. What a pull would add does not
-fail it, so a document that binds part of a source passes. An unassessed
-entry gives no verdict (exit 4), and so, in a pull that is not complete,
-does an unmatched one; a stale entry still fails, and a definite failure
-anywhere in the run outranks no verdict. --check compares the bindings with
-the source data the document holds: for an embedded source, that copy. It
+--check writes nothing: it runs the pull and exits 1 when anything is stale or
+unmatched, or left out as a conflict over what the source's bindings reach,
+and its closing line says what it found; -q prints none of it. What a pull
+would add does not fail it, so a document that binds part of a source passes.
+An unassessed entry gives no verdict (exit 4), and so, in a pull that is not
+complete, does an unmatched one; a stale entry still fails, and a definite
+failure anywhere in the run outranks no verdict. --check compares the bindings
+with the source data the document holds: for an embedded source, that copy. It
 compares operations, schemas and binding data, not the rest of a source's
 data, such as a server or a security scheme; re-adding the source with
 --dry-run says whether a newer description changes it, as the last example
@@ -443,7 +443,7 @@ Exit status:
        for, or no change; with --check, nothing is stale, unmatched,
        unassessed or in conflict
   1    with --check: something is stale, unmatched in a complete pull, or
-       left out as a conflict
+       left out as a conflict over what the source's bindings reach
   2    bad arguments, such as an --apply=<entry> that names nothing the
        source offers; a source key that identifies nothing; <obi> is a URL
        or cannot be read; or a source named by <key> could not be read
