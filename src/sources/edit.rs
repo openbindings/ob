@@ -90,6 +90,9 @@ pub(super) struct Finish {
     pub summary: String,
     pub forgotten: Vec<String>,
     pub stored: Vec<(String, openbindings_context::Context)>,
+    /// The sources whose stored record the new entry keeps whole, its
+    /// context and the choices stored for its operations.
+    pub kept: Vec<String>,
     /// What the command warns of, after the guard.
     pub warnings: Vec<Warning>,
     /// Next-step hints, printed after the summary of an edit that wrote.
@@ -105,6 +108,7 @@ impl Finish {
             summary,
             forgotten: vec![],
             stored: vec![],
+            kept: vec![],
             warnings: vec![],
             hints: vec![],
             keeps: None,
@@ -149,7 +153,7 @@ pub(super) fn finish(
     if !dry {
         if path == "-" {
             crate::output::display(&mut io.out(), plan.doc.as_bytes(), warnings)?;
-        } else if changed || !result.stored.is_empty() {
+        } else if changed || !result.stored.is_empty() || !result.kept.is_empty() {
             let old = loaded
                 .validation
                 .document()
@@ -215,6 +219,7 @@ fn commit(path: &str, old: &Document, plan: &Plan, result: &Finish) -> Result<bo
         context::Changes {
             forgotten: &result.forgotten,
             stored: &result.stored,
+            kept: &result.kept,
         },
         || {
             if plan.changed() {

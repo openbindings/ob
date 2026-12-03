@@ -2016,6 +2016,42 @@ fn keep_context_carries_the_stored_record_and_without_it_the_record_goes() {
     listed(None);
 }
 
+/// Decision panel 2026-12-02, round 2, row 78: --keep-context keeps the
+/// whole record for the new entry, the choices stored for the source's
+/// operations included.
+#[test]
+fn keep_context_keeps_the_choices_stored_for_operations() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let server = Some("https://api.example.test/v1");
+    work.file("api.yaml", tasks_yaml("3.1.0", server));
+    let mut add = add_from("doc.obi.json", "api", "api.yaml");
+    add.push("--pull".into());
+    run_owned(&work, &add, 0);
+    work.file(
+        "held.json",
+        r#"{"server":{"url":"https://api.example.test/v1","variables":{}}}"#,
+    );
+    let set = ["context", "set", "doc.obi.json", "api"];
+    work.run(
+        &[&set[..], &["--operation", "listTasks", "@held.json"]].concat(),
+        0,
+    );
+    work.file("api.yaml", tasks_yaml("3.1.1", server));
+    let mut replace = add_from("doc.obi.json", "api", "api.yaml");
+    replace.extend(["--replace", "--keep-context"].map(str::to_owned));
+    run_owned(&work, &replace, 0);
+    let output = work.run(&["context", "list", "doc.obi.json", "-F", "json"], 0);
+    let list: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let contexts = list["contexts"].as_array().unwrap();
+    assert_eq!(contexts.len(), 1, "{list}");
+    assert_eq!(contexts[0]["stale"], false, "{list}");
+    assert!(
+        contexts[0]["choices"]["listTasks"]["server"].is_object(),
+        "{list}"
+    );
+}
+
 /// A description by URL, read as the OpenAPI kinds retrieve one: no Accept
 /// of ob's own, redirects followed with the final URI as the location, and
 /// only a complete 200 response.

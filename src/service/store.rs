@@ -306,6 +306,18 @@ pub(crate) struct Stored {
     /// Nothing was stored before; `added` names every member.
     pub first: bool,
 }
+/// What an edit leaves stored for a source's entry ([Store::publish]).
+pub(crate) enum Next {
+    /// Nothing: the record goes with the entry.
+    Removed,
+    /// This object, acquired for the entry; the choices stored for its
+    /// operations, if any, stay.
+    Acquired(Context),
+    /// The record stored for the entry this one replaces, the key given,
+    /// whole: its context and the choices stored for its operations
+    /// (ob source add --keep-context).
+    Kept(Key),
+}
 /// What the store holds for a document and source.
 pub(crate) enum Lookup {
     Found(Found),
@@ -928,14 +940,14 @@ impl Store {
     /// restore the original credentials without overwriting a concurrent set.
     pub(crate) fn publish(
         &self,
-        changes: &[(Key, Option<Context>)],
+        changes: &[(Key, Next)],
         publish: impl FnOnce() -> crate::error::Result<()>,
     ) -> Result<bool> {
         if changes.is_empty() {
             publish()?;
             return Ok(false);
         }
-        let creating = changes.iter().any(|(_, v)| v.is_some());
+        let creating = (changes.iter()).any(|(_, next)| !matches!(next, Next::Removed));
         let Some(_lock) = self.lock(creating)? else {
             publish()?;
             return Ok(false);
@@ -943,13 +955,19 @@ impl Store {
         let mut undo = Vec::new();
         let mut removed = false;
         let commit = || -> Result<()> {
-            for (key, value) in changes {
+            for (key, next) in changes {
                 let named = |unread: Unread| unread.stored_for(&key.document, &key.source);
                 let old = self
                     .read(&record_id(&key.document, &key.source))
                     .map_err(named)?;
-                if value.is_none() && !old.as_ref().is_some_and(|(record, _)| key.matches(record)) {
-                    continue;
+                let holds = |entry: &Key| {
+                    old.as_ref()
+                        .is_some_and(|(record, _)| entry.matches(record))
+                };
+                match next {
+                    Next::Removed if !holds(key) => continue,
+                    Next::Kept(replaced) if !holds(replaced) => continue,
+                    _ => (),
                 }
                 let prior = old
                     .map(|(r, at)| -> Result<_> {
@@ -958,11 +976,21 @@ impl Store {
                         Ok((r.key(), ctx, choices))
                     })
                     .transpose()?;
+                // What a kept record held, which it holds for the new entry.
+                let kept = prior.clone().filter(|_| matches!(next, Next::Kept(_)));
                 undo.push((key, prior));
-                if let Some(value) = value {
-                    self.set_locked(key, value, None)?;
-                } else {
-                    removed |= self.remove_locked(&key.document, &key.source)?;
+                match next {
+                    Next::Acquired(value) => {
+                        self.set_locked(key, value, None)?;
+                    }
+                    Next::Kept(_) => {
+                        if let Some((_, context, choices)) = &kept {
+                            self.set_locked(key, context, Some(choices))?;
+                        }
+                    }
+                    Next::Removed => {
+                        removed |= self.remove_locked(&key.document, &key.source)?;
+                    }
                 }
             }
             publish()?;

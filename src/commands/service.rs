@@ -266,10 +266,14 @@ stale record for the same entry is kept under another path, as moving the
 document leaves it, ob invoke at a terminal offers to move that record,
 its choices included, the first time the binding asks for context; the
 original of a copy still has the entry, so its record stays. ob source add
---replace keeps a source's record only when the kind and data are
-unchanged, and ob source pull --apply drops it when it changes the source
-entry. A document's URL names its records, query included, in listings and
-commands, so keep a secret out of it.
+--replace keeps a source's record when the kind and data are unchanged,
+and otherwise removes it, unless the kind is a built-in OpenAPI kind and
+stays: then --keep-context, or a yes at a terminal, keeps the record,
+choices included, for the new data, as a newer description brings, and a
+replace that removes it names --keep-context in a hint. ob source pull
+--apply drops it when it changes the source entry. A document's URL names
+its records, query included, in listings and commands, so keep a secret
+out of it.
 
 --context on ob invoke, ob source add and ob source pull gives one run its
 context in place of what is stored; the two never merge. ob never changes
