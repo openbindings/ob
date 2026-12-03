@@ -282,10 +282,9 @@ const PAGE_SOURCE_PULL: &str = r####"Pull what a source offers into the document
 
 Usage: ob source pull [options] <obi> [<key>...]
 
-Read each source named, under its kind, and bring what it offers into the
-document: new operations, the schemas they need and bindings naming the
-source are added; changes wait as proposals for --apply, and bindings
-the source no longer offers for --prune.
+A plain pull adds the new operations each named source offers, the schemas
+they need and the bindings naming the source. Changes wait as proposals for
+--apply, and bindings the source no longer offers for --prune.
 
 Pull reads a source as the document holds it: an embedded description from
 the document, a referenced one from where its kind says, and nothing else
@@ -302,15 +301,17 @@ What pull writes, and what it leaves to you:
     is bound to that operation when their input and output schemas are equal
     (reused); otherwise it is left out as a conflict: its row names the entry
     it meets and which schemas differ, and a hint the remedy: the proposal
-    that writes that entry, after which the run pulls again and adds it, or
-    names the next entry it meets; or, in your editor, schemas made equal, or
+    that writes that entry, after which the run pulls again and reports the
+    binding or the next conflict; or, in your editor, schemas made equal, or
     another key for an operation that is not the source's. --add applies only
     the addition it names, by its added binding's key, with or without
     bindings/ (createTask.http), with the operation and schemas it needs, and
-    lists the rest as what a pull would add; it takes one <key>. A conflict's
-    binding comes in a second run, once --apply has settled it. A schema the
-    source offers only for a proposal comes with it, and an addition that no
-    added binding or proposal needs is not written, with a warning.
+    lists the rest as what a pull would add; it takes one <key>. With
+    --apply=<entry> or --prune, additions wait unless --add names them or an
+    applied proposal needs them. Once --apply settles a conflict, a second
+    run can name its binding with --add. A schema the source offers only for
+    a proposal comes with it, and an addition that no added binding or
+    proposal needs is not written, with a warning.
   - Proposals: a binding the source still offers but would now write
     differently (stale), a schema it offers that the document holds
     differently, or, for a kind that may refresh its own source data, the
@@ -439,8 +440,8 @@ Examples:
     ob source pull tasks.obi.json httpApi --check
 
 Exit status:
-  0    pulled: additions applied, and the proposals and removals asked
-       for, or no change; with --check, the check passed
+  0    pulled: the selected changes were applied, or no change;
+       with --check, the check passed
   1    with --check: something is stale, unmatched in a complete pull, or
        left out as a conflict over what the source's bindings reach
   2    bad arguments, such as an --apply=<entry> that names nothing the

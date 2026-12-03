@@ -23,8 +23,7 @@ impl Additions {
         Self::build(result, full, m, false)
     }
     /// The additions of a pull run again once proposals that conflicts
-    /// waited on are applied: every one, when the run applies its additions,
-    /// and none when --add named the ones it wanted.
+    /// waited on are applied. A scoped run only reports these new offers.
     pub fn after_apply(result: &PullResult, full: &Document, m: &ArgMatches) -> Result<Self> {
         Self::build(result, full, m, true)
     }
@@ -66,6 +65,9 @@ impl Additions {
             (map, order.get(id).copied().unwrap_or(usize::MAX))
         });
         let selected = added_names(m);
+        let take_all = selected.is_empty()
+            && !flag(m, "prune")
+            && many(m, "apply").iter().all(|entry| entry.is_empty());
         let mut found = BTreeSet::new();
         // A binding the pull finds current is what --add asks for, already
         // there, so naming it adds nothing and is no error (R5). Any other
@@ -84,10 +86,11 @@ impl Additions {
             let needs = s.edges.entry(id.clone()).or_default();
             needs.push(format!("operations/{op}"));
             needs.extend(row.uses().into_iter().flatten().map(word));
-            if selected.contains(&b.as_str()) {
-                found.insert(b.clone());
+            let named = selected.contains(&b.as_str());
+            if named {
+                found.insert(b);
             }
-            if selected.is_empty() || (!after && selected.contains(&b.as_str())) {
+            if take_all || (!after && named) {
                 roots.push(id);
             }
         }
@@ -135,10 +138,12 @@ impl Additions {
         let traced = match references(full) {
             Ok(traced) => traced,
             // Too large to trace: every addition, as a pull without names applies.
-            Err(_) if selected.is_empty() && !after => {
+            Err(_) if take_all && !after => {
                 s.chosen.extend(s.values.iter().map(|(k, _)| k.clone()));
                 return Ok(s);
             }
+            // A prune alone and a scoped second report need no additions.
+            Err(_) if roots.is_empty() && (after || many(m, "apply").is_empty()) => return Ok(s),
             Err(e) => return Err(e),
         };
         for (at, to) in traced {

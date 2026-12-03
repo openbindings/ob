@@ -1094,8 +1094,8 @@ fn prune_and_check_use_the_role_completeness_test() {
         r.stderr
     );
     s.put_result(
-        json!({"added":[],"exhaustive":true,"existing":[removed]}),
-        json!({}),
+        json!({"added":[{"binding":"n","operation":"new"}],"exhaustive":true,"existing":[removed]}),
+        json!({"operations":{"new":{}},"bindings":{"n":{"operation":"new","source":"s"}}}),
     );
     s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     let r = s
@@ -1103,6 +1103,7 @@ fn prune_and_check_use_the_role_completeness_test() {
         .code(0);
     let j = r.json();
     assert_eq!(j["sources"][0]["pruned"], json!(["b"]));
+    assert_eq!(j["sources"][0]["appliedAdditions"], json!([]));
     // ob never removes an operation; the hint leaves it to the editor.
     assert!(
         r.stderr
@@ -1111,6 +1112,7 @@ fn prune_and_check_use_the_role_completeness_test() {
         r.stderr
     );
     assert!(s.doc()["operations"]["op"].is_object());
+    assert!(s.doc()["operations"].get("new").is_none());
     assert_eq!(s.doc()["bindings"], json!({}));
 }
 fn selective_doc() -> Value {
@@ -2822,17 +2824,21 @@ fn a_schema_only_a_proposal_needs_comes_only_with_that_proposal() {
         .cmd(&["pull", "doc", "s", "--apply=bindings/existing"])
         .code(0);
     assert!(
-        r.stderr
-            .contains("  applied     bindings/existing: declares old's output (non-breaking)\n")
-            && r.stderr
-                .contains("  added       schemas/Only, schemas/Public\n"),
+        r.stderr.contains(
+            "  applied            bindings/existing: declares old's output (non-breaking)\n"
+        ) && r.stderr.contains(
+            "  a pull would add   operations/new, bindings/b\n  added              schemas/Only\n"
+        ),
         "{}",
         r.stderr
     );
+    let written = s.doc();
     assert_eq!(
-        s.doc()["operations"]["old"]["output"],
-        json!({"$ref":"#/schemas/Only"})
+        written["operations"],
+        json!({"old":{"output":{"$ref":"#/schemas/Only"}}})
     );
+    assert_eq!(written["schemas"], json!({"Only":{"type":"integer"}}));
+    assert!(written["bindings"].get("b").is_none());
 }
 
 #[test]
@@ -3196,16 +3202,20 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
         // Only what the run writes: without --apply, the added bindings'.
         let r = s.cmd(&["pull", "doc", "s", "--dry-run"]).code(0);
         assert_eq!(r.stderr.matches("warning: ").count(), 2, "{}", r.stderr);
-        let r = s
-            .cmd(&[
-                "pull",
-                "doc",
-                "s",
-                "--apply=bindings/old.s",
-                "--apply=sources/s",
-                "--dry-run",
-            ])
-            .code(0);
+        let selected = [
+            "pull",
+            "doc",
+            "s",
+            "--apply=bindings/old.s",
+            "--apply=sources/s",
+            "--add",
+            "a.s",
+            "--add",
+            "b.s",
+            "--add",
+            "c.s",
+        ];
+        let r = s.cmd(&[&selected[..], &["--dry-run"]].concat()).code(0);
         assert!(
             r.stderr.ends_with(&warnings("would write", false)),
             "{}",
@@ -3213,21 +3223,7 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
         );
         for format in [&[][..], &["-F", "json"]] {
             put();
-            let r = s
-                .cmd(
-                    &[
-                        &[
-                            "pull",
-                            "doc",
-                            "s",
-                            "--apply=bindings/old.s",
-                            "--apply=sources/s",
-                        ],
-                        format,
-                    ]
-                    .concat(),
-                )
-                .code(0);
+            let r = s.cmd(&[&selected[..], format].concat()).code(0);
             assert!(r.stderr.ends_with(&warnings("wrote", true)), "{}", r.stderr);
         }
     }
@@ -3745,7 +3741,7 @@ fn every_report_of_a_source_command_carries_its_warnings() {
             format!("bindings/n.s: the pull {wrote} binding data that fails typed@1's schema"),
         ]
     };
-    let pull = ["pull", "doc", "s", "--apply=bindings/b"];
+    let pull = ["pull", "doc", "s", "--apply=bindings/b", "--add", "n.s"];
     let dry = found(&[&pull[..], &["--dry-run"]].concat(), 0);
     assert_eq!(dry[0], guard);
     assert_eq!(dry[1..], own("would change", "would write"));
@@ -4942,10 +4938,14 @@ fn the_json_report_names_the_additions_the_run_wrote() {
     // the patch, the report's added being the puller's whole list.
     let s = Session::new();
     let additions = json!({"operations":{"one":{},"two":{}},"bindings":{"one.s":{"operation":"one","source":"s"},"two.s":{"operation":"two","source":"s"}}});
-    let report = json!({"added":[{"binding":"one.s","operation":"one"},{"binding":"two.s","operation":"two"}],"exhaustive":true,"existing":[]});
-    let doc = json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"test@1","data":{"result":{"additions":additions,"report":report}}}}}).to_string();
+    let report = json!({"added":[{"binding":"one.s","operation":"one"},{"binding":"two.s","operation":"two"}],"exhaustive":true,"existing":[{"binding":"held.s","status":"current"}]});
+    let doc = json!({"openbindings":"0.2.0","operations":{"held":{}},"bindings":{"held.s":{"source":"s","operation":"held"}},"sources":{"s":{"kind":"test@1","data":{"result":{"additions":additions,"report":report}}}}}).to_string();
     for (args, wrote) in [
         (&["--add", "two.s"][..], json!(["two.s"])),
+        (&["--apply=bindings/held.s"], json!([])),
+        (&["--apply", "--apply=bindings/held.s"], json!([])),
+        (&["--apply", "--prune"], json!([])),
+        (&["--prune", "--add", "one.s"], json!(["one.s"])),
         (&["--dry-run"], json!(["one.s", "two.s"])),
         (&["--check"], json!([])),
         (&[], json!(["one.s", "two.s"])),

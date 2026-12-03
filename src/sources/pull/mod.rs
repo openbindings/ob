@@ -332,7 +332,7 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
         }
         match command.observe(kind, key, &proof, Run::First(explicit)) {
             Ok(observed) => {
-                let mut pulled = stage(key, observed, m, plan.changed(), &mut remaining)?;
+                let mut pulled = stage(key, observed, m, &rows, &mut remaining)?;
                 if flag(m, "check") {
                     pulled.meets = meets(&pulled.report, &doc, key, &mut reach)?;
                     status = status.and(verdict(&pulled.report, &pulled.meets));
@@ -492,13 +492,12 @@ fn offers(m: &ArgMatches) -> String {
     }
     command + " --check"
 }
-/// What the run keeps of one pull; `adds` is whether a source pulled before
-/// it has additions.
+/// What the run keeps of one pull.
 fn stage(
     key: &str,
     observed: Observed,
     m: &ArgMatches,
-    adds: bool,
+    prior: &[Row],
     remaining: &mut usize,
 ) -> Result<Pulled> {
     let Observed {
@@ -515,8 +514,17 @@ fn stage(
     let report = result.report();
     if flag(m, "prune") && !report.is_complete() {
         let error = incomplete(key, &report);
-        let adds = adds
-            || Additions::select(&result, full.document(), m)
+        // The hint describes the command with --prune omitted. Only a pull
+        // without --add can name several sources.
+        let mut without_prune = m.clone();
+        without_prune.remove_one::<bool>("prune");
+        let earlier = many(m, "apply").iter().all(|entry| entry.is_empty())
+            && prior
+                .iter()
+                .filter_map(|row| row.pulled.as_ref())
+                .any(|p| p.report.added().len() > 0);
+        let adds = earlier
+            || Additions::select(&result, full.document(), &without_prune)
                 .is_ok_and(|additions| additions.counts(true) != [0, 0, 0]);
         return Err(if adds {
             error.hint("omit --prune to keep the additions")
@@ -621,8 +629,8 @@ fn resolves(conflict: &openbindings_source_pull::OmittedEntry, proposal: &Propos
     })
 }
 /// Pull a source again when this run applied a proposal one of its
-/// conflicts waited on, so the item left out comes in now: one run brings
-/// the document as far as it can go. Additions never resolve a conflict
+/// conflicts waited on, so the run can report the newly offered item and
+/// add it if selected. Additions never resolve a conflict
 /// (they add keys the document lacked), so one more pull is enough.
 fn repull(
     rows: &mut [Row],
