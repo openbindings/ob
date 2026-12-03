@@ -899,3 +899,170 @@ fn a_copy_is_not_offered_the_context_of_its_original() {
         .collect();
     assert_eq!(documents, ["api"]);
 }
+
+/// Decision panel 2026-12-02, round 2, row 79: ob context set --operation
+/// stores the choices for one operation, named by its key or an alias, as
+/// an answer at a terminal stores them, and a call of that operation alone
+/// gets them; every other operation still gets the source's object whole.
+/// ob context remove --operation removes them and keeps the rest, and a
+/// record left with nothing in it goes.
+#[test]
+fn ob_context_set_operation_stores_one_operations_choices() {
+    let d = Dir::new();
+    d.api(&[("report", "servers:api_key"), ("other", "servers:api_key")]);
+    let mut document: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(d.path("api")).unwrap()).unwrap();
+    document["operations"]["report"]["aliases"] = serde_json::json!(["getReport"]);
+    fs::write(d.path("api"), document.to_string()).unwrap();
+    let source = r#"{"server":{"url":"https://a.test"},"credentials":{"https://a.test":{"api_key":"good-a"},"https://b.test":{"api_key":"good-b"}}}"#;
+    d.run(&["context", "set", "api", "s", "-"], source)
+        .exact(0, "", "stored context for api s\n");
+    let chosen = r#"{"server":{"url":"https://b.test"}}"#;
+    d.run(
+        &[
+            "context",
+            "set",
+            "api",
+            "s",
+            "--operation",
+            "getReport",
+            "-",
+        ],
+        chosen,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for api s; for operation report: server\n",
+    );
+    d.run(
+        &["context", "set", "api", "s", "--operation", "report", "-"],
+        chosen,
+    )
+    .exact(0, "", "no change\n");
+    let origin = |operation: &str| {
+        let r = d.run(&["invoke", "api", operation], "");
+        assert_eq!(r.err, format!("using binding {operation}\n"));
+        r.value()["origin"].clone()
+    };
+    assert_eq!(origin("report"), "https://b.test");
+    assert_eq!(origin("other"), "https://a.test");
+    assert_eq!(
+        d.stored_json("api", "s"),
+        serde_json::from_str::<serde_json::Value>(source).unwrap()
+    );
+    let listed = d.run(&["context", "list", "api", "s"], "");
+    assert!(
+        listed.out.contains("; for operation report: server "),
+        "{}",
+        listed.out
+    );
+    d.run(
+        &["context", "remove", "api", "s", "--operation", "getReport"],
+        "",
+    )
+    .exact(
+        0,
+        "",
+        "removed the choices stored for operation report of api s\n",
+    );
+    d.run(
+        &["context", "remove", "api", "s", "--operation", "report"],
+        "",
+    )
+    .exact(
+        0,
+        "",
+        "already absent: choices for operation report of api s\n",
+    );
+    assert_eq!(origin("report"), "https://a.test");
+    // A record that holds one operation's choices alone goes with them.
+    d.run(&["context", "remove", "api", "s"], "").exact(
+        0,
+        "",
+        "removed the context stored for api s\n",
+    );
+    d.run(
+        &["context", "set", "api", "s", "--operation", "report", "-"],
+        chosen,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for api s; for operation report: server\n",
+    );
+    d.run(
+        &["context", "remove", "api", "s", "--operation", "report"],
+        "",
+    )
+    .exact(
+        0,
+        "",
+        "removed the choices stored for operation report of api s\n",
+    );
+    let listed = d.run(&["context", "list", "-F", "json"], "").out;
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["contexts"], serde_json::json!([]), "{listed}");
+}
+
+/// Decision panel 2026-12-02, round 2, row 79: what ob context set
+/// --operation refuses, storing nothing: a member that is no choice of the
+/// kind's, such as a credential, which belongs to the source; an empty
+/// object; a name that identifies no operation; an operation with no
+/// binding to the source; and a kind that names no choice.
+#[test]
+fn ob_context_set_operation_refuses_what_is_no_choice_of_that_operation() {
+    let d = Dir::new();
+    d.api(&[("report", "servers:api_key")]);
+    let mut document: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(d.path("api")).unwrap()).unwrap();
+    document["operations"]["unbound"] = serde_json::json!({});
+    fs::write(d.path("api"), document.to_string()).unwrap();
+    let set = |operation: &str, value: &str| {
+        d.run(
+            &["context", "set", "api", "s", "--operation", operation, "-"],
+            value,
+        )
+    };
+    for (operation, value, said) in [
+        (
+            "report",
+            r#"{"server":{"url":"https://b.test"},"credentials":{}}"#,
+            "error: the object has credentials, which --operation does not store: it stores only security and server, and the rest of a source's context is stored for the source\n",
+        ),
+        (
+            "report",
+            "{}",
+            "error: the object has no members, so it chooses nothing for operation report\nhint: ob context remove api s --operation report removes the choices stored for it\n",
+        ),
+        (
+            "reprt",
+            "{}",
+            "error: no operation named \"reprt\" in api (ERR_OPERATION_NOT_FOUND)\nhint: did you mean report?\n",
+        ),
+        (
+            "unbound",
+            "{}",
+            "error: operation unbound has no binding to source s in api, so no call uses a choice stored for it\n",
+        ),
+    ] {
+        set(operation, value).exact(2, "", said);
+    }
+    let listed = d.run(&["context", "list", "-F", "json"], "").out;
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["contexts"], serde_json::json!([]), "{listed}");
+    // Nothing is stored for a mistyped name, so remove reads the document.
+    d.run(&["context", "remove", "api", "s", "--operation", "reprt"], "")
+        .exact(
+            2,
+            "",
+            "error: no operation named \"reprt\" in api (ERR_OPERATION_NOT_FOUND)\nhint: did you mean report?\n",
+        );
+    document["sources"]["s"]["kind"] = serde_json::json!("fixture.delegate");
+    fs::write(d.path("api"), document.to_string()).unwrap();
+    set("report", r#"{"server":{"url":"https://b.test"}}"#).exact(
+        2,
+        "",
+        "error: kind fixture.delegate of source s names no choice ob stores for an operation, so --operation stores nothing for it\n",
+    );
+}

@@ -323,10 +323,17 @@ fn joined(base: JsonRef<'_>, acquired: JsonRef<'_>, at: &str, open: &[String]) -
     }
     format!("{{{}}}", parts.join(","))
 }
-pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<u8> {
+pub(super) fn run(
+    id: CommandId,
+    m: &ArgMatches,
+    registry: impl FnOnce() -> crate::kinds::Registry,
+    warnings: &Warnings,
+) -> Result<u8> {
     let store = Store::configured()?;
     let doc = arg(m, "obi");
     let source = arg(m, "source");
+    // ob context set and remove take --operation; list does not.
+    let operation = || m.get_one::<String>("operation").map(String::as_str);
     match id {
         CommandId::ContextList => {
             // Given a document, its records; given a source too, that one
@@ -341,14 +348,31 @@ pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<
             return list(&store, only, arg(m, "format") == "json", warnings);
         }
         CommandId::ContextSet => {
-            let key = key(doc, source, warnings)?;
+            let (key, chosen) = match operation() {
+                Some(name) => {
+                    let (key, operation, choices) =
+                        for_operation(doc, source, name, registry, warnings)?;
+                    (key, Some((operation, choices)))
+                }
+                None => (key(doc, source, warnings)?, None),
+            };
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
                     signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","cancelled")) },
                     value = supplied(arg(m,"value"), "<value>") => value,
                 }
             })?;
-            stored_message(&store.set(&key, &value)?, doc, source)?;
+            let stored = match chosen {
+                Some((operation, choices)) => {
+                    only_choices(&value, choices, &operation, doc, source)?;
+                    store.set_choice(&key, &operation, &value)?
+                }
+                None => store.set(&key, &value)?,
+            };
+            stored_message(&stored, doc, source)?;
+        }
+        CommandId::ContextRemove if let Some(name) = operation() => {
+            remove_choice(&store, doc, source, name, warnings)?;
         }
         CommandId::ContextRemove => {
             // A stored record is removed whatever the document now holds,
@@ -370,6 +394,180 @@ pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<
         _ => unreachable!("context dispatch"),
     }
     Ok(0)
+}
+/// What ob context set --operation stores against (Decision panel
+/// 2026-12-02, round 2, row 79): the source's entry, the key of the
+/// operation `name` identifies, and the members the source's kind elects
+/// per operation, such as the built-in OpenAPI kinds' security and server
+/// ([crate::kinds::Provider::choices]). A kind that names none, as a kind
+/// ob reaches through a delegate names none, gets no choice stored.
+fn for_operation(
+    doc: &str,
+    source: &str,
+    name: &str,
+    registry: impl FnOnce() -> crate::kinds::Registry,
+    warnings: &Warnings,
+) -> Result<(Key, String, &'static [&'static str])> {
+    let loaded = read(doc, warnings)?;
+    let entry = entry(doc, &loaded, source)?;
+    let kind = entry
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
+    let key = Key::new(doc, source, kind, entry.get("data"))?;
+    let operation = operation(doc, &loaded, name, source)?;
+    let choices = (registry().get(kind))
+        .map(crate::kinds::Provider::choices)
+        .unwrap_or_default();
+    if choices.is_empty() {
+        return Err(Error::usage(format!(
+            "kind {} of source {} names no choice ob stores for an operation, so --operation stores nothing for it",
+            text::visible(kind),
+            text::visible(source)
+        )));
+    }
+    Ok((key, operation, choices))
+}
+/// Refuse an object ob context set --operation would store that has a
+/// member that is no choice its kind makes per operation, `choices`, since
+/// credentials and the rest of a source's context are stored for the
+/// source; or that has no member, which chooses nothing.
+fn only_choices(
+    value: &Context,
+    choices: &[&str],
+    operation: &str,
+    doc: &str,
+    source: &str,
+) -> Result<()> {
+    let names: Vec<String> = members(value).into_iter().map(|(name, _)| name).collect();
+    if names.is_empty() {
+        return Err(Error::usage(format!(
+            "the object has no members, so it chooses nothing for operation {}",
+            text::visible(operation)
+        ))
+        .hint(format!(
+            "ob context remove {} {} --operation {} removes the choices stored for it",
+            copyable(doc),
+            text::shell(source),
+            text::shell(operation)
+        )));
+    }
+    let others: Vec<String> = (names.iter())
+        .filter(|name| !choices.contains(&name.as_str()))
+        .map(|name| text::visible(name).into_owned())
+        .collect();
+    if others.is_empty() {
+        return Ok(());
+    }
+    Err(Error::usage(format!(
+        "the object has {}, which --operation does not store: it stores only {}, and the rest of a source's context is stored for the source",
+        text::series(&others, "and"),
+        text::series(
+            &choices.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>(),
+            "and"
+        )
+    )))
+}
+/// ob context remove --operation: the choices stored for the operation
+/// `name` identifies go, and the rest of the record stays. When none are
+/// stored under `name` as given, the document is read as ob context set
+/// reads it, so a mistyped name is not reported as removed (choice 73),
+/// and the operation's key, when `name` is an alias, is tried.
+fn remove_choice(
+    store: &Store,
+    doc: &str,
+    source: &str,
+    name: &str,
+    warnings: &Warnings,
+) -> Result<()> {
+    let (shown, key) = (obi::label(doc), text::visible(source));
+    let mut operation = name.to_owned();
+    let mut removed = store.remove_choice(doc, source, name)?;
+    if !removed {
+        let loaded = read(doc, warnings)?;
+        entry(doc, &loaded, source)?;
+        operation = self::operation(doc, &loaded, name, source)?;
+        if operation != name {
+            removed = store.remove_choice(doc, source, &operation)?;
+        }
+    }
+    let operation = text::visible(&operation);
+    let line = if removed {
+        format!("removed the choices stored for operation {operation} of {shown} {key}")
+    } else {
+        format!("already absent: choices for operation {operation} of {shown} {key}")
+    };
+    writeln!(crate::output::stderr(), "{line}")?;
+    Ok(())
+}
+/// The key of the operation `name` identifies in the document, by its key
+/// or an alias (spine, R4), when a binding of it reads the source `source`:
+/// a choice stored for an operation is what a call through that source
+/// gets, so one with no such binding would never be used.
+fn operation(doc: &str, loaded: &Loaded, name: &str, source: &str) -> Result<String> {
+    let root = sources_of(doc, loaded)?.value();
+    let operations: Vec<(&str, JsonRef<'_>)> = (root.get("operations"))
+        .and_then(JsonRef::members)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m.name.as_str()?, m.value)))
+        .collect();
+    let aliases = |entry: JsonRef<'_>| -> Vec<String> {
+        (entry.get("aliases"))
+            .and_then(|a| a.elements())
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str().map(str::to_owned))
+            .collect()
+    };
+    let named: Vec<&str> = (operations.iter())
+        .filter(|(key, entry)| *key == name || aliases(*entry).iter().any(|a| a == name))
+        .map(|(key, _)| *key)
+        .collect();
+    let key = match named[..] {
+        [key] => key,
+        [] => {
+            let mut err = Error::from(crate::validate::not_found(name, &loaded.name));
+            let names: Vec<String> = (operations.iter())
+                .flat_map(|(key, entry)| std::iter::once((*key).to_owned()).chain(aliases(*entry)))
+                .collect();
+            if let Some(close) = crate::names::closest(name, names.iter().map(String::as_str)) {
+                err.hints
+                    .push(format!("did you mean {}?", text::visible(close)));
+                return Err(err);
+            }
+            let keys: Vec<&str> = operations.iter().map(|(key, _)| *key).collect();
+            let fallback = crate::names::There {
+                holder: "it",
+                noun: ("operation", "operations"),
+                names: &keys,
+                list: Some(format!("ob show {}", copyable(doc))),
+            }
+            .fallback();
+            err.message.push_str(&fallback.clause);
+            err.details = fallback.details;
+            err.hints.extend(fallback.hint);
+            return Err(err);
+        }
+        _ => return Err(Error::new(3, "", crate::names::ambiguous(name, &named))),
+    };
+    let bound = (root.get("bindings"))
+        .and_then(JsonRef::members)
+        .into_iter()
+        .flatten()
+        .any(|b| {
+            b.value.get("operation").and_then(|o| o.as_str()) == Some(key)
+                && b.value.get("source").and_then(|s| s.as_str()) == Some(source)
+        });
+    if !bound {
+        return Err(Error::usage(format!(
+            "operation {} has no binding to source {} in {}, so no call uses a choice stored for it",
+            text::visible(key),
+            text::visible(source),
+            obi::label(doc)
+        )));
+    }
+    Ok(key.to_owned())
 }
 /// The object stored for a document and source, every token as stored,
 /// for a test that checks what was stored: ob itself never prints a stored

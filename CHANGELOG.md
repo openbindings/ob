@@ -144,6 +144,12 @@ and is not kept.
   same entry is kept under another path, as moving the document leaves
   it, `ob invoke` at a terminal offers to move that record, its choices
   included.
+- `ob context set --operation <name>` stores the choices for one operation,
+  by its key or an alias, such as the server a built-in OpenAPI kind calls
+  it on, and `ob context remove --operation <name>` removes them; the
+  source's object stays. An object with any other member, such as a
+  credential, is refused (exit 2), as is a name that identifies no
+  operation bound to the source.
 - `--apply=` with an empty value is a usage error, distinct from `--apply`.
 - `ob source add --replace` keeps a source's `x-` extensions and a
   description its author wrote, across a change of kind too, and says when

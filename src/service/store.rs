@@ -574,6 +574,80 @@ impl Store {
         let _lock = self.lock(true)?;
         self.store_locked(key, value, None, None)
     }
+    /// Store `value` as the whole choice object for `operation`, in place
+    /// of what is stored for it (ob context set --operation), keeping the
+    /// context stored for the source and for its other operations
+    /// (Decision panel 2026-12-02, round 2, row 79). A record for an
+    /// earlier entry of the source, or one ob cannot read, is replaced, as
+    /// [Store::set] replaces it.
+    pub fn set_choice(&self, key: &Key, operation: &str, value: &Context) -> Result<Stored> {
+        let _lock = self.lock(true)?;
+        let mut stored = Stored::default();
+        let mut found = || -> Read<Option<Found>> {
+            Ok(match self.read(&record_id(&key.document, &key.source))? {
+                Some((r, at)) if key.matches(&r) => Some(Found {
+                    context: r.context(&at)?,
+                    choices: r.choices(&at)?,
+                }),
+                Some(_) => {
+                    stored.earlier = true;
+                    None
+                }
+                None => None,
+            })
+        };
+        let found = match found() {
+            Err(Unread::Record(_)) => None,
+            found => found.map_err(|unread| unread.stored_for(&key.document, &key.source))?,
+        };
+        let (context, mut choices) = match found {
+            Some(found) => (found.context, found.choices),
+            None => (context::parse(b"{}")?, Choices::new()),
+        };
+        let mut chosen = Stored::default();
+        match choices.get(operation) {
+            Some(before) => {
+                compared(&mut chosen, before, value, value, None);
+                chosen.changed =
+                    before.value().value().semantic_eq(value.value().value()) != Some(true);
+            }
+            None => {
+                chosen.added = (context::members(value).into_iter())
+                    .map(|(name, _)| name)
+                    .collect();
+                chosen.first = true;
+                chosen.changed = true;
+            }
+        }
+        stored.choice = Some((operation.to_owned(), Box::new(chosen)));
+        choices.insert(operation.to_owned(), value.clone());
+        stored.changed = self.set_locked(key, &context, Some(&choices))?;
+        Ok(stored)
+    }
+    /// Remove the choices stored for `operation` from the record stored for
+    /// the document and source, whichever entry it was stored for; whether
+    /// any were stored. A record left holding nothing goes.
+    pub fn remove_choice(&self, doc: &str, source: &str, operation: &str) -> Result<bool> {
+        let document = document_name(doc)?;
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(false);
+        };
+        let named = |unread: Unread| unread.stored_for(&document, source);
+        let Some((record, at)) = self.read(&record_id(&document, source)).map_err(named)? else {
+            return Ok(false);
+        };
+        let mut choices = record.choices(&at).map_err(named)?;
+        if choices.remove(operation).is_none() {
+            return Ok(false);
+        }
+        let context = record.context(&at).map_err(named)?;
+        if choices.is_empty() && context::members(&context).is_empty() {
+            self.remove_locked(&document, source)?;
+        } else {
+            self.set_locked(&record.key(), &context, Some(&choices))?;
+        }
+        Ok(true)
+    }
     /// Add `value`'s members to what is stored for the entry, keeping the
     /// others: what a person answers at a prompt is what that challenge
     /// asked for, not all the source needs. A member it gives again replaces

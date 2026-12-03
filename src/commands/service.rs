@@ -242,11 +242,12 @@ added, and only those it asked for again are replaced, as its summary
 says. A choice among an operation's alternatives, such as the security
 alternative and the server the OpenAPI kinds elect, is stored for that
 operation; ob gives it to another operation only where that one offers it
-and no other stored choice fits. An answer you decline to store serves
-that run alone, and a warning says so, with the ob context set command
-that stores it. Then it tries the call again. Without a terminal it stops
-(exit 3) and gives the ob context set command, or --context for one call,
-and the ob invoke --preflight command that prints the schema.
+and no other stored choice fits, and ob context set --operation stores one
+from a script. An answer you decline to store serves that run alone, and a
+warning says so, with the ob context set command that stores it. Then it
+tries the call again. Without a terminal it stops (exit 3) and gives the
+ob context set command, or --context for one call, and the ob invoke
+--preflight command that prints the schema.
 
 ob stores context per document and source entry, since context is about
 reaching the service a source stands for: the key is the document's
@@ -309,15 +310,16 @@ pub(super) fn cmd_context_set() -> Command {
         "set",
         "Store the context for a source",
         PAGE_CONTEXT_SET,
-        "ob context set <obi> <source> <value>",
+        "ob context set [options] <obi> <source> <value>",
     )
     .arg(positional("obi", true, false))
     .arg(positional("source", true, false))
     .arg(positional("value", true, false))
+    .arg(text("operation").value_name("name"))
 }
 const PAGE_CONTEXT_SET: &str = r####"Store the context for a source
 
-Usage: ob context set <obi> <source> <value>
+Usage: ob context set [options] <obi> <source> <value>
 
 Store the context object for one source of a document: the JSON object a
 challenge's schema described, read from <value>: - for standard input,
@@ -340,6 +342,23 @@ the --preflight command and names what the stored object lacks. ob does
 not check the object against that schema here: the kind consumes it on the
 next attempt and challenges again if something is missing.
 
+With --operation, the object holds the choices for one operation of
+<source>, named by its key or an alias: the members its kind elects per
+call, security and server for the built-in OpenAPI kinds, as an answer at
+a terminal stores them. It replaces the choices stored for that operation
+alone, and a binding of it gets them in place of the source object's; the
+source object stays, and every other operation's binding still gets it
+whole. Any other member, such as a credential, belongs to the source
+object, so ob refuses it (exit 2), as it refuses an empty object, a name
+that identifies no operation, an operation with no binding to <source>,
+and a kind that names no such choice.
+
+Windows Credential Manager holds a record, the source's object and every
+operation's choices together, to 2,560 bytes: storing more is refused
+(exit 2) and leaves the record as it was. ob context remove --operation
+makes room, and OB_CONFIG_DIR keeps the store in files instead (ob context
+--help).
+
 The document is identified by its path, made absolute, or by its URL;
 <source> is the source's key in it. ob reads the document for that
 source's entry, its kind and its data, and stores the object against
@@ -356,7 +375,9 @@ Arguments:
   <value>     The context object: - for standard input, or @FILE
 
 Options:
-  -h, --help    Print help (see a summary with '-h')
+      --operation <name>    Store the object for this operation alone, by
+                            key or alias: its choices
+  -h, --help                Print help (see a summary with '-h')
 
 Examples:
   # From a secret in the environment; when it is not set, jq fails and
@@ -370,15 +391,22 @@ Examples:
   # Pasted at a terminal, ending with Ctrl-D
   ob context set tasks.obi.json httpApi -
 
+  # The server one operation calls, from a script
+  echo '{"server":{"url":"https://eu.api.example.com","variables":{}}}' \
+      | ob context set tasks.obi.json httpApi --operation getReport -
+
 Exit status:
   0    stored, or no change
   1    no OBI is published at the origin given as <obi>; nothing was
        stored
   2    bad arguments, such as inline JSON as <value>, a file that does not
        exist, or input that is not a JSON object; <obi> cannot be read, or
-       has no source <source>; nothing was stored
-  3    refused: <obi> declares a version outside the 0.2 line; nothing was
-       stored
+       has no source <source>; with --operation, a name that identifies no
+       operation bound to <source>, or an object with other members than
+       its kind's choices; on Windows, a record over 2,560 bytes; nothing
+       was stored
+  3    refused: <obi> declares a version outside the 0.2 line, or
+       --operation names several operations (OBI-05); nothing was stored
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_context_list() -> Command {
@@ -456,14 +484,15 @@ pub(super) fn cmd_context_remove() -> Command {
         "remove",
         "Remove the context stored for a source",
         PAGE_CONTEXT_REMOVE,
-        "ob context remove <obi> <source>",
+        "ob context remove [options] <obi> <source>",
     )
     .arg(positional("obi", true, false))
     .arg(positional("source", true, false))
+    .arg(text("operation").value_name("name"))
 }
 const PAGE_CONTEXT_REMOVE: &str = r####"Remove the context stored for a source
 
-Usage: ob context remove <obi> <source>
+Usage: ob context remove [options] <obi> <source>
 
 Remove the context object stored for one source of a document, with the
 choices stored for its operations. To change a member, store the whole
@@ -477,25 +506,37 @@ what it stored can run twice. A document ob cannot read, or a source key
 it does not have, is an error (exit 2), and the key gets the close key or
 the list, as ob context set gives them.
 
+With --operation, ob removes only the choices stored for that operation,
+named by its key or an alias, and keeps the rest of the record; a record
+left with nothing in it goes. When none are stored for it, ob reads the
+document as above, and a name that identifies no operation bound to
+<source> is an error (exit 2).
+
 Arguments:
   <obi>       The document: a path or a URL, as ob context list shows it
   <source>    The source's key in the document
 
 Options:
-  -h, --help    Print help (see a summary with '-h')
+      --operation <name>    Remove only the choices stored for this
+                            operation, by key or alias
+  -h, --help                Print help (see a summary with '-h')
 
 Examples:
   # Remove what is stored for one source
   ob context remove tasks.obi.json httpApi
+
+  # Remove the choices stored for one operation
+  ob context remove tasks.obi.json httpApi --operation getReport
 
 Exit status:
   0    removed, or already absent
   1    nothing is stored, and no OBI is published at the origin given as
        <obi>
   2    bad arguments; or nothing is stored, and <obi> cannot be read or
-       has no source <source>
+       has no source <source>, or --operation names no operation bound to
+       <source>
   3    refused: nothing is stored, and <obi> declares a version outside
-       the 0.2 line
+       the 0.2 line, or --operation names several operations (OBI-05)
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_kind() -> Command {
