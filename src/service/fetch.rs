@@ -64,7 +64,7 @@ pub(super) async fn load(
 /// A document URL, read by ob's network policy within the deadline, if any.
 async fn read(name: &str, timeout: Option<Duration>) -> std::result::Result<Served, Failure> {
     let limit = timeout.map_or(network::DEADLINE, |t| t.min(network::DEADLINE));
-    network::document(&network::client()?, name, limit).await
+    network::document(&network::Client::default(), name, limit).await
 }
 /// The deadline passed while ob was still reading the document, before any
 /// call opened: a read failure (STYLE S4), and nothing was sent.

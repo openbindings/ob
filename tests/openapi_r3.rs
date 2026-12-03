@@ -846,7 +846,8 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     let work = Work::new();
     let destination = Server::start(|_| (204, None));
     let proxy = Server::start(|_| (407, None));
-    write_call(&work, KIND_30, "3.0.4", &destination.origin, get(), "get");
+    let remote = "http://service.invalid";
+    write_call(&work, KIND_30, "3.0.4", remote, get(), "get");
     let address = proxy.origin.strip_prefix("http://").unwrap();
     let proxy_url = format!("http://user:pass@{address}");
     let failed = work
@@ -858,20 +859,17 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     assert!(notes(&failed).contains("answered with status 407"));
     assert!(notes(&failed).contains("openbindings.openapi.status"));
     let got = proxy.request();
-    assert_eq!(
-        got.line,
-        format!("GET {}/read HTTP/1.1", destination.origin)
-    );
+    assert_eq!(got.line, format!("GET {remote}/read HTTP/1.1"));
     let agent = concat!("ob/", env!("CARGO_PKG_VERSION"));
     assert_eq!(got.field("user-agent"), Some(agent));
     assert_eq!(got.field("accept-encoding"), Some("identity"));
     assert_eq!(got.field("proxy-authorization"), Some("Basic dXNlcjpwYXNz"));
     destination.empty();
 
+    write_call(&work, KIND_30, "3.0.4", &destination.origin, get(), "get");
     let excepted = work
         .ob(INVOKE)
         .env("HTTP_PROXY", &proxy_url)
-        .env("NO_PROXY", "127.0.0.1")
         .output()
         .unwrap();
     expect(&excepted, 0);
@@ -886,6 +884,7 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
     let closed = reserved.local_addr().unwrap();
     drop(reserved);
+    write_call(&work, KIND_30, "3.0.4", remote, get(), "get");
     let unreached = work
         .ob(INVOKE)
         .env("HTTP_PROXY", format!("http://{closed}"))
@@ -895,8 +894,7 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     let said = notes(&unreached);
     assert!(
         said.contains(&format!(
-            "nothing was sent to {} through the proxy {closed}: connection or TLS establishment failed (ERR_EXECUTION_FAILED)",
-            destination.origin
+            "nothing was sent to {remote} through the proxy {closed}: connection or TLS establishment failed (ERR_EXECUTION_FAILED)"
         )),
         "{said}"
     );
@@ -915,7 +913,7 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
         proxy.empty();
     }
 
-    let https = destination.origin.replacen("http:", "https:", 1);
+    let https = remote.replacen("http:", "https:", 1);
     write_call(&work, KIND_31, "3.1.0", &https, get(), "get");
     let failed = work
         .ob(INVOKE)
@@ -925,13 +923,75 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     expect(&failed, 2);
     assert!(notes(&failed).contains("connection or TLS establishment failed"));
     let tunnel = proxy.request();
-    assert!(tunnel.line.starts_with("CONNECT 127.0.0.1:"), "{tunnel:?}");
+    assert_eq!(tunnel.line, "CONNECT service.invalid:443 HTTP/1.1");
     assert_eq!(tunnel.field("user-agent"), Some(agent));
     assert_eq!(
         tunnel.field("proxy-authorization"),
         Some("Basic dXNlcjpwYXNz")
     );
     destination.empty();
+}
+
+fn write_bearer_call(work: &Work, kind: &str, version: &str, origin: &str) {
+    let mut description = api(version, origin, json!({"/read":{"get":get()}}));
+    description["security"] = json!([{"token":[]}]);
+    description["components"] =
+        json!({"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}});
+    let doc = document(
+        kind,
+        json!({"document":description}),
+        json!({"path":"/read","method":"get"}),
+    );
+    work.file("call.obi.json", doc.to_string());
+    let context = json!({"security":["token"],"credentials":{(origin):{"token":"test-token"}}});
+    work.file("context.json", context.to_string());
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn loopback_bearer_calls_send_the_token_even_with_a_proxy_configured() {
+    let work = Work::new();
+    let server = Server::start(|r| match r.line.as_str() {
+        "GET /read HTTP/1.1" => (307, Some("/final".into())),
+        "GET /final HTTP/1.1" => (204, None),
+        _ => (404, None),
+    });
+    let unused = TcpListener::bind("127.0.0.1:0").unwrap();
+    let unreachable = format!("http://{}", unused.local_addr().unwrap());
+    drop(unused);
+    for (kind, version) in [(KIND_30, "3.0.4"), (KIND_31, "3.1.0")] {
+        for origin in [
+            &server.origin,
+            &server.origin.replace("127.0.0.1", "localhost"),
+        ] {
+            write_bearer_call(&work, kind, version, origin);
+            for proxied in [false, true] {
+                let mut call = work.ob(INVOKE);
+                call.args(["--context", "@context.json"]);
+                if proxied {
+                    call.env("HTTP_PROXY", &unreachable)
+                        .env("ALL_PROXY", &unreachable);
+                }
+                expect(&call.output().unwrap(), 0);
+                for path in ["/read", "/final"] {
+                    let got = server.request();
+                    assert_eq!(got.line, format!("GET {path} HTTP/1.1"));
+                    assert_eq!(got.field("authorization"), Some("Bearer test-token"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bearer_call_over_plain_http_to_another_host_is_refused() {
+    let work = Work::new();
+    for (kind, version) in [(KIND_30, "3.0.4"), (KIND_31, "3.1.0")] {
+        write_bearer_call(&work, kind, version, "http://service.invalid");
+        let out = work.run(&[INVOKE, &["--context", "@context.json"]].concat(), 3);
+        let message = notes(&out);
+        assert!(message.contains("requires HTTPS or a connection guaranteed to go directly to a loopback address with no proxy"), "{message}");
+    }
 }
 
 fn post() -> Value {

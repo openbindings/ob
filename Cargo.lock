@@ -364,7 +364,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "dynamic-openapi-client"
 version = "0.0.0"
-source = "git+https://github.com/openbindings/openapi-client?rev=8d1c4a2f0479215beaa1d4bb7408824c73d0cd4c#8d1c4a2f0479215beaa1d4bb7408824c73d0cd4c"
+source = "git+https://github.com/openbindings/openapi-client?rev=325f055057580512db1b91718ac52c2126feac15#325f055057580512db1b91718ac52c2126feac15"
 dependencies = [
  "base64 0.23.1",
  "fluent-uri",
@@ -377,7 +377,7 @@ dependencies = [
 [[package]]
 name = "dynamic-openapi-client-reqwest"
 version = "0.0.0"
-source = "git+https://github.com/openbindings/openapi-client?rev=8d1c4a2f0479215beaa1d4bb7408824c73d0cd4c#8d1c4a2f0479215beaa1d4bb7408824c73d0cd4c"
+source = "git+https://github.com/openbindings/openapi-client?rev=325f055057580512db1b91718ac52c2126feac15#325f055057580512db1b91718ac52c2126feac15"
 dependencies = [
  "bytes",
  "dynamic-openapi-client",
@@ -1131,6 +1131,7 @@ dependencies = [
  "similar",
  "tempfile",
  "tokio",
+ "url",
  "windows-sys 0.61.2",
 ]
 
@@ -1229,7 +1230,7 @@ dependencies = [
 [[package]]
 name = "openbindings-openapi"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=22dbad47df2a78bb108661b057581972afe1e77c#22dbad47df2a78bb108661b057581972afe1e77c"
+source = "git+https://github.com/openbindings/openapi?rev=22d249a5a59a0d25ef1c5cbf29b383b56d8e580e#22d249a5a59a0d25ef1c5cbf29b383b56d8e580e"
 dependencies = [
  "base64 0.23.1",
  "dynamic-openapi-client",

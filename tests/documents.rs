@@ -1384,8 +1384,7 @@ fn a_document_another_host_served_is_warned_of_once() {
 #[ignore = "requires permission to bind a loopback listener"]
 fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
     let d = Dir::new();
-    let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/d.json", target.local_addr().unwrap());
+    let url = "http://documents.invalid/d.json";
     let unread =
         |cause: &str| format!("error: cannot read {url}: {cause} (ERR_DOCUMENT_UNREADABLE)\n");
     for (var, value, shown) in [
@@ -1400,7 +1399,7 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
             "socks5://127.0.0.1:1080",
         ),
     ] {
-        with_proxies(&d, &["show", &url], &[(var, value)]).expect(
+        with_proxies(&d, &["show", url], &[(var, value)]).expect(
             2,
             "",
             &unread(&format!(
@@ -1408,21 +1407,18 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
             )),
         );
     }
-    with_proxies(&d, &["show", &url], &[("HTTP_PROXY", "http://")]).expect(
+    with_proxies(&d, &["show", url], &[("HTTP_PROXY", "http://")]).expect(
         2,
         "",
         &unread("HTTP_PROXY names the proxy http://, which is not a valid URL"),
     );
-    // Nothing went to the target directly.
-    target.set_nonblocking(true).unwrap();
-    assert!(target.accept().is_err());
     // A port nothing listens on refuses the connection.
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy = closed.local_addr().unwrap().to_string();
     drop(closed);
     with_proxies(
         &d,
-        &["show", &url],
+        &["show", url],
         &[("http_proxy", &format!("http://joe:pw@{proxy}"))],
     )
     .expect(
@@ -1449,27 +1445,47 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
                 "error: cannot read {secure}: the proxy {at} {cause} (ERR_DOCUMENT_UNREADABLE)\n"
             ),
         );
-        let authority = secure
-            .trim_start_matches("https://")
-            .trim_end_matches("/d.json");
         assert_eq!(
             connects.join().unwrap(),
-            [format!("CONNECT {authority} HTTP/1.1")]
+            ["CONNECT documents.invalid:443 HTTP/1.1"]
         );
     }
-    // NO_PROXY exempts the host, so no proxy variable applies to it.
-    let (origin, served) = answering(vec![http("200 OK", "", MIN)]);
-    let exempt = [
-        ("http_proxy", "ftp://proxy.example"),
-        ("NO_PROXY", "127.0.0.1"),
-    ];
+}
+
+#[test]
+#[ignore = "requires permission to bind a loopback listener"]
+fn loopback_document_reads_bypass_the_proxy_even_after_a_redirect() {
+    let d = Dir::new();
+    let (origin, served) = answering(vec![http("200 OK", "", MIN); 2]);
+    let url = format!("{origin}/d.json");
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let unreachable = format!("http://{}", unused.local_addr().unwrap());
+    drop(unused);
     with_proxies(
         &d,
-        &["show", &format!("{origin}/d.json"), "-F", "json"],
-        &exempt,
+        &["show", &url, "-F", "json"],
+        &[("HTTP_PROXY", &unreachable), ("ALL_PROXY", &unreachable)],
     )
     .expect(0, MIN, "");
-    served.join().unwrap();
+
+    let remote = "http://documents.invalid/start";
+    let (proxy, forwarded) =
+        answering(vec![http("302 Found", &format!("Location: {url}\r\n"), "")]);
+    with_proxies(
+        &d,
+        &["show", remote, "-F", "json"],
+        &[("HTTP_PROXY", &proxy)],
+    )
+    .expect(
+        0,
+        MIN,
+        &format!("warning: {remote} was served by {url}, after a redirect\n"),
+    );
+    assert_eq!(
+        forwarded.join().unwrap(),
+        [format!("GET {remote} HTTP/1.1")]
+    );
+    assert_eq!(served.join().unwrap(), ["GET /d.json HTTP/1.1"; 2]);
 }
 
 #[test]

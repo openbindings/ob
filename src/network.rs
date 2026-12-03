@@ -1,7 +1,6 @@
 //! ob's one network policy. Every URL ob reads on its own behalf goes through
 //! here: a document argument (R1), an external schema a bundle embeds, and the
-//! OAuth server a challenge names. One HTTP client sends every request, and
-//! every read keeps the same rules:
+//! OAuth server a challenge names. Every read keeps the same rules:
 //!
 //! - one deadline, [`DEADLINE`], for a whole retrieval: connecting, every
 //!   redirect and reading the body share it, as the SDK's discovery deadline
@@ -26,10 +25,9 @@
 //!   hold a secret, and say where a redirect led; a document served by
 //!   another host or port than the URL typed is warned of once, on success
 //!   too, since what it says then comes from there;
-//! - each request goes through the proxy the environment names for it, as
-//!   the client reads the variables ([`proxy`]), and one ob cannot use is
-//!   refused before anything is sent, never passed over for a direct
-//!   connection; a failure to reach the proxy names it.
+//! - each hop follows the route ob selects ([`proxy`]). Loopback goes
+//!   directly to its host. A proxy ob cannot use is refused before sending,
+//!   and a failure to reach a proxy names it.
 //!
 //! A bare origin is looked up at /.well-known/openbindings through the SDK's
 //! HTTP discovery; any other URL is fetched as given (R1).
@@ -54,7 +52,9 @@ use openbindings_http_discovery::{
 };
 use std::{
     cell::RefCell,
+    collections::HashMap,
     future::Future,
+    net::{Ipv4Addr, Ipv6Addr},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -358,17 +358,41 @@ pub(crate) fn is_origin(url: &str) -> bool {
     matches!(resource, "" | "/")
 }
 
-/// The client every request goes out on. It follows no redirect itself, so
-/// ob applies its own policy at each hop, and sends no referrer. It takes
-/// its proxies from the environment, as reqwest does; before each request
-/// ob checks the variable that applies ([`proxy`]).
-pub(crate) fn client() -> Result<reqwest::Client, Failure> {
-    reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .redirect(reqwest::redirect::Policy::none())
-        .referer(false)
-        .build()
-        .map_err(|_| not_started())
+/// One connection pool per route. Redirects are routed by the caller at
+/// each hop. The HTTP client never chooses a proxy or follows a redirect.
+#[derive(Default)]
+pub(crate) struct Client {
+    clients: RefCell<HashMap<Route, reqwest::Client>>,
+}
+
+impl Client {
+    pub(crate) fn for_url(&self, url: &str) -> Result<(reqwest::Client, Route), String> {
+        let route = proxy::route(url)?;
+        let mut clients = self.clients.borrow_mut();
+        if let Some(client) = clients.get(&route) {
+            return Ok((client.clone(), route));
+        }
+        let mut builder = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            .no_proxy()
+            .resolve_to_addrs(
+                "localhost",
+                &[
+                    (Ipv4Addr::LOCALHOST, 0).into(),
+                    (Ipv6Addr::LOCALHOST, 0).into(),
+                ],
+            );
+        if let Route::Proxy(endpoint) = &route {
+            builder = builder.proxy(endpoint.proxy()?);
+        }
+        let client = builder
+            .build()
+            .map_err(|_| "cannot start the HTTP client")?;
+        clients.insert(route.clone(), client.clone());
+        Ok((client, route))
+    }
 }
 
 fn not_started() -> Failure {
@@ -382,7 +406,7 @@ fn not_started() -> Failure {
 /// Read a document URL (R1) within `limit`: an origin through the SDK's
 /// discovery, any other URL as given.
 pub(crate) async fn document(
-    client: &reqwest::Client,
+    client: &Client,
     url: &str,
     limit: Duration,
 ) -> Result<Served, Failure> {
@@ -395,7 +419,7 @@ pub(crate) async fn document(
 
 /// Fetch one resource as given, within `limit`.
 pub(crate) async fn get(
-    client: &reqwest::Client,
+    client: &Client,
     uri: &str,
     purpose: Purpose,
     limit: Duration,
@@ -406,7 +430,7 @@ pub(crate) async fn get(
 }
 
 async fn retrieve(
-    client: &reqwest::Client,
+    client: &Client,
     uri: &str,
     purpose: Purpose,
     limit: Duration,
@@ -433,15 +457,15 @@ pub(crate) struct Description {
 /// Reads for a command that does not otherwise run asynchronously: one
 /// runtime and one client, started by the first URL and reused after it.
 #[derive(Default)]
-pub(crate) struct Session(Option<(tokio::runtime::Runtime, reqwest::Client)>);
+pub(crate) struct Session(Option<(tokio::runtime::Runtime, Client)>);
 impl Session {
-    fn started(&mut self) -> Result<&(tokio::runtime::Runtime, reqwest::Client), Failure> {
+    fn started(&mut self) -> Result<&(tokio::runtime::Runtime, Client), Failure> {
         if self.0.is_none() {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|_| not_started())?;
-            self.0 = Some((runtime, client()?));
+            self.0 = Some((runtime, Client::default()));
         }
         Ok(self.0.as_ref().expect("started"))
     }
@@ -918,24 +942,15 @@ impl discovery::DiscoveryTimer for Clock {
     }
 }
 
-/// Before a request ob sends on the client for its own purposes outside
-/// this module, such as the OAuth exchanges of a sign-in: the read failure
-/// to give instead, `cannot read <url>: <cause>`, when the proxy the
-/// environment names for `url` is one ob cannot use.
-pub(crate) fn proxy_check(url: &str) -> Result<(), String> {
-    proxy::route(url)
-        .map(drop)
-        .map_err(|cause| format!("cannot read {}: {cause}", text::public_url(url)))
-}
-
-/// One hop on the client: the response before its body is read. It goes
-/// through the proxy the environment names for its URL, or not at all.
+/// One hop on the route ob selects for this URL.
 async fn request(
-    client: &reqwest::Client,
+    client: &Client,
     url: String,
     accept: Option<&'static str>,
 ) -> Result<HttpResponse<Body>, RequestError> {
-    let route = proxy::route(&url).map_err(|cause| RequestError::new(ErrorKind::Other, cause))?;
+    let (client, route) = client
+        .for_url(&url)
+        .map_err(|cause| RequestError::new(ErrorKind::Other, cause))?;
     let mut request = client
         .get(&url)
         .header(reqwest::header::ACCEPT_ENCODING, "identity");
@@ -1558,7 +1573,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(500));
             });
             let error = runtime()
-                .block_on(document(&client().unwrap(), &url, DEADLINE))
+                .block_on(document(&Client::default(), &url, DEADLINE))
                 .err()
                 .unwrap();
             assert_eq!(
