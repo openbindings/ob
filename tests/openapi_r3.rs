@@ -1573,77 +1573,89 @@ fn from_warns_of_relative_servers_without_a_location_and_resources_it_lacks() {
     );
 }
 
-/// A location-only source is read anew by each role. Static validation
-/// does not retrieve it. A failed load gate never reaches the operation.
+/// The kinds read a source that holds only a location by fetching it, which
+/// this ob's adapter never does: the refusal, at add and at pull, names
+/// --from with that location, the placeholder for one whose query messages
+/// hide, and nothing for a location --from would not fetch.
 #[test]
-#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn location_only_sources_pass_the_original_bytes_to_each_role() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-    let bad = Arc::new(AtomicBool::new(false));
-    let broken = bad.clone();
-    let server = Server::serve(move |request| {
-        if request.line == "GET /redirect HTTP/1.1" {
-            return Reply::new(302, []).field("Location", "/api.yaml");
-        }
-        assert_eq!(request.line, "GET /api.yaml HTTP/1.1");
-        let mut yaml = tasks_yaml("3.1.0", Some("/"));
-        if broken.load(Ordering::SeqCst) {
-            yaml.push_str("x-thing:\n  <<: {key: example}\n");
-        }
-        Reply::new(200, yaml)
-    });
-    let location = format!("{}/api.yaml", server.origin);
-    let data = json!({"location":location});
+fn a_location_only_source_is_refused_with_the_way_to_embed_it() {
     let work = Work::new();
-    work.run(&["init", "doc"], 0);
-    let args = ["source", "add", "doc", "api", "--kind", KIND_31, "--data"];
-    work.run(&[&args[..], &[&data.to_string(), "--pull"]].concat(), 0);
-    assert_eq!(written(&work, "doc")["sources"]["api"]["data"], data);
-    work.run(&["source", "pull", "doc", "api", "--check"], 0);
-    work.run(&["invoke", "doc", "listTasks", "--preflight"], 0);
-    let redirect = json!({"location":format!("{}/redirect",server.origin)}).to_string();
-    let refused = work.run(
-        &[
-            "source", "add", "doc", "redirect", "--kind", KIND_31, "--data", &redirect,
-        ],
-        2,
-    );
-    assert!(
-        notes(&refused).contains("use --from to embed the description with its final location")
-    );
-    bad.store(true, Ordering::SeqCst);
-    let before = work.read("doc");
-    for (args, status) in [
-        (vec!["source", "pull", "doc", "api", "--check"], 2),
-        (vec!["invoke", "doc", "listTasks"], 3),
-        (vec!["invoke", "doc", "listTasks", "--preflight"], 3),
-    ] {
-        let output = work.run(&args, status);
-        let message = notes(&output);
-        assert!(
-            message.contains("/x-thing/<<") && message.contains("Expand the merge"),
-            "{message}"
+    work.run(&["init", "doc.obi.json"], 0);
+    let before = work.read("doc.obi.json");
+    let refused = |location: &str| {
+        let data = json!({"location": location}).to_string();
+        let output = work.run(
+            &[
+                "source",
+                "add",
+                "doc.obi.json",
+                "api",
+                "--kind",
+                KIND_31,
+                "--data",
+                &data,
+            ],
+            2,
         );
-    }
-    let output = work.run(&[&args[..], &[&data.to_string(), "--replace"]].concat(), 2);
-    assert!(notes(&output).contains("/x-thing/<<"), "{}", notes(&output));
-    assert_eq!(work.read("doc"), before);
+        assert_eq!(work.read("doc.obi.json"), before);
+        notes(&output).to_owned()
+    };
+    let said = refused("https://api.example.test/openapi.json");
+    assert!(
+        said.contains(concat!(
+            "The source gives location alone and the host supplied no entry document for that URI. ",
+            "Supply the original document bytes through the host or embed the document beside location. ",
+            "(openbindings.openapi.document-retrieval-unimplemented)\n",
+            "hint: --from fetches the description at the location and embeds it:\n",
+            "    ob source add doc.obi.json api --from https://api.example.test/openapi.json\n"
+        )),
+        "{said}"
+    );
+    let said = refused("https://api.example.test/openapi.json?key=secret");
+    assert!(said.contains("--from '<url>'\n"), "{said}");
+    assert!(!said.contains("secret"), "{said}");
+    assert!(!refused("urn:example:api").contains("--from"));
+
+    let mut doc: Value = serde_json::from_str(&before).unwrap();
+    doc["sources"] = json!({"api": {"kind": KIND_31, "data": {"location": "https://api.example.test/openapi.json"}}});
+    work.file("doc.obi.json", doc.to_string());
+    let output = work.run(&["source", "pull", "doc.obi.json", "api"], 2);
+    assert!(
+        notes(&output).contains("hint: --from fetches the description at the location and embeds it:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.json --replace\n"),
+        "{}",
+        notes(&output)
+    );
 }
+
+/// AL-018: a call through a location-only source, and validate --kinds,
+/// which cannot check its bindings' targets, give the add that embeds its
+/// description, as add and pull do; a document read from standard input,
+/// which no add can write, gets none.
 #[test]
-fn static_validation_of_a_location_only_source_suggests_embedding_it() {
+fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
     let work = Work::new();
     let location = json!({"location": "https://api.example.test/openapi.json"});
     let doc = document(KIND_31, location, json!({"path":"/read","method":"get"}));
     work.file("doc.obi.json", doc.to_string());
+    let fetch = "hint: --from fetches the description at the location and embeds it:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.json --replace\n";
+    let called = work.run(&["invoke", "doc.obi.json", "read"], 3);
+    assert!(
+        notes(&called).contains(&format!(
+            "Supply the original document bytes through the host or embed the document beside location. (ERR_REFUSED)\n{fetch}"
+        )),
+        "{}",
+        notes(&called)
+    );
     let validated = work.run(&["validate", "doc.obi.json", "--kinds"], 0);
     assert!(
-        notes(&validated).contains("--from https://api.example.test/openapi.json --replace"),
+        notes(&validated).contains(&format!(
+            "(openbindings.openapi.document-retrieval-unimplemented)\n{fetch}"
+        )),
         "{}",
         notes(&validated)
     );
+    let piped = work.filter(&["invoke", "-", "read"], doc.to_string().as_bytes(), 3);
+    assert!(!notes(&piped).contains("--from"), "{}", notes(&piped));
 }
 
 /// A passing check re-adds a source that holds a location from the

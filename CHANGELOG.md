@@ -69,8 +69,7 @@ and is not kept.
 ### Changed
 
 - Check original OpenAPI description bytes for plain YAML merge keys before
-  embedding them. Read a location-only HTTP source when checking, pulling or
-  invoking it. Static validation remains offline.
+  embedding them.
 - Apply OpenBindings revision `e045514` and the 0.1 delegate interfaces.
   Framed invocation names the binding on the first frame and lists candidates
   on ambiguous selection. Source delegates return challenges and check rejections

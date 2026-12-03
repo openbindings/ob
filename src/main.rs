@@ -18,7 +18,6 @@ mod kind_data;
 mod names;
 mod network;
 mod obi;
-mod openapi_location;
 mod openapi_transport;
 mod output;
 mod parts;
