@@ -6,7 +6,7 @@ use crate::{
     },
     service::{self, prompt},
 };
-use dynamic_openapi_client_reqwest::{Client, ClientBuilder, advanced, proxy::Proxy};
+use dynamic_openapi_client_reqwest::{Client, ClientBuilder, advanced};
 use openbindings_openapi::{
     Cancellation, Diagnostic, Outcome, ResponseDiagnostics, Transport,
     diagnostics::{Code, DiagnosticReason, LimitKind},
@@ -108,15 +108,7 @@ impl Native {
             return Ok(client.clone());
         }
         if let (Route::Proxy(endpoint), _) = &key {
-            // An explicit all-schemes proxy either builds or fails. The
-            // destination-specific decision has already been made by ob.
-            let invalid = || format!("ob cannot use the proxy at {}", endpoint.authority());
-            let url = Url::parse(&endpoint.uri.to_string()).map_err(|_| invalid())?;
-            let mut proxy = Proxy::all(url).map_err(|_| invalid())?;
-            if let Some(auth) = &endpoint.auth {
-                proxy = proxy.custom_http_auth(auth.clone());
-            }
-            builder = builder.proxy(proxy);
+            builder = builder.proxy(endpoint.proxy()?);
         }
         let client = limits
             .configure(builder)

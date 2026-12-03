@@ -2,8 +2,9 @@
 //! The challenge supplies server facts. Only the person chooses a client ID
 //! and authorizes launching the browser. Tokens and codes stay out of argv.
 use super::*;
+use crate::network::Client;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use reqwest::{Client, Response, Url};
+use reqwest::{Response, Url};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -82,7 +83,7 @@ impl Server {
                 "reading OAuth server metadata from {}",
                 url.origin().ascii_serialization()
             )?;
-            metadata = within(&url, async {
+            metadata = within(&url, client, async |client| {
                 let response = client
                     .get(url.clone())
                     .send()
@@ -131,9 +132,18 @@ impl Server {
 }
 /// One exchange with the OAuth server, bounded as every read of ob's is,
 /// and never sent past a proxy variable ob cannot use.
-async fn within(url: &Url, exchange: impl Future<Output = Result<Value>>) -> Result<Value> {
-    crate::network::proxy_check(url.as_str()).map_err(|message| refused(&message))?;
-    tokio::time::timeout(crate::network::DEADLINE, exchange)
+async fn within(
+    url: &Url,
+    clients: &Client,
+    exchange: impl AsyncFnOnce(reqwest::Client) -> Result<Value>,
+) -> Result<Value> {
+    let (client, _) = clients.for_url(url.as_str()).map_err(|cause| {
+        refused(&format!(
+            "cannot read {}: {cause}",
+            text::public_url(url.as_str())
+        ))
+    })?;
+    tokio::time::timeout(crate::network::DEADLINE, exchange(client))
         .await
         .unwrap_or_else(|_| {
             Err(refused(&crate::network::unanswered(
@@ -197,7 +207,7 @@ impl Grant {
             ("redirect_uri", &self.redirect),
             ("code_verifier", &self.verifier),
         ];
-        within(token, async {
+        within(token, client, async |client| {
             let response = client
                 .post(token.clone())
                 .form(&form)
@@ -219,7 +229,7 @@ const BROWSER_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The access token, or `None` when the browser did not finish in time.
 pub(super) async fn acquire(annotation: &Value) -> Result<Option<String>> {
-    let client = crate::network::client().map_err(|_| refused("cannot start the OAuth client"))?;
+    let client = Client::default();
     let server = Server::resolve(annotation, &client).await?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -564,7 +574,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_oauth_server_that_does_not_answer_says_how_long_ob_waited() {
         let url = Url::parse("https://example.com/token?ticket=1").unwrap();
-        let error = within(&url, std::future::pending()).await.err().unwrap();
+        let error = within(&url, &Client::default(), async |_| {
+            std::future::pending().await
+        })
+        .await
+        .err()
+        .unwrap();
         assert_eq!(
             error.message,
             "cannot read https://example.com/token: it did not answer within 30 seconds"
@@ -602,8 +617,8 @@ mod tests {
             return;
         }
         let url = Url::parse("https://example.com/token").unwrap();
-        let sent = async { unreachable!("the exchange was sent") };
-        let error = within(&url, sent).await.err().unwrap();
+        let sent = async |_| unreachable!("the exchange was sent");
+        let error = within(&url, &Client::default(), sent).await.err().unwrap();
         // Windows has one variable whatever the case of its name, which ob
         // names as it looks it up.
         let name = if cfg!(windows) {

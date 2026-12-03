@@ -920,10 +920,11 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         ),
         (
             "documents",
-            "Its fetches use the proxy the environment names (HTTP_PROXY, HTTPS_PROXY, \
+            "ob and its built-in OpenAPI kinds connect directly to localhost, 127.0.0.0/8 and ::1. \
+             For other hosts, ob uses the proxy the environment names (HTTP_PROXY, HTTPS_PROXY, \
              ALL_PROXY, NO_PROXY, or in lowercase). ob refuses a value that names no http or \
              https proxy before it sends anything (exit 2), rather than connecting directly, and \
-             names a proxy that refuses the connection. What a kind sends follows the kind.",
+             names a proxy that refuses the connection. Delegates choose their own routes.",
         ),
         (
             "documents",

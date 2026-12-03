@@ -1,7 +1,6 @@
-//! The proxy a request takes from the environment, decided as ob's client
-//! decides it: reqwest reads the variables through hyper-util's matcher,
-//! with curl's names and rules, when the client is built. For a request's
-//! scheme the variable that applies is `HTTP_PROXY` or `HTTPS_PROXY`, else
+//! Loopback requests always go directly to their host. For other hosts,
+//! ob uses hyper-util's proxy matcher with curl's names and rules.
+//! The variable for the scheme is `HTTP_PROXY` or `HTTPS_PROXY`, else
 //! `ALL_PROXY`, each spelled in capitals before lowercase, the first that is
 //! set winning and an empty one counting as unset; `NO_PROXY` exempts a host
 //! from all of them; and in a CGI request (`REQUEST_METHOD` set) none
@@ -11,7 +10,7 @@
 //! directly, defeating a proxy set to control where requests go. So ob asks
 //! the matcher itself about the variable that applies, before each request,
 //! and refuses one that names no http or https proxy: ob's client has no
-//! other kind. Asking the client's own matcher keeps the decision its.
+//! other kind. Both transports use the route ob selects.
 use http::{HeaderValue, Uri};
 use hyper_util::client::proxy::matcher::Matcher;
 use std::ffi::OsString;
@@ -23,7 +22,7 @@ const NO: [&str; 2] = ["NO_PROXY", "no_proxy"];
 const CGI: &str = "REQUEST_METHOD";
 
 /// Where a request goes.
-#[derive(Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Route {
     /// Straight to its host.
     Direct,
@@ -33,13 +32,25 @@ pub(crate) enum Route {
 
 /// The matcher's proxy URI has no userinfo. Its Basic authorization is
 /// stored separately and only passed to the HTTP client's proxy machinery.
-#[derive(Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct Endpoint {
     pub uri: Uri,
     pub auth: Option<HeaderValue>,
 }
 
 impl Endpoint {
+    /// The destination has already been routed. Only the proxy client gets
+    /// the proxy's credentials.
+    pub(crate) fn proxy(&self) -> Result<reqwest::Proxy, String> {
+        let invalid = || format!("ob cannot use the proxy at {}", self.authority());
+        let url = url::Url::parse(&self.uri.to_string()).map_err(|_| invalid())?;
+        let mut proxy = reqwest::Proxy::all(url).map_err(|_| invalid())?;
+        if let Some(auth) = &self.auth {
+            proxy = proxy.custom_http_auth(auth.clone());
+        }
+        Ok(proxy)
+    }
+
     pub(crate) fn authority(&self) -> &str {
         self.uri
             .authority()
@@ -67,6 +78,14 @@ fn decide(url: &str, env: impl Fn(&str) -> Option<OsString>) -> Result<Route, St
         Some("https") => HTTPS,
         _ => return Ok(Route::Direct),
     };
+    if url::Url::parse(url).is_ok_and(|url| match url.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    }) {
+        return Ok(Route::Direct);
+    }
     // As the matcher reads a variable: the first spelling set as text.
     let first = |names: [&'static str; 2]| {
         names
@@ -148,6 +167,37 @@ mod tests {
     }
     fn proxy(at: &str) -> Result<Option<String>, String> {
         Ok(Some(at.into()))
+    }
+
+    #[test]
+    fn loopback_hosts_always_go_direct() {
+        let vars = [("ALL_PROXY", "http://proxy.example")];
+        for host in [
+            "LOCALHOST",
+            "127.0.0.1",
+            "127.255.255.254",
+            "[0:0:0:0:0:0:0:1]",
+        ] {
+            assert_eq!(
+                with(&vars, &format!("http://{host}:8080/a")),
+                Ok(None),
+                "{host}"
+            );
+        }
+        for host in [
+            "localhost.example",
+            "localhost.",
+            "127.0.0.1.example",
+            "128.0.0.1",
+            "[::ffff:127.0.0.1]",
+            "[::2]",
+        ] {
+            assert_eq!(
+                with(&vars, &format!("http://{host}/localhost")),
+                proxy("proxy.example"),
+                "{host}"
+            );
+        }
     }
 
     // Panel r14 item 33: a value the client cannot use is refused, never
@@ -260,7 +310,7 @@ mod tests {
             assert_eq!(with(&[bad, ("NO_PROXY", exempt)], http), Ok(None));
         }
         assert_eq!(
-            with(&[bad, ("no_proxy", "127.0.0.0/8")], "http://127.0.0.1/"),
+            with(&[bad, ("no_proxy", "192.0.2.0/24")], "http://192.0.2.1/"),
             Ok(None)
         );
         assert!(with(&[bad, ("NO_PROXY", "nternal.test")], http).is_err());
