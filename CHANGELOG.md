@@ -193,6 +193,12 @@ and is not kept.
   for a plain pull or an explicit `--add`. An applied proposal still brings
   what it needs, including referenced schemas.
 
+### Fixed
+
+- The built-in OpenAPI kinds can again send bearer tokens over plain HTTP
+  to localhost, 127.0.0.0/8 and ::1. Requests to these hosts always go
+  directly, including document reads and redirect hops.
+
 ### Removed
 
 - Go runtime, modules, generated runtime descriptors, embedded browser bundles,

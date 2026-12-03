@@ -3,7 +3,9 @@ mod validation;
 
 use super::{Exchange, KindFailure, KindRefusal, Provider, ProviderError, Registry, Takes};
 use openbindings::{JsonRef, JsonValue};
-use openbindings_openapi::{Error, KIND_30, KIND_31, OpenApi, Options, PreRequest, Transport};
+use openbindings_openapi::{
+    DirectLoopback, Error, KIND_30, KIND_31, OpenApi, Options, PreRequest, Transport,
+};
 use std::{collections::BTreeSet, io, rc::Rc};
 
 /// The limits ob gives the OpenAPI kinds, a host's choice (OA31-112): every
@@ -23,6 +25,10 @@ use std::{collections::BTreeSet, io, rc::Rc};
 pub fn options() -> Options {
     let obi = openbindings::JsonLimits::default();
     let mut options = Options::default();
+    // OA31-102: the client disables ambient proxies and pins localhost to
+    // loopback addresses. ob always selects Route::Direct for loopback, and
+    // every redirect hop re-enters the transport and uses that same rule.
+    options.direct_loopback = DirectLoopback::Every;
     options.limits.nodes = obi.max_nodes;
     let obi = obi.max_bytes;
     options.limits.document_bytes = obi;

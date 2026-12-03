@@ -932,6 +932,68 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     destination.empty();
 }
 
+fn write_bearer_call(work: &Work, kind: &str, version: &str, origin: &str) {
+    let mut description = api(version, origin, json!({"/read":{"get":get()}}));
+    description["security"] = json!([{"token":[]}]);
+    description["components"] =
+        json!({"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}});
+    let doc = document(
+        kind,
+        json!({"document":description}),
+        json!({"path":"/read","method":"get"}),
+    );
+    work.file("call.obi.json", doc.to_string());
+    let context = json!({"security":["token"],"credentials":{(origin):{"token":"test-token"}}});
+    work.file("context.json", context.to_string());
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn loopback_bearer_calls_send_the_token_even_with_a_proxy_configured() {
+    let work = Work::new();
+    let server = Server::start(|r| match r.line.as_str() {
+        "GET /read HTTP/1.1" => (307, Some("/final".into())),
+        "GET /final HTTP/1.1" => (204, None),
+        _ => (404, None),
+    });
+    let unused = TcpListener::bind("127.0.0.1:0").unwrap();
+    let unreachable = format!("http://{}", unused.local_addr().unwrap());
+    drop(unused);
+    for (kind, version) in [(KIND_30, "3.0.4"), (KIND_31, "3.1.0")] {
+        for origin in [
+            &server.origin,
+            &server.origin.replace("127.0.0.1", "localhost"),
+        ] {
+            write_bearer_call(&work, kind, version, origin);
+            for proxied in [false, true] {
+                let mut call = work.ob(INVOKE);
+                call.args(["--context", "@context.json"]);
+                if proxied {
+                    call.env("HTTP_PROXY", &unreachable)
+                        .env("ALL_PROXY", &unreachable);
+                }
+                expect(&call.output().unwrap(), 0);
+                for path in ["/read", "/final"] {
+                    let got = server.request();
+                    assert_eq!(got.line, format!("GET {path} HTTP/1.1"));
+                    assert_eq!(got.field("authorization"), Some("Bearer test-token"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bearer_call_over_plain_http_to_another_host_is_refused() {
+    let work = Work::new();
+    for (kind, version) in [(KIND_30, "3.0.4"), (KIND_31, "3.1.0")] {
+        write_bearer_call(&work, kind, version, "http://service.invalid");
+        let out = work.run(&[INVOKE, &["--context", "@context.json"]].concat(), 3);
+        let message = notes(&out);
+        assert!(message.contains("requires HTTPS or a connection guaranteed to go directly to a loopback address with no proxy"), "{message}");
+    }
+}
+
 fn post() -> Value {
     let mut operation = get();
     operation["requestBody"] =
