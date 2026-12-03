@@ -231,6 +231,15 @@ fn raw_openapi_hints_use_the_edition_of_the_description() {
 /// shown the schema.
 #[test]
 fn a_description_given_as_source_data_gets_the_route_that_embeds_it() {
+    // `@<file>` as a hint gives it: quoted on Windows, where PowerShell
+    // reads a leading @ as splatting.
+    let at = |file: &str| {
+        if cfg!(windows) {
+            format!("'@{file}'")
+        } else {
+            format!("@{file}")
+        }
+    };
     let work = Work::new();
     let api = r#"{"openapi":"3.1.0","info":{}}"#;
     work.file("the api.json", api);
@@ -271,7 +280,10 @@ fn a_description_given_as_source_data_gets_the_route_that_embeds_it() {
     ];
     assert_eq!(
         add("doc", "@the api.json", &options, ""),
-        "ob source add doc 'x y' --from 'the api.json' --replace --yes --dry-run -F json --context @ctx\n"
+        format!(
+            "ob source add doc 'x y' --from 'the api.json' --replace --yes --dry-run -F json --context {}\n",
+            at("ctx")
+        )
     );
     assert_eq!(
         add("doc", "-", &[], api),
@@ -288,7 +300,10 @@ fn a_description_given_as_source_data_gets_the_route_that_embeds_it() {
     );
     assert_eq!(
         add("doc", "@the api.json", &["--context", "-"], "{}"),
-        "ob source add doc 'x y' --from 'the api.json' --context @FILE\n"
+        format!(
+            "ob source add doc 'x y' --from 'the api.json' --context {}\n",
+            at("FILE")
+        )
     );
     let other = r#"{"openapi":3}"#;
     let shown = work.run(
