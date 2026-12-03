@@ -16,6 +16,10 @@ and is not kept.
 
 ### Added
 
+- `ob source pull <key> --prefix` and `ob source add --pull --prefix` store a
+  per-source key prefix for later pulls and checks. A pull that sets one
+  names exactly one source. A conflict between two sources with the same
+  prefix names both sources.
 - Eighteen commands, on the rule that ob does what needs OpenBindings and you
   edit the file:
   - documents: `ob init`; `ob show <obi> [<part>]`, a document or one part of
@@ -64,6 +68,12 @@ and is not kept.
 
 ### Changed
 
+- Check original OpenAPI description bytes for plain YAML merge keys before
+  embedding them.
+- Apply OpenBindings revision `e045514` and the 0.1 delegate interfaces.
+  Framed invocation names the binding on the first frame and lists candidates
+  on ambiguous selection. Source delegates return challenges and check rejections
+  as answers. OpenAPI pulls follow references to renamed schemas.
 - Rust replaces Go as the maintained source on `release/0.2`. The released Go
   CLI remains at the `v0.1.0` tag; the unreleased Go 0.2 work is not kept.
 - Current documentation describes the Rust preview. Existing release history

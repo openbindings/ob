@@ -17,12 +17,13 @@ local.openapi-3.1.r3 (built in, preview)
   the OpenBindings OpenAPI adapter, not a published standard.
 
 Supports   check, pull, invoke
-Check      Reads the embedded document and the resources this provider was
-           configured with, and returns the source unchanged; it fetches
-           nothing. (executes nothing on this machine)
-Pull       Reads the embedded document and the configured resources,
-           and proposes one operation and binding for each operation it can
-           represent; it fetches nothing. (executes nothing on this machine)
+Check      Reads the embedded or host-supplied entry document and the
+           configured resources, and returns the source unchanged.
+           It fetches nothing. (executes nothing on this machine)
+Pull       Reads the embedded or host-supplied entry document and the
+           configured resources, and proposes one operation and binding for
+           each operation it can represent. It fetches nothing.
+           (executes nothing on this machine)
 Invoke     Sends one HTTP request to a server the document declares, or to a
            base URL the caller's context supplies at server.baseUrl,
            through the host's transport, plus the redirects it follows,
@@ -32,13 +33,13 @@ Invoke     Sends one HTTP request to a server the document declares, or to a
            choose the host. (executes nothing on this machine)
 
 Source data
-  document: JSON   The entry OpenAPI 3.1 document, embedded as a JSON object, or as a string of JSON or YAML text.
-  location: string   An absolute URI with no fragment: the entry document's retrieval URI and the base for its relative references and relative server URLs. Beside a document it is never dereferenced; alone, the entry document is the one obtained from it.
+  document: JSON   The entry OpenAPI 3.1 document, embedded as a JSON object or as a string of its JSON or YAML text.
+  location: string   An absolute URI with no fragment and no userinfo: the entry document's retrieval URI and the base for its relative references and relative server URLs. With location alone, the host supplies the original document bytes at that URI. The adapter does not fetch them.
 
 Binding data
   failure: JSON   Which final non-2xx responses become output values.
   input: JSON   How the operation's input becomes the native request. Without it, the input is the native request.
-  media: string   The concrete media type the request content is sent as, with no boundary parameter, matched to the most specific declared key. Needed only when the declarations do not decide it.
+  media: string   The concrete media type the request content is sent as, with no *, CR, LF or boundary parameter, matched to the most specific declared key. Needed only when the declarations do not decide it.
   method: JSON   A lowercase Path Item method key.
   output: JSON   How a final 2xx response becomes the output value. Without it, the content's value is the output value.
   path: string   An exact key of the document's Paths Object.

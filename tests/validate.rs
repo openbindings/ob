@@ -1,6 +1,8 @@
 //! `ob validate`, run as a user runs it. Where the draft's worked sessions
 //! (surface/sessions.md) show validate's output, the expected text here is
 //! theirs, byte for byte.
+#[path = "support/job_contract.rs"]
+mod job_contract;
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -153,7 +155,7 @@ hint: did you mean #/schemas/Task?
 draft.obi.json:23:16: OBI-02: a source must be an object (at /sources/httpApi)
 draft.obi.json:27:20: OBI-06: "createTsk" is not a key in operations (at /bindings/createTask.http/operation)
 hint: did you mean createTask?
-draft.obi.json: non-conformant, 4 findings (OpenBindings 0.2.0, revision c1419c9)
+draft.obi.json: non-conformant, 4 findings (OpenBindings 0.2.0, revision e045514)
 "##;
 
 /// J5's standard output: its findings and result, the hints apart.
@@ -173,7 +175,7 @@ const DRAFT_JSON: &str = r##"{
   "documents": [
     {
       "document": "draft.obi.json",
-      "specification": { "release": "0.2.0", "revision": "c1419c9" },
+      "specification": { "release": "0.2.0", "revision": "e045514" },
       "conclusion": "non-conformant",
       "rules": {
         "OBI-01": "met",
@@ -236,7 +238,7 @@ fn session_j5_checks_documents_with_locations() {
     assert_eq!(
         dir.console(&["validate", "tasks.obi.json"]),
         (
-            "tasks.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n".to_owned(),
+            "tasks.obi.json: conformant (OpenBindings 0.2.0, revision e045514)\n".to_owned(),
             0
         )
     );
@@ -266,7 +268,7 @@ fn session_j5_checks_documents_with_locations() {
     assert_eq!(
         text,
         format!(
-            "acme-tasks.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n{DRAFT_TEXT}tasks.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n"
+            "acme-tasks.obi.json: conformant (OpenBindings 0.2.0, revision e045514)\n{DRAFT_TEXT}tasks.obi.json: conformant (OpenBindings 0.2.0, revision e045514)\n"
         )
     );
     assert_eq!(code, 1);
@@ -340,7 +342,7 @@ fn session_j7_checks_examples() {
             "createTask
   example basic, input    satisfies
   example basic, output   satisfies
-tasks.obi.json: conformant; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision c1419c9)
+tasks.obi.json: conformant; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision e045514)
 "
             .to_owned(),
             0
@@ -362,7 +364,7 @@ fn kinds_and_examples_combine_in_one_run() {
             "createTask
   example basic, input    satisfies
   example basic, output   satisfies
-tasks.obi.json: conformant; 2 kind checks without a verdict; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision c1419c9)
+tasks.obi.json: conformant; 2 kind checks without a verdict; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision e045514)
 warning: the target of each of 3 bindings in tasks.obi.json was not checked: "
         ),
         "{text}"
@@ -405,7 +407,7 @@ warning: the target of each of 3 bindings in tasks.obi.json was not checked: "
         "listTasks",
     ]);
     assert!(
-        text.contains("listTasks\n  no examples\ntasks.obi.json: conformant; 2 kind checks without a verdict; no examples (OpenBindings 0.2.0, revision c1419c9)\nwarning: "),
+        text.contains("listTasks\n  no examples\ntasks.obi.json: conformant; 2 kind checks without a verdict; no examples (OpenBindings 0.2.0, revision e045514)\nwarning: "),
         "{text}"
     );
 }
@@ -420,7 +422,7 @@ fn session_j12_checks_a_new_document() {
     assert_eq!(
         dir.console(&["validate", "billing.obi.json"]),
         (
-            "billing.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n".to_owned(),
+            "billing.obi.json: conformant (OpenBindings 0.2.0, revision e045514)\n".to_owned(),
             0
         )
     );
@@ -453,7 +455,7 @@ fn session_j14_hints_an_alias_and_warns_about_examples() {
         (
             r#"tasks.obi.json:98:20: OBI-06: "acme.tasks.listTasks" is not a key in operations (at /bindings/listTasks.mcp/operation)
 hint: acme.tasks.listTasks is an alias of listTasks; bindings name operations by key
-tasks.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
+tasks.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision e045514)
 "#
             .to_owned(),
             1
@@ -463,7 +465,7 @@ tasks.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
     assert_eq!(
         dir.console(&["validate", "tasks.obi.json"]),
         (
-            "tasks.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\nwarning: an example value fails its schema; ob validate tasks.obi.json --examples lists it\n".to_owned(),
+            "tasks.obi.json: conformant (OpenBindings 0.2.0, revision e045514)\nwarning: an example value fails its schema; ob validate tasks.obi.json --examples lists it\n".to_owned(),
             0
         )
     );
@@ -474,7 +476,7 @@ tasks.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
   example basic, input    satisfies
   example basic, output   fails
                           tasks.obi.json:21:21: required: \"title\" is missing; in anyOf/0 at /, the closest of 2 failing alternatives (at /)
-tasks.obi.json: conformant; 1 of 2 example values fails its schema (OpenBindings 0.2.0, revision c1419c9)
+tasks.obi.json: conformant; 1 of 2 example values fails its schema (OpenBindings 0.2.0, revision e045514)
 "
             .to_owned(),
             1
@@ -528,7 +530,7 @@ fn session_j18_names_an_external_schema_it_never_fetches() {
         r#"[{"id":"t_1","title":"Plan","dueDate":"2026-11-02"}]"#,
     ];
     dir.write("tasks.obi.json", edited_in_j18(false));
-    let warned = "tasks.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)
+    let warned = "tasks.obi.json: conformant (OpenBindings 0.2.0, revision e045514)
 warning: tasks.obi.json references a schema it does not contain
   https://schemas.example.com/common/date.json (at /schemas/Task/properties/dueDate/$ref)
 hint: ob bundle tasks.obi.json embeds it
@@ -552,7 +554,7 @@ hint: ob bundle tasks.obi.json embeds it
     assert_eq!(
         dir.console(&["validate", "tasks.obi.json"]),
         (
-            "tasks.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n".to_owned(),
+            "tasks.obi.json: conformant (OpenBindings 0.2.0, revision e045514)\n".to_owned(),
             0
         )
     );
@@ -601,7 +603,7 @@ fn each_external_schema_is_named_with_its_references() {
     assert_eq!(run.code, 0);
     assert_eq!(
         run.stdout,
-        "shared.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n"
+        "shared.obi.json: conformant (OpenBindings 0.2.0, revision e045514)\n"
     );
     assert_eq!(
         run.stderr,
@@ -709,8 +711,8 @@ fn every_result_word_for_values_with_its_exit_status() {
         (
             "lookbehind",
             r#""b""#,
-            4,
-            "  input 1    no-verdict (unsupported-capability, pattern-backtracking): the schema pattern needs a backtracking engine, which this evaluator does not run\n",
+            1,
+            "  input 1    fails\n             at /: pattern: the string does not match the pattern (?<=a)b\n",
         ),
         (
             "external",
@@ -725,21 +727,7 @@ fn every_result_word_for_values_with_its_exit_status() {
         assert_eq!(run.code, code, "{operation}: {run:?}");
         assert_eq!(run.stdout, format!("{operation}\n{result}"), "{operation}");
     }
-    // In JSON, a no-verdict carries the SDK's reason and detail code.
-    let run = dir.run(&[
-        "validate",
-        "values.obi.json",
-        "--operation",
-        "lookbehind",
-        "--input",
-        r#""b""#,
-        "-F",
-        "json",
-    ]);
-    let result = &run.json()["documents"][0]["results"][0];
-    assert_eq!(result["outcome"], "no-verdict");
-    assert_eq!(result["reason"], "unsupported-capability");
-    assert_eq!(result["code"], "pattern-backtracking");
+    assert_eq!(value("lookbehind", r#""ab""#).code, 0);
     // A definite failure outranks no verdict within one run.
     let run = dir.run(&[
         "validate",
@@ -783,7 +771,7 @@ fn examples_report_every_word_and_no_schema_leaves_the_status() {
   example one, output    no-schema
 a
   example only, input    no-schema
-examples.obi.json: conformant; 1 of 4 example values fails its schema (OpenBindings 0.2.0, revision c1419c9)
+examples.obi.json: conformant; 1 of 4 example values fails its schema (OpenBindings 0.2.0, revision e045514)
 "
     );
     assert_eq!(code, 1);
@@ -797,7 +785,7 @@ examples.obi.json: conformant; 1 of 4 example values fails its schema (OpenBindi
             "a"
         ]),
         (
-            "a\n  example only, input    no-schema\nexamples.obi.json: conformant; 1 example value has no schema (OpenBindings 0.2.0, revision c1419c9)\n"
+            "a\n  example only, input    no-schema\nexamples.obi.json: conformant; 1 example value has no schema (OpenBindings 0.2.0, revision e045514)\n"
                 .to_owned(),
             0
         )
@@ -811,7 +799,7 @@ examples.obi.json: conformant; 1 of 4 example values fails its schema (OpenBindi
             "acme.tasks.listTasks"
         ]),
         (
-            "listTasks\n  no examples\ntasks.obi.json: conformant; no examples (OpenBindings 0.2.0, revision c1419c9)\n"
+            "listTasks\n  no examples\ntasks.obi.json: conformant; no examples (OpenBindings 0.2.0, revision e045514)\n"
                 .to_owned(),
             0
         )
@@ -828,8 +816,8 @@ examples.obi.json: conformant; 1 of 4 example values fails its schema (OpenBindi
         "tasks.obi.json: createTask
   example basic, input    satisfies
   example basic, output   satisfies
-tasks.obi.json: conformant; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision c1419c9)
-acme-tasks.obi.json: conformant; no examples (OpenBindings 0.2.0, revision c1419c9)
+tasks.obi.json: conformant; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision e045514)
+acme-tasks.obi.json: conformant; no examples (OpenBindings 0.2.0, revision e045514)
 "
     );
     assert_eq!(code, 0);
@@ -861,7 +849,7 @@ fn examples_label_and_align_one_way_across_documents() {
     assert_eq!(
         dir.console(&["validate", "none.obi.json", "--examples"]),
         (
-            "none.obi.json: conformant; no examples (OpenBindings 0.2.0, revision c1419c9)\n"
+            "none.obi.json: conformant; no examples (OpenBindings 0.2.0, revision e045514)\n"
                 .to_owned(),
             0
         )
@@ -878,11 +866,11 @@ fn examples_label_and_align_one_way_across_documents() {
         "tasks.obi.json: createTask
   example basic, input    satisfies
   example basic, output   satisfies
-tasks.obi.json: conformant; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision c1419c9)
+tasks.obi.json: conformant; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision e045514)
 long.obi.json: a
   example a-much-longer-key, input    no-schema
-long.obi.json: conformant; 1 example value has no schema (OpenBindings 0.2.0, revision c1419c9)
-none.obi.json: conformant; no examples (OpenBindings 0.2.0, revision c1419c9)
+long.obi.json: conformant; 1 example value has no schema (OpenBindings 0.2.0, revision e045514)
+none.obi.json: conformant; no examples (OpenBindings 0.2.0, revision e045514)
 "
     );
     assert_eq!(code, 0);
@@ -969,7 +957,7 @@ hint: ob help documents says which versions this ob reads
 "
     );
     assert!(run.stdout.ends_with(
-        "deep.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, revision c1419c9)\n"
+        "deep.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, revision e045514)\n"
     ));
     assert!(run.stdout.starts_with(
         "deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests deeper than the admission limit of 10,000 levels\n"
@@ -1008,9 +996,9 @@ fn one_cause_under_every_rule_is_one_line() {
     assert_eq!(
         run.stdout,
         "deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests deeper than the admission limit of 10,000 levels
-deep.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, revision c1419c9)
+deep.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, revision e045514)
 wide.obi.json:1:2000038: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values
-wide.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, revision c1419c9)
+wide.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, revision e045514)
 "
     );
     assert_eq!(run.code, 4);
@@ -1048,11 +1036,11 @@ fn one_finding_for_each_rule_at_each_place() {
         run.stdout,
         r#"package.obi.json:1:1: OBI-02: the document needs the fields "openbindings" and "operations" (at /)
 package.obi.json:1:1: OBI-03: the document has no field "openbindings", which declares its version (at /)
-package.obi.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision c1419c9)
+package.obi.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision e045514)
 parts.obi.json:1:39: OBI-02: the key "do thing" does not match the derived JSON Schema's pattern for names (at /operations/do thing)
 parts.obi.json:1:39: OBI-04: a name must be a nonempty ASCII string: start with a letter, digit or underscore; then use letters, digits, underscores, dots or hyphens (at /operations/do thing)
 parts.obi.json:1:70: OBI-02: a binding needs the fields "operation" and "source" (at /bindings/b)
-parts.obi.json: non-conformant, 3 findings (OpenBindings 0.2.0, revision c1419c9)
+parts.obi.json: non-conformant, 3 findings (OpenBindings 0.2.0, revision e045514)
 "#
     );
     assert_eq!(run.code, 1);
@@ -1097,7 +1085,7 @@ mail-openapi.json:1:1: OBI-03: the document has no field "openbindings", which d
 mail-openapi.json:2:3: OBI-02: "openapi" is not a field OpenBindings defines for the document (at /openapi)
 mail-openapi.json:3:3: OBI-02: "info" is not a field OpenBindings defines for the document (at /info)
 mail-openapi.json:4:3: OBI-02: "paths" is not a field OpenBindings defines for the document (at /paths)
-mail-openapi.json: non-conformant, 5 findings (OpenBindings 0.2.0, revision c1419c9)
+mail-openapi.json: non-conformant, 5 findings (OpenBindings 0.2.0, revision e045514)
 "#
     );
     assert_eq!(run.stderr, route("mail-openapi.json"));
@@ -1158,7 +1146,7 @@ fn values_and_examples_need_a_conformant_document() {
     let run = dir.run(&["validate", "deep.obi.json", "--examples"]);
     assert!(
         run.stdout.ends_with(
-            "deep.obi.json: conformance undetermined, 1 finding; examples not checked (OpenBindings 0.2.0, revision c1419c9)\n"
+            "deep.obi.json: conformance undetermined, 1 finding; examples not checked (OpenBindings 0.2.0, revision e045514)\n"
         ),
         "{run:?}"
     );
@@ -1455,7 +1443,7 @@ fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
         text,
         "tasks.obi.json:66:18: example.mcp@1: source data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /sources/mcpServer)
 tasks.obi.json:80:23: example.mcp@1: binding data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /bindings/createTask.mcp)
-tasks.obi.json: conformant; 2 kind checks without a verdict (OpenBindings 0.2.0, revision c1419c9)
+tasks.obi.json: conformant; 2 kind checks without a verdict (OpenBindings 0.2.0, revision e045514)
 warning: the target of each of 3 bindings in tasks.obi.json was not checked: source httpApi holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)
   binding createTask.http (at /bindings/createTask.http/data/path)
   binding listTasks.http (at /bindings/listTasks.http/data/path)
@@ -1543,7 +1531,7 @@ fn the_report_carries_every_warning_the_check_printed() {
     fs::create_dir_all(&delegates).unwrap();
     fs::write(delegates.join("stray.obi"), "{}").unwrap();
     fs::write(delegates.join("d_0001.obi"), "damaged").unwrap();
-    let unbound = include_str!("../src/install/contracts/invoke.json");
+    let unbound = job_contract::invoke();
     fs::write(
         delegates.join("d_0002.obi"),
         format!("{{\"jobs\":[\"invoke\"],\"preferences\":{{}}}}\n{unbound}"),
@@ -1637,7 +1625,7 @@ fn kinds_warnings_follow_the_result_line() {
     assert_eq!(code, 0, "{text}");
     assert_eq!(
         text,
-        "notes.obi.json: conformant; 2 sources and 2 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision c1419c9)
+        "notes.obi.json: conformant; 2 sources and 2 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision e045514)
 warning: notes.obi.json: binding remove.embedded's target takes an object as its input (the native HTTP request: path, query, header, cookie and body), but operation remove's input is a string, so no input satisfies both; ob kind local.openapi-3.1.r3 shows the input mapping
 warning: binding read.remote's target in notes.obi.json was not checked: source remote holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)
 hint: --from fetches the description at the location and embeds it:
@@ -1721,7 +1709,7 @@ fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
     let result = run.stdout.lines().last().unwrap();
     assert_eq!(
         result,
-        "builtin: conformant; of 1 source and 3 bindings, 1 fails its kind's check (OpenBindings 0.2.0, revision c1419c9)"
+        "builtin: conformant; of 1 source and 3 bindings, 1 fails its kind's check (OpenBindings 0.2.0, revision e045514)"
     );
     for binding in contract["bindings"].as_object_mut().unwrap().values_mut() {
         binding["data"] = serde_json::json!({});
@@ -1730,7 +1718,7 @@ fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
     let run = dir.run(&["validate", "builtin", "--kinds"]);
     assert_eq!(
         run.stdout.lines().last().unwrap(),
-        "builtin: conformant; of 1 source and 3 bindings, 3 fail their kinds' checks (OpenBindings 0.2.0, revision c1419c9)"
+        "builtin: conformant; of 1 source and 3 bindings, 3 fail their kinds' checks (OpenBindings 0.2.0, revision e045514)"
     );
 }
 
@@ -1773,7 +1761,7 @@ fn a_target_the_embedded_document_lacks_fails_the_kinds_check() {
         run.stdout.lines().collect::<Vec<_>>(),
         [
             "target:14:17: local.openapi-3.1.r3: binding data: the embedded OpenAPI document has no path /nowhere (at /bindings/list.1/data/path)",
-            "target: conformant; of 1 source and 2 bindings, 1 fails its kind's check (OpenBindings 0.2.0, revision c1419c9)",
+            "target: conformant; of 1 source and 2 bindings, 1 fails its kind's check (OpenBindings 0.2.0, revision e045514)",
         ]
     );
 }
@@ -1814,7 +1802,7 @@ fn a_name_with_nothing_in_common_is_not_suggested() {
     assert_eq!(
         dir.console(&["validate", "dym.obi.json"]),
         (
-            "dym.obi.json:1:100: OBI-12: \"#/schemas/Q\" identifies no schema (at /schemas/Z/$ref)\ndym.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)\n".to_owned(),
+            "dym.obi.json:1:100: OBI-12: \"#/schemas/Q\" identifies no schema (at /schemas/Z/$ref)\ndym.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision e045514)\n".to_owned(),
             1
         )
     );
@@ -1866,7 +1854,7 @@ typos.obi.json:14:37: OBI-06: "acme.getTask" is not a key in operations (at /bin
 hint: acme.getTask is an alias of getTask; bindings name operations by key
 typos.obi.json:16:44: OBI-08: "listTask" is not a key in operations (at /dependencies/reader/operation)
 hint: did you mean listTasks?
-typos.obi.json: non-conformant, 7 findings (OpenBindings 0.2.0, revision c1419c9)
+typos.obi.json: non-conformant, 7 findings (OpenBindings 0.2.0, revision e045514)
 "##
     );
     let json = dir
@@ -1945,7 +1933,7 @@ hint: idempotent is a field of a binding
 claims.obi.json:8:47: OBI-02: "idempotent" is not a field OpenBindings defines for a source (at /sources/s/idempotent)
 claims.obi.json:10:44: OBI-02: "idempotent" is not a field OpenBindings defines for a dependency (at /dependencies/d/idempotent)
 claims.obi.json:11:3: OBI-02: "idempotent" is not a field OpenBindings defines for the document (at /idempotent)
-claims.obi.json: non-conformant, 9 findings (OpenBindings 0.2.0, revision c1419c9)
+claims.obi.json: non-conformant, 9 findings (OpenBindings 0.2.0, revision e045514)
 "##
     );
     let run = dir.run(&["validate", "claims.obi.json", "-F", "json"]);
@@ -1986,7 +1974,7 @@ hint: ob help obi lists an example's fields
 ex.obi.json:1:73: OBI-02: "inptu" is not a field OpenBindings defines for an example (at /operations/a/examples/e/inptu)
 hint: did you mean input?
 ex.obi.json:1:89: OBI-02: "response" is not a field OpenBindings defines for an example (at /operations/a/examples/f/response)
-ex.obi.json: non-conformant, 3 findings (OpenBindings 0.2.0, revision c1419c9)
+ex.obi.json: non-conformant, 3 findings (OpenBindings 0.2.0, revision e045514)
 "#
     );
     let topic = dir.run(&["help", "obi"]).stdout;
@@ -2262,7 +2250,7 @@ fn plain_validate_warns_of_kind_data_that_fails_a_built_in_check() {
     assert_eq!(
         dir.console(&["validate", "one"]),
         (
-            "one: conformant (OpenBindings 0.2.0, revision c1419c9)\nwarning: the data of 1 binding fails its kind's check; ob validate one --kinds lists it\n".to_owned(),
+            "one: conformant (OpenBindings 0.2.0, revision e045514)\nwarning: the data of 1 binding fails its kind's check; ob validate one --kinds lists it\n".to_owned(),
             0
         )
     );
@@ -2481,7 +2469,7 @@ fn columns_count_characters_and_text_from_the_document_stays_on_one_line() {
 unicode.obi.json:1:105: OBI-02: the key "b\nc" does not match the derived JSON Schema's pattern for names (at /bindings/b\u000ac)
 unicode.obi.json:1:105: OBI-04: a name must be a nonempty ASCII string: start with a letter, digit or underscore; then use letters, digits, underscores, dots or hyphens (at /bindings/b\u000ac)
 unicode.obi.json:1:125: OBI-06: "z" is not a key in operations (at /bindings/b\u000ac/operation)
-unicode.obi.json: non-conformant, 4 findings (OpenBindings 0.2.0, revision c1419c9)
+unicode.obi.json: non-conformant, 4 findings (OpenBindings 0.2.0, revision e045514)
 "##
     );
     // JSON keeps byte offsets and exact pointers.
@@ -2519,7 +2507,7 @@ names.obi.json:1:133: OBI-02: the key "bad key" does not match the derived JSON 
 names.obi.json:1:133: OBI-04: a name must be a nonempty ASCII string: start with a letter, digit or underscore; then use letters, digits, underscores, dots or hyphens (at /operations/bad key)
 names.obi.json:1:163: OBI-02: an operation's field "input" does not satisfy the derived JSON Schema's anyOf (at /operations/three/input)
 names.obi.json:1:174: OBI-09: contained schemas must name the 2020-12 dialect (at /operations/three/input/$schema)
-names.obi.json: non-conformant, 8 findings (OpenBindings 0.2.0, revision c1419c9)
+names.obi.json: non-conformant, 8 findings (OpenBindings 0.2.0, revision e045514)
 "#
     );
     assert!(!run.stdout.contains("fixed normative"));
@@ -2534,7 +2522,7 @@ fn a_text_that_is_not_json_says_so_first() {
     let run = dir.run(&["validate", "nj.obi.json"]);
     assert_eq!(
         run.stdout,
-        "nj.obi.json:1:2: OBI-01: the text is not JSON: expected true, false or null\nnj.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)\n"
+        "nj.obi.json:1:2: OBI-01: the text is not JSON: expected true, false or null\nnj.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision e045514)\n"
     );
     let finding = &run_json(&dir, "nj.obi.json")["documents"][0]["findings"][0];
     assert_eq!(finding["code"], "literal");
@@ -2557,10 +2545,10 @@ fn text_that_is_not_json_is_non_conformant_and_the_root_shows_as_slash() {
     assert_eq!(
         run.stdout,
         "syntax.json:2:18: OBI-01: the text is not JSON: expected a quoted object member name
-syntax.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
+syntax.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision e045514)
 bare.json:1:1: OBI-02: the document needs the field \"openbindings\" (at /)
 bare.json:1:1: OBI-03: the document has no field \"openbindings\", which declares its version (at /)
-bare.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision c1419c9)
+bare.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision e045514)
 "
     );
     assert_eq!(run.code, 1);
@@ -2779,7 +2767,7 @@ fn an_origin_is_read_through_http_discovery() {
         (run.code, run.stdout.as_str()),
         (
             0,
-            format!("{found}: conformant (OpenBindings 0.2.0, revision c1419c9)\n").as_str()
+            format!("{found}: conformant (OpenBindings 0.2.0, revision e045514)\n").as_str()
         )
     );
     let draft = serve(200, DRAFT);
@@ -2829,7 +2817,7 @@ fn an_origin_is_read_through_http_discovery() {
         (run.code, run.stdout.as_str()),
         (
             0,
-            format!("{found}/tasks.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n")
+            format!("{found}/tasks.obi.json: conformant (OpenBindings 0.2.0, revision e045514)\n")
                 .as_str()
         )
     );
@@ -3132,8 +3120,8 @@ fn a_name_holding_a_backslash_reads_apart_from_an_escaped_control() {
     assert_eq!(
         names,
         [
-            r"a\u000ab.obi.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision c1419c9)",
-            r"a\\u000ab.obi.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision c1419c9)",
+            r"a\u000ab.obi.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision e045514)",
+            r"a\\u000ab.obi.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision e045514)",
         ]
     );
     assert!(
@@ -3206,7 +3194,7 @@ fn description_only_examples_are_present_without_values() {
         assert_eq!(run.code, 0);
         assert!(
             run.stdout.ends_with(
-                "described: conformant; no example values (OpenBindings 0.2.0, revision c1419c9)\n"
+                "described: conformant; no example values (OpenBindings 0.2.0, revision e045514)\n"
             ),
             "{run:?}"
         );
@@ -3698,8 +3686,8 @@ fn at_checks_each_obi_where_the_file_holds_it() {
         (
             1,
             "fixture.json:6:49: OBI-10: the value of the required keyword does not satisfy the JSON Schema 2020-12 meta-schema (at /left/operations/test/input/not/required)
-fixture.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
-fixture.json at /right: conformant (OpenBindings 0.2.0, revision c1419c9)
+fixture.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision e045514)
+fixture.json at /right: conformant (OpenBindings 0.2.0, revision e045514)
 ",
             ""
         )
@@ -3751,10 +3739,10 @@ fixture.json at /right: conformant (OpenBindings 0.2.0, revision c1419c9)
     assert_eq!(
         results,
         [
-            "fixture.json at /right: conformant (OpenBindings 0.2.0, revision c1419c9)",
-            "fixture.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)",
-            "other.json at /right: conformant (OpenBindings 0.2.0, revision c1419c9)",
-            "other.json at /left: conformant (OpenBindings 0.2.0, revision c1419c9)",
+            "fixture.json at /right: conformant (OpenBindings 0.2.0, revision e045514)",
+            "fixture.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision e045514)",
+            "other.json at /right: conformant (OpenBindings 0.2.0, revision e045514)",
+            "other.json at /left: conformant (OpenBindings 0.2.0, revision e045514)",
         ]
     );
     let quiet = dir.run(&["validate", "other.json", "--at", "/left", "-q"]);
@@ -3781,7 +3769,7 @@ fn at_finds_repeated_members_where_they_matter() {
         (
             1,
             "inner.json:4:30: OBI-01: object repeats a decoded member name (at /left/operations/a)
-inner.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
+inner.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision e045514)
 "
         )
     );
@@ -3801,7 +3789,7 @@ inner.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c14
         (run.code, run.stdout.as_str(), run.stderr.as_str()),
         (
             2,
-            "outer.json at /right: conformant (OpenBindings 0.2.0, revision c1419c9)\n",
+            "outer.json at /right: conformant (OpenBindings 0.2.0, revision e045514)\n",
             "error: outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value (ERR_DOCUMENT_UNREADABLE)\n"
         )
     );
@@ -3859,7 +3847,7 @@ fn a_pointer_that_reaches_no_value_is_its_entrys_error() {
             (run.code, run.stdout.as_str(), run.stderr),
             (
                 2,
-                "fixture.json at /right: conformant (OpenBindings 0.2.0, revision c1419c9)\n",
+                "fixture.json at /right: conformant (OpenBindings 0.2.0, revision e045514)\n",
                 format!("error: fixture.json has no value at {shown} (ERR_DOCUMENT_UNREADABLE)\n")
             ),
             "{pointer}"
@@ -4003,7 +3991,7 @@ createTask
   example basic, input    fails
                           carrier.json:22:35: type: 42 is not a string (at /title)
   example basic, output   satisfies
-carrier.json at /cases/0/interface: conformant; 2 kind checks without a verdict; 1 of 2 example values fails its schema (OpenBindings 0.2.0, revision c1419c9)
+carrier.json at /cases/0/interface: conformant; 2 kind checks without a verdict; 1 of 2 example values fails its schema (OpenBindings 0.2.0, revision e045514)
 ",
             "warning: the target of each of 3 bindings in carrier.json at /cases/0/interface was not checked: source httpApi holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)
   binding createTask.http (at /cases/0/interface/bindings/createTask.http/data/path)
@@ -4062,7 +4050,7 @@ carrier.json at /cases/0/interface: conformant; 2 kind checks without a verdict;
         (run.code, run.stdout.as_str(), run.stderr.as_str()),
         (
             2,
-            "<stdin> at /my cases/0/interface: conformant (OpenBindings 0.2.0, revision c1419c9)\n",
+            "<stdin> at /my cases/0/interface: conformant (OpenBindings 0.2.0, revision e045514)\n",
             "warning: an example value fails its schema; ob validate '<obi>' --at '/my cases/0/interface' --examples lists it
 error: <stdin> has no value at /my cases/1 (ERR_DOCUMENT_UNREADABLE)
 "
@@ -4108,7 +4096,7 @@ fn at_names_its_pointer_in_every_line_about_the_obi() {
         (run.code, run.stdout.as_str(), run.stderr.as_str()),
         (
             0,
-            "ext.json at /clé: conformant (OpenBindings 0.2.0, revision c1419c9)\n",
+            "ext.json at /clé: conformant (OpenBindings 0.2.0, revision e045514)\n",
             "warning: ext.json at /clé references a schema it does not contain\n  https://schemas.example.com/x.json (at /clé/operations/x/input/$ref)\n"
         )
     );
@@ -4123,7 +4111,7 @@ fn at_names_its_pointer_in_every_line_about_the_obi() {
     assert_eq!(run.code, 1);
     assert!(
         run.stdout.ends_with(
-            "ext.json at /: non-conformant, 3 findings (OpenBindings 0.2.0, revision c1419c9)\n"
+            "ext.json at /: non-conformant, 3 findings (OpenBindings 0.2.0, revision e045514)\n"
         ),
         "{}",
         run.stdout
@@ -4220,9 +4208,9 @@ fn at_reads_a_url_as_served() {
         (
             1,
             format!(
-                "{url} at /right: conformant (OpenBindings 0.2.0, revision c1419c9)
+                "{url} at /right: conformant (OpenBindings 0.2.0, revision e045514)
 {url}:6:49: OBI-10: the value of the required keyword does not satisfy the JSON Schema 2020-12 meta-schema (at /left/operations/test/input/not/required)
-{url} at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
+{url} at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision e045514)
 "
             )
         )

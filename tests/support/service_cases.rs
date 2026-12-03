@@ -319,7 +319,7 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
         "{\"id\":\"t_2\",\"title\":\"Plan\",\"done\":false}\n",
         "using binding createTask.http\n",
     );
-    d.invoke(&["createTask","--binding","httpApi","--input",r#"{"title":"Review the plan"}"#,"--frames"]).exact(0,"{\"kind\":\"output\",\"value\":{\"id\":\"t_3\",\"title\":\"Review the plan\",\"done\":false}}\n{\"kind\":\"complete\"}\n","using binding createTask.http\n");
+    d.invoke(&["createTask","--binding","httpApi","--input",r#"{"title":"Review the plan"}"#,"--frames"]).exact(0,"{\"kind\":\"output\",\"binding\":\"createTask.http\",\"value\":{\"id\":\"t_3\",\"title\":\"Review the plan\",\"done\":false}}\n{\"kind\":\"complete\"}\n","using binding createTask.http\n");
     d.invoke(&[
         "createTask",
         "--binding",
@@ -403,6 +403,13 @@ fn several_invocable_bindings_are_listed_and_an_ordered_list_uses_the_first() {
         "",
         "error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  b          s        fixture.echo\n  b.remote   remote   fixture.delegate   preference 3, through delegate d_91c2\nhint: ob invoke two echo --binding b --input '<value>'\nhint: ob invoke two echo --binding b.remote --input '<value>'\n",
     );
+    let framed = run(&["--frames"]);
+    let frame: serde_json::Value = serde_json::from_str(&framed.out).unwrap();
+    assert_eq!(
+        frame["error"]["data"]["candidates"],
+        serde_json::json!(["b", "b.remote"])
+    );
+    assert!(frame.get("binding").is_none());
     run(&["--binding", "b.remote", "--binding", "b"]).exact(0, "1\n", "using binding b.remote\n");
     run(&["--binding", "remote", "--binding", "s"]).exact(0, "1\n", "using binding b.remote\n");
     run(&["--binding", "s", "--binding", "remote"]).exact(0, "1\n", "using binding b\n");
@@ -489,7 +496,11 @@ fn streams_exchange_unary_many_empty_and_late_failures() {
         "2 ",
     )
     .exact(0, "1\n2\n3\n4\n5\n", "using binding b\n");
-    call(&["--frames"], "").exact(0, "{\"kind\":\"complete\"}\n", "using binding b\n");
+    call(&["--frames"], "").exact(
+        0,
+        "{\"kind\":\"complete\",\"binding\":\"b\"}\n",
+        "using binding b\n",
+    );
     let bad = call(&["--input", "-", "--frames"], "1 false");
     assert_eq!(bad.code, 1);
     assert!(bad.out.ends_with(
@@ -508,7 +519,7 @@ fn streams_exchange_unary_many_empty_and_late_failures() {
     assert_eq!(refused.code, 3);
     assert_eq!(
         refused.out,
-        "{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"error\",\"error\":{\"code\":\"ERR_REFUSED\",\"data\":{\"reason\":\"closed\"}}}\n"
+        "{\"kind\":\"output\",\"binding\":\"b\",\"value\":1}\n{\"kind\":\"error\",\"error\":{\"code\":\"ERR_REFUSED\",\"data\":{\"reason\":\"closed\"}}}\n"
     );
     // The fixture waits forever; the deadline is long enough that it passes
     // during the call, not while ob still reads the document on a slow runner.
@@ -852,7 +863,7 @@ fn preflight_outcomes_execution_disclosure_and_frames() {
     assert_eq!(
         refused.out,
         format!(
-            "{{\"kind\":\"error\",\"error\":{{\"code\":\"CONTEXT_REQUIRED\",\"data\":{}}}}}\n",
+            "{{\"kind\":\"error\",\"binding\":\"b\",\"error\":{{\"code\":\"CONTEXT_REQUIRED\",\"data\":{}}}}}\n",
             CHALLENGE.trim_end()
         )
     );
@@ -1051,7 +1062,7 @@ fn next_output(child: &mut std::process::Child) -> std::io::BufReader<std::proce
         for expected in [
             "\n",
             "running 1 test\n",
-            "{\"kind\":\"output\",\"value\":1}\n",
+            "{\"kind\":\"output\",\"binding\":\"b\",\"value\":1}\n",
         ] {
             reader.read_line(&mut line).unwrap();
             assert_eq!(line, expected);
@@ -1145,7 +1156,7 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
     assert_eq!(closed.code, 0);
     assert_eq!(
         closed.out,
-        "{\"kind\":\"input_closed\"}\n{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"complete\"}\n"
+        "{\"kind\":\"input_closed\",\"binding\":\"b\"}\n{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"complete\"}\n"
     );
     d.echo("echo", "fixture.echo", "");
     // The call opened before the input proved unreadable: it may have taken effect.
@@ -1154,11 +1165,13 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
         "1 [",
     );
     assert_eq!(invalid_stream.code, 1);
-    assert!(
-        invalid_stream
-            .out
-            .ends_with("{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n")
-    );
+    let frames: Vec<serde_json::Value> = invalid_stream
+        .out
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(frames[0]["binding"], "b");
+    assert_eq!(frames.last().unwrap()["error"]["code"], "ERR_CANCELLED");
     for extra in [
         vec!["--input", "bad-json"],
         vec!["--input", "@nonexistent"],
@@ -1703,10 +1716,8 @@ fn only_reachable_references_block_calls_and_contained_cycles_terminate() {
 fn verification_occurs_on_the_side_that_actually_delivers_a_value() {
     let d = Dir::new();
     let args = ["invoke", "echo", "echo"];
-    for schema in [
-        r#""input":{"type":"string","pattern":"(?<=a)b"}"#,
-        r#""input":{"type":"string","pattern":"\\p{Foo}"}"#,
-    ] {
+    {
+        let schema = r#""input":{"type":"string","pattern":"\\p{Foo}"}"#;
         d.echo("echo", "fixture.echo", schema);
         let inline = d.run(&[&args[..], &["--input", r#""b""#]].concat(), "");
         assert_eq!(inline.code, 3);
@@ -1724,7 +1735,7 @@ fn verification_occurs_on_the_side_that_actually_delivers_a_value() {
     d.echo(
         "echo",
         "fixture.echo",
-        r#""input":{"type":["integer","string"],"pattern":"(?<=a)b"}"#,
+        r#""input":{"type":["integer","string"],"pattern":"\\p{Foo}"}"#,
     );
     let later = d.run(
         &[&args[..], &["--input", "-", "--frames"]].concat(),
@@ -2098,7 +2109,7 @@ fn a_predicted_challenge_does_not_stop_a_call_without_a_terminal() {
     d.run(&["invoke", "echo", "echo", "--input", "-", "--frames"], "2")
         .exact(
             0,
-            "{\"kind\":\"output\",\"value\":2}\n{\"kind\":\"complete\"}\n",
+            "{\"kind\":\"output\",\"binding\":\"b\",\"value\":2}\n{\"kind\":\"complete\"}\n",
             "using binding b\n",
         );
     let preflight = d.run(&["invoke", "echo", "echo", "--preflight"], "");
@@ -2496,7 +2507,7 @@ fn a_withheld_output_is_named_at_its_deepest_failing_location() {
     )
     .exact(
         1,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n",
+        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n",
         failed,
     );
 }
@@ -2583,7 +2594,7 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
     echo(&["--input", "-", "--preflight"], "\"x\"").exact(3, "", &fails(1));
     echo(&["--input", "-", "--frames"], "\"x\"").exact(
         3,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n",
+        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n",
         &fails(1),
     );
     // What is not JSON sends nothing either, and has no code or frame; a
@@ -2722,7 +2733,7 @@ fn a_failed_call_names_its_binding_and_relays_the_kinds_message() {
     call(&[]).exact(1, "", &format!("using binding b\n{failed}"));
     call(&["--frames"]).exact(
         1,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"fixture.http\",\"data\":\"The request did not complete.\"}}\n",
+        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"fixture.http\",\"data\":\"The request did not complete.\"}}\n",
         &format!("using binding b\n{failed}"),
     );
     d.echo("refused-before-sending", "fixture.echo", "");
@@ -2779,7 +2790,7 @@ fn a_bare_refusal_says_the_kinds_reason() {
     // --frames prints the error frame as the binding gave it.
     call(&["--input", "5", "--frames"]).exact(
         3,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_REFUSED\"}}\n",
+        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_REFUSED\"}}\n",
         "using binding b\nerror: b refused the call: the fixture does not take 5 (ERR_REFUSED)\n",
     );
     d.echo("refused-before-sending", "fixture.echo", "");
@@ -2884,7 +2895,7 @@ fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
     d.echo(
         "echo",
         "fixture.echo",
-        r#""input":{"type":"string","pattern":"(?<=a)b"}"#,
+        r#""input":{"type":"string","pattern":"\\p{Foo}"}"#,
     );
     fs::write(d.path("unresolved.json"), "\"b\"").unwrap();
     let r = echo(&["--input", "@unresolved.json"], "");
@@ -3026,7 +3037,7 @@ fn a_connection_the_kind_could_not_make_is_a_network_failure() {
     call(&[]).exact(2, "", &format!("using binding b\n{failed}"));
     call(&["--frames"]).exact(
         2,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_EXECUTION_FAILED\"}}\n",
+        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_EXECUTION_FAILED\"}}\n",
         &format!("using binding b\n{failed}"),
     );
 }
@@ -3122,7 +3133,7 @@ fn what_a_calls_requests_showed_says_what_its_error_does_not() {
     framed.push("--frames");
     d.run(&framed, "").exact(
         2,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_EXECUTION_FAILED\"}}\n",
+        "{\"kind\":\"error\",\"binding\":\"echo.api\",\"error\":{\"code\":\"ERR_EXECUTION_FAILED\"}}\n",
         &format!(
             "using binding echo.api\n{}",
             unsent.replace(
@@ -3147,7 +3158,7 @@ fn what_a_calls_requests_showed_says_what_its_error_does_not() {
     call("diagnosed").exact(1, "", diagnosed);
     d.run(&["invoke", "echo", "echo", "--frames"], "").exact(
         1,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"fixture.status\"}}\n",
+        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"fixture.status\"}}\n",
         diagnosed,
     );
     call("redirected-unsent").exact(
@@ -3738,7 +3749,7 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
     )
     .exact(
         2,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_EXECUTION_FAILED\"}}\n",
+        "{\"kind\":\"error\",\"binding\":\"echo.api\",\"error\":{\"code\":\"ERR_EXECUTION_FAILED\"}}\n",
         &format!(
             "using binding echo.api\nerror: {unsent}\nhint: ob invoke two echo --binding echo.api2 --input '<value>' --context {} --yes --frames --timeout 1m30s calls it through source api\nhint: ob invoke two echo --binding echo.local --input '<value>' --frames --timeout 1m30s calls it through source local\n",
             at("ctx.json")

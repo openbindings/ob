@@ -96,6 +96,22 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             "-F json needs --dry-run when <obi> is -: standard output carries the document",
         );
     }
+    if matches!(id, SourceAdd | SourcePull)
+        && let Some(prefix) = values(m, "prefix").first()
+    {
+        if !openbindings::is_valid_name(prefix) {
+            return usage("--prefix takes a nonempty OpenBindings name (OBI-04)");
+        }
+        if id == SourceAdd && !on(m, "pull") {
+            return usage("--prefix needs --pull on ob source add");
+        }
+        if id == SourcePull && on(m, "check") {
+            return usage("--check writes nothing; set --prefix with a writing pull");
+        }
+        if id == SourcePull && values(m, "key").len() != 1 {
+            return usage("--prefix requires exactly one source key");
+        }
+    }
     if matches!(id, SourceAdd | SourcePull) {
         context_reference("--context", values(m, "context").first().copied())?;
     }

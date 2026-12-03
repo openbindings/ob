@@ -4,7 +4,7 @@ use super::Provider;
 use crate::task_fixture::{self, KIND, RECORDED_KIND};
 use openbindings::{JsonRef, JsonValue};
 use openbindings_kind_description::*;
-use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullRequest, PullResult, SourcePuller};
+use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullOutcome, PullRequest, SourcePuller};
 use serde_json::{Value, json};
 use std::future::{Ready, ready};
 
@@ -196,10 +196,12 @@ fn permitted(kind: &str, context: Option<&Context>) -> bool {
 }
 impl SourceChecker for Roles {
     type Error = std::io::Error;
-    type Check<'a> = Ready<Result<CheckedSource, CheckFailure<Self::Error>>>;
+    type Check<'a> = Ready<Result<CheckResult, CheckFailure<Self::Error>>>;
     fn handle_check_source(&self, r: CheckSourceRequest, _: CancellationToken) -> Self::Check<'_> {
         if !permitted(self.0, r.context().as_ref()) {
-            return ready(Err(CheckFailure::ContextRequired(challenge(self.0))));
+            return ready(Ok(CheckResult::ContextRequired(
+                ContextChallengeResult::new(challenge(self.0)).unwrap(),
+            )));
         }
         if r.data().is_some_and(|v| v.get("cancel").is_some()) {
             return ready(Err(CheckFailure::Cancelled));
@@ -215,15 +217,15 @@ impl SourceChecker for Roles {
         }
         if r.data().is_some_and(|v| v.get("reject").is_some()) {
             let rejection = CheckRejection::from_json(exact(
-                &json!({"code":"BAD_SOURCE","message":"the description is incomplete"}),
+                &json!({"rejection":{"code":"BAD_SOURCE","message":"the description is incomplete"}}),
             ))
             .unwrap();
-            return ready(Err(CheckFailure::Rejected(rejection)));
+            return ready(Ok(CheckResult::Rejected(rejection)));
         }
         if r.data().is_some_and(|v| v.get("mismatch").is_some()) {
             let other = exact(&json!({"kind":"other@1"}));
             return ready(
-                CheckedSource::from_json(other).map_err(|_| {
+                CheckResult::from_json(other).map_err(|_| {
                     CheckFailure::Operational(std::io::Error::other("invalid fixture"))
                 }),
             );
@@ -256,17 +258,19 @@ impl SourceChecker for Roles {
             )
         };
         ready(
-            CheckedSource::from_json(JsonValue::parse(new).unwrap())
+            CheckResult::from_json(JsonValue::parse(new).unwrap())
                 .map_err(|_| CheckFailure::Operational(std::io::Error::other("invalid fixture"))),
         )
     }
 }
 impl SourcePuller for Roles {
     type Error = std::io::Error;
-    type Pull<'a> = Ready<Result<PullResult, PullFailure<Self::Error>>>;
+    type Pull<'a> = Ready<Result<PullOutcome, PullFailure<Self::Error>>>;
     fn handle_pull_source(&self, r: PullRequest, _: CancellationToken) -> Self::Pull<'_> {
         if !permitted(self.0, r.context()) {
-            return ready(Err(PullFailure::ContextRequired(challenge(self.0))));
+            return ready(Ok(PullOutcome::ContextRequired(
+                ContextChallengeResult::new(challenge(self.0)).unwrap(),
+            )));
         }
         let data = r.interface().source(r.source()).and_then(|s| s.data());
         if data.as_ref().is_some_and(|v| v.get("cancel").is_some()) {
@@ -289,7 +293,7 @@ impl SourcePuller for Roles {
             exact(&json!({"additions":{},"report":{"added":[],"existing":[],"exhaustive":true}}))
         };
         ready(
-            PullResult::from_json(result)
+            PullOutcome::from_json(result)
                 .map_err(|_| PullFailure::Operational(std::io::Error::other("bad fixture"))),
         )
     }

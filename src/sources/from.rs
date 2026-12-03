@@ -111,6 +111,15 @@ fn read_description(what: &str, read: Bytes, m: &ArgMatches) -> Result<Described
         .location
         .or_else(|| arg(m, "location").map(str::to_owned));
     let options = crate::kinds::openapi_options();
+    openbindings_openapi::check_description_yaml(&read.bytes, &options.limits).map_err(
+        |error| {
+            Error::usage(format!(
+                "cannot read {what}: {}",
+                text::visible(&error.to_string())
+            ))
+            .coded(format!("openbindings.openapi.{}", error.code()))
+        },
+    )?;
     let description = parse(&read.bytes, location.as_deref(), &options)
         .map_err(|d| unreadable(what, &d, &read.bytes))?;
     let kind = kind(what, &description, arg(m, "kind"))?;

@@ -74,6 +74,7 @@ pub(super) fn cmd_source_add() -> Command {
     .arg(boolean("replace"))
     .arg(boolean("keep-context"))
     .arg(boolean("pull"))
+    .arg(text("prefix").value_name("prefix"))
     .arg(boolean("yes"))
     .arg(text("context").value_name("@FILE|-"))
     .arg(boolean("dry-run"))
@@ -156,8 +157,7 @@ bindings with. The built-in OpenAPI kinds hold the description in the
 source, with the URL it came from as its location when ob knows it, so
 --check compares with that copy, and a job that checks such a source
 against the API re-adds it with --dry-run, which says whether the source
-would change (ob source pull --help). ob kind <kind> lists the kind's
-forms.
+would change (ob source pull --help). ob kind <kind> lists the kind's forms.
 
 The document gains one source and no operations or bindings; ob source
 pull adds those, and a hint gives that command. Add needs this ob to
@@ -211,6 +211,7 @@ Options:
                                source of the same kind, without asking
       --pull                   Pull what the source offers in the same
                                write
+      --prefix <prefix>        With --pull, store the prefix for later pulls
       --yes                    Run a check that executes something without
                                asking
       --context <@FILE|->      Context for the kind's check, a JSON
@@ -268,6 +269,7 @@ pub(super) fn cmd_source_pull() -> Command {
     )
     .arg(positional("obi", true, false))
     .arg(positional("key", false, true))
+    .arg(text("prefix").value_name("prefix"))
     .arg(repeated("add").value_name("binding"))
     .arg(boolean("yes"))
     .arg(optional_value("apply", "entry"))
@@ -334,9 +336,9 @@ What pull writes, and what it leaves to you:
     each it has no place for unless it carries the same itself, and of each
     schema left with no references. A proposal another source of the same run
     disputes is contested and not applied; a pull of one source with
-    --apply=<entry> chooses, leaving the other stale. Schemas under names of
-    their own settle it until a source's schema changes: pull does not follow
-    a rename. An <entry> that is current is no change.
+    --apply=<entry> chooses, leaving the other stale. For OpenAPI sources,
+    pull follows a renamed schema when the document's references identify it.
+    An <entry> that is current is no change.
   - Removals: a binding that nothing the source offers corresponds to any
     more (unmatched) is listed and left; --prune removes it. ob never removes
     an operation; when one has no bindings left, the hint says so, for you to
@@ -399,6 +401,7 @@ Arguments:
   <key>    A source to pull (repeatable); with none, every source
 
 Options:
+      --prefix <prefix>        Store the key prefix for this and later pulls
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)

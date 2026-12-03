@@ -16,8 +16,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Context> {
 /// is described without any of its text, which can hold a secret.
 fn object(value: JsonValue, label: &str) -> Result<Context> {
     Context::try_from(value).map_err(|e| {
-        Error::usage(match e {
-            openbindings_context::ContextShapeError::ExpectedObject => {
+        Error::usage(match e.kind() {
+            openbindings_context::CarrierErrorKind::ExpectedObject => {
                 format!("{label} is not a JSON object")
             }
             _ => format!("{label} repeats a member name in one object"),
@@ -874,7 +874,7 @@ mod tests {
                     "https://a.test": {"api_key": "k", "basic": {"username": "v", "password": "q"}},
                     "https://b.test": {"api_key": "l"}
                 },
-                "zone": 1.5
+                "zone": serde_json::from_str::<serde_json::Value>("1.50").unwrap()
             })
         );
         assert!(both.value().value().text().contains(r#""z\u006fne":1.50"#));
@@ -903,7 +903,7 @@ mod tests {
             serde_json::json!({
                 "note": "x",
                 "credentials": {"https://a.test": {"bearer": "t"}, "https://b.test": {}},
-                "zone": 1.5
+                "zone": serde_json::from_str::<serde_json::Value>("1.50").unwrap()
             })
         );
         assert!(kept.value().value().text().contains(r#""z\u006fne":1.50"#));

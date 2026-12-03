@@ -1,7 +1,6 @@
 use super::{Problem, Result, bridge::Delegate, refused, trouble};
 use crate::{compare::Side, kinds::Registry, output::Warning, text::visible};
 use openbindings::{ConformantDocument, validate_document};
-use std::collections::BTreeMap;
 
 /// Each job's accepted interface: the operations of the interface the job
 /// accepts and of Kind Descriptor that a delegate must provide, copied
@@ -115,7 +114,7 @@ fn and(names: &[String]) -> String {
 }
 
 /// The published interface an accepted operation comes from, as the
-/// interfaces name it, such as `Kind Descriptor 0.1.0`: the interface its
+/// interfaces name it, such as `Kind Descriptor 0.1`: the interface its
 /// key's namespace names (`openbindings.kind-descriptor`), at the version
 /// of the SDK companion that implements that interface.
 fn interface(key: &str) -> String {
@@ -169,15 +168,33 @@ pub(super) fn admit(
         .iter()
         .find(|(id, _)| *id == job)
         .ok_or_else(|| trouble("unknown delegate job"))?;
-    let required = validate_document(contract.as_bytes())
-        .ok()
-        .and_then(|v| v.conformant())
-        .ok_or_else(|| trouble("the built-in delegate job interface is invalid"))?;
+    let mut interfaces = Vec::new();
+    for text in [*contract, include_str!("contracts/kind-descriptor.json")] {
+        let doc = validate_document(text.as_bytes())
+            .ok()
+            .and_then(|v| v.conformant())
+            .ok_or_else(|| trouble("the built-in delegate job interface is invalid"))?;
+        let operations = doc
+            .operations()
+            .into_iter()
+            .filter(|op| op.key() != openbindings_kind_description::CHECK_SOURCE)
+            .collect::<Vec<_>>();
+        let name = interface(operations[0].key());
+        interfaces.push((
+            operations,
+            Side::new(doc, name, String::new(), "<interface>"),
+        ));
+    }
+    let mut required: Vec<_> = interfaces
+        .iter()
+        .flat_map(|(ops, side)| ops.iter().map(move |op| (op, side)))
+        .collect();
+    required.sort_by(|a, b| a.0.key().cmp(b.0.key()));
     // Admission matches precisely each key, including aliases on the
     // provider only, and names every one the OBI lacks.
     let missing = required
-        .operations()
-        .into_iter()
+        .iter()
+        .map(|(expected, _)| expected)
         .filter(|expected| document.resolve_operation(expected.key()).is_none())
         .map(|expected| expected.key().to_owned())
         .collect::<Vec<_>>();
@@ -201,17 +218,13 @@ pub(super) fn admit(
     );
     // One side per interface, each named as its operations' words name it;
     // an embedded interface has no argument of its own.
-    let mut interfaces = BTreeMap::new();
     let mut incompatible = Vec::new();
     let mut warnings = Vec::new();
-    for expected in required.operations() {
+    for (expected, accepted) in required {
         let actual = document
             .resolve_operation(expected.key())
             .expect("no key is missing");
         let name = interface(expected.key());
-        let accepted = interfaces.entry(name.clone()).or_insert_with(|| {
-            Side::new(required.clone(), name.clone(), String::new(), "<interface>")
-        });
         let found = crate::compare::realized(accepted, expected.key(), &provided, actual.key());
         let named = named(document, expected.key());
         if !found.differences.is_empty() {
@@ -268,23 +281,27 @@ mod tests {
     /// from, as the slices' descriptions name them.
     #[test]
     fn each_accepted_operation_names_its_interface() {
-        for (job, contract) in JOBS {
+        for (job, contract) in JOBS
+            .into_iter()
+            .chain([("describe", include_str!("contracts/kind-descriptor.json"))])
+        {
             let document = validate_document(contract.as_bytes())
                 .unwrap()
                 .conformant()
                 .unwrap();
-            let description = document.value().get("description").unwrap();
+            let title = document.value().get("name").unwrap();
+            let version = document.value().get("version").unwrap();
             for operation in document.operations() {
                 let name = interface(operation.key());
                 assert!(
-                    description.as_str().unwrap().contains(&name),
+                    format!("{} {}", title.as_str().unwrap(), version.as_str().unwrap()) == name,
                     "{job}: {name}"
                 );
             }
         }
         assert_eq!(
             interface("openbindings.kind-descriptor.describeKind"),
-            "Kind Descriptor 0.1.0"
+            "Kind Descriptor 0.1"
         );
     }
 }

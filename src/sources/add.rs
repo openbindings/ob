@@ -3,7 +3,7 @@ use edit::{Finish, Plan};
 use openbindings_context::Context;
 use openbindings_invocation::INVOKE_BINDING;
 use openbindings_kind_description::{
-    CHECK_SOURCE, CheckFailure, CheckSourceRequest, CheckedSource, SourceCheckerExt,
+    CHECK_SOURCE, CheckFailure, CheckResult, CheckSourceRequest, CheckedSource, SourceCheckerExt,
 };
 
 pub(super) fn run(
@@ -311,7 +311,8 @@ fn derived(
                 .descriptor()
                 .check_source(request, CancellationToken::new()),
         ))
-        .ok()?;
+        .ok()?
+        .into_checked()?;
     Some(
         source
             .value()
@@ -616,6 +617,11 @@ fn write_checked(
         .get("sources")
         .and_then(|sources| sources.get(key));
     let mut source = Document::from_json(checked.source.value().value().clone());
+    if source.value().get("x-ob-pull").is_some() {
+        source = source
+            .remove("/x-ob-pull")
+            .map_err(|e| Error::usage(e.to_string()))?;
+    }
     if let Some(desc) = checked.description.as_deref() {
         source = source
             .set("/description", &string(desc)?)
@@ -1088,8 +1094,8 @@ fn checked(
     let mut acquired = None;
     loop {
         match result {
-            Ok(source) => return Ok((source, acquired)),
-            Err(KindError::Provider(CheckFailure::ContextRequired(c))) => {
+            Ok(CheckResult::Checked(source)) => return Ok((source, acquired)),
+            Ok(CheckResult::ContextRequired(c)) => {
                 let hint = if provider.origin() == "built-in" {
                     format!(
                         "to supply context for this attempt:\n    {} --context {}",
@@ -1102,7 +1108,7 @@ fn checked(
                         text::visible(provider.origin())
                     )
                 };
-                let ctx = prompt::challenge(&c, provider, key, hint)?;
+                let ctx = prompt::challenge(c.challenge(), provider, key, hint)?;
                 result = call(Some(ctx.clone()), true)?;
                 acquired = Some(ctx);
             }
@@ -1111,7 +1117,7 @@ fn checked(
             }
             // The kind's words follow ob's sentence after a colon, and its
             // code closes the line (STYLE S4).
-            Err(KindError::Provider(CheckFailure::Rejected(r))) => {
+            Ok(CheckResult::Rejected(r)) => {
                 let message = r.message();
                 let reason = message
                     .as_str()
@@ -1138,7 +1144,7 @@ fn checked(
             Err(KindError::LimitExceeded(resource)) => {
                 return Err(unusable(&format!("exceeds ob's {resource} limit")));
             }
-            Err(_) => return Err(unusable("is not a check result ob can use")),
+            _ => return Err(unusable("is not a check result ob can use")),
         }
     }
 }

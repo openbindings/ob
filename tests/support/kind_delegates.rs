@@ -3,7 +3,7 @@ use crate::kinds::{self, Provider};
 use openbindings_context::ContextChallenge;
 use openbindings_invocation::{BindingInvoker, BindingRequest, InvocationError, ProviderIo};
 use openbindings_kind_description::{KindDescriptor, KindSummary};
-use openbindings_source_pull::{PullFailure, PullRequest, PullResult, SourcePuller};
+use openbindings_source_pull::{PullFailure, PullOutcome, PullRequest, SourcePuller};
 use serde_json::json;
 use std::{
     future::{Ready, ready},
@@ -75,7 +75,7 @@ impl BindingInvoker for Bridge {
 }
 impl SourcePuller for Bridge {
     type Error = io::Error;
-    type Pull<'a> = Ready<Result<PullResult, PullFailure<io::Error>>>;
+    type Pull<'a> = Ready<Result<PullOutcome, PullFailure<io::Error>>>;
     fn handle_pull_source(&self, _: PullRequest, _: CancellationToken) -> Self::Pull<'_> {
         panic!("description must never pull")
     }

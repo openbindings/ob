@@ -4,8 +4,8 @@ use openbindings::{ConformantDocument, JsonStringRef};
 use openbindings_context::Context;
 use openbindings_source_pull::{
     AddedEntry, Change, ExistingEntry, ExistingStatus, OmittedStatus, PullError, PullFailure,
-    PullLimits, PullReport, PullRequest, PullResult, PullValidationError, RelationshipErrorKind,
-    SourcePullerExt,
+    PullLimits, PullOutcome, PullReport, PullRequest, PullResult, PullValidationError,
+    RelationshipErrorKind, SourcePullerExt,
 };
 use std::collections::HashSet;
 mod additions;
@@ -29,6 +29,7 @@ struct Row {
     /// registration ID, as ob validate --kinds names it.
     provider: Option<String>,
     pulled: Option<Pulled>,
+    prefix_changed: bool,
     skipped: Option<(&'static str, Error)>,
 }
 struct Pulled {
@@ -310,6 +311,8 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
     let mut reach = None;
     for key in keys {
         let source = entry(&doc, m, key)?;
+        let stored = prefix(source, key)?;
+        let requested = arg(m, "prefix");
         let kind = source
             .get("kind")
             .and_then(JsonRef::as_str)
@@ -323,6 +326,7 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
                 .map(|p| p.origin().to_owned()),
             pulled: None,
             skipped: None,
+            prefix_changed: false,
         };
         if explicit.is_some()
             && let Some(id) = row.provider.as_deref().filter(|id| *id != "built-in")
@@ -337,8 +341,12 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
                     pulled.meets = meets(&pulled.report, &doc, key, &mut reach)?;
                     status = status.and(verdict(&pulled.report, &pulled.meets));
                 } else {
+                    if let Some(value) = requested.filter(|value| Some(*value) != stored) {
+                        store_prefix(&mut plan, key, value)?;
+                        row.prefix_changed = true;
+                    }
                     pulled.additions.apply(&mut plan)?;
-                    if pulled.additions.counts(false) != [0, 0, 0] {
+                    if row.prefix_changed || pulled.additions.counts(false) != [0, 0, 0] {
                         proof = conformant(&plan.doc)?;
                     }
                 }
@@ -483,6 +491,44 @@ fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>>
     }
     Ok(selected)
 }
+const PULL_SETTINGS: &str = "x-ob-pull";
+
+fn prefix<'a>(source: JsonRef<'a>, key: &str) -> Result<Option<&'a str>> {
+    let Some(settings) = source.get(PULL_SETTINGS) else {
+        return Ok(None);
+    };
+    let path = format!("{}/{PULL_SETTINGS}", label("sources", key));
+    if settings.members().is_none() {
+        return Err(Error::usage(format!(
+            "{path} must be an object holding a prefix"
+        )));
+    }
+    settings
+        .get("prefix")
+        .and_then(JsonRef::as_str)
+        .filter(|s| openbindings::is_valid_name(s))
+        .map(Some)
+        .ok_or_else(|| {
+            Error::usage(format!(
+                "{path}/prefix must be a string containing a nonempty OpenBindings name (OBI-04)"
+            ))
+        })
+}
+
+fn store_prefix(plan: &mut Plan, key: &str, value: &str) -> Result<()> {
+    let path = format!("{}/{PULL_SETTINGS}", label("sources", key));
+    let edit = if plan.doc.value().at(&path).is_some() {
+        (format!("{path}/prefix"), string(value)?)
+    } else {
+        (
+            path,
+            JsonValue::from_serializable(&std::collections::BTreeMap::from([("prefix", value)]))
+                .map_err(|e| Error::usage(e.to_string()))?,
+        )
+    };
+    plan.batch(vec![(edit.0, Some(edit.1))])
+}
+
 /// The command whose rows list what the sources this run pulls offer.
 fn offers(m: &ArgMatches) -> String {
     let mut command = format!("ob source pull {}", hint_document(one(m, "obi")));
@@ -795,10 +841,17 @@ impl Command<'_> {
         } else {
             context::load(path, key, source.value()).map_err(unreadable)?
         };
+        let prefix = arg(m, "prefix").or(prefix(source.value(), key).map_err(unreadable)?);
+        let mut request = PullRequest::new(doc.clone(), key);
+        if let Some(value) = prefix {
+            request = request
+                .with_key_prefix(value)
+                .map_err(|e| unreadable(Error::usage(e.to_string())))?;
+        }
         let mut acquired = None;
         loop {
             let used = ctx.clone();
-            let mut request = PullRequest::new(doc.clone(), key);
+            let mut request = request.clone();
             let answer =
                 crate::install::answer::Answer::pull(provider.origin(), &request, ctx.as_ref())
                     .map_err(|e| unreadable(Error::refuse(e.to_string())))?;
@@ -809,7 +862,7 @@ impl Command<'_> {
                 answer,
                 puller.pull_source(request, CancellationToken::new()),
             )) {
-                Ok((result, full)) => {
+                Ok(PullOutcome::Pulled((result, full))) => {
                     if let Some((i, entry)) = proposal::unchanged(&result.report(), &full) {
                         let why = format!(
                             "proposes for {} what the document already holds (at /report/existing/{i})",
@@ -827,7 +880,7 @@ impl Command<'_> {
                         schemas,
                     });
                 }
-                Err(PullError::Provider(PullFailure::ContextRequired(c))) => {
+                Ok(PullOutcome::ContextRequired(c)) => {
                     let hint = if builtin {
                         format!(
                             "ob context set {} {} {} supplies context for this source",
@@ -841,7 +894,7 @@ impl Command<'_> {
                             text::visible(provider.origin())
                         )
                     };
-                    let v = prompt::challenge(&c, provider, key, hint)
+                    let v = prompt::challenge(c.challenge(), provider, key, hint)
                         .map_err(|e| Skip::new("context-required", e))?;
                     if builtin {
                         acquired = Some(v.clone());
@@ -889,7 +942,7 @@ impl Command<'_> {
                     }
                     return Err(unreadable(error));
                 }
-                Err(_) => {
+                _ => {
                     return Err(unreadable(Error::usage(format!(
                         "{} could not read source {}",
                         text::visible(kind),

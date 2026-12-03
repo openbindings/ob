@@ -531,7 +531,7 @@ fn sdk_roles_skipped_slots_errors_and_dominance() {
         doc(json!({"x":{"input":{"type":"string"}}})),
     );
     let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 4));
-    assert_eq!(r["operations"][0]["verdict"], "error");
+    assert_eq!(r["operations"][0]["verdict"], "indeterminate");
     assert_eq!(r["verdict"], "indeterminate");
     assert!(
         r["operations"][0]["issues"][0]["detail"]
@@ -3680,7 +3680,7 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     );
     let out = f.run(&["compat", "cycle", "s", "--check-as", "realized"], 4);
     assert!(
-        stdout(&out).contains("reference cycle at /operations/get/input in cycle\n"),
+        stdout(&out).contains("reference-cycle: a reference closes a cycle, at /\n"),
         "{}",
         stdout(&out)
     );

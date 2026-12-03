@@ -6,10 +6,10 @@ use openbindings_invocation::{
     ProviderIo,
 };
 use openbindings_kind_description::{
-    CheckFailure, CheckSourceRequest, CheckedSource, DescribeKindRequest, KindDescription,
+    CheckFailure, CheckSourceRequest, CheckResult, DescribeKindRequest, KindDescription,
     KindDescriptor, KindSummary, SourceChecker,
 };
-use openbindings_source_pull::{PullFailure, PullRequest, PullResult, SourcePuller};
+use openbindings_source_pull::{PullFailure, PullRequest, PullOutcome, SourcePuller};
 
 #[derive(Clone)]
 pub(crate) enum Roles {
@@ -43,14 +43,14 @@ impl KindDescriptor for Roles {
 }
 impl SourceChecker for Roles {
     type Error = InvocationError;
-    type Check<'a> = Task<'a, Result<CheckedSource, CheckFailure<Self::Error>>>;
+    type Check<'a> = Task<'a, Result<CheckResult, CheckFailure<Self::Error>>>;
     fn handle_check_source(&self, r: CheckSourceRequest, c: CancellationToken) -> Self::Check<'_> {
         forward!(self, handle_check_source(r, c))
     }
 }
 impl SourcePuller for Roles {
     type Error = InvocationError;
-    type Pull<'a> = Task<'a, Result<PullResult, PullFailure<Self::Error>>>;
+    type Pull<'a> = Task<'a, Result<PullOutcome, PullFailure<Self::Error>>>;
     fn handle_pull_source(&self, r: PullRequest, c: CancellationToken) -> Self::Pull<'_> {
         forward!(self, handle_pull_source(r, c))
     }

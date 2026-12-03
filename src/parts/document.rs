@@ -363,10 +363,9 @@ fn insert(units: &mut Units, pointer: &str) {
 }
 
 fn every_finding() -> ValidationLimits {
-    ValidationLimits {
-        max_findings: usize::MAX,
-        ..ValidationLimits::default()
-    }
+    let mut limits = ValidationLimits::default();
+    limits.max_findings = usize::MAX;
+    limits
 }
 
 /// The pointers of the OBI-02 findings under `from`, moved under `to`.
