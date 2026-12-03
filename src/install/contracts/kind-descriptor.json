@@ -1,7 +1,7 @@
 {
     "openbindings": "0.2.0",
     "name": "Kind Descriptor",
-    "version": "0.1.0",
+    "version": "0.1",
     "description": "Describe the kinds an implementation reads: which kinds, for which operations, what each kind's source data and binding data look like, and whether a proposed source entry works under a kind. A kind may be defined in writing, privately or in code; the implementation that reads it is the authority on its shapes.\n\nThese operations are offered for voluntary adoption by name. Their schemas and descriptions identify the exchanged values and the capability they describe; they do not prescribe an SDK, internal algorithm, validation or recovery policy, or process architecture. Correspondence is an author claim, not verification of an implementation.\n\nA kind reads exactly two shapes, its source data and its binding data, and this interface asks it to read nothing else. What that data means, and what the kind consults to read it, is the kind's definition; this interface describes the shapes and says nothing about their meaning. Support is per operation: a kind is supported for the operations an implementation performs under it, named by their keys, and an implementation may read a kind for invocation without describing it at all. Source entries exchanged here are OpenBindings 0.2 values; the open carrier schemas are not complete document-conformance checks.",
     "schemas": {
         "KindSummary": {
@@ -139,10 +139,30 @@
                 "supports"
             ]
         },
-        "CheckContext": {
+        "Context": {
             "type": "object",
-            "description": "Opaque context supplied by value for one check, as the context document defines it: values the kind needs to reach what the source data names. Which values a kind needs and what they mean is the kind's; this interface defines none of them. A check that cannot proceed without a value it was not given completes unsuccessfully with CONTEXT_REQUIRED and the context document's challenge, message and schema, as its data, and a later call carries the values the schema described here.",
+            "description": "Opaque context supplied by value for one attempt, as the context document defines it. Its members are whatever a previous challenge's schema described or the caller knows the producer reads; this interface defines none of them, requires no store, and prescribes no acquisition mechanism. How a value is used stays inside the producer's implementation. A value may be secret: a challenge marks secrets writeOnly, and callers avoid disclosing context through logs, diagnostics or storage keys.",
             "additionalProperties": true
+        },
+        "ContextRequiredDetails": {
+            "type": "object",
+            "description": "The context document's challenge: why the attempt could not proceed, in the producer's words, and a JSON Schema of the context object to supply on the next attempt. The schema is ordinary JSON Schema 2020-12: oneOf branches with a title each for alternatives, required for values needed together, writeOnly on secrets, and a property description for where a person obtains a value. It describes the context requested for one attempt, not permission to disclose anything else. Each adopting contract says how a challenge reaches its caller: as the data of a CONTEXT_REQUIRED error, as a preflight result, or as the challenge of an operation's own answer. Acquisition, trust, storage and retry decisions belong to the caller.",
+            "properties": {
+                "message": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Why the attempt could not proceed, in the producer's words, for a person to read."
+                },
+                "schema": {
+                    "type": "object",
+                    "description": "A JSON Schema 2020-12 schema, in object form, of the context object to supply on the next attempt. The context document defines the conventions it uses and the oauth2 annotation an application may act on."
+                }
+            },
+            "required": [
+                "message",
+                "schema"
+            ],
+            "additionalProperties": false
         },
         "CheckSourceInput": {
             "type": "object",
@@ -157,7 +177,8 @@
                     "description": "The proposed source data: any JSON value the kind's source schema accepts, absent for a kind whose sources carry no data."
                 },
                 "context": {
-                    "$ref": "#/schemas/CheckContext"
+                    "$ref": "#/schemas/Context",
+                    "description": "Values the kind needs to reach what the source data names. A check that needs a value it was not given answers with a challenge saying what to supply here."
                 }
             },
             "required": [
@@ -186,6 +207,47 @@
                 "kind"
             ],
             "additionalProperties": true
+        },
+        "CheckRejection": {
+            "type": "object",
+            "description": "A check's answer that the kind will not stand behind the proposed entry. It is the check's own output, not an unsuccessful completion.",
+            "properties": {
+                "rejection": {
+                    "type": "object",
+                    "description": "Why the kind rejects the entry.",
+                    "properties": {
+                        "code": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Machine-readable reason, as the kind or the implementation defines it. This interface owns no code for a rejection."
+                        },
+                        "message": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Why the kind rejects the entry, in the kind's words, for a person to read. An application shows it as text."
+                        }
+                    },
+                    "required": [
+                        "code",
+                        "message"
+                    ]
+                }
+            },
+            "required": [
+                "rejection"
+            ]
+        },
+        "ContextChallengeResult": {
+            "type": "object",
+            "description": "An answer asking for context: the operation could not reach what its input names without values the caller did not supply. challenge says why and what to supply, and the next call carries those values as its input's context. This is the operation's own output, not an unsuccessful completion. CONTEXT_REQUIRED from an invocation of the operation means instead that the service performing it needs context of its own, which that invocation carries as its context.",
+            "properties": {
+                "challenge": {
+                    "$ref": "#/schemas/ContextRequiredDetails"
+                }
+            },
+            "required": [
+                "challenge"
+            ]
         }
     },
     "operations": {
@@ -388,12 +450,22 @@
             }
         },
         "openbindings.kind-descriptor.checkSource": {
-            "description": "Check a proposed source entry under its kind and return the entry the kind stands behind: the proposed data completed as the kind defines, for example fetched and embedded, defaults filled or normalized, with a description the kind derives from what it read. The output's kind equals the input's. An application records what the check returns; it never interprets the data itself. What the kind consults to check an entry, including anything outside the document that the data names, is the kind's definition, and describeKind's check member discloses it. A kind that needs values it was not given completes unsuccessfully with CONTEXT_REQUIRED, carrying the context document's challenge (message and schema), and a later call supplies them as context. An entry the kind rejects completes unsuccessfully with a message a person can read and a code the kind or the implementation defines; this interface owns no code for it. A kind this implementation does not check completes unsuccessfully. Checking changes no document and performs none of the source's operations.",
+            "description": "Check a proposed source entry under its kind and return the entry the kind stands behind: the proposed data completed as the kind defines, for example fetched and embedded, defaults filled or normalized, with a description the kind derives from what it read. The output's kind equals the input's. An application records what the check returns; it never interprets the data itself. What the kind consults to check an entry, including anything outside the document that the data names, is the kind's definition, and describeKind's check member discloses it. A kind that needs values it was not given answers with ContextChallengeResult in place of an entry: its challenge is the context document's challenge (message and schema), and a later call supplies the values as context. That answer is the check's own output; CONTEXT_REQUIRED from an invocation of checkSource means only that the service performing the check needs context of its own. An entry the kind rejects is answered with CheckRejection in place of an entry, carrying a code the kind or the implementation defines and a message a person can read; this interface owns no code for it. A rejection is the check's answer, not an unsuccessful completion. A kind this implementation does not check completes unsuccessfully: the check could not be performed. Checking changes no document and performs none of the source's operations.",
             "input": {
                 "$ref": "#/schemas/CheckSourceInput"
             },
             "output": {
-                "$ref": "#/schemas/SourceEntry"
+                "oneOf": [
+                    {
+                        "$ref": "#/schemas/SourceEntry"
+                    },
+                    {
+                        "$ref": "#/schemas/CheckRejection"
+                    },
+                    {
+                        "$ref": "#/schemas/ContextChallengeResult"
+                    }
+                ]
             },
             "examples": {
                 "textSource": {
@@ -454,6 +526,48 @@
                             "origin": "https://api.example.com/openapi.json"
                         },
                         "description": "Example API 1.0.0"
+                    }
+                },
+                "rejectedEntry": {
+                    "description": "The reference form of the illustrative OpenAPI kind, naming a page that is not an OpenAPI description. The kind will not stand behind the entry, so the check answers with a rejection in place of an entry.",
+                    "input": {
+                        "kind": "example.openapi@1",
+                        "data": {
+                            "origin": "https://www.example.com/"
+                        }
+                    },
+                    "output": {
+                        "rejection": {
+                            "code": "example.not-openapi",
+                            "message": "The document at https://www.example.com/ is not an OpenAPI description."
+                        }
+                    }
+                },
+                "contextChallenge": {
+                    "description": "The fetch form of the illustrative OpenAPI kind, for a description that sits behind sign-in. The kind cannot fetch it without an access token, so the check answers with a challenge in place of an entry; a later call carries the token as context.",
+                    "input": {
+                        "kind": "example.openapi@1",
+                        "data": {
+                            "fetch": "https://admin.example.com/openapi.json"
+                        }
+                    },
+                    "output": {
+                        "challenge": {
+                            "message": "The Admin API description needs an access token.",
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "accessToken": {
+                                        "type": "string",
+                                        "writeOnly": true,
+                                        "description": "A bearer token for admin.example.com."
+                                    }
+                                },
+                                "required": [
+                                    "accessToken"
+                                ]
+                            }
+                        }
                     }
                 }
             }

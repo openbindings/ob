@@ -5,17 +5,16 @@ use crate::kinds::{Carrier, Cause, Explained, Explanation, Provider, ProviderErr
 use openbindings::{ConformantDocument, Detail, ExternalSchemas, JsonValue};
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, ContextChallenge, DefaultOperationInvoker,
-    INVOKE_BINDING, InvocationError, InvocationSupport, OperationRequest, OutputEvent,
-    PREFLIGHT_BINDING, ProviderIo,
-    operation::{Direction, ValidationEvidence},
+    Direction, INVOKE_BINDING, InvocationError, InvocationSupport, OperationRequest, OutputEvent,
+    PREFLIGHT_BINDING, ProviderIo, ValidationEvidence,
 };
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{
-    CHECK_SOURCE, CheckFailure, CheckSourceRequest, CheckedSource, DESCRIBE_KIND,
+    CHECK_SOURCE, CheckFailure, CheckResult, CheckSourceRequest, DESCRIBE_KIND,
     DescribeKindRequest, KindDescription, KindDescriptor, KindDescriptorExt, KindError,
     KindSummary, LIST_KINDS, SourceChecker,
 };
-use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullRequest, PullResult, SourcePuller};
+use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullOutcome, PullRequest, SourcePuller};
 use std::{future::Future, pin::Pin, rc::Rc, time::Duration};
 
 /// How long ob waits for a delegate to answer one descriptor query
@@ -156,10 +155,7 @@ impl std::fmt::Display for Unfit {
 }
 impl std::error::Error for Unfit {}
 
-/// The output schemas ob holds for the operations it asks a delegate: the
-/// slices each job accepts, and Kind Descriptor 0.1.0, copied unchanged,
-/// for checkSource, which a delegate may carry and no slice holds, since a
-/// slice is what admission requires.
+/// The published interfaces for operations ob calls on a delegate.
 const HELD: [&str; 3] = [
     include_str!("contracts/pull.json"),
     include_str!("contracts/invoke.json"),
@@ -932,7 +928,7 @@ impl KindDescriptor for Delegate {
 }
 impl SourceChecker for Delegate {
     type Error = Fault;
-    type Check<'a> = Task<'a, Result<CheckedSource, CheckFailure<Fault>>>;
+    type Check<'a> = Task<'a, Result<CheckResult, CheckFailure<Fault>>>;
     fn handle_check_source(
         &self,
         request: CheckSourceRequest,
@@ -945,21 +941,15 @@ impl SourceChecker for Delegate {
             let result = self
                 .one(CHECK_SOURCE, Some(payload), control)
                 .await
-                .map_err(|fault| match fault {
-                    Fault::Call(e) => match e.context_required() {
-                        Some(c) => CheckFailure::ContextRequired(c),
-                        None => operational(e),
-                    },
-                    fault => CheckFailure::Operational(fault),
-                })?;
-            CheckedSource::from_json(result.clone())
+                .map_err(CheckFailure::Operational)?;
+            CheckResult::from_json(result.clone())
                 .map_err(|e| CheckFailure::Operational(unread(CHECK_SOURCE, &result, e)))
         })
     }
 }
 impl SourcePuller for Delegate {
     type Error = Fault;
-    type Pull<'a> = Task<'a, Result<PullResult, PullFailure<Fault>>>;
+    type Pull<'a> = Task<'a, Result<PullOutcome, PullFailure<Fault>>>;
     fn handle_pull_source(
         &self,
         request: PullRequest,
@@ -972,14 +962,8 @@ impl SourcePuller for Delegate {
             let value = self
                 .one(PULL_SOURCE, Some(payload), control)
                 .await
-                .map_err(|fault| match fault {
-                    Fault::Call(e) => match e.context_required() {
-                        Some(c) => PullFailure::ContextRequired(c),
-                        None => operational(e),
-                    },
-                    fault => PullFailure::Operational(fault),
-                })?;
-            PullResult::from_json(value.clone())
+                .map_err(PullFailure::Operational)?;
+            PullOutcome::from_json(value.clone())
                 .map_err(|e| PullFailure::Operational(unread(PULL_SOURCE, &value, e)))
         })
     }
@@ -1105,7 +1089,7 @@ impl Delegate {
         challenge: &ContextChallenge,
         control: CancellationToken,
         ask: impl FnOnce(&str, &str, &ContextChallenge) -> Option<openbindings_context::Context>,
-    ) -> Result<Option<CheckedSource>, openbindings_kind_description::KindError<CheckFailure<Fault>>>
+    ) -> Result<Option<CheckResult>, openbindings_kind_description::KindError<CheckFailure<Fault>>>
     {
         use openbindings_kind_description::{KindError, SourceCheckerExt};
         if control.is_cancelled() {

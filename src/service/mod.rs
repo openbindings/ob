@@ -93,7 +93,16 @@ pub(crate) struct Error {
     pub message: String,
     pub details: Vec<String>,
     pub hints: Vec<String>,
-    pub data: Option<openbindings::JsonValue>,
+    frame: Box<ErrorFrame>,
+}
+#[derive(Default)]
+struct ErrorFrame {
+    data: Option<openbindings::JsonValue>,
+    binding: Option<String>,
+}
+fn binding_member(key: Option<&str>) -> String {
+    key.map(|key| format!(",\"binding\":{}", quoted(key)))
+        .unwrap_or_default()
 }
 type Result<T> = std::result::Result<T, Error>;
 impl Error {
@@ -104,7 +113,7 @@ impl Error {
             message: message.into(),
             details: vec![],
             hints: vec![],
-            data: None,
+            frame: Box::default(),
         }
     }
     fn usage(message: impl Into<String>) -> Self {
@@ -119,12 +128,14 @@ impl Error {
         let mut frame = Vec::new();
         if frames && !self.code.is_empty() {
             let data = self
+                .frame
                 .data
                 .as_ref()
                 .map(|v| format!(",\"data\":{}", carrier(v.text())))
                 .unwrap_or_default();
+            let binding = binding_member(self.frame.binding.as_deref());
             let error = format!(
-                "{{\"kind\":\"error\",\"error\":{{\"code\":{}{data}}}}}\n",
+                "{{\"kind\":\"error\"{binding},\"error\":{{\"code\":{}{data}}}}}\n",
                 quoted(&self.code)
             );
             output::display(&mut frame, error, warnings)?;
@@ -140,7 +151,7 @@ impl Error {
         // A kind's message, a JSON string, is already in the error line.
         if !frames
             && self.code != "CONTEXT_REQUIRED"
-            && let Some(value) = &self.data
+            && let Some(value) = &self.frame.data
             && value.view().as_str().is_none()
         {
             // Relayed text, escaped as JSON escapes (STYLE S4), not only where

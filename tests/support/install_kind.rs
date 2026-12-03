@@ -1,5 +1,7 @@
 // Test-only kind. A bridge binds each operation to a fixed local function.
 // Its source data supplies its advertised kind and the operations it supports.
+#[path = "job_contract.rs"]
+pub(crate) mod job_contract;
 use crate::{
     install::bridge::Task,
     kinds::{Exchange, Hop, KindRefusal, Provider, Registry},
@@ -10,10 +12,10 @@ use openbindings_invocation::{
     InvocationError, PREFLIGHT_BINDING, ProviderIo,
 };
 use openbindings_kind_description::{
-    CHECK_SOURCE, CheckFailure, CheckSourceRequest, CheckedSource, DESCRIBE_KIND,
+    CHECK_SOURCE, CheckFailure, CheckResult, CheckSourceRequest, DESCRIBE_KIND,
     DescribeKindRequest, KindDescription, KindDescriptor, KindSummary, LIST_KINDS, SourceChecker,
 };
-use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullRequest, PullResult, SourcePuller};
+use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullOutcome, PullRequest, SourcePuller};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -145,20 +147,20 @@ impl KindDescriptor for Local {
 }
 impl SourceChecker for Local {
     type Error = InvocationError;
-    type Check<'a> = Ready<Result<CheckedSource, CheckFailure<Self::Error>>>;
+    type Check<'a> = Ready<Result<CheckResult, CheckFailure<Self::Error>>>;
     fn handle_check_source(&self, r: CheckSourceRequest, _: CancellationToken) -> Self::Check<'_> {
         ready(Ok(
-            CheckedSource::from_json(r.value().value().clone()).unwrap()
+            CheckResult::from_json(r.value().value().clone()).unwrap()
         ))
     }
 }
 const PULL: &str = r#"{"additions":{},"report":{"exhaustive":true,"added":[],"existing":[{"binding":"echo.remote","status":"current"}]}}"#;
 impl SourcePuller for Local {
     type Error = InvocationError;
-    type Pull<'a> = Ready<Result<PullResult, PullFailure<Self::Error>>>;
+    type Pull<'a> = Ready<Result<PullOutcome, PullFailure<Self::Error>>>;
     fn handle_pull_source(&self, _: PullRequest, _: CancellationToken) -> Self::Pull<'_> {
         ready(Ok(
-            PullResult::from_json(JsonValue::parse(PULL).unwrap()).unwrap()
+            PullOutcome::from_json(JsonValue::parse(PULL).unwrap()).unwrap()
         ))
     }
 }
@@ -208,7 +210,11 @@ impl BindingInvoker for Local {
                 }
                 CHECK_SOURCE => {
                     let request = io.next().await.unwrap();
-                    self.context(kind, request.view())?;
+                    if self.context(kind, request.view()).is_err() {
+                        return io
+                            .send(exact(json!({"challenge": challenge().value().value()})))
+                            .await;
+                    }
                     CheckSourceRequest::new(kind, request.get("data").map(|v| v.to_owned()), None)
                         .unwrap()
                         .value()
@@ -217,7 +223,11 @@ impl BindingInvoker for Local {
                 }
                 PULL_SOURCE => {
                     let request = io.next().await.unwrap();
-                    self.context(kind, request.view())?;
+                    if self.context(kind, request.view()).is_err() {
+                        return io
+                            .send(exact(json!({"challenge": challenge().value().value()})))
+                            .await;
+                    }
                     assert!(request.get("interface").is_some());
                     JsonValue::parse(PULL).unwrap()
                 }
@@ -349,10 +359,8 @@ pub(crate) fn bridge_document(
     kind: &str,
     supports: &[&str],
 ) -> openbindings::ConformantDocument {
-    let mut doc: Value =
-        serde_json::from_str(include_str!("../../src/install/contracts/invoke.json")).unwrap();
-    let pull: Value =
-        serde_json::from_str(include_str!("../../src/install/contracts/pull.json")).unwrap();
+    let mut doc: Value = serde_json::from_str(job_contract::invoke()).unwrap();
+    let pull: Value = serde_json::from_str(job_contract::pull()).unwrap();
     // checkSource is optional for a delegate: carry it only where the bridge checks.
     let check: Value =
         serde_json::from_str(include_str!("../fixtures/install/check-source.json")).unwrap();

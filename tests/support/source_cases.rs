@@ -4337,7 +4337,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     let r = s.cmd(&["pull", "doc", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "warning: schemas/Item is contested by a, b; pull one source with --apply=schemas/Item, which leaves the other stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor; the names hold until a source's schema changes\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
+        "warning: schemas/Item is contested by a, b; pull one source with --apply=schemas/Item, which leaves the other stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
     );
     let j = s
         .cmd(&["pull", "doc", "--check", "-F", "json"])
@@ -4360,7 +4360,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     s.put("doc", &three.to_string());
     let r = s.cmd(&["pull", "doc"]).code(0);
     assert!(
-        r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull one source with --apply=schemas/Item, which leaves each that differs stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor; the names hold until a source's schema changes\n"),
+        r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull one source with --apply=schemas/Item, which leaves each that differs stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\n"),
         "{}",
         r.stderr
     );
@@ -4639,7 +4639,7 @@ fn an_answer_an_add_cannot_use_is_asked_for_again() {
     terminal(&s, "again");
     assert_eq!(
         s.doc()["sources"]["api"],
-        json!({"kind":"forms@1","data":{"artifact":{"paths":{"/a":1.5},"filler":filler},"note":"@x","secret":7}})
+        json!({"kind":"forms@1","data":{"artifact":{"paths":{"/a":serde_json::from_str::<Value>("1.50").unwrap()},"filler":filler},"note":"@x","secret":7}})
     );
     assert!(s.text("doc").contains("1.50"), "{}", s.text("doc"));
 }
@@ -4749,7 +4749,7 @@ fn the_contested_hint_names_the_operations_to_split() {
     };
     let hint = |schemas: &str, split: &str| {
         format!(
-            "\nhint: to settle {schemas}, give each source's schema a name of its own in your editor{split}; the names hold until a source's schema changes\n"
+            "\nhint: to settle {schemas}, give each source's schema a name of its own in your editor{split}\n"
         )
     };
     let said = |doc: &Value, args: &[&str], code: i32| {

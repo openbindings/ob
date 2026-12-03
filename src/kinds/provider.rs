@@ -6,10 +6,10 @@ use openbindings_invocation::{
     BindingInvoker, BindingRequest, InvocationError, InvocationSupport, ProviderIo,
 };
 use openbindings_kind_description::{
-    CancellationToken, CheckFailure, CheckSourceRequest, CheckedSource, DescribeKindRequest,
+    CancellationToken, CheckFailure, CheckResult, CheckSourceRequest, DescribeKindRequest,
     KindDescription, KindDescriptor, KindSummary, SourceChecker,
 };
-use openbindings_source_pull::{PullFailure, PullRequest, PullResult, SourcePuller};
+use openbindings_source_pull::{PullFailure, PullOutcome, PullRequest, SourcePuller};
 use std::{borrow::Cow, future::Future, io, pin::Pin, rc::Rc};
 
 // SDK roles have borrowed associated futures and cannot be made into trait
@@ -18,8 +18,8 @@ use std::{borrow::Cow, future::Future, io, pin::Pin, rc::Rc};
 type Job<T> = Pin<Box<dyn Future<Output = T>>>;
 type Call<A, T> = Rc<dyn Fn(A, CancellationToken) -> Job<T>>;
 type Result<T> = io::Result<T>;
-type Check = std::result::Result<CheckedSource, CheckFailure<io::Error>>;
-type Pull = std::result::Result<PullResult, PullFailure<io::Error>>;
+type Check = std::result::Result<CheckResult, CheckFailure<io::Error>>;
+type Pull = std::result::Result<PullOutcome, PullFailure<io::Error>>;
 type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;

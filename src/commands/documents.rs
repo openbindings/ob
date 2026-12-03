@@ -276,7 +276,7 @@ createTask?
 A last line for each document gives its result and the specification ob
 checked it against, such as:
 
-  tasks.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)
+  tasks.obi.json: conformant (OpenBindings 0.2.0, revision e045514)
 
 Edited by hand. A document is written in an editor, and ob validate is the
 check that follows: a rename that missed a reference, or a part removed

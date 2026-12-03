@@ -430,17 +430,12 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
         "server-profile-unimplemented",
         "request-media-excluded",
         "openbindings.openapi.missing-source-data",
-        "openbindings.openapi.yaml-document-unimplemented",
+        "/bindings/yamlFirst/data/path",
+        "/bindings/yamlLast/data/path",
         "the native HTTP request: path, query, header, cookie and body",
     ] {
         assert!(report.contains(text), "missing {text}: {report}");
     }
-    assert_eq!(
-        notes(&output)
-            .matches("openbindings.openapi.yaml-document-unimplemented")
-            .count(),
-        1
-    );
     assert!(!notes(&output).contains("pull"), "{}", notes(&output));
     assert!(
         !report.contains("server-scheme-excluded") && !report.contains("/bindings/ftpOnly"),
@@ -640,7 +635,7 @@ fn live_refusal_uses_the_actual_input_and_keeps_portable_error_data_empty() {
     assert!(notes(&result).contains("input-not-native"));
     assert_eq!(
         std::str::from_utf8(&result.stdout).unwrap(),
-        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_REFUSED\"}}\n"
+        "{\"kind\":\"error\",\"binding\":\"read.http\",\"error\":{\"code\":\"ERR_REFUSED\"}}\n"
     );
 }
 
@@ -1042,24 +1037,24 @@ fn only_a_first_connection_failure_says_nothing_was_sent() {
 #[cfg(unix)]
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn reauthentication_uses_the_real_query_and_bearer_challenge_and_hides_both_values() {
+fn reauthentication_uses_the_real_query_and_header_challenge_and_hides_both_values() {
     let work = Work::new();
     let server = Server::start(|request| {
         let works = (request.line.contains("key=new-query")
-            && request.field("authorization") == Some("Bearer new-token"))
+            && request.field("x-key") == Some("new-header"))
             || (request.line.contains("key=old-query")
-                && request.field("authorization") == Some("Bearer old-token")
+                && request.field("x-key") == Some("old-header")
                 && request.field("x-anonymous-case") == Some("yes"));
         (if works { 204 } else { 401 }, None)
     });
     let mut operation = get();
-    operation["security"] = json!([{"bearer":[],"queryKey":[]},{}]);
+    operation["security"] = json!([{"headerKey":[],"queryKey":[]},{}]);
     operation["parameters"] =
         json!([{"name":"X-Anonymous-Case","in":"header","schema":{"type":"string"}}]);
     let mut description = api("3.1.0", &server.origin, json!({"/read":{"get":operation}}));
     description["components"] = json!({"securitySchemes":{
         "queryKey":{"type":"apiKey","in":"query","name":"key"},
-        "bearer":{"type":"http","scheme":"bearer"}
+        "headerKey":{"type":"apiKey","in":"header","name":"X-Key"}
     }});
     let doc = document(
         KIND_31,
@@ -1067,13 +1062,13 @@ fn reauthentication_uses_the_real_query_and_bearer_challenge_and_hides_both_valu
         json!({"path":"/read","method":"get"}),
     );
     work.file("call.obi.json", doc.to_string());
-    let held = json!({"credentials":{(server.origin.clone()):{"bearer":"old-token","queryKey":"old-query"}}});
+    let held = json!({"credentials":{(server.origin.clone()):{"headerKey":"old-header","queryKey":"old-query"}}});
     work.file("held.json", held.to_string());
     work.run(&["context", "set", "call.obi.json", "api", "@held.json"], 0);
     let refreshed = work.terminal(
         INVOKE,
         &[
-            ("not echoed):", "new-token"),
+            ("not echoed):", "new-header"),
             ("not echoed):", "new-query"),
             ("[Y/n] ", "n"),
         ],
@@ -1081,11 +1076,11 @@ fn reauthentication_uses_the_real_query_and_bearer_challenge_and_hides_both_valu
     );
     assert!(
         notes(&refreshed)
-            .contains("rejected the credentials for bearer and queryKey, answering 401"),
+            .contains("rejected the credentials for headerKey and queryKey, answering 401"),
         "{}",
         notes(&refreshed)
     );
-    for secret in ["old-token", "old-query", "new-token", "new-query"] {
+    for secret in ["old-header", "old-query", "new-header", "new-query"] {
         assert!(!notes(&refreshed).contains(secret));
     }
     assert!(server.request().line.contains("key=old-query"));
@@ -1095,20 +1090,22 @@ fn reauthentication_uses_the_real_query_and_bearer_challenge_and_hides_both_valu
     let mut anonymous = held;
     anonymous["security"] = json!([]);
     work.file("anonymous.json", anonymous.to_string());
-    let result = work.run(
-        &[
-            INVOKE,
-            &[
-                "--context",
-                "@anonymous.json",
-                "--no-input",
-                "--input",
-                r#"{"header":{"X-Anonymous-Case":"yes"}}"#,
-            ],
-        ]
-        .concat(),
+    let input = [
+        "--no-input",
+        "--input",
+        r#"{"header":{"X-Anonymous-Case":"yes"}}"#,
+    ];
+    let explicit = work.run(
+        &[INVOKE, &["--context", "@anonymous.json"], &input].concat(),
+        3,
+    );
+    assert!(notes(&explicit).contains("ob does not choose another in its place"));
+    assert_eq!(server.request().field("x-key"), None);
+    work.run(
+        &["context", "set", "call.obi.json", "api", "@anonymous.json"],
         0,
     );
+    let result = work.run(&[INVOKE, &input].concat(), 0);
     assert!(
         !notes(&result).contains("rejected the credentials"),
         "{}",
@@ -1116,10 +1113,10 @@ fn reauthentication_uses_the_real_query_and_bearer_challenge_and_hides_both_valu
     );
     let before = server.request();
     assert_eq!(before.line, "GET /read HTTP/1.1");
-    assert_eq!(before.field("authorization"), None);
+    assert_eq!(before.field("x-key"), None);
     let after = server.request();
     assert!(after.line.contains("key=old-query"), "{after:?}");
-    assert_eq!(after.field("authorization"), Some("Bearer old-token"));
+    assert_eq!(after.field("x-key"), Some("old-header"));
     server.empty();
 }
 
@@ -1603,7 +1600,7 @@ fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
     let called = work.run(&["invoke", "doc.obi.json", "read"], 3);
     assert!(
         notes(&called).contains(&format!(
-            "refused the call: document-retrieval-unimplemented (ERR_REFUSED)\n{fetch}"
+            "Supply the original document bytes through the host or embed the document beside location. (ERR_REFUSED)\n{fetch}"
         )),
         "{}",
         notes(&called)

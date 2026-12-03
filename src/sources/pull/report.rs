@@ -839,8 +839,7 @@ impl Contested {
         found
     }
     /// A pull of one source takes its shape of a contested schema and leaves
-    /// the others stale; under names of their own, every source's shape stays
-    /// until a source's schema changes, since a pull follows no rename
+    /// the others stale; under names of their own, every source's shape stays distinct
     /// (choice 77, item 23; choice 78).
     fn hint(&self) -> Option<String> {
         if self.schemas.is_empty() {
@@ -857,7 +856,7 @@ impl Contested {
             split = format!(", and split {}, which {bind} bind", few(&operations));
         }
         Some(format!(
-            "to settle {}, give each source's schema a name of its own in your editor{split}; the names hold until a source's schema changes",
+            "to settle {}, give each source's schema a name of its own in your editor{split}",
             few(&self.schemas)
         ))
     }

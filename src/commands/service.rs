@@ -726,9 +726,9 @@ context alike, so a CI job can register delegates in a throwaway store.
 
 Jobs. Each job accepts operations copied unchanged, with the schemas
 they reference, from the published interfaces (ob help interfaces): for
-pull, the Source Puller 0.1.0's pullSource; for invoke, the Binding
-Invoker 0.1.0's invokeBinding and preflightBinding; and for both, the
-Kind Descriptor 0.1.0's listKinds and describeKind, for the kinds the
+pull, the Source Puller 0.1's pullSource; for invoke, the Binding
+Invoker 0.1's invokeBinding and preflightBinding; and for both, the
+Kind Descriptor 0.1's listKinds and describeKind, for the kinds the
 delegate supports. Their keys:
 
   pull      openbindings.source-puller.pullSource

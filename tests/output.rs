@@ -1,6 +1,8 @@
 //! What a run does when standard output cannot be written (R8, STYLE S4),
 //! and how it writes to standard error (STYLE S2).
 #![cfg(unix)]
+#[path = "support/job_contract.rs"]
+mod job_contract;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
@@ -233,8 +235,7 @@ fn a_bundle_that_wrote_its_file_says_so() {
 #[test]
 fn a_registration_made_is_said_when_its_id_cannot_be_written() {
     let dir = Dir::new();
-    let mut obi: Value =
-        serde_json::from_str(include_str!("../src/install/contracts/pull.json")).unwrap();
+    let mut obi: Value = serde_json::from_str(job_contract::pull()).unwrap();
     let any = json!({"content": {"application/json": {"schema": {}}}});
     let mut paths = json!({});
     for key in obi["operations"].as_object().unwrap().clone().keys() {

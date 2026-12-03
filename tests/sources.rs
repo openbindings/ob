@@ -1,6 +1,8 @@
 //! Source commands with the built-in OpenAPI 3.1 kind, reading OpenAPI
 //! descriptions embedded or from a loopback server. The review's checks, as
 //! tests.
+#[path = "support/job_contract.rs"]
+mod job_contract;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -816,8 +818,7 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
 #[test]
 fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     let s = Session::new();
-    let mut puller: Value =
-        serde_json::from_str(include_str!("../src/install/contracts/pull.json")).unwrap();
+    let mut puller: Value = serde_json::from_str(job_contract::pull()).unwrap();
     puller["name"] = json!("Text Puller");
     puller["version"] = json!("1.0.0");
     let store = s.path("config").join("delegates");
@@ -922,11 +923,9 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     );
 }
 
-/// Choice 78: a pull follows its source, so it undoes a schema's rename, and
-/// says so: a warning names the schema left with no references, and the
-/// references that move away from it.
+/// The source's changed schema follows its references to the document's name.
 #[test]
-fn a_pull_that_undoes_a_rename_says_so() {
+fn a_pull_updates_the_renamed_schema_in_place() {
     let s = Session::new();
     let api = |item: Value| {
         let get = |id: &str, schema: Value| {
@@ -954,28 +953,24 @@ fn a_pull_that_undoes_a_rename_says_so() {
         "c.json",
         &api(json!({"id":{"type":"string"},"bay":{"type":"string"}})),
     );
-    let row = |verb: &str, binding: &str| {
-        format!(
-            "  {verb:<14}bindings/{binding}: The binding or its operation differs from what the source now describes. (dangerous)\n"
-        )
-    };
-    let apply = ["source", "pull", "c.json", "httpApi", "--apply"];
-    let dry = s.ob(&[&apply[..], &["--dry-run"]].concat()).code(0).stderr;
-    assert!(
-        dry.contains(&row("would apply", "getItem.httpApi"))
-            && dry.contains(&row("would apply", "listItems.httpApi"))
-            && dry.ends_with("\nwould add 1 schema; would apply 2 proposals (2 dangerous)\nwarning: schemas/StockItem would have no references left: bindings/getItem.httpApi and bindings/listItems.httpApi, as proposed, name schemas/Item\n"),
-        "{dry}"
-    );
+    let apply = [
+        "source",
+        "pull",
+        "c.json",
+        "httpApi",
+        "--apply=schemas/StockItem",
+    ];
     let applied = s.ob(&apply).code(0).stderr;
-    assert!(
-        applied.ends_with("\nadded 1 schema; applied 2 proposals (2 dangerous)\nwarning: schemas/StockItem has no references left: bindings/getItem.httpApi and bindings/listItems.httpApi, as applied, name schemas/Item\n"),
-        "{applied}"
+    assert!(applied.contains("applied 1 proposal"), "{applied}");
+    let after = s.json("c.json");
+    assert_eq!(after["operations"], doc["operations"]);
+    assert!(after["schemas"].get("Item").is_none());
+    assert_eq!(
+        after["schemas"]["StockItem"]["properties"]["bay"]["type"],
+        "string"
     );
-    let shown = s.ob(&["show", "c.json"]).code(0).stdout;
-    assert!(shown.contains("  StockItem   0 references\n"), "{shown}");
-    let again = s.ob(&apply).code(0).stderr;
-    assert!(!again.contains("references left"), "{again}");
+    s.ob(&["source", "pull", "c.json", "httpApi", "--check"])
+        .code(0);
 }
 
 /// The contested hint's steps settle the contest (choice 78): under names of
@@ -1006,7 +1001,7 @@ fn the_contested_hint_settles_the_contest() {
     let check = ["source", "pull", "c.json", "--check"];
     let r = s.ob(&check).code(1);
     assert!(
-        r.stderr.contains("\nhint: to settle schemas/Order, give each source's schema a name of its own in your editor, and split listOrders, which both bind; the names hold until a source's schema changes\n"),
+        r.stderr.contains("\nhint: to settle schemas/Order, give each source's schema a name of its own in your editor, and split listOrders, which both bind\n"),
         "{}",
         r.stderr
     );

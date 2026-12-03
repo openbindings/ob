@@ -13,8 +13,7 @@ const MAX_WORK: usize = 1_000_000_000;
 /// The limits of every comparison ob makes: compat's, a merge's, a pull's
 /// judgments, delegate admission's and the built-in kind's.
 pub fn limits() -> ComparisonLimits {
-    ComparisonLimits {
-        max_work: Some(MAX_WORK),
-        ..Default::default()
-    }
+    let mut limits = ComparisonLimits::default();
+    limits.max_work = Some(MAX_WORK);
+    limits
 }

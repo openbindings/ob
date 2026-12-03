@@ -1,6 +1,6 @@
 JOB      ACCEPTS
-pull     Source Puller 0.1.0, with Kind Descriptor 0.1.0
-invoke   Binding Invoker 0.1.0, with Kind Descriptor 0.1.0
+pull     Source Puller 0.1, with Kind Descriptor 0.1
+invoke   Binding Invoker 0.1, with Kind Descriptor 0.1
 
 The rule, the same for every job:
   eligible      Built-in support for the kind, and each delegate

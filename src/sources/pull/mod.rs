@@ -4,8 +4,8 @@ use openbindings::{ConformantDocument, JsonStringRef};
 use openbindings_context::Context;
 use openbindings_source_pull::{
     AddedEntry, Change, ExistingEntry, ExistingStatus, OmittedStatus, PullError, PullFailure,
-    PullLimits, PullReport, PullRequest, PullResult, PullValidationError, RelationshipErrorKind,
-    SourcePullerExt,
+    PullLimits, PullOutcome, PullReport, PullRequest, PullResult, PullValidationError,
+    RelationshipErrorKind, SourcePullerExt,
 };
 use std::collections::HashSet;
 mod additions;
@@ -809,7 +809,7 @@ impl Command<'_> {
                 answer,
                 puller.pull_source(request, CancellationToken::new()),
             )) {
-                Ok((result, full)) => {
+                Ok(PullOutcome::Pulled((result, full))) => {
                     if let Some((i, entry)) = proposal::unchanged(&result.report(), &full) {
                         let why = format!(
                             "proposes for {} what the document already holds (at /report/existing/{i})",
@@ -827,7 +827,7 @@ impl Command<'_> {
                         schemas,
                     });
                 }
-                Err(PullError::Provider(PullFailure::ContextRequired(c))) => {
+                Ok(PullOutcome::ContextRequired(c)) => {
                     let hint = if builtin {
                         format!(
                             "ob context set {} {} {} supplies context for this source",
@@ -841,7 +841,7 @@ impl Command<'_> {
                             text::visible(provider.origin())
                         )
                     };
-                    let v = prompt::challenge(&c, provider, key, hint)
+                    let v = prompt::challenge(c.challenge(), provider, key, hint)
                         .map_err(|e| Skip::new("context-required", e))?;
                     if builtin {
                         acquired = Some(v.clone());
@@ -889,7 +889,7 @@ impl Command<'_> {
                     }
                     return Err(unreadable(error));
                 }
-                Err(_) => {
+                _ => {
                     return Err(unreadable(Error::usage(format!(
                         "{} could not read source {}",
                         text::visible(kind),

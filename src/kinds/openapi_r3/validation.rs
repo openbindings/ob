@@ -3,7 +3,7 @@ use crate::kinds::{BindingCheck, BindingProblem, Uncallable, Unchecked};
 use openbindings::{ConformantDocument, JsonRef, JsonValue};
 use openbindings_invocation::BindingRequest;
 use openbindings_kind_description::{
-    CancellationToken, CheckFailure, CheckSourceRequest, SourceChecker,
+    CancellationToken, CheckFailure, CheckResult, CheckSourceRequest, SourceChecker,
 };
 use openbindings_openapi::{OpenApi, PreRequest};
 use std::{
@@ -48,11 +48,11 @@ impl Source {
                 .handle_check_source(request, CancellationToken::new())
                 .into_inner()
             {
-                Ok(_) => None,
-                Err(CheckFailure::Rejected(rejection)) => Some(why(rejection.code().as_str())),
+                Ok(CheckResult::Checked(_)) => None,
+                Ok(CheckResult::Rejected(rejection)) => Some(why(rejection.code().as_str())),
                 Err(CheckFailure::Operational(error)) => Some(why(Some(&qualified(error.code())))),
                 // No context, no cancellation: neither occurs for this check.
-                Err(_) => Some(why(None)),
+                _ => Some(why(None)),
             },
             // The data exceeds what ob can carry to the kind.
             Err(_) => Some(why(None)),

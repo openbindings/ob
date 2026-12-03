@@ -4,6 +4,7 @@
 // so their invoke registrations are ones this ob's delegate add refuses and
 // they stand for no session.
 use super::*;
+use crate::install_fake::job_contract;
 use crate::install_fake::{self, Local};
 use openbindings::{ConformantDocument, JsonValue};
 use openbindings_invocation::{
@@ -160,7 +161,10 @@ fn delegate_roles_round_trip_exact_values_and_isolate_context() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(checked.data().unwrap().text(), "null");
+            assert_eq!(
+                checked.into_checked().unwrap().data().unwrap().text(),
+                "null"
+            );
             let doc = target();
             let (result, _) = remote
                 .pull_source(
@@ -168,6 +172,8 @@ fn delegate_roles_round_trip_exact_values_and_isolate_context() {
                     cancel.clone(),
                 )
                 .await
+                .unwrap()
+                .into_pulled()
                 .unwrap();
             assert!(result.report().exhaustive());
             let request = BindingRequest::new(doc, "echo.remote").with_context(ctx);
@@ -227,11 +233,10 @@ fn descriptor_and_job_roles_are_selected_independently() {
     pull.settings.preferences.insert("pull".into(), "2".into());
     let mut unreachable = pull.clone();
     unreachable.id = "d_0003".into();
-    unreachable.document =
-        openbindings::validate_document(include_bytes!("../../src/install/contracts/pull.json"))
-            .unwrap()
-            .conformant()
-            .unwrap();
+    unreachable.document = openbindings::validate_document(job_contract::pull().as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap();
     unreachable
         .settings
         .preferences
@@ -324,12 +329,10 @@ fn what_is_not_asked_never_changes_the_choice() {
         };
         let mut row = registration(id, name, "1", listed, supports.unwrap_or_default(), jobs);
         if supports.is_none() {
-            row.document = openbindings::validate_document(include_bytes!(
-                "../../src/install/contracts/pull.json"
-            ))
-            .unwrap()
-            .conformant()
-            .unwrap();
+            row.document = openbindings::validate_document(job_contract::pull().as_bytes())
+                .unwrap()
+                .conformant()
+                .unwrap();
         }
         row
     };
@@ -442,11 +445,10 @@ fn a_winning_delegate_beside_one_that_could_not_be_asked_is_the_only_one_that_an
     );
     let mut silent = grpc.clone();
     silent.id = "d_0001".into();
-    silent.document =
-        openbindings::validate_document(include_bytes!("../../src/install/contracts/invoke.json"))
-            .unwrap()
-            .conformant()
-            .unwrap();
+    silent.document = openbindings::validate_document(job_contract::invoke().as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap();
     for (jobs, pull, invoke) in [
         (
             &["invoke"][..],
@@ -662,8 +664,8 @@ fn a_malformed_frame_is_named_by_where_it_fails_the_frame_schema() {
 fn one_prompted_answer_stays_with_the_named_delegate_source_and_attempt() {
     use openbindings_context::{Context, ContextChallenge};
     use openbindings_invocation::InvocationError;
-    use openbindings_kind_description::{CheckFailure, KindError};
-    use openbindings_source_pull::{PullError, PullFailure};
+    use openbindings_kind_description::CheckResult;
+    use openbindings_source_pull::PullOutcome;
     let local = Local::default();
     let used = local.prompted.clone();
     let remote = bridge::Delegate::new(
@@ -713,13 +715,14 @@ fn one_prompted_answer_stays_with_the_named_delegate_source_and_attempt() {
             let doc = target();
             let check =
                 CheckSourceRequest::new("test.gated@1", None, Some(stored.clone())).unwrap();
-            let Err(KindError::Provider(CheckFailure::ContextRequired(challenge))) = remote
+            let Ok(CheckResult::ContextRequired(challenge)) = remote
                 .check_source(check.clone(), CancellationToken::new())
                 .await
             else {
                 panic!("expected a check challenge");
             };
-            let answer = ask("d_gated", "remote", &challenge).unwrap();
+            let challenge = challenge.challenge();
+            let answer = ask("d_gated", "remote", challenge).unwrap();
             let grant =
                 crate::install::answer::Answer::check("d_gated", &check, Some(&answer)).unwrap();
             crate::install::answer::run(grant, async {
@@ -731,7 +734,7 @@ fn one_prompted_answer_stays_with_the_named_delegate_source_and_attempt() {
                     remote
                         .check_source(check.clone(), CancellationToken::new())
                         .await,
-                    Err(KindError::Provider(CheckFailure::ContextRequired(_)))
+                    Ok(CheckResult::ContextRequired(_))
                 ));
             })
             .await;
@@ -739,7 +742,7 @@ fn one_prompted_answer_stays_with_the_named_delegate_source_and_attempt() {
                 .prompted_check(
                     "remote",
                     check.clone(),
-                    &challenge,
+                    challenge,
                     CancellationToken::new(),
                     ask,
                 )
@@ -748,17 +751,17 @@ fn one_prompted_answer_stays_with_the_named_delegate_source_and_attempt() {
                 .unwrap();
             assert!(matches!(
                 remote.check_source(check, CancellationToken::new()).await,
-                Err(KindError::Provider(CheckFailure::ContextRequired(_)))
+                Ok(CheckResult::ContextRequired(_))
             ));
             let pull = PullRequest::new(doc.clone(), "remote").with_context(stored.clone());
-            let Err(PullError::Provider(PullFailure::ContextRequired(challenge))) = remote
+            let Ok(PullOutcome::ContextRequired(challenge)) = remote
                 .pull_source(pull.clone(), CancellationToken::new())
                 .await
             else {
                 panic!("expected a pull challenge");
             };
             let attempt = remote
-                .prompted_pull(&pull, &challenge, ask)
+                .prompted_pull(&pull, challenge.challenge(), ask)
                 .unwrap()
                 .unwrap();
             attempt
@@ -1150,8 +1153,7 @@ fn a_describe_query_the_delegate_never_answers_is_cancelled_at_the_deadline() {
 fn review_an_invoke_delegate_without_check_source_is_admitted() {
     // Kind Descriptor README: an implementation may carry listKinds and
     // describeKind without checkSource; check is not a delegate job (choice 56).
-    let mut doc: serde_json::Value =
-        serde_json::from_str(include_str!("../../src/install/contracts/invoke.json")).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(job_contract::invoke()).unwrap();
     doc["operations"]
         .as_object_mut()
         .unwrap()
@@ -1179,12 +1181,10 @@ fn every_could_not_be_asked_warning_says_why() {
             jobs: ["invoke".to_owned()].into(),
             ..Default::default()
         },
-        document: openbindings::validate_document(include_bytes!(
-            "../../src/install/contracts/invoke.json"
-        ))
-        .unwrap()
-        .conformant()
-        .unwrap(),
+        document: openbindings::validate_document(job_contract::invoke().as_bytes())
+            .unwrap()
+            .conformant()
+            .unwrap(),
     };
     let bound = |id: &str, data: Option<&str>| {
         let mut row = registration(
@@ -1348,11 +1348,10 @@ fn registration_refuses_a_job_whose_only_route_executes() {
 #[test]
 fn registration_warns_when_no_descriptor_call_can_be_made() {
     let builtins = Rc::new(install_fake::registry(Local::default()));
-    let unbound =
-        openbindings::validate_document(include_bytes!("../../src/install/contracts/pull.json"))
-            .unwrap()
-            .conformant()
-            .unwrap();
+    let unbound = openbindings::validate_document(job_contract::pull().as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap();
     let reachable = install_fake::bridge_document("Bridge", "1", "example.x@1", &[PULL_SOURCE]);
     runtime()
         .unwrap_or_else(|_| panic!("runtime"))
@@ -1547,7 +1546,7 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
             );
             assert_eq!(
                 bridge::answer_details(&e),
-                ["at /kind: type: 5 is not a string"]
+                ["at /kind: type: 5 is not a string; in oneOf/0 at /, the closest of 3 failing alternatives"]
             );
             let pull = PullRequest::new(target(), "remote");
             let Err(PullError::Provider(PullFailure::Operational(e))) =
@@ -1560,10 +1559,10 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
                 bridge::call_failed(PULL_SOURCE, &e),
                 Some(fails(PULL_SOURCE))
             );
-            assert_eq!(bridge::answer_details(&e).len(), 2);
+            assert_eq!(bridge::answer_details(&e).len(), 1);
             assert_eq!(
                 bridge::answer_details(&e)[0],
-                r#"at /: required: "additions" is missing"#
+                r#"at /: required: "challenge" is missing; in oneOf/1 at /, the closest of 2 failing alternatives"#
             );
             // ob asks a delegate through the provider it registers it as.
             let provider =
@@ -1607,12 +1606,10 @@ fn resolve_is_not_definite_while_a_delegate_could_not_be_asked() {
             jobs: ["invoke".to_owned()].into(),
             ..Default::default()
         },
-        document: openbindings::validate_document(include_bytes!(
-            "../../src/install/contracts/invoke.json"
-        ))
-        .unwrap()
-        .conformant()
-        .unwrap(),
+        document: openbindings::validate_document(job_contract::invoke().as_bytes())
+            .unwrap()
+            .conformant()
+            .unwrap(),
     };
     let resolve = |rows| {
         runtime()

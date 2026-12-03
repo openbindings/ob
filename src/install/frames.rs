@@ -2,9 +2,8 @@
 use super::bridge::Fault;
 use openbindings::{ConformantDocument, JsonValue};
 use openbindings_invocation::{
-    INVOKE_BINDING, Invocation, InvocationControl, InvocationError, InvocationInput,
+    Direction, INVOKE_BINDING, Invocation, InvocationControl, InvocationError, InvocationInput,
     InvocationOutput, OutputEvent, ProviderInput, ProviderIo, ProviderOutput, WriteError,
-    operation::Direction,
 };
 use std::future::Future;
 use tokio::sync::oneshot;

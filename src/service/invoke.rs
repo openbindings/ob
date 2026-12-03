@@ -7,9 +7,9 @@ use crate::{
 use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, JsonValue, Operation};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
-    BindingRequest, CancellationToken, DefaultOperationInvoker, Invocation, InvocationError,
-    InvocationSupport, OperationAddress, OperationRequest, OutputEvent,
-    operation::{Direction, ValidationEvidence, ValidationFailure},
+    BindingRequest, CancellationToken, DefaultOperationInvoker, Direction, Invocation,
+    InvocationError, InvocationSupport, OperationAddress, OperationRequest, OutputEvent,
+    ValidationEvidence, ValidationFailure,
 };
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
@@ -27,6 +27,8 @@ struct Options<'a> {
     inputs: Vec<String>,
     context: Option<&'a str>,
     frames: bool,
+    /// Selected binding until the first caller-visible frame, including across retries.
+    first_binding: Cell<Option<String>>,
     preflight: bool,
     yes: bool,
     /// Ask nothing, even at a terminal (choice 79).
@@ -48,6 +50,7 @@ impl<'a> Options<'a> {
             bindings: many("binding"),
             inputs: many("input"),
             context: m.get_one::<String>("context").map(String::as_str),
+            first_binding: Cell::default(),
             frames: m.get_flag("frames"),
             preflight: m.get_flag("preflight"),
             yes: m.get_flag("yes"),
@@ -184,29 +187,34 @@ pub(super) fn run(
     // The deadline and Ctrl-C cover the whole call: asking delegates and
     // reading the document included.
     let deadline = Rc::new(Deadline::new(duration));
-    runtime()?.block_on(async {
-        tokio::select! { biased;
-            signal = tokio::signal::ctrl_c() => {
-                signal?;
-                control.cancel();
-                Err(Error::new(130, "ERR_CANCELLED", "cancelled"))
+    runtime()?
+        .block_on(async {
+            tokio::select! { biased;
+                signal = tokio::signal::ctrl_c() => {
+                    signal?;
+                    control.cancel();
+                    Err(Error::new(130, "ERR_CANCELLED", "cancelled"))
+                }
+                _ = deadline.passed() => {
+                    control.cancel();
+                    Err(if deadline.reading.get() {
+                        fetch::deadline_while_reading(opts.doc)
+                    } else {
+                        deadline_error(&opts, deadline.opened.get())
+                    })
+                }
+                result = INVOKE_DEADLINE.scope(
+                    deadline.clone(),
+                    kinds::Exchange::observe(
+                        opts.may_ask(), call(&opts, &deadline, kinds, &control, warnings),
+                    ),
+                ) => result,
             }
-            _ = deadline.passed() => {
-                control.cancel();
-                Err(if deadline.reading.get() {
-                    fetch::deadline_while_reading(opts.doc)
-                } else {
-                    deadline_error(&opts, deadline.opened.get())
-                })
-            }
-            result = INVOKE_DEADLINE.scope(
-                deadline.clone(),
-                kinds::Exchange::observe(
-                    opts.may_ask(), call(&opts, &deadline, kinds, &control, warnings),
-                ),
-            ) => result,
-        }
-    })
+        })
+        .map_err(|mut error| {
+            error.frame.binding = opts.first_binding.take();
+            error
+        })
 }
 async fn call(
     opts: &Options<'_>,
@@ -459,7 +467,16 @@ async fn execute(
                 selection: (!named.is_empty()).then(|| named.clone()),
             },
         )
-        .map_err(|e| selection_error(registry, &op, opts, &named, e.code()))?;
+        .map_err(|e| {
+            let mut error = selection_error(registry, &op, opts, &named, e.code());
+            if opts.frames {
+                error.frame.data = e.data().cloned();
+            }
+            error
+        })?;
+    if opts.frames {
+        opts.first_binding.set(Some(binding.key().to_owned()));
+    }
     let provider = registry
         .for_invoke(binding.source().kind())
         .ok_or_else(|| {
@@ -678,6 +695,16 @@ fn named_bindings(registry: &Registry, op: &Operation, opts: &Options<'_>) -> Re
                     ),
                 );
                 let through: Vec<Binding> = through.into_iter().cloned().collect();
+                if opts.frames {
+                    let keys: Vec<_> = through.iter().map(Binding::key).collect();
+                    err.frame.data = Some(
+                        JsonValue::from_serializable(&std::collections::BTreeMap::from([(
+                            "candidates",
+                            keys,
+                        )]))
+                        .map_err(|e| Error::usage(e.to_string()))?,
+                    );
+                }
                 err.details = binding_rows(registry, &through);
                 err.hints = through.iter().map(|b| opts.retry(b)).collect();
                 return Err(err);
@@ -1344,7 +1371,7 @@ impl Call<'_> {
                 .preflight(request, control.clone())
                 .map_err(|e| Error::usage(e.to_string()))?;
             let prediction = crate::install::answer::run(answer, pending).await;
-            let challenge = match prediction {
+            let prediction = match prediction {
                 Ok(value) => value,
                 Err(e)
                     if !self.opts.preflight
@@ -1367,6 +1394,7 @@ impl Call<'_> {
                     ));
                 }
             };
+            let challenge = prediction.challenge;
             let mut unchosen = None;
             if let Some(ch) = &challenge {
                 // What ob holds answers it, so the binding is asked again
@@ -1403,7 +1431,7 @@ impl Call<'_> {
                 let value = carrier(raw);
                 let answer = format!(
                     "{{\"binding\":{},\"source\":{},\"challenge\":{value}}}\n",
-                    quoted(self.binding.key()),
+                    quoted(&prediction.binding),
                     quoted(self.binding.source_key())
                 );
                 // A reader that went away leaves the answer's status.
@@ -1535,7 +1563,7 @@ impl Call<'_> {
         err.details.extend(rejected);
         err.details.extend(self.other_entry_note(provided));
         err = err.hint(hint);
-        err.data = Some(ch.value().value().clone());
+        err.frame.data = Some(ch.value().value().clone());
         err
     }
     /// What the call holds, `held`, makes of the challenge unasked
@@ -1926,7 +1954,7 @@ fn terminal(
         None => message,
     };
     let mut error = Error::new(status, e.code(), message);
-    error.data = e.data().cloned();
+    error.frame.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     // The content of the response the call ended on, which the kind gave
     // ob alone (OA31-134): below the message, never in a frame, and shown
@@ -1965,7 +1993,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     loop {
         tokio::task::yield_now().await;
         let event = tokio::select! {
-            event = output.next() => event,
+            event = output.next_frame() => event,
             fed = &mut sending, if !done => {
                 fed.map_err(|mut error| {
                     // Input ob cannot read ends the live exchange, which may
@@ -1981,12 +2009,15 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 continue;
             }
         };
+        let (binding, event) =
+            event.map_or((None, None), |frame| (frame.binding, Some(frame.event)));
+        let binding = || binding_member(opts.first_binding.take().and(binding.clone()).as_deref());
         match event {
             Some(OutputEvent::Output(v)) => {
                 outputs += 1;
                 let value = text::compact(v.text());
                 let line = if frames {
-                    format!("{{\"kind\":\"output\",\"value\":{value}}}\n")
+                    format!("{{\"kind\":\"output\"{},\"value\":{value}}}\n", binding())
                 } else {
                     value + "\n"
                 };
@@ -1996,14 +2027,15 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 if frames {
                     // The call is over, so a reader that went away leaves
                     // its answer.
-                    let written = writeln!(out, "{{\"kind\":\"complete\"}}");
+                    let written = writeln!(out, "{{\"kind\":\"complete\"{}}}", binding());
                     crate::output::unless_gone(written).map_err(Error::undelivered)?;
                 }
                 return Ok(None);
             }
             Some(OutputEvent::InputClosed) => {
                 if frames {
-                    writeln!(out, "{{\"kind\":\"input_closed\"}}").map_err(Error::undelivered)?;
+                    writeln!(out, "{{\"kind\":\"input_closed\"{}}}", binding())
+                        .map_err(Error::undelivered)?;
                 }
             }
             Some(OutputEvent::Error(e)) => {

@@ -64,6 +64,10 @@ and is not kept.
 
 ### Changed
 
+- Apply OpenBindings revision `e045514` and the 0.1 delegate interfaces.
+  Framed invocation names the binding on the first frame and lists candidates
+  on ambiguous selection. Source delegates return challenges and check rejections
+  as answers. OpenAPI pulls follow references to renamed schemas.
 - Rust replaces Go as the maintained source on `release/0.2`. The released Go
   CLI remains at the `v0.1.0` tag; the unreleased Go 0.2 work is not kept.
 - Current documentation describes the Rust preview. Existing release history
