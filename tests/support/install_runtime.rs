@@ -1272,9 +1272,9 @@ fn every_could_not_be_asked_warning_says_why() {
             "warning: delegate d_0001 could not be asked: no binding of its {listing} uses a kind this ob invokes built in\n\
              warning: delegate d_0002 could not be asked: it did not answer within 5 seconds\n\
              warning: delegate d_0003 could not be asked: its {listing} call failed (ERR_EXECUTION_FAILED)\n\
-             warning: delegate d_0005 could not be asked: its {listing} call failed: Could not connect to 127.0.0.1:9, so the request was not sent. (example.openapi.unreachable)\n\
-             warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare. (example.openapi.status)\n\
-             warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived. (example.openapi.http)\n\
+             warning: delegate d_0005 could not be asked: its {listing} call failed: Could not connect to 127.0.0.1:9, so the request was not sent. (fixture.openapi.unreachable)\n\
+             warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare. (fixture.openapi.status)\n\
+             warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived. (fixture.openapi.http)\n\
              warning: delegate d_0008 could not be asked: its {listing} call failed: the test transport carries no call without a value (ERR_REFUSED)\n\
              warning: delegate d_0009 could not be asked: its {listing} call failed: nothing was sent to http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n\
              warning: delegate d_0010 could not be asked: its {listing} call failed: http://127.0.0.1:9 answered with status 500 (test.status)\n"

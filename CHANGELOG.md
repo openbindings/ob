@@ -169,6 +169,9 @@ and is not kept.
   of a description and the location it came from, ends with a hint giving
   the `ob source add --from <location> --replace --pull` that takes the
   description at that location now: the pull reads the copy.
+- `ob source pull --apply=<entry>` and `--prune` leave offered additions
+  for a plain pull or an explicit `--add`. An applied proposal still brings
+  what it needs, including referenced schemas.
 
 ### Removed
 

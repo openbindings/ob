@@ -1,5 +1,5 @@
 //! Source CLI sessions with test-only SDK role implementations.
-use crate::{command_id, commands, sources, syntax};
+use crate::{command_id, commands, sources, syntax, task_fixture};
 #[path = "kinds.rs"]
 mod kinds;
 use serde_json::{Value, json};
@@ -11,7 +11,6 @@ use std::{
 };
 use tempfile::TempDir;
 
-const SAMPLE: &str = include_str!("../fixtures/validate/tasks.obi.json");
 const DRAFT: &str = include_str!("../fixtures/validate/draft.obi.json");
 const EMPTY: &str = "{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {}\n}\n";
 
@@ -56,6 +55,7 @@ fn fixture_cli() {
 
 struct Session {
     dir: TempDir,
+    kind: &'static str,
 }
 struct Reply {
     stdout: String,
@@ -77,11 +77,18 @@ impl Reply {
 }
 impl Session {
     fn new() -> Self {
+        Self::with_kind(task_fixture::KIND)
+    }
+    fn with_kind(kind: &'static str) -> Self {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/source-tests");
         fs::create_dir_all(&dir).unwrap();
         Self {
             dir: tempfile::tempdir_in(dir).unwrap(),
+            kind,
         }
+    }
+    fn sample(&self) -> &'static str {
+        task_fixture::document(self.kind)
     }
     fn path(&self, file: &str) -> PathBuf {
         self.dir.path().join(file)
@@ -114,6 +121,7 @@ impl Session {
                 "OB_SOURCE_FIXTURE_ARGS",
                 serde_json::to_string(&argv).unwrap(),
             )
+            .env(task_fixture::KIND_ENV, self.kind)
             .env("OB_CONFIG_DIR", self.path("config"))
             .current_dir(self.dir.path())
             .stdin(Stdio::piped())
@@ -159,6 +167,7 @@ impl Session {
                 "OB_SOURCE_FIXTURE_ARGS",
                 serde_json::to_string(&argv).unwrap(),
             )
+            .env(task_fixture::KIND_ENV, self.kind)
             .env("OB_CONFIG_DIR", self.path("config"))
             .current_dir(self.dir.path())
             .stdin(Stdio::null())
@@ -188,8 +197,8 @@ const APPLY_OTHERS: &str = "hint: ob source pull tasks.obi.json httpApi --apply 
 const STALE_COMPLETE: &str = "  stale       bindings/completeTask.http: target moved to POST /tasks/{id}/done (proposal, non-breaking)\n";
 #[test]
 fn j11_check_drift() {
-    let s = Session::new();
-    s.put("tasks.obi.json", SAMPLE);
+    let s = Session::with_kind(task_fixture::RECORDED_KIND);
+    s.put("tasks.obi.json", s.sample());
     // The report has one shape in every mode, closed by one line that
     // counts what the check found; each next step is its own hint with its
     // whole command (e2e2: one shape, one wording). A check's text report
@@ -233,7 +242,7 @@ fn j11_check_drift() {
         j["sources"][0]["compatibility"],
         json!([{"entry":"bindings/createTask.http","operation":"createTask","checkedAs":["realized"],"verdict":"incompatible"}])
     );
-    assert_eq!(s.text("tasks.obi.json"), SAMPLE);
+    assert_eq!(s.text("tasks.obi.json"), s.sample());
 }
 /// Choice 74 (item 18; STYLE S10): source add's dry run prints, on
 /// standard error, the summary the add would print, in the conditional,
@@ -248,11 +257,11 @@ fn a_source_add_dry_run_says_what_it_would_add_or_replace() {
         file,
         "httpApi",
         "--kind",
-        "example.openapi@1",
+        "fixture.openapi@1",
         "--data",
         "-",
     ];
-    let would = "would add source httpApi (example.openapi@1, Task Manager API 1.4.0, 12 KB)\n";
+    let would = "would add source httpApi (fixture.openapi@1, Task Manager API 1.4.0, 12 KB)\n";
     let r = s
         .stdin(&[&add[..], &["--dry-run"]].concat(), r#"{"artifact":{}}"#)
         .code(0);
@@ -277,7 +286,7 @@ fn a_source_add_dry_run_says_what_it_would_add_or_replace() {
         .code(0);
     assert!(
         r.stderr.starts_with(
-            "would replace source httpApi (example.openapi@1, Task Manager Admin API 2.0.0, 9 KB)\n"
+            "would replace source httpApi (fixture.openapi@1, Task Manager Admin API 2.0.0, 9 KB)\n"
         ),
         "{}",
         r.stderr
@@ -285,7 +294,7 @@ fn a_source_add_dry_run_says_what_it_would_add_or_replace() {
 }
 #[test]
 fn j13_check_embed_pull_exclusions_and_second_source() {
-    let s = Session::new();
+    let s = Session::with_kind(task_fixture::RECORDED_KIND);
     let file = "tasks-new.obi.json";
     s.put(file, EMPTY);
     let r = s
@@ -371,7 +380,7 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
     // with the cause alone (j11).
     let mut doc: Value = serde_json::from_str(&s.text(file)).unwrap();
     doc["sources"]["mcpServer"] =
-        serde_json::from_str::<Value>(SAMPLE).unwrap()["sources"]["mcpServer"].clone();
+        serde_json::from_str::<Value>(s.sample()).unwrap()["sources"]["mcpServer"].clone();
     s.put(file, &doc.to_string());
     let before = s.text(file);
     let r = s.cmd(&["pull", file, "mcpServer"]).code(3);
@@ -405,9 +414,9 @@ fn a_kind_supported_only_for_invoke_is_refused_with_the_editor_route() {
 }
 #[test]
 fn j16_partial_apply_all_and_repull() {
-    let s = Session::new();
+    let s = Session::with_kind(task_fixture::RECORDED_KIND);
     let file = "tasks.obi.json";
-    s.put(file, SAMPLE);
+    s.put(file, s.sample());
     // J16's transcript prints "Task Manager API 1.5.0", which no pull result
     // carries: for a live origin, the stored description (1.4.0) is stale, so
     // the header names only how the source was read. The header, rows and
@@ -502,7 +511,7 @@ fn draft_shape_version_and_name_failures() {
         .code(3);
     s.put("doc", DRAFT);
     s.cmd(&["pull", "doc", "--check"]).code(3);
-    s.put("doc", SAMPLE);
+    s.put("doc", s.sample());
     // A source key that identifies nothing gets the close one, escaped.
     let r = s.cmd(&["pull", "doc", "httpAip", "--check"]).code(2);
     assert!(r.stderr.contains("did you mean httpApi?"), "{}", r.stderr);
@@ -612,7 +621,7 @@ fn add_checked_data_confirmation_and_precision() {
             "doc",
             "s",
             "--kind",
-            "example.openapi@1",
+            "fixture.openapi@1",
             "--data",
             "null",
         ])
@@ -1094,8 +1103,8 @@ fn prune_and_check_use_the_role_completeness_test() {
         r.stderr
     );
     s.put_result(
-        json!({"added":[],"exhaustive":true,"existing":[removed]}),
-        json!({}),
+        json!({"added":[{"binding":"n","operation":"new"}],"exhaustive":true,"existing":[removed]}),
+        json!({"operations":{"new":{}},"bindings":{"n":{"operation":"new","source":"s"}}}),
     );
     s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     let r = s
@@ -1103,6 +1112,7 @@ fn prune_and_check_use_the_role_completeness_test() {
         .code(0);
     let j = r.json();
     assert_eq!(j["sources"][0]["pruned"], json!(["b"]));
+    assert_eq!(j["sources"][0]["appliedAdditions"], json!([]));
     // ob never removes an operation; the hint leaves it to the editor.
     assert!(
         r.stderr
@@ -1111,6 +1121,7 @@ fn prune_and_check_use_the_role_completeness_test() {
         r.stderr
     );
     assert!(s.doc()["operations"]["op"].is_object());
+    assert!(s.doc()["operations"].get("new").is_none());
     assert_eq!(s.doc()["bindings"], json!({}));
 }
 fn selective_doc() -> Value {
@@ -1527,6 +1538,7 @@ fn terminal(s: &Session, mode: &str) {
         .arg(py)
         .arg(std::env::current_exe().unwrap())
         .arg(mode)
+        .env(task_fixture::KIND_ENV, s.kind)
         .env("OB_CONFIG_DIR", s.path("config"))
         .current_dir(s.dir.path())
         .output()
@@ -2158,7 +2170,7 @@ fn re_adding_the_same_source_is_no_change_even_when_the_kind_rewrites_its_data()
         "doc",
         "api",
         "--kind",
-        "example.openapi@1",
+        "fixture.openapi@1",
         "--data",
         r#"{"fetch":"https://api.example.com/admin/openapi.json"}"#,
     ];
@@ -2175,7 +2187,7 @@ fn re_adding_the_same_source_is_no_change_even_when_the_kind_rewrites_its_data()
             "doc",
             "api",
             "--kind",
-            "example.openapi@1",
+            "fixture.openapi@1",
             "--data",
             r#"{"artifact":{}}"#,
         ])
@@ -2197,7 +2209,7 @@ fn replace_keeps_a_description_the_author_wrote() {
             "doc",
             "api",
             "--kind",
-            "example.openapi@1",
+            "fixture.openapi@1",
             "--data",
             data,
             "--replace",
@@ -2230,13 +2242,13 @@ fn replace_keeps_a_description_the_author_wrote() {
     );
     assert!(
         r.stderr
-            .starts_with("replaced source api (example.openapi@1, Our tasks service, 9 KB)\n")
+            .starts_with("replaced source api (fixture.openapi@1, Our tasks service, 9 KB)\n")
     );
     // Choice 79 (e2e10-evaluator seam 3): ob cannot tell a kept description
     // that differs from the one the kind derives now from one the kind
     // derived from earlier data, so it keeps it and says so, naming both, and
     // removing it takes the kind's.
-    let warning = "warning: source api keeps its description \"Our tasks service\", though example.openapi@1 now derives \"Task Manager Admin API 2.0.0\"\n\
+    let warning = "warning: source api keeps its description \"Our tasks service\", though fixture.openapi@1 now derives \"Task Manager Admin API 2.0.0\"\n\
                    hint: to take the kind's, remove the description of source api in your editor and run the add again\n";
     assert!(r.stderr.contains(&format!("\n{warning}")), "{}", r.stderr);
     assert_eq!(add(fetch, &[]).stderr, format!("no change\n{warning}"));
@@ -2249,7 +2261,7 @@ fn replace_keeps_a_description_the_author_wrote() {
     );
     assert_eq!(
         add(fetch, &["-F", "json"]).json()["warnings"][0]["message"],
-        "source api keeps its description \"Our tasks service\", though example.openapi@1 now derives \"Task Manager Admin API 2.0.0\""
+        "source api keeps its description \"Our tasks service\", though fixture.openapi@1 now derives \"Task Manager Admin API 2.0.0\""
     );
     let mut written = s.doc();
     (written["sources"]["api"].as_object_mut().unwrap()).remove("description");
@@ -2269,7 +2281,7 @@ fn a_kind_named_without_its_prefix_or_version_is_suggested() {
     // said "for check" of a kind this ob knows nothing of.
     let s = Session::new();
     s.put("doc", EMPTY);
-    for (typed, meant) in [("openapi", "example.openapi@1"), ("test@2", "test@1")] {
+    for (typed, meant) in [("openapi", "fixture.openapi@1"), ("test@2", "test@1")] {
         let r = s
             .cmd(&["add", "doc", "api", "--kind", typed, "--data", "{}"])
             .code(3);
@@ -2298,30 +2310,30 @@ fn source_data_that_fails_the_schema_names_each_problem() {
             "doc",
             "s",
             "--kind",
-            "example.openapi@1",
+            "fixture.openapi@1",
             "--data",
             r#"{"fetch":7}"#,
         ])
         .code(2);
     assert_eq!(
         r.stderr.lines().next(),
-        Some("error: example.openapi@1: source data does not satisfy the kind's schema")
+        Some("error: fixture.openapi@1: source data does not satisfy the kind's schema")
     );
     assert!(r.stderr.contains("\n  at /"), "{}", r.stderr);
     assert!(
         r.stderr
-            .ends_with("hint: ob kind example.openapi@1 shows the source-data schema\n")
+            .ends_with("hint: ob kind fixture.openapi@1 shows the source-data schema\n")
     );
 }
 #[test]
 fn output_reaches_a_terminal_in_the_order_written() {
     let s = Session::new();
-    s.put("tasks.obi.json", SAMPLE);
+    s.put("tasks.obi.json", s.sample());
     let merged = s.merged(&["pull", "tasks.obi.json", "--check"]);
     assert_eq!(
         merged,
         format!(
-            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\nhint: ob source pull tasks.obi.json httpApi applies the additions\n{APPLY_CREATE}{APPLY_OTHERS}"
+            "httpApi     fixture.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\nhint: ob source pull tasks.obi.json httpApi applies the additions\n{APPLY_CREATE}{APPLY_OTHERS}"
         )
     );
     // A dry run's diff comes first on a terminal, then the report that
@@ -2332,7 +2344,7 @@ fn output_reaches_a_terminal_in_the_order_written() {
         "{merged}"
     );
     assert!(
-        merged.contains("\nhttpApi   example.openapi@1   read in full\n"),
+        merged.contains("\nhttpApi   fixture.openapi@1   read in full\n"),
         "{merged}"
     );
 }
@@ -2822,17 +2834,21 @@ fn a_schema_only_a_proposal_needs_comes_only_with_that_proposal() {
         .cmd(&["pull", "doc", "s", "--apply=bindings/existing"])
         .code(0);
     assert!(
-        r.stderr
-            .contains("  applied     bindings/existing: declares old's output (non-breaking)\n")
-            && r.stderr
-                .contains("  added       schemas/Only, schemas/Public\n"),
+        r.stderr.contains(
+            "  applied            bindings/existing: declares old's output (non-breaking)\n"
+        ) && r.stderr.contains(
+            "  a pull would add   operations/new, bindings/b\n  added              schemas/Only\n"
+        ),
         "{}",
         r.stderr
     );
+    let written = s.doc();
     assert_eq!(
-        s.doc()["operations"]["old"]["output"],
-        json!({"$ref":"#/schemas/Only"})
+        written["operations"],
+        json!({"old":{"output":{"$ref":"#/schemas/Only"}}})
     );
+    assert_eq!(written["schemas"], json!({"Only":{"type":"integer"}}));
+    assert!(written["bindings"].get("b").is_none());
 }
 
 #[test]
@@ -3196,16 +3212,20 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
         // Only what the run writes: without --apply, the added bindings'.
         let r = s.cmd(&["pull", "doc", "s", "--dry-run"]).code(0);
         assert_eq!(r.stderr.matches("warning: ").count(), 2, "{}", r.stderr);
-        let r = s
-            .cmd(&[
-                "pull",
-                "doc",
-                "s",
-                "--apply=bindings/old.s",
-                "--apply=sources/s",
-                "--dry-run",
-            ])
-            .code(0);
+        let selected = [
+            "pull",
+            "doc",
+            "s",
+            "--apply=bindings/old.s",
+            "--apply=sources/s",
+            "--add",
+            "a.s",
+            "--add",
+            "b.s",
+            "--add",
+            "c.s",
+        ];
+        let r = s.cmd(&[&selected[..], &["--dry-run"]].concat()).code(0);
         assert!(
             r.stderr.ends_with(&warnings("would write", false)),
             "{}",
@@ -3213,21 +3233,7 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
         );
         for format in [&[][..], &["-F", "json"]] {
             put();
-            let r = s
-                .cmd(
-                    &[
-                        &[
-                            "pull",
-                            "doc",
-                            "s",
-                            "--apply=bindings/old.s",
-                            "--apply=sources/s",
-                        ],
-                        format,
-                    ]
-                    .concat(),
-                )
-                .code(0);
+            let r = s.cmd(&[&selected[..], format].concat()).code(0);
             assert!(r.stderr.ends_with(&warnings("wrote", true)), "{}", r.stderr);
         }
     }
@@ -3745,7 +3751,7 @@ fn every_report_of_a_source_command_carries_its_warnings() {
             format!("bindings/n.s: the pull {wrote} binding data that fails typed@1's schema"),
         ]
     };
-    let pull = ["pull", "doc", "s", "--apply=bindings/b"];
+    let pull = ["pull", "doc", "s", "--apply=bindings/b", "--add", "n.s"];
     let dry = found(&[&pull[..], &["--dry-run"]].concat(), 0);
     assert_eq!(dry[0], guard);
     assert_eq!(dry[1..], own("would change", "would write"));
@@ -4942,10 +4948,14 @@ fn the_json_report_names_the_additions_the_run_wrote() {
     // the patch, the report's added being the puller's whole list.
     let s = Session::new();
     let additions = json!({"operations":{"one":{},"two":{}},"bindings":{"one.s":{"operation":"one","source":"s"},"two.s":{"operation":"two","source":"s"}}});
-    let report = json!({"added":[{"binding":"one.s","operation":"one"},{"binding":"two.s","operation":"two"}],"exhaustive":true,"existing":[]});
-    let doc = json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"test@1","data":{"result":{"additions":additions,"report":report}}}}}).to_string();
+    let report = json!({"added":[{"binding":"one.s","operation":"one"},{"binding":"two.s","operation":"two"}],"exhaustive":true,"existing":[{"binding":"held.s","status":"current"}]});
+    let doc = json!({"openbindings":"0.2.0","operations":{"held":{}},"bindings":{"held.s":{"source":"s","operation":"held"}},"sources":{"s":{"kind":"test@1","data":{"result":{"additions":additions,"report":report}}}}}).to_string();
     for (args, wrote) in [
         (&["--add", "two.s"][..], json!(["two.s"])),
+        (&["--apply=bindings/held.s"], json!([])),
+        (&["--apply", "--apply=bindings/held.s"], json!([])),
+        (&["--apply", "--prune"], json!([])),
+        (&["--prune", "--add", "one.s"], json!(["one.s"])),
         (&["--dry-run"], json!(["one.s", "two.s"])),
         (&["--check"], json!([])),
         (&[], json!(["one.s", "two.s"])),

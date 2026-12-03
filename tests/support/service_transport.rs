@@ -20,25 +20,22 @@ pub(super) fn request(url: String) -> Response {
     }
     let mut headers = vec![];
     let generated;
+    let tasks = crate::task_fixture::document(crate::task_fixture::installed_kind());
     let (status, bytes): (u16, &[u8]) = match url.as_str() {
-        "https://api.example.com/.well-known/openbindings" => {
-            (200, include_bytes!("../fixtures/validate/tasks.obi.json"))
-        }
+        "https://api.example.com/.well-known/openbindings" => (200, tasks.as_bytes()),
         // Discovery servers whose media types DISC-S-02 does and does not name.
         "https://json.example/.well-known/openbindings" => {
             headers.push(Header::new(
                 "Content-Type",
                 "Application/JSON; charset=utf-8",
             ));
-            (200, include_bytes!("../fixtures/validate/tasks.obi.json"))
+            (200, tasks.as_bytes())
         }
         "https://octet.example/.well-known/openbindings" => {
             headers.push(Header::new("Content-Type", "application/octet-stream"));
-            (200, include_bytes!("../fixtures/validate/tasks.obi.json"))
+            (200, tasks.as_bytes())
         }
-        "https://untyped.example/.well-known/openbindings" => {
-            (200, include_bytes!("../fixtures/validate/tasks.obi.json"))
-        }
+        "https://untyped.example/.well-known/openbindings" => (200, tasks.as_bytes()),
         "https://api.example.com/openapi.json" => (
             200,
             br#"{"openapi":"3.1.0","info":{"title":"Tasks","version":"1"},"paths":{}}"#,

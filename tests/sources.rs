@@ -489,8 +489,9 @@ fn a_conflict_over_two_schemas_names_the_next_once_the_first_is_applied() {
     );
     let last = pull(&[&format!("--apply=schemas/{two}")]);
     assert!(
-        last.contains("  added       operations/replaceTask, bindings/replaceTask.httpApi\n")
-            && !last.contains("conflict"),
+        last.contains(
+            "  a pull would add   operations/replaceTask, bindings/replaceTask.httpApi\n"
+        ) && !last.contains("conflict"),
         "{last}"
     );
 }
@@ -534,7 +535,7 @@ fn replace_embedded(s: &Session, file: &str, description: &str) {
 }
 
 #[test]
-fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
+fn a_named_apply_settles_the_conflict_and_leaves_the_new_offer_for_a_plain_pull() {
     let s = Session::new();
     embedded(&s, "c.json", V1);
     replace_embedded(&s, "c.json", V3);
@@ -548,8 +549,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
         "{}",
         r.stderr
     );
-    // One pull applies the proposal and then adds what waited on it; the
-    // conflict is not reported again.
+    // The second report offers what waited on the proposal.
     let r = s
         .ob(&[
             "source",
@@ -560,28 +560,29 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
         ])
         .code(0);
     assert!(!r.stderr.contains("conflict"), "{}", r.stderr);
-    // Each row says what it changed; the summary counts what was added
-    // apart from what was applied.
     assert!(
         r.stderr
-            .contains("  applied     schemas/Task: The source now describes this schema differently. (dangerous)\n")
+            .contains("  applied            schemas/Task: The source now describes this schema differently. (dangerous)\n")
             && r.stderr.contains(
-                "  added       operations/searchTasks, bindings/searchTasks.httpApi\nadded 1 operation and 1 binding; applied 1 proposal (1 dangerous); 1 omitted\n"
+                "  a pull would add   operations/searchTasks, bindings/searchTasks.httpApi\napplied 1 proposal (1 dangerous); 1 omitted\n"
             ),
         "{}",
         r.stderr
     );
     let doc = s.json("c.json");
-    assert_eq!(
-        doc["bindings"]["searchTasks.httpApi"]["operation"],
-        "searchTasks"
-    );
+    assert!(doc["bindings"].get("searchTasks.httpApi").is_none());
+    assert!(doc["operations"].get("searchTasks").is_none());
     assert!(
         doc["schemas"]["Task"]["properties"]
             .get("dueDate")
             .is_some()
     );
-    // Pulling again changes nothing.
+    s.ob(&["source", "pull", "c.json", "httpApi"]).code(0);
+    assert_eq!(
+        s.json("c.json")["bindings"]["searchTasks.httpApi"]["operation"],
+        "searchTasks"
+    );
+    // With the addition taken, pulling again changes nothing.
     let before = s.text("c.json");
     let r = s.ob(&["source", "pull", "c.json", "httpApi"]).code(0);
     assert!(
@@ -609,6 +610,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
     let report: Value = serde_json::from_str(&r.stdout).unwrap();
     let pulled = &report["sources"][0];
     assert_eq!(pulled["report"]["omitted"][0]["status"], "conflict");
+    assert_eq!(pulled["appliedAdditions"], json!(["searchTasks.httpApi"]));
     assert_eq!(
         pulled["reportAfterApply"]["added"],
         json!([{"binding":"searchTasks.httpApi","operation":"searchTasks"}])
