@@ -8,14 +8,13 @@ interface in five maps:
                  input and output schemas (JSON Schema 2020-12) for the
                  values a caller sends and receives, plus aliases and
                  examples
-  sources        What its operations are realized through: each an exact
-                 kind, which names how its data and its bindings' data
-                 are read, and that data (an API description, a URL, a
-                 command line, or nothing)
-  bindings       Each a declaration that an operation is realized through
-                 a source, with data read under the source's kind: the
-                 author's claim, which conformance does not judge
-  dependencies   Where the software described consumes an operation,
+  sources        What its operations use to handle calls. Each has a kind
+                 that tells ob how to read the source and binding data.
+                 The data can be an API description, a URL, a command
+                 line, or nothing, depending on the kind.
+  bindings       How a call to an operation reaches its target through
+                 a source. The source's kind reads the binding data.
+  dependencies   Operations the software needs from another provider,
                  optionally limited to some kinds
   schemas        Named JSON Schemas that operations and other schemas
                  reference
@@ -56,16 +55,21 @@ and ob validate checks the result, naming each reference left behind
 with its line and column; ob fmt then makes the layout consistent and
 puts fields in ob's order. The smallest pieces:
 
-  an operation   "archiveTask": {"input": {"$ref": "#/schemas/TaskId"}}
+  an operation   "archiveTask": {"input": {"type": "object",
+                 "properties": {"id": {"$ref": "#/schemas/TaskId"}},
+                 "required": ["id"]}}
                  under operations; its fields are description,
                  deprecated, tags, aliases, input, output and examples
-  an example     "basic": {"input": "t_1"} under the operation's examples;
+  an example     "basic": {"input": {"id": "t_1"}} under its examples;
                  its fields, all optional, are description, input and
                  output, and ob validate --examples checks it
-  a binding      "archiveTask.http": {"operation": "archiveTask",
-                 "source": "httpApi", "data": ...} under bindings, its
-                 data in the form ob kind <kind> gives, which
-                 ob validate --kinds checks
+  a binding      "archiveTask.httpApi": {"operation": "archiveTask",
+                 "source": "httpApi", "data": {"path": "/tasks/{id}",
+                 "method": "delete", "input": {"path": {"id": "id"}}}}
+                 under bindings, for a built-in OpenAPI source and an
+                 operation whose id input member supplies the path parameter.
+                 ob kind <kind> shows the data schema. Run
+                 ob validate --kinds to check the data.
   a dependency   "notifier": {"operation": "notifyAssignee"} under
                  dependencies, naming an operation of the same document;
                  ob merge copies the provider's operation in
@@ -88,16 +92,37 @@ anew, a layout ob fmt keeps, and a key that is already taken loses what
 it held. Keeping an operation's old key among its aliases lets callers
 that know the old name still find it, and, for an operation a pull wrote,
 lets a later pull still match it when the source moves its target, where
-the source's kind matches operations by name. ob source pull does not
-follow a renamed schema: when the source changes that schema, the pull
-proposes the source's name for it again, and its row says which
-references move.
+the source's kind matches operations by name. For a built-in OpenAPI
+kind, pull can follow a renamed schema through the references that
+already point to it. See 'ob help source-updates'.
 
 Removing a part works the same way. A source renamed or changed by hand
 starts with no stored context (ob context --help). To claim a shared
 contract's operation for one of yours, add the contract's name to your
 operation's aliases; ob compat checks the claim.
 
-Each command's help says what it does with these parts, in the
-specification's words; ob help interfaces says where those words come
-from.
+What ob show includes
+
+The overview gives the name and versions, the description, and a list
+of each map's entries. Each operation shows its aliases, bindings and
+dependencies. Descriptions are indented, including their first line.
+
+  operation    key, tags, aliases, description, deprecation, schemas,
+               examples, bindings and dependencies
+  binding      its operation, source, kind, data, deprecation, preference,
+               description and whether it claims repeating a call has
+               the same effect
+  source       its kind, description, data and bindings
+  dependency   its operation, accepted kinds, description and a hint
+               for checking a candidate with ob compat
+  schema       the schema, its $id, and where it is referenced
+
+With -F json, an operation's bindings and dependencies stay in their
+own maps, as in the document. The part's original values and reference
+spellings are kept, with its enclosing indentation removed.
+
+An unknown part gets exit 2 and a suggestion when a name is close. An
+ambiguous operation alias gets exit 3 and lists the matches. Keys
+cannot contain /, so a bare alias or key stays distinct from <map>/<key>.
+Use the full map and key to name a proposal in ob source pull --apply.
+For the rules behind the fields, see 'ob help interfaces'.

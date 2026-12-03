@@ -1,0 +1,142 @@
+How ob calls an operation
+
+The document must conform. See 'ob help documents'. The binding decides
+whether it can take a stream of values. The built-in OpenAPI kinds take
+at most one input value and return at most one output value.
+
+Input: each --input is sent in order; then ob closes the input.
+  --input VALUE   one value (JSON)
+  --input @FILE   each JSON value in the file, read and checked before
+                  the call opens (a pipe or device is read as - is)
+  --input -       each JSON value read from standard input, as it
+                  arrives, until it ends (Ctrl-D on Unix terminals)
+  no --input      nothing; ob closes the input at once
+
+Checks: each input value is checked against the input schema before it is
+sent, and each output value against the output schema as it arrives; a
+side with no schema is not checked. Inline values, a file's values and the
+first value from -, a pipe or a device are checked before ob asks for
+context or opens the call: one that is not JSON is bad input (exit 2), and
+one that fails, or whose check gives no verdict, is refused (exit 3);
+either way nothing is sent. A later value from -, a pipe or a device is
+checked as it is read, after the call opened: one that fails ends the call
+with ERR_OPERATION_VALIDATION_FAILED, one with no verdict with
+ERR_SCHEMA_UNRESOLVED, and the call may have taken effect (exit 1). An
+output value that fails or gets no verdict ends the call the same way.
+ob never fetches a schema: when the input or output schema refers, even
+indirectly, to one the document does not contain, ob refuses before
+sending (ERR_EXTERNAL_SCHEMA), names each, and gives the ob bundle command
+that embeds them, through ob show for a document read from a URL.
+
+When no alternative of an anyOf or oneOf accepts a value, ob uses the
+detail the schema evaluator gives to report failures from the alternative
+that reached deepest into the value. ob says when that detail is
+incomplete. If alternatives tie on depth, ob takes the one with fewer
+reported problems, then the first. With several matching oneOf alternatives,
+ob reports that more than one matched.
+
+Choosing a binding: --binding names one, by its key or by its source's
+key, which names the operation's binding through that source (when there
+are several there, ob lists them and stops, exit 3). Repeat it to give an
+ordered list: ob uses the first one whose kind it can invoke and says
+which one carried the call. The list is not failover: ob chooses before
+the call, and when the call through the chosen binding fails, it does not
+try the next one. A binding of another operation, a list with none ob can
+invoke, and an operation with no binding ob can invoke are all
+ERR_BINDING_NOT_FOUND (exit 2); for an operation the document only
+uses as a dependency, the message names that dependency; any other key
+gets the close one or the list. ob never uses a binding you did not name.
+Without --binding, ob uses the operation's only binding it can invoke; if
+there are several, it lists them (ERR_BINDING_SELECTION_REQUIRED, exit 3).
+Preference and deprecation are shown, never used to choose; ob warns
+before a call through a deprecated operation or binding.
+
+Context: what a binding needs beyond the input, such as a credential,
+comes from what is stored for the binding's source (ob context --help says
+how ob asks, stores, and treats a delegate), or from --context for this
+call alone: a JSON object from @FILE or standard input, used in place of
+the stored context, never merged with it. Inline JSON is refused, since
+context holds secrets. A document read from standard input has no stored
+context: give --context. A binding that lacks something answers
+CONTEXT_REQUIRED, with a message and the schema of what to supply. A
+server can ask for new credentials after receiving a request. At a
+terminal ob asks for them, offers to store the answer, and tries again.
+Otherwise, or with --no-input, it stops (exit 3) and gives the
+ob context set command or --context for one call.
+Since set replaces what is stored, the hint names the members the stored
+object lacks and those it holds that the challenge does not ask for.
+
+Before a call that runs something the source's or the binding's data
+names, such as a command, ob says what a call under the kind does, as ob
+kind <kind> shows it, and asks; --yes answers for a script, and --no-input
+refuses the call.
+
+--timeout gives the call a deadline, which ob keeps itself. It covers
+everything the call does, reading the document and asking delegates
+included, and it pauses while ob waits for a person: answering a
+challenge, confirming a call that executes, or typing --context - at a
+terminal. When it passes while ob is still reading the document, ob cannot
+read it (exit 2), and no call was sent; after that, ob cancels the call,
+which ends with ERR_CANCELLED (exit 1; 4 with --preflight).
+
+Without --timeout, ob sets no deadline for the whole call. Reading a
+document by URL has a 30-second limit, as does each HTTP request of the
+built-in OpenAPI kinds. With --timeout, the call's deadline replaces that
+per-request limit and can shorten the document read. Each request still
+has a 10-second connection limit
+(including TLS) and a 32 MiB response body limit. ob names the request limit
+it detects in the error.
+
+Errors: an error's message goes to standard error and, when the failure has
+a code, ends with it: one the interfaces define for the call, such as
+ERR_BINDING_NOT_FOUND or CONTEXT_REQUIRED; one the kind defines, such as
+openbindings.openapi.status for an error status the binding does not map;
+or one of ob's own, such as ERR_DOCUMENT_UNREADABLE. See
+'ob help interfaces' for the codes. When a request could not reach the
+service, ob can suggest other usable bindings. Argument errors may have
+no code. ob names the chosen binding on standard error.
+
+--frames prints every frame of the call on standard output instead of the
+output values, one JSON object per line, as the interfaces define them and
+with nothing added: each output, the binding closing its input early, and
+the final complete or error frame. Every failure with a code ends with its
+error frame, carrying the code and any data, such as a CONTEXT_REQUIRED
+challenge, but not ob's message; one with none prints no frame.
+
+The built-in OpenAPI kinds report the status and any Retry-After value
+on the error line when a status has no mapping or a response cannot become
+a value. ob shows the server's Retry-After value, with masking and a limit
+of 64 bytes of the original. Below it, ob shows a masked excerpt from up
+to 1024 bytes of content, or the byte count if the content is not UTF-8
+text. The content line appears when the kind supplies content to show.
+
+ob masks every credential the call held or sent, at any length. It masks
+values sent as header, cookie or query parameters when they are at least
+eight characters long, including their decoded forms where applicable.
+The status, Retry-After and excerpt stay on standard error, including
+with --frames. ob does not retry the request or wait on Retry-After.
+
+--preflight leaves the operation uncalled. It prints one line of JSON with
+binding and source, the keys the answer is about, and challenge, what the
+binding knows it will ask for (message and schema) exactly as it returned
+it, or null when it knows of nothing. Preflight gets the context the call
+would get, so once the stored context or --context holds what the binding
+needs, it answers null. At a terminal it also acquires what is missing and
+offers to store it; otherwise, when something is missing, it prints the
+error: line ob invoke would print, and how to supply it (exit 3). It is
+advice. Exit 0 means preflight found no known unmet requirement. The
+service can still ask for something when the operation actually runs.
+
+For example, listTasks from a built-in OpenAPI source named httpApi
+can ask for a bearer token. Read the challenge's JSON schema to see
+what to supply. To see just its message and the two keys:
+
+  ob invoke tasks.obi.json listTasks --preflight |
+    jq '{binding, source, message: .challenge.message}'
+
+With no context stored, this shows binding listTasks.httpApi, source
+httpApi and the message "Supply the credentials of one of the operation's
+security alternatives for https://api.example.com." ob exits 3 and prints
+the error and a hint on standard error. Use the suggested ob context set
+command to store the answer, or --context @FILE for one call.
+See 'ob help credentials'.

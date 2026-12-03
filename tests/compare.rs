@@ -475,12 +475,10 @@ fn summary_cut(page: &str) -> String {
         "Print help (see more with '--help')",
     ) + "\n"
 }
-/// The pages are the draft's (help/documents.md, PROVENANCE.json): compat
-/// exits 1 when an incompatibility sits beside an indeterminate comparison
-/// (choice 35), and merge describes the both-ways binding rule and
-/// bindingsSkipped, in R12's words.
+/// The command pages match their fixtures and the merge topic explains
+/// bindings skipped because the schemas are compatible in one direction.
 #[test]
-fn help_prints_the_drafted_pages() {
+fn help_prints_the_compare_pages() {
     let f = Files::new();
     for (cmd, page) in [
         ("compat", include_str!("fixtures/compare/compat-page.txt")),
@@ -496,7 +494,8 @@ fn help_prints_the_drafted_pages() {
             assert!(!page.contains(retired), "{cmd}: {retired}");
         }
     }
-    assert!(include_str!("fixtures/compare/merge-page.txt").contains("bindingsSkipped"));
+    let merging = f.run(&["help", "merging"], 0);
+    assert!(stdout(&merging).contains("bindingsSkipped"));
     let topic = f.run(&["help", "exit-codes"], 0);
     assert!(!stdout(&topic).contains("warns when that hides a definite no"));
 }

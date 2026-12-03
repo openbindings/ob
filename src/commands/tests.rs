@@ -648,7 +648,7 @@ fn invoke_parses_without_an_operation() {
 fn validate_page_explains_the_revision_this_build_applies() {
     let page = page_text(&["validate"]);
     let line = format!(
-        "the specification ob\nchecked it against, such as:\n\n  tasks.obi.json: conformant (OpenBindings {}, revision {})",
+        "the rules ob used:\n\n  tasks.obi.json: conformant (OpenBindings {}, revision {})",
         openbindings::APPLIED_SPEC_RELEASE,
         &openbindings::APPLIED_SPEC_REVISION[..7]
     );
@@ -668,25 +668,25 @@ fn page_text(path: &[&str]) -> String {
         .to_string()
 }
 
-/// Command pages are CLI-shaped (e2e2-newcomer): no section numbers and
-/// no interface operation names outside ob help interfaces and the
-/// delegate pages, whose subject the interfaces are; and no page of 180
-/// lines or more.
-#[test]
-fn command_pages_use_plain_words_and_stay_short() {
+fn full_help_pages() -> Vec<(String, String)> {
     fn walk(command: &Command, path: &str, out: &mut Vec<(String, String)>) {
         for sub in command.get_subcommands() {
             let path = format!("{path} {}", sub.get_name());
-            if path.starts_with("ob help") {
-                continue;
-            }
             let mut page = sub.clone().disable_help_subcommand(true);
             out.push((path.clone(), page.render_long_help().to_string()));
-            walk(sub, &path, out);
+            if path != "ob help" {
+                walk(sub, &path, out);
+            }
         }
     }
     let mut pages = vec![("ob".to_owned(), ROOT_HELP.to_owned())];
     walk(&root(), "ob", &mut pages);
+    pages
+}
+
+/// Each command page uses plain language and fits under 100 lines.
+#[test]
+fn command_pages_use_plain_words_and_stay_short() {
     let jargon = [
         "§",
         "checkSource",
@@ -697,8 +697,12 @@ fn command_pages_use_plain_words_and_stay_short() {
         "Source Puller's",
         "Binding Invoker's",
         "Operation Invoker's",
+        "neither realized nor consumed",
+        "consumption point",
+        "as a realization of",
+        "dependencies that consume it",
     ];
-    for (path, page) in &pages {
+    for (path, page) in full_help_pages() {
         let about_interfaces = path.starts_with("ob delegate");
         for word in jargon {
             assert!(
@@ -707,12 +711,69 @@ fn command_pages_use_plain_words_and_stay_short() {
             );
         }
         let lines = page.lines().count();
-        assert!(lines < 180, "{path}: {lines} lines");
+        assert!(lines < 100, "{path}: {lines} lines");
     }
-    for (topic, text) in TOPICS {
+    for &(topic, text) in TOPICS {
         if topic != "interfaces" {
             assert!(!text.contains('§'), "ob help {topic}");
         }
+        let lines = text.lines().count();
+        assert!(lines <= 150, "ob help {topic}: {lines} lines");
+    }
+}
+
+#[test]
+fn help_references_resolve_and_topics_are_listed() {
+    let root = root();
+    let help = root.find_subcommand("help").unwrap();
+    let mut pages = full_help_pages();
+    for &(name, text) in TOPICS {
+        assert!(root.find_subcommand(name).is_none(), "topic shadows {name}");
+        assert!(
+            help.find_subcommand(name).is_some(),
+            "missing ob help {name}"
+        );
+        assert!(
+            ROOT_HELP
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(name)),
+            "{name} missing from the root page"
+        );
+        pages.push((format!("ob help {name}"), text.to_owned()));
+    }
+    for (page, text) in pages {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for reference in text.split("ob help ").skip(1) {
+            let name = reference
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .next()
+                .unwrap();
+            if name.is_empty() {
+                continue;
+            }
+            assert!(
+                help.find_subcommand(name).is_some(),
+                "{page} points to missing help: {reference}"
+            );
+        }
+    }
+}
+
+#[test]
+fn root_help_topic_descriptions_align() {
+    let (_, topics) = ROOT_HELP.split_once("\nHelp topics:\n").unwrap();
+    let mut columns = topics
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .map(|line| {
+            let (_, description) = line.trim_start().split_once(' ').unwrap();
+            let description = description.trim_start();
+            assert!(!description.is_empty(), "{line}: missing description");
+            (line, line.len() - description.len())
+        });
+    let (_, column) = columns.next().unwrap();
+    for (line, start) in columns {
+        assert_eq!(start, column, "{line}");
     }
 }
 
@@ -725,39 +786,32 @@ fn command_pages_use_plain_words_and_stay_short() {
 #[test]
 fn pages_describe_the_merged_service_and_compare_behaviour() {
     let invoke = page_text(&["invoke"]);
-    let exit = invoke.split("Exit status:").nth(1).unwrap();
-    let (two, three) = (
-        exit.split("\n  3 ").next().unwrap(),
-        exit.split("\n  3 ").nth(1).unwrap(),
-    );
-    assert!(two.contains("no binding ob can invoke"));
-    assert!(two.contains("a service the\n       binding could not reach"));
-    assert!(!three.contains("no binding ob can invoke"));
-    assert!(
-        three.contains(
-            "an inline or file input\n       value, or a first value from -, that failed"
-        )
-    );
-    assert!(invoke.contains(
+    let exit = invoke.split_once("Exit status:").unwrap().1;
+    let (two, three) = exit.split_once("\n  3 ").unwrap();
+    assert!(two.contains("no usable binding"));
+    assert!(two.contains("a service the binding could not reach"));
+    assert!(!three.contains("no usable binding"));
+    assert!(three.contains("the document or initial input failed a check"));
+
+    let invoking = topic("invoking").unwrap();
+    assert!(invoking.contains(
         "Inline values, a file's values and the\nfirst value from -, a pipe or a device are checked before"
     ));
-    // e2e5 consumer F8: every failure with a code has its frame.
-    assert!(invoke.contains(
-        "Every failure with a code ends with its\nerror frame, carrying the code and any data, such as a CONTEXT_REQUIRED\nchallenge, but not ob's message; one with none prints no frame."
+    assert!(invoking.contains(
+        "Every failure with a code ends with its\nerror frame, carrying the code and any data"
     ));
-    assert!(invoke.contains("error: listTasks.http needs context that is not stored"));
+    assert!(invoking.contains("but not ob's message"));
+    assert!(invoking.contains("binding listTasks.httpApi"));
     let set = page_text(&["context", "set"]);
     assert!(!set.contains("which the hint names"));
     assert!(set.contains("lists the document's\nsources"));
-    // Round four: compat's JSON issue says what the text says, with its
-    // parts as members, and each side names whose callers it breaks.
-    let compat = page_text(&["compat"]);
-    assert!(!compat.contains("detail carries it verbatim"));
-    assert!(!compat.contains("candidate does not allow"));
-    assert!(compat.contains("detail (the text's words)"));
-    assert!(compat.contains("breaks the callers of <shared-contract> served by <obi>"));
-    assert!(compat.contains("input_incompatible"));
-    assert!(page_text(&["validate"]).contains("naming the rules (OBI-01 to OBI-14)"));
+
+    let compatibility = topic("compatibility").unwrap();
+    assert!(!compatibility.contains("detail carries it verbatim"));
+    assert!(compatibility.contains("detail (the text's words)"));
+    assert!(compatibility.contains("breaks the callers of <shared-contract> served by <obi>"));
+    assert!(compatibility.contains("input-incompatible"));
+    assert!(page_text(&["validate"]).contains("naming the rules\n(OBI-01 to OBI-14)"));
 }
 
 /// The pages describe what the round-four service seat changed: an error
@@ -771,7 +825,11 @@ fn pages_describe_the_round_four_service_behaviour() {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let invoke = words(&["invoke"]);
+    let invoke = topic("invoking")
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(invoke.contains("when the failure has a code, ends with it"));
     assert!(!invoke.contains("and ends with its code"));
     // A stored member the challenge does not ask for is named as such, not
@@ -820,15 +878,23 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     assert!(documents.contains("refuse a file that declares no OpenBindings version"));
     assert!(documents.contains("<doc> after the change"));
     assert!(page_text(&["fmt"]).contains("ob formats OBIs only"));
-    assert!(page_text(&["kind"]).contains("(executes nothing on this machine)"));
+    assert!(
+        topic("kind-support")
+            .unwrap()
+            .contains("(executes nothing on this machine)")
+    );
     let pull = page_text(&["source", "pull"]);
-    assert!(pull.contains("left out as a conflict"));
+    assert!(
+        topic("source-updates")
+            .unwrap()
+            .contains("left out as a conflict")
+    );
     // The CI example checks in a second step, after && (item 47), once a
     // re-add's dry run finds the source unchanged (panel g16, Opus 2).
     assert!(pull.contains("jq -e '.change == \"no-change\"' > /dev/null &&\n"));
     assert!(pull.contains("    ob source pull tasks.obi.json httpApi --check"));
     assert!(!pull.contains("headed as --check heads its report"));
-    assert!(page_text(&["source", "add"]).contains("did-you-mean"));
+    assert!(topic("adding-sources").unwrap().contains("did-you-mean"));
 }
 
 /// ob help documents says what a name that identifies nothing gets.
@@ -854,9 +920,12 @@ fn pages_describe_the_round_five_edits_behaviour() {
 #[test]
 fn pages_describe_the_round_five_follow_up_edits_behaviour() {
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let fmt = words(&page_text(&["fmt"]));
+    let fmt = words(topic("formatting").unwrap());
     assert!(!fmt.contains("the one ob's edits write"));
-    assert!(fmt.contains("Rewrite each document in its own whitespace and ob's field order"));
+    assert!(
+        words(&page_text(&["fmt"]))
+            .contains("Rewrite each document in its own whitespace and ob's field order")
+    );
     assert!(
         fmt.contains("do not reformat it: they lay out only what they insert, in its whitespace")
     );

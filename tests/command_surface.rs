@@ -50,7 +50,7 @@ fn help_and_version_work_without_a_document() {
     assert!(short.contains("\nArguments:\n  <obi> "));
     assert!(!short.contains("Exit status:") && long.contains("Exit status:"));
     assert!(short.ends_with("\n\n  See 'ob help exit-codes'.\n"));
-    assert!(long.contains("  - Proposals: a binding") && !short.contains("  - Proposals:"));
+    assert!(long.contains("See 'ob help source-updates'") && !short.contains("source-updates"));
     // The version line names the specification release and revision this
     // ob applies, which CI records (choice 3).
     let output = ob().arg("--version").output().unwrap();
@@ -799,8 +799,8 @@ fn the_exit_codes_topic_says_what_several_documents_leave_written() {
     let (_, topic, _) = run_in(path, &["help", "exit-codes"]);
     let prose = topic.split_whitespace().collect::<Vec<_>>().join(" ");
     for said in [
-        "3 refused: ob understood the request and declined it; nothing was written but the \
-         other documents ob fmt was given,",
+        "3 refused: ob understood the request and declined it. A refused edit leaves that \
+         document as it was.",
         "Given several documents, ob validate and ob fmt take each on its own, and the most \
          serious status wins: 2, then 3, then 1, then 4, then 0.",
         "so it can exit 2 or 3 having written files;",
@@ -895,8 +895,10 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         "JSON carries every fact the text shows, though not words ob derives from members it \
          holds whole, such as a pull row's summary of a proposal: each report's warnings array \
          holds every warning: line the run printed, its message and, indented below it in \
-         text, its details. hint: lines, progress lines and questions are not facts of the \
-         result and stay text.",
+         text, its details.",
+        "When a capped warning lists more than eleven like details, text shows the first ten \
+         and how many more there are. JSON lists every detail.",
+        "hint: lines, progress lines and questions are not facts of the result and stay text.",
         // What a failure's JSON holds beside its code (choice 77).
         "for a document ob could not read, reason, such as not-found, sign-in, http-status, \
          unreachable or deadline, and status, the HTTP status when a server answered",
@@ -960,8 +962,7 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         ),
         (
             "obi",
-            "when the source changes that schema, the pull proposes the source's name for it \
-             again, and its row says which references move.",
+            "pull can follow a renamed schema through the references that already point to it.",
         ),
     ] {
         let (_, page, _) = run_in(path, &["help", topic]);

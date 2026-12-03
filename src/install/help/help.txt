@@ -3,11 +3,8 @@ Print help for a command or a topic
 Usage: ob help [<command>...]
 
 Print the full help of a command, named by its words (ob help source
-pull), or a help topic: obi (what an OBI contains, and which command does
-what), documents (paths, standard input and URLs), exit-codes (what each
-exit status means), output (text and JSON output) and interfaces (the
-specification and interfaces ob follows, and the names it gives them).
-With no argument, print ob's root help, as ob --help does.
+pull), or a topic such as ob help credentials. With no argument, print
+the root page, which lists every command and topic.
 
 'ob <command> --help' prints the same full page, and 'ob <command> -h'
 a summary cut from it: its usage, its first paragraph, its commands on a
@@ -15,8 +12,7 @@ group's page, its arguments, options and examples. 'ob help <command>
 -h' prints that summary too.
 
 Arguments:
-  <command>...    A command's words, such as source pull, or a topic:
-                  obi, documents, exit-codes, output, interfaces
+  <command>...    A command's words, such as source pull, or a topic name
 
 Options:
   -h, --help    Print help (see a summary with '-h')

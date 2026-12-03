@@ -1,0 +1,74 @@
+Kind descriptions and providers
+
+A kind is the exact string a source carries to say how its data and its
+bindings' data are read. Kinds are compared whole: local.openapi-3.1.r3
+and local.openapi-3.0.r3 are unrelated kinds, and so are two strings that
+differ only in case. Support is per exact kind and per operation, built
+in or through a delegate: check (ob source add), pull (ob source pull)
+and invoke (ob invoke) are supported separately, so ob may support a kind
+for invoke and not for pull (see 'ob help interfaces'). ob kind reports what this installation can do with a kind; it
+never judges a document, which may use any kind.
+
+This ob has two kinds built in, local.openapi-3.1.r3 for OpenAPI 3.1
+documents and local.openapi-3.0.r3 for OpenAPI 3.0 documents, and the
+HTTP APIs they describe. They are previews under private names: how
+their operations take input, report error responses and use credentials
+may change, and a changed kind takes a new name. Other kinds come
+through delegates (ob delegate --help).
+
+Listing. Each kind is shown with the operations it is supported for and
+whether that support is built in or comes from a delegate, given by its
+registration ID; a kind supported by more than one provider is listed
+once for each. For a delegate, the list is what the delegate advertises.
+When a delegate cannot be asked, ob lists the rest and warns, naming it.
+-F json prints kinds (kind, supports as the interfaces' operation keys,
+provider: built-in or a delegate's registration ID, and preview: true
+for a preview kind) and unasked, the delegates that could not be asked
+(delegate, reason, message, and code where the failure has one).
+
+Describing. ob consults one provider's descriptor for the kind: the one
+it would pull the kind with, or, where nothing pulls it, invoke it with.
+It shows a description of what the kind reads and how its bindings reach
+their targets, every line indented two spaces, the first too, so no line
+a delegate gives passes for one of ob's; the operations the provider
+supports it for, and for each what it does, in one sentence, ending
+(executes nothing on this machine) or (executes what its data names):
+its check (ob source add asks before a check that executes), its pull
+(ob source pull asks before a pull that executes) and a call under it
+(ob invoke asks before a call that executes); then its source-data
+schema and its binding-data schema, which ob source add prompts from and
+ob validate --kinds checks against. An agent fills them as it fills any
+JSON Schema. The built-in OpenAPI kinds say (built in, preview), how an
+operation's input becomes a request (the native request of path, query,
+header, cookie and body, or a member map in the binding naming the input
+member for each part) and how responses become its output (a 2xx's
+content; another status fails the call unless the binding's failure
+lists it).
+
+Last, for each job, pull and invoke, the provider ob would use and why,
+under the rule in 'ob help delegation': the only one that supports the
+kind (where a delegate could not be asked, the only one that answered
+for it), the higher preference, built-in support first at equal
+preference, or the earlier registration. A delegate that could not be
+asked, or whose description of the kind fails or lacks the job, is
+passed over with a warning, and the next in rank is used; it is named,
+with whether its preference might have ranked it first.
+
+-F json prints the provider's description exactly as returned (kind,
+description, supports, check, pull and invoke, each with description and
+executes and present exactly when supports names its operation,
+sourceData, bindingData) with provider added (built-in, or the
+delegate's registration ID), preview: true for a preview kind, and jobs:
+for pull and invoke, job, provider (absent when nothing supports the
+kind for it), reason (only-supporter, higher-preference, built-in-at-tie
+or earlier-registration) and candidates in rank order, each with
+provider, preference (0 for built-in) and supported, or answered false
+with a reason, message and code for a delegate that could not be asked.
+
+A kind nothing supports is a definite no, not an error: ob prints the
+kind with nothing in its supports (Supports none, or supports empty in
+JSON) and exits 1, with a hint naming a supported kind whose name is
+close, and no provider lines, since there is nothing to choose. When
+nothing that could be asked supports it but a registered delegate could
+not be asked, ob cannot answer: it prints no report, warns about the
+delegate, and exits 4 with an error.

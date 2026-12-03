@@ -72,6 +72,9 @@ and is not kept.
 
 ### Changed
 
+- Keep command help under 100 lines and link to topics for detailed
+  rules, limits and reports. Update the OpenAPI call and context examples
+  for the built-in kinds.
 - `ob source pull --check` passes an OpenAPI binding with a note when the
   puller finds that only members it cannot judge differ. The report still
   lists the binding as unassessed with its reason.

@@ -18,12 +18,38 @@ pub(crate) fn page_summary(command: &Command) -> String {
 
 use clap::{Arg, ArgAction, Command, ValueHint};
 
-const TOPICS: [(&str, &str); 5] = [
+const TOPICS: &[(&str, &str)] = &[
     ("obi", include_str!("../install/help/obi.txt")),
     ("documents", include_str!("../install/help/documents.txt")),
     ("exit-codes", include_str!("../install/help/exit-codes.txt")),
     ("output", include_str!("../install/help/output.txt")),
     ("interfaces", include_str!("../install/help/interfaces.txt")),
+    ("validation", include_str!("../install/help/validation.txt")),
+    (
+        "compatibility",
+        include_str!("../install/help/compatibility.txt"),
+    ),
+    ("merging", include_str!("../install/help/merging.txt")),
+    ("schemas", include_str!("../install/help/schemas.txt")),
+    ("formatting", include_str!("../install/help/formatting.txt")),
+    (
+        "adding-sources",
+        include_str!("../install/help/adding-sources.txt"),
+    ),
+    (
+        "source-updates",
+        include_str!("../install/help/source-updates.txt"),
+    ),
+    ("invoking", include_str!("../install/help/invoking.txt")),
+    (
+        "credentials",
+        include_str!("../install/help/credentials.txt"),
+    ),
+    (
+        "kind-support",
+        include_str!("../install/help/kind-support.txt"),
+    ),
+    ("delegation", include_str!("../install/help/delegation.txt")),
 ];
 
 pub(crate) fn topic(name: &str) -> Option<&'static str> {
@@ -64,7 +90,7 @@ pub(crate) fn root() -> Command {
                 .override_help(include_str!("../install/help/help.txt").trim_end()),
         )
         .subcommands(commands.iter().map(help_branch))
-        .subcommands(TOPICS.map(|(name, text)| {
+        .subcommands(TOPICS.iter().map(|&(name, text)| {
             Command::new(name)
                 .about("Help topic")
                 .override_usage(HELP_USAGE)

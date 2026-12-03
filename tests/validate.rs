@@ -2691,7 +2691,7 @@ fn a_closed_output_pipe_ends_quietly_and_keeps_the_verdict() {
 // ---- Help
 
 #[test]
-fn help_prints_the_drafted_page() {
+fn help_prints_the_validate_page() {
     let dir = Dir::new();
     // validate reads any URL as R1 says, so its page carries no notice.
     let help = dir.run(&["validate", "--help"]).stdout;

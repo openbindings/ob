@@ -12,9 +12,11 @@ Commands that read a document take it as <obi>:
 
 Commands that change a document take a path, or - to read standard input
 and write the result to standard output. To keep a copy of a published
-document, save its bytes to a new file: ob show <url> -F json > <file>
-(the shell empties the file before ob runs, so a failed fetch would
-empty a copy you kept).
+document without overwriting your copy on a failed fetch, save it to a
+new file and move it into place after ob succeeds:
+
+  ob show https://api.example.com -F json > tasks.new.json \
+    && mv tasks.new.json tasks.obi.json
 
 A path that starts with -, such as -h.obi.json, is written
 ./-h.obi.json, or given after --, so that ob does not read it as an
@@ -59,10 +61,17 @@ $XDG_CONFIG_HOME/ob, or ~/.config/ob when XDG_CONFIG_HOME is not set.
 OB_CONFIG_DIR points ob at another directory for all of it, kept there
 as plain files.
 
-Versions: this ob reads OpenBindings 0.2. A document declaring another line,
-or a prerelease such as 0.2.0-rc.1, is never checked against 0.2's rules:
-ob show -F json prints its bytes, unchanged, and every other command
-refuses it (exit 3).
+Versions: this ob reads OpenBindings 0.2. For a document declaring
+another line or a prerelease such as 0.2.0-rc.1, ob show -F json prints
+the whole document's bytes unchanged. With a named part or in text,
+ob show refuses it (exit 3). Commands that need to read the document
+as an OBI also refuse that version.
+
+Showing drafts: ob show can read an object that breaks document rules.
+If it cannot read the input as a JSON object under OBI-01, it gives a
+finding and a hint to run ob validate (exit 2). OBI-01 requires UTF-8
+and excludes a byte-order mark, repeated member names and unpaired
+surrogate escapes.
 
 Changing a document: ob init, ob merge, ob bundle, ob fmt, ob source add
 and ob source pull change one. They write it in place (or filter - to
