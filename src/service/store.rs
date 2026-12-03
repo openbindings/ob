@@ -222,6 +222,7 @@ impl Unlisted {
         }
     }
 }
+#[derive(Clone)]
 pub(crate) struct Key {
     pub document: String,
     pub source: String,
@@ -799,6 +800,49 @@ impl Store {
             }
         }
         Ok((entries, unlisted))
+    }
+    /// The keys of the records stored for `key`'s source and entry under
+    /// another document: where its context was kept before the document
+    /// was moved or copied (Decision panel 2026-12-02, item 55).
+    pub(crate) fn elsewhere(&self, key: &Key) -> Result<Vec<Key>> {
+        let (found, _) = self.list(None, |record, _, _| record)?;
+        Ok((found.into_iter())
+            .filter(|record| {
+                record.document != key.document
+                    && record.source == key.source
+                    && key.entry.is_some()
+                    && record.entry == key.entry
+            })
+            .collect())
+    }
+    /// Move the record stored for `from` to `to`, the same source and entry
+    /// under another document, with the choices stored for its operations.
+    /// None, and nothing moved, when `to` has a record by now or the record
+    /// no longer matches `from`.
+    pub(crate) fn relocate(&self, from: &Key, to: &Key) -> Result<Option<Found>> {
+        let _lock = self.lock(true)?;
+        let read = |key: &Key| {
+            (self.read(&record_id(&key.document, &key.source)))
+                .map_err(|unread| unread.stored_for(&key.document, &key.source))
+        };
+        if from.source != to.source || from.entry != to.entry || read(to)?.is_some() {
+            return Ok(None);
+        }
+        let Some((record, at)) = read(from)?.filter(|(record, _)| from.matches(record)) else {
+            return Ok(None);
+        };
+        let damaged = |unread: Unread| unread.stored_for(&from.document, &from.source);
+        let found = Found {
+            context: record.context(&at).map_err(damaged)?,
+            choices: record.choices(&at).map_err(damaged)?,
+        };
+        self.set_locked(to, &found.context, Some(&found.choices))?;
+        if let Err(error) = self.remove_locked(&from.document, &from.source) {
+            // Kept under one document only: the new record goes again.
+            let _ = self.remove_locked(&to.document, &to.source);
+            return Err(error);
+        }
+        Ok(Some(found))
     }
     /// What a record ob cannot read was stored for, where that can be told.
     fn stored_for(&self, id: &str) -> Option<(String, String)> {

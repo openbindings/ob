@@ -786,3 +786,116 @@ fn a_server_chosen_for_one_operation_stays_with_it() {
         )
     );
 }
+
+/// Decision panel 2026-12-02, item 55: a moved document finds no context
+/// stored under its new path, and at a terminal ob offers to move the
+/// record its old path left, the choices stored for its operations with
+/// it. Without a terminal it asks nothing and stops as before.
+#[cfg(unix)]
+#[test]
+fn a_moved_document_is_offered_the_context_it_left() {
+    let d = Dir::new();
+    d.api(&[
+        ("pick", "secured:api_key|bearer"),
+        ("other", "secured:api_key|bearer"),
+    ]);
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
+    )
+    .exact(0, "", "stored context for api s\n");
+    let r = terminal(
+        &d,
+        &["invoke", "api", "pick"],
+        &[("> ", "2"), ("[Y/n] ", "y")],
+    );
+    assert_eq!(
+        r.value()["security"],
+        serde_json::json!(["bearer"]),
+        "{}",
+        r.err
+    );
+    fs::create_dir(d.path("moved")).unwrap();
+    fs::rename(d.path("api"), d.path("moved/api")).unwrap();
+    let r = d.run(&["invoke", "moved/api", "pick"], "");
+    assert_eq!(r.code, 3, "{}", r.err);
+    assert!(!r.err.contains("Move it"), "{}", r.err);
+    let r = terminal(&d, &["invoke", "moved/api", "pick"], &[("[y/N] ", "y")]);
+    assert_eq!(
+        r.value()["security"],
+        serde_json::json!(["bearer"]),
+        "{}",
+        r.err
+    );
+    assert_eq!(
+        r.err,
+        "using binding pick\nContext is stored for source s of api, which no longer has this entry. Move it to moved/api? [y/N] y\nmoved the context stored for api s to moved/api\n"
+    );
+    let r = d.run(&["invoke", "moved/api", "pick"], "");
+    assert_eq!(
+        (r.err.as_str(), &r.value()["security"]),
+        ("using binding pick\n", &serde_json::json!(["bearer"]))
+    );
+    let listed = d.run(&["context", "list"], "");
+    assert!(
+        listed.out.contains("moved/api")
+            && listed.out.contains("; for operation pick: security ")
+            && !listed.out.lines().any(|line| line.starts_with("api ")),
+        "{}",
+        listed.out
+    );
+}
+
+/// Decision panel 2026-12-02, item 55: the original of a copied document
+/// still has its source, so its record stays where it is, and the copy is
+/// asked for context as any document with none stored. A person who says
+/// no to moving a record is asked for context the same way.
+#[cfg(unix)]
+#[test]
+fn a_copy_is_not_offered_the_context_of_its_original() {
+    let d = Dir::new();
+    d.api(&[("call", "secured:api_key")]);
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"credentials":{"https://api.test":{"api_key":"good-k"}}}"#,
+    )
+    .exact(0, "", "stored context for api s\n");
+    fs::copy(d.path("api"), d.path("copy")).unwrap();
+    let r = terminal(
+        &d,
+        &["invoke", "copy", "call"],
+        &[("api_key (not echoed):", "good-copy"), ("[Y/n] ", "n")],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(!r.err.contains("Move it"), "{}", r.err);
+    fs::rename(d.path("api"), d.path("moved")).unwrap();
+    let r = terminal(
+        &d,
+        &["invoke", "moved", "call"],
+        &[
+            ("[y/N] ", "n"),
+            ("api_key (not echoed):", "good-new"),
+            ("[Y/n] ", "n"),
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(
+        r.err.contains("Context is stored for source s of api, which no longer has this entry. Move it to moved? [y/N] n\n"),
+        "{}",
+        r.err
+    );
+    let listed = d.run(&["context", "list", "-F", "json"], "");
+    let listed: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
+    let documents: Vec<_> = (listed["contexts"].as_array().unwrap().iter())
+        .map(|record| {
+            record["document"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(documents, ["api"]);
+}

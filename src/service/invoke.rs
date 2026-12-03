@@ -494,6 +494,7 @@ async fn execute(
         candidates: Default::default(),
         replaced: Default::default(),
         asked: Default::default(),
+        looked_elsewhere: Default::default(),
     };
     if !opts.preflight {
         // A deprecated operation or binding is warned of before the call
@@ -901,6 +902,9 @@ struct Call<'a> {
     replaced: Cell<bool>,
     /// How many times ob has asked a person for context in this call.
     asked: Cell<usize>,
+    /// ob has looked for context stored for this source's entry under
+    /// another document ([Call::moved]).
+    looked_elsewhere: Cell<bool>,
 }
 /// The most times ob asks a person for context in one call. A service that
 /// rejects every answer would otherwise be asked, and sent a request,
@@ -1167,6 +1171,70 @@ impl Call<'_> {
             None => Ok(context),
         }
     }
+    /// The context stored for this source's entry under another document
+    /// that no longer has it, as a moved document leaves it, which ob offers
+    /// to move here, at a terminal, as the first challenge asks for context
+    /// and the store holds none for this document (Decision panel
+    /// 2026-12-02, item 55). The original of a copy still has the entry, so
+    /// its record stays; and since the document is part of the key, a
+    /// document that embeds the same source gets no stored context unasked.
+    /// The record moves whole, with the choices stored for its operations.
+    /// What the next attempt carries when the person moves it, which the
+    /// call then holds as it holds what is stored.
+    async fn moved(&self, held: &mut Held) -> Result<Option<Context>> {
+        if self.looked_elsewhere.replace(true)
+            || self.opts.context.is_some()
+            || self.stored.get().is_some()
+            || self.other_entry.get()
+            || !self.opts.may_ask()
+        {
+            return Ok(None);
+        }
+        let Some(key) = self.key()? else {
+            return Ok(None);
+        };
+        let wanted = key.clone();
+        let stale = read_on_worker(move || {
+            let mut documents = std::collections::HashMap::new();
+            let found = store::Store::configured()?.elsewhere(&wanted)?;
+            Ok((found.into_iter())
+                .filter(|record| {
+                    let freshness = context::freshness(record, &mut documents);
+                    matches!(freshness, context::Freshness::Stale)
+                })
+                .collect::<Vec<_>>())
+        })
+        .await?;
+        // Of several, none is the one place the document moved from.
+        let [from] = &stale[..] else {
+            return Ok(None);
+        };
+        let source = text::visible(&key.source);
+        let before = context::as_typed(&from.document);
+        let before = text::visible(&before);
+        let question = format!(
+            "Context is stored for source {source} of {before}, which no longer has this entry. Move it to {}? [y/N] ",
+            obi::label(self.opts.doc)
+        );
+        let moved = {
+            let _asking = self.deadline.hold();
+            prompt::confirm(&question, false).await?
+        };
+        if !moved {
+            return Ok(None);
+        }
+        let Some(found) = store::Store::configured()?.relocate(from, &key)? else {
+            return Ok(None);
+        };
+        writeln!(
+            crate::output::stderr(),
+            "moved the context stored for {before} {source} to {}",
+            obi::label(self.opts.doc)
+        )?;
+        let context = self.using(found)?;
+        held.values = Some(context.clone());
+        Ok(Some(context))
+    }
     /// Why stored context was not used, when the store holds some for the
     /// source: a reason, so a detail line under the error (STYLE S2).
     fn other_entry_note(&self, provided: bool) -> Option<String> {
@@ -1304,16 +1372,19 @@ impl Call<'_> {
                 // What ob holds answers it, so the binding is asked again
                 // with that, as the call would be (panel-ob ruling 3); or a
                 // person answers it.
-                let next = match self.unasked(ch, held)? {
-                    Unasked::Next(answer) => Some(held.answered(answer)?),
-                    Unasked::Changes(place) => {
-                        unchosen = Some(changes(&place));
-                        None
-                    }
-                    _ if self.opts.may_ask() => {
-                        Some(self.acquire(ch, context.as_ref(), None, held).await?)
-                    }
-                    _ => None,
+                let next = match self.moved(held).await? {
+                    Some(moved) => Some(moved),
+                    None => match self.unasked(ch, held)? {
+                        Unasked::Next(answer) => Some(held.answered(answer)?),
+                        Unasked::Changes(place) => {
+                            unchosen = Some(changes(&place));
+                            None
+                        }
+                        _ if self.opts.may_ask() => {
+                            Some(self.acquire(ch, context.as_ref(), None, held).await?)
+                        }
+                        _ => None,
+                    },
                 };
                 if let Some(next) = next {
                     *context = Some(next);
@@ -1561,6 +1632,9 @@ impl Call<'_> {
             }
             None => None,
         };
+        if let Some(moved) = self.moved(held).await? {
+            return Ok(moved);
+        }
         let given = match self.unasked(ch, held)? {
             Unasked::Next(answer) => {
                 if rejected.is_some() {

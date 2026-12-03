@@ -260,10 +260,15 @@ operation in place of the source's; a kind reading a source for ob source
 add or ob source pull gets the source's. A source renamed, changed or
 removed in your editor leaves its record unused, never handed to another
 entry: ob context list marks it stale, with the ob context remove command
-that removes it. ob source add --replace keeps a source's record only when
-the kind and data are unchanged, and ob source pull --apply drops it when
-it changes the source entry. A document's URL names its records, query
-included, in listings and commands, so keep a secret out of it.
+that removes it. When a document has nothing stored for a source, and one
+stale record for the same entry is kept under another path, as moving the
+document leaves it, ob invoke at a terminal offers to move that record,
+its choices included, the first time the binding asks for context; the
+original of a copy still has the entry, so its record stays. ob source add
+--replace keeps a source's record only when the kind and data are
+unchanged, and ob source pull --apply drops it when it changes the source
+entry. A document's URL names its records, query included, in listings and
+commands, so keep a secret out of it.
 
 --context on ob invoke, ob source add and ob source pull gives one run its
 context in place of what is stored; the two never merge. ob never changes

@@ -139,7 +139,11 @@ and is not kept.
   challenge (exit 3), and the warning that ob replaced it is gone.
 - `ob context list` shows the names in each stored object at every depth,
   such as origins and scheme names, and the choices stored for each
-  operation, masking only values; `-F json` adds `choices`.
+  operation, masking only values; `-F json` adds `choices`. When a
+  document has nothing stored for a source and one stale record for the
+  same entry is kept under another path, as moving the document leaves
+  it, `ob invoke` at a terminal offers to move that record, its choices
+  included.
 - `--apply=` with an empty value is a usage error, distinct from `--apply`.
 - `ob source add --replace` keeps a source's `x-` extensions and a
   description its author wrote, across a change of kind too, and says when
