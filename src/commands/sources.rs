@@ -366,18 +366,18 @@ the closing line, a rule of the kind, invalid in the source, or not supported
 by this ob. Pulling again changes nothing. Data a pull writes that its kind's
 own schema rejects gets a warning, not a refusal.
 
---check fails on a stale entry unless its proposal matches the one kept,
-on an unmatched entry in a complete pull, or on a conflict over what the
-source's bindings reach. It writes nothing. With -q it prints nothing.
---keep records the proposal for a hand-adapted binding. Additions alone pass.
-An unassessed entry or an unmatched entry in an incomplete pull gives no
-verdict unless something fails. --check compares the bindings with the source
-data the document holds: for an embedded source, that copy. It compares
-operations, schemas and binding data, not the rest of a source's
-data, such as a server or a security scheme; re-adding the source with
---dry-run says whether a newer description changes it, as the last example
-checks (ob source add --help compares a kind's forms). --dry-run writes
-nothing and prints the unified diff, its rows and closing line saying would.
+--check writes nothing and -q prints nothing. It fails on stale entries without a
+matching record, unmatched entries in a complete pull or conflicts over what the
+source's bindings reach. Additions alone pass. --keep records the source's
+proposal for a hand-adapted binding. An OpenAPI binding passes with a note if
+only members the kind cannot judge differ. Other unassessed entries and unmatched
+entries in an incomplete pull give no verdict unless something fails. --check
+compares the bindings with the source data the document holds: for an embedded
+source, that copy. It compares operations, schemas and binding data, not the rest
+of a source's data, such as a server or a security scheme; re-adding the source
+with --dry-run says whether a newer description changes it, as the last example
+checks (ob source add --help compares a kind's forms). --dry-run writes nothing
+and prints the unified diff, its rows and closing line saying would.
 
 A kind may need context to read a source, such as a token: built-in support
 gets what is stored for the source's exact entry, or --context in its place,
@@ -391,9 +391,9 @@ never writes a result that violates a rule. Like every command that changes
 a document, it changes <obi> in place, or filters - to standard output (see
 'ob help documents'). With -F json, the report holds the patch applied and,
 per source, the kind's report exactly as returned (added, existing, omitted,
-exhaustive, limitation) and ob's members: provider (built-in or a delegate's
-ID), appliedProposals, appliedAdditions, pruned, affected, contested,
-compatibility, differs, kept, reportAfterApply (the pull run again after --apply),
+exhaustive, limitation) and ob's members: provider (built-in or a delegate's ID),
+appliedProposals, appliedAdditions, pruned, affected, contested, compatibility,
+differs, kept, passedUnassessed, reportAfterApply (the pull after --apply),
 droppedAnnotations and skipped, with its code; --check has no change or patch.
 
 Arguments:
@@ -457,6 +457,6 @@ Exit status:
        not confirmed; --prune in a pull that is not complete; or a result
        that would break a rule; nothing was written
   4    with no <key>, a source was skipped and nothing failed; with
-       --check, nothing fails but an entry is unassessed, or unmatched
-       in a pull that is not complete
+       --check, nothing fails but an unassessed entry lacks a passing note
+       or an incomplete pull finds an unmatched entry
   See 'ob help exit-codes'."####;

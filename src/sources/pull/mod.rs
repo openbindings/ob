@@ -1227,6 +1227,16 @@ fn kept_match(pull: &Pulled, e: &ExistingEntry) -> Option<bool> {
         None
     }
 }
+/// The OpenAPI puller compared every member it could judge and found them equal.
+fn only_unjudged_members(entry: &ExistingEntry) -> bool {
+    entry.status() == ExistingStatus::Unassessed
+        && matches!(
+            entry.target(),
+            openbindings_source_pull::ExistingTarget::Binding(_)
+        )
+        && entry.reason_code().and_then(|code| code.as_str())
+            == Some("openbindings.openapi.only-unjudged-members")
+}
 /// What --check answers for one source: a stale entry without a matching record, an unmatched one in
 /// a complete pull, or an item left out as a conflict that meets what the
 /// document binds from the source (`meets`) is a definite no. Such a
@@ -1246,6 +1256,7 @@ fn verdict(pull: &Pulled) -> Status {
                 ExistingStatus::Stale if kept_match(pull, &row) == Some(true) => Status::Done,
                 ExistingStatus::Stale => Status::No,
                 ExistingStatus::Unmatched if complete => Status::No,
+                ExistingStatus::Unassessed if only_unjudged_members(&row) => Status::Done,
                 ExistingStatus::Unmatched | ExistingStatus::Unassessed => Status::NoVerdict,
                 ExistingStatus::Current => Status::Done,
             })

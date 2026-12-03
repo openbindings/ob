@@ -70,6 +70,9 @@ and is not kept.
 
 ### Changed
 
+- `ob source pull --check` passes an OpenAPI binding with a note when the
+  puller finds that only members it cannot judge differ. The report still
+  lists the binding as unassessed with its reason.
 - Check original OpenAPI description bytes for plain YAML merge keys before
   embedding them.
 - Apply OpenBindings revision `e045514` and the 0.1 delegate interfaces.

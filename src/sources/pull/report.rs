@@ -143,7 +143,7 @@ pub(super) fn render(
             }
         }
         if let (Some(p), Some(entries)) = (&row.pulled, entries) {
-            fields.extend(details(p));
+            fields.extend(details(p, mode));
             // A delegate's pull says so on the source's line; the built-in
             // kind's line is the draft's (J11, J16).
             let through = match row.provider.as_deref() {
@@ -296,7 +296,7 @@ fn contests(rows: &[Row]) -> BTreeMap<String, BTreeSet<String>> {
     }
     contests
 }
-fn details(p: &Pulled) -> edit::Fields {
+fn details(p: &Pulled, mode: Mode) -> edit::Fields {
     let mut affected = Vec::new();
     let mut contested = Vec::new();
     let mut compatibility = Vec::new();
@@ -369,6 +369,19 @@ fn details(p: &Pulled) -> edit::Fields {
         ("droppedAnnotations", Json::Array(dropped)),
         ("differs", Json::Array(differs.collect())),
     ];
+    if mode == Mode::Check {
+        let passed: Vec<_> = p
+            .report
+            .existing()
+            .into_iter()
+            .flatten()
+            .filter(only_unjudged_members)
+            .map(|entry| format!("bindings/{}", proposal::target(&entry).1))
+            .collect();
+        if !passed.is_empty() {
+            fields.push(("passedUnassessed", strings(passed)));
+        }
+    }
     if !p.kept.is_empty() {
         fields.push((
             "kept",
@@ -631,6 +644,9 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
         )
     {
         detail.push_str(&format!(" ({})", word(code)));
+    }
+    if mode == Mode::Check && only_unjudged_members(e) {
+        detail.push_str("; check passes for this binding");
     }
     match super::kept_match(p, e) {
         Some(true) => {

@@ -27,6 +27,12 @@
                   "report": {
                     "$ref": "#/$defs/PullReport"
                   },
+                  "passedUnassessed": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "kept": {
                     "type": "array",
                     "items": {

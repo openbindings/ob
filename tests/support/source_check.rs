@@ -197,3 +197,114 @@ fn invalid_keeps_and_orphaned_records_are_located_and_atomic() {
             .is_none()
     );
 }
+
+#[test]
+fn check_distinguishes_a_bundled_output_member_from_a_whole_unprojected_output() {
+    let s = Session::new();
+    let api = description(
+        "3.1.0",
+        json!({"/facets":{"get":{"operationId":"getFacets",
+        "responses":{"200":{"description":"Facets","content":{"application/json":{
+            "schema":{"$ref":"schemas/common.json#/$defs/FacetList"}
+        }}}}}}}),
+    );
+    let bundled = json!({"$ref":"#/schemas/common/$defs/FacetList"});
+    let mut doc = json!({"openbindings":"0.2.0",
+        "sources":{"catalog":{"kind":KIND,"data":{"location":"https://example.test/openapi.json","document":api}}},
+        "schemas":{"common":{"$defs":{"FacetList":{"type":"array","items":{"type":"string"}}}}},
+        "operations":{"getFacets":{"input":{"type":"object","properties":{},"additionalProperties":false},"output":bundled}},
+        "bindings":{"getFacets.catalog":{"source":"catalog","operation":"getFacets","data":{"path":"/facets","method":"get","input":{}}}}
+    });
+    let run = |flags: &[&str]| s.ob(&[&["source", "pull", "doc", "catalog"][..], flags].concat());
+    // r2-own31's getFacets bundles the entire output. The kind cannot compare it.
+    s.put_json("doc", &doc);
+    let whole = run(&["--check"]).code(4);
+    assert!(
+        whole
+            .stdout
+            .contains("openbindings.openapi.schema-contract-not-projected"),
+        "{}",
+        whole.stdout
+    );
+    assert!(!whole.stdout.contains("check passes"));
+    // With a body member map, the same bundled schema affects only that member.
+    doc["bindings"]["getFacets.catalog"]["data"]["output"] = json!({"body":"facets"});
+    doc["operations"]["getFacets"]["output"] = json!({"type":"object","properties":{"facets":bundled},"required":["facets"],"additionalProperties":false});
+    s.put_json("doc", &doc);
+    let before = s.text("doc");
+    let member = run(&["--check"]).code(0);
+    assert!(
+        member.stdout.contains("unassessed")
+            && member.stdout.contains(
+                "openbindings.openapi.only-unjudged-members); check passes for this binding"
+            ),
+        "{}",
+        member.stdout
+    );
+    let report: Value =
+        serde_json::from_str(&run(&["--check", "-F", "json"]).code(0).stdout).unwrap();
+    let source = &report["sources"][0];
+    assert_eq!(
+        source["passedUnassessed"],
+        json!(["bindings/getFacets.catalog"])
+    );
+    let entry = &source["report"]["existing"][0];
+    assert_eq!(entry["status"], "unassessed");
+    assert_eq!(
+        entry["reasonCode"],
+        "openbindings.openapi.only-unjudged-members"
+    );
+    assert!(!entry["message"].as_str().unwrap().contains("check passes"));
+    assert!(
+        run(&["--keep=getFacets.catalog"])
+            .code(2)
+            .stderr
+            .contains("unassessed")
+    );
+    run(&["--prune"]).code(3);
+    assert_eq!(s.text("doc"), before);
+}
+
+#[test]
+fn check_passes_the_unjudged_body_of_a_handwritten_form_media_binding() {
+    let s = Session::new();
+    let metadata = json!({"type":"object","properties":{"camera":{"type":"string"}}});
+    let api = description(
+        "3.0.3",
+        json!({"/metadata":{"post":{"operationId":"setMetadata",
+            "requestBody":{"required":true,"content":{
+                "application/json":{"schema":metadata},
+                "application/x-www-form-urlencoded":{"schema":metadata}
+            }},"responses":{"204":{"description":"Saved"}}
+        }}}),
+    );
+    s.put_json(
+        "doc",
+        &json!({"openbindings":"0.2.0","operations":{},"sources":{"media":{
+            "kind":"local.openapi-3.0.r3","data":{"document":api}
+        }}}),
+    );
+    let run = |flags: &[&str]| s.ob(&[&["source", "pull", "doc", "media"][..], flags].concat());
+    run(&[]).code(0);
+    let mut doc = s.json("doc");
+    let mut form = doc["bindings"]["setMetadata.media"].clone();
+    form["data"]["media"] = json!("application/x-www-form-urlencoded");
+    doc["bindings"]["setMetadata.form"] = form;
+    s.put_json("doc", &doc);
+    let text = run(&["--check"]).code(0).stdout;
+    assert!(
+        text.lines().any(|l| l.contains("unassessed")
+            && l.contains("bindings/setMetadata.form")
+            && l.contains(
+                "openbindings.openapi.only-unjudged-members); check passes for this binding"
+            )),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|l| l.contains("current") && l.contains("bindings/setMetadata.media")),
+        "{text}"
+    );
+    assert!(run(&["--check", "-q"]).code(0).stdout.is_empty());
+    assert_eq!(s.json("doc"), doc);
+}
