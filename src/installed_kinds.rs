@@ -6,7 +6,7 @@ use crate::{
     output::Warnings,
 };
 pub(crate) fn builtins() -> kinds::Registry {
-    kinds::registry_with_openapi(crate::openapi_transport::Native::default())
+    crate::openapi_location::registry()
 }
 
 pub(crate) fn registry(warnings: &Warnings) -> Result<kinds::Registry, Problem> {

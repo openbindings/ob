@@ -1379,17 +1379,33 @@ impl Call<'_> {
                 {
                     return Ok(None);
                 }
-                // A preflight predicts without input, which a kind's reason
-                // for refusing a call is not about, so it is not asked for.
+                // A location read can fail before input matters.
                 Err(e) => {
                     let carrier = self.provider.carrier(&e);
+                    let explanation = self
+                        .binding
+                        .source()
+                        .data()
+                        .filter(|data| {
+                            data.get("location").is_some() && data.get("document").is_none()
+                        })
+                        .map(|_| self.explain(&e, context.as_ref(), &input::Sent::new(), None))
+                        .filter(|why| {
+                            why.refusal.as_ref().is_some_and(|r| {
+                                matches!(
+                                    r.code.as_str(),
+                                    "openbindings.openapi.location-document-unusable"
+                                        | "ERR_DOCUMENT_UNREADABLE"
+                                )
+                            })
+                        });
                     return Err(terminal(
                         &e,
                         self.opts.preflight,
                         false,
                         &self.binding,
                         carrier.as_ref(),
-                        None,
+                        explanation.as_ref(),
                         self.provider.unmapped_status(&e),
                     ));
                 }

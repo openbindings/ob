@@ -152,11 +152,10 @@ OpenAPI kind, which sends a credential only to its origin, ob asks at a
 terminal whether to keep it instead; --keep-context says yes in a script.
 
 The form of the data decides what ob source pull --check compares the
-bindings with. The built-in OpenAPI kinds hold the description in the
-source, with the URL it came from as its location when ob knows it, so
---check compares with that copy, and a job that checks such a source
-against the API re-adds it with --dry-run, which says whether the source
-would change (ob source pull --help). ob kind <kind> lists the kind's
+bindings with. For a built-in OpenAPI source with only a location, ob reads the
+description there on each use. For an embedded description, --check
+compares with the stored copy; re-add it with --dry-run to check a newer
+description (ob source pull --help). ob kind <kind> lists the kind's
 forms.
 
 The document gains one source and no operations or bindings; ob source
