@@ -35,6 +35,7 @@ struct Row {
     skipped: Option<(&'static str, Error)>,
 }
 struct Pulled {
+    /// Original binding proposals with a keep record, by entry label and whether it matches.
     kept: BTreeMap<String, bool>,
     report: PullReport,
     selective_snapshot: Option<ConformantDocument>,
@@ -415,7 +416,7 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
     repull(&mut rows, &mut plan, command, &mut remaining)?;
     if !flag(m, "check") {
         for row in &mut rows {
-            if let Some(p) = &mut row.pulled {
+            if let Some(p) = &row.pulled {
                 row.records.clear_resolved(p);
             }
             row.records.write(&mut plan, &row.key)?;
@@ -1222,7 +1223,9 @@ fn incomplete(key: &str, report: &PullReport) -> Error {
 }
 fn kept_match(pull: &Pulled, e: &ExistingEntry) -> Option<bool> {
     if let openbindings_source_pull::ExistingTarget::Binding(key) = e.target() {
-        pull.kept.get(key.as_str()?).copied()
+        pull.kept
+            .get(&format!("bindings/{}", key.as_str()?))
+            .copied()
     } else {
         None
     }
@@ -1391,17 +1394,8 @@ fn apply(
     for row in rows {
         let Some(p) = &mut row.pulled else { continue };
         for proposal in &p.proposals {
-            if !proposal.selected(&flags) {
+            if !proposal.selected(&flags, &p.kept) {
                 continue;
-            }
-            if many(m, "keep").into_iter().any(|k| {
-                proposal.label.strip_prefix("bindings/")
-                    == Some(k.strip_prefix("bindings/").unwrap_or(k))
-            }) {
-                return Err(Error::usage(format!(
-                    "--keep and --apply select the same entry: {}",
-                    proposal.label
-                )));
             }
             if let Some(full) = &p.selective_snapshot {
                 p.additions.for_proposal(full.document(), proposal)?;

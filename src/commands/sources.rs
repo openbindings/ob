@@ -324,8 +324,8 @@ What pull writes, and what it leaves to you:
     breaking (a caller that satisfied the old input or relied on the old
     output may fail), dangerous (a caller may fail depending on how it was
     written, or the kind cannot classify the change) or non-breaking.
-    --apply=<entry> applies the named one. --apply applies every proposal but
-    a source entry's, whatever its class, and those on an operation others
+    --apply=<entry> applies the named one. --apply leaves kept bindings and
+    source entries whatever their class, and proposals on an operation others
     rely on that are breaking or dangerous, remove its input or output, or
     that ob compat's profile finds incompatible with the operation as it is.
     Others rely on it, as its row says (affected, in JSON), when other

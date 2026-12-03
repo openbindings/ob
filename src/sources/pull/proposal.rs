@@ -573,10 +573,10 @@ impl ProposalEdit {
         operations.extend(held.map(|(_, operation)| operation));
         Some((risk, operations))
     }
-    pub fn selected(&self, flags: &[&str]) -> bool {
+    pub fn selected(&self, flags: &[&str], kept: &BTreeMap<String, bool>) -> bool {
         self.contested.is_empty()
             && (flags.contains(&self.label.as_str())
-                || flags.contains(&"") && self.held().is_none())
+                || flags.contains(&"") && !kept.contains_key(&self.label) && self.held().is_none())
     }
     /// The writes with the author's annotations carried into each proposed
     /// schema, and those it has no place for. Annotations are what the

@@ -42,6 +42,26 @@ fn keep_a_mapped_hand_narrowed_binding_until_its_source_proposal_changes() {
     assert!(digest.bytes().all(|c| c.is_ascii_hexdigit()));
     doc["sources"]["stockroom"]["x-ob-pull"] = stored["sources"]["stockroom"]["x-ob-pull"].clone();
     assert_eq!(stored, doc);
+    let matching = run(&["--apply"]).code(0);
+    assert!(
+        matching
+            .stderr
+            .lines()
+            .any(|line| line.trim_start().starts_with("left as kept")
+                && line.contains("bindings/browseLocation.stockroom")
+                && line.contains("proposal matches the one kept")),
+        "{}",
+        matching.stderr
+    );
+    assert!(
+        matching
+            .stderr
+            .lines()
+            .any(|line| line == "left 1 binding as kept"),
+        "{}",
+        matching.stderr
+    );
+    assert_eq!(s.json("doc"), stored);
     let note = run(&["--check"]).code(0);
     assert!(
         note.stdout.contains("(proposal,") && note.stdout.contains("1 kept entry"),
@@ -88,6 +108,33 @@ fn keep_a_mapped_hand_narrowed_binding_until_its_source_proposal_changes() {
     let report: Value =
         serde_json::from_str(&run(&["--check", "-F", "json"]).code(1).stdout).unwrap();
     assert_eq!(report["sources"][0]["kept"][0]["matches"], false);
+    let before = s.text("doc");
+    let changed = run(&["--apply", "-F", "json"]).code(0);
+    assert!(
+        changed
+            .stderr
+            .lines()
+            .any(|line| line.trim_start().starts_with("left as kept")
+                && line.contains("source proposes something else since the binding was kept")),
+        "{}",
+        changed.stderr
+    );
+    assert!(
+        changed
+            .stderr
+            .lines()
+            .any(|line| line == "left 1 binding as kept"),
+        "{}",
+        changed.stderr
+    );
+    let report: Value = serde_json::from_str(&changed.stdout).unwrap();
+    assert_eq!(report["sources"][0]["appliedProposals"], json!([]));
+    assert_eq!(
+        report["sources"][0]["kept"],
+        json!([{"entry":"bindings/browseLocation.stockroom","matches":false}])
+    );
+    assert_eq!(s.text("doc"), before);
+    run(&["--check"]).code(1);
     run(&["--apply=bindings/browseLocation.stockroom"]).code(0);
     assert!(
         s.json("doc")["sources"]["stockroom"]

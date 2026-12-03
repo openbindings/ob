@@ -114,12 +114,12 @@ impl Records {
             if requested {
                 self.saved.insert(name.clone(), digest.clone());
             }
-            kept.insert(name.clone(), self.saved.get(&name) == Some(&digest));
+            kept.insert(label, self.saved.get(&name) == Some(&digest));
         }
         Ok(kept)
     }
 
-    pub fn clear_resolved(&mut self, p: &mut Pulled) {
+    pub fn clear_resolved(&mut self, p: &Pulled) {
         for entry in report::latest(p).existing().into_iter().flatten() {
             if entry.status() == ExistingStatus::Current
                 && let ("bindings", key) = proposal::target(&entry)
@@ -134,7 +134,6 @@ impl Records {
             .chain(p.pruned.iter().map(String::as_str))
         {
             self.saved.remove(key);
-            p.kept.remove(key);
         }
     }
 

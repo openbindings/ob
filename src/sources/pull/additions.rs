@@ -65,10 +65,11 @@ impl Additions {
             (map, order.get(id).copied().unwrap_or(usize::MAX))
         });
         let selected = added_names(m);
+        let apply = many(m, "apply");
         let take_all = selected.is_empty()
-            && many(m, "keep").is_empty()
+            && (many(m, "keep").is_empty() || apply.contains(&""))
             && !flag(m, "prune")
-            && many(m, "apply").iter().all(|entry| entry.is_empty());
+            && apply.iter().all(|entry| entry.is_empty());
         let mut found = BTreeSet::new();
         // A binding the pull finds current is what --add asks for, already
         // there, so naming it adds nothing and is no error (R5). Any other
