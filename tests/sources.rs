@@ -1089,10 +1089,19 @@ fn a_bad_pull_prefix_names_its_origin_and_leaves_the_document_alone() {
     s.put("doc", BASE);
     for flag in ["", "billing/"] {
         let before = s.text("doc");
-        let r = s.ob(&["source", "pull", "doc", "--prefix", flag]).code(2);
+        let r = s.ob(&["source", "pull", "doc", "x", "--prefix", flag]).code(2);
         assert!(r.stderr.contains("--prefix"), "{}", r.stderr);
         assert_eq!(s.text("doc"), before);
     }
+    // A prefix belongs to one source, so a pull of every source cannot set it.
+    let before = s.text("doc");
+    let r = s.ob(&["source", "pull", "doc", "--prefix", "billing_"]).code(2);
+    assert!(
+        r.stderr.contains("--prefix requires exactly one source key"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(s.text("doc"), before);
     for (member, at) in [
         (json!(false), "/sources/x/x-ob-pull"),
         (json!({"prefix":7}), "/sources/x/x-ob-pull/prefix"),

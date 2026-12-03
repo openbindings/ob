@@ -108,6 +108,9 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
         if id == SourcePull && on(m, "check") {
             return usage("--check writes nothing; set --prefix with a writing pull");
         }
+        if id == SourcePull && values(m, "key").len() != 1 {
+            return usage("--prefix requires exactly one source key");
+        }
     }
     if matches!(id, SourceAdd | SourcePull) {
         context_reference("--context", values(m, "context").first().copied())?;

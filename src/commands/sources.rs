@@ -211,7 +211,7 @@ Options:
                                source of the same kind, without asking
       --pull                   Pull what the source offers in the same
                                write
-      --prefix <prefix>        With --pull, store the prefix for later pulls.
+      --prefix <prefix>        With --pull, store the prefix for later pulls
       --yes                    Run a check that executes something without
                                asking
       --context <@FILE|->      Context for the kind's check, a JSON
@@ -401,7 +401,7 @@ Arguments:
   <key>    A source to pull (repeatable); with none, every source
 
 Options:
-      --prefix <prefix>        Store the key prefix for this and later pulls.
+      --prefix <prefix>        Store the key prefix for this and later pulls
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)
