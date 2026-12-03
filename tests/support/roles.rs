@@ -1,6 +1,7 @@
 //! Test providers own the illustrative data, including a queue-free scripted pull
 //! result for exercising uncommon SDK role reports. Compiled only by test targets.
 use super::Provider;
+use crate::task_fixture::{self, KIND, RECORDED_KIND};
 use openbindings::{JsonRef, JsonValue};
 use openbindings_kind_description::*;
 use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullRequest, PullResult, SourcePuller};
@@ -11,10 +12,8 @@ use std::future::{Ready, ready};
 pub(crate) struct Roles(&'static str, &'static str);
 pub(super) fn providers() -> Vec<Provider> {
     [
-        // The sessions' installation supports example.openapi@1 built in
-        // and nothing else: example.mcp@1, the kind of tasks.obi.json's
-        // mcpServer, has no provider here, as in the sessions.
-        ("example.openapi@1", "built-in", true),
+        // The Tasks HTTP source has a provider. Its MCP source has none.
+        (task_fixture::installed_kind(), "built-in", true),
         ("test@1", "built-in", true),
         ("private@1", "built-in", true),
         ("delegate@1", "d_test", true),
@@ -52,10 +51,9 @@ pub(super) fn providers() -> Vec<Provider> {
         if pulls {
             provider = provider.with_puller(roles.clone(), 0);
         }
-        if kind.starts_with("example.")
-            || roles
-                .supports()
-                .contains(&openbindings_invocation::INVOKE_BINDING)
+        if roles
+            .supports()
+            .contains(&openbindings_invocation::INVOKE_BINDING)
         {
             provider = provider.with_invoker(roles, 0);
         }
@@ -107,7 +105,7 @@ impl Roles {
         if !matches!(self.0, "invoke@1" | "empty@1") {
             ops.push(PULL_SOURCE);
         }
-        if self.0.starts_with("example.") || self.0 == "invoke@1" {
+        if matches!(self.0, KIND | RECORDED_KIND | "invoke@1") {
             ops.push(openbindings_invocation::INVOKE_BINDING);
         }
         ops
@@ -146,7 +144,7 @@ impl KindDescriptor for Roles {
             }
         }
         if self.0 != "empty@1" {
-            doc["sourceData"] = if self.0 == "example.openapi@1" {
+            doc["sourceData"] = if matches!(self.0, KIND | RECORDED_KIND) {
                 json!({"oneOf":[{"title":"Embedded","description":"The document is the source. Nothing is fetched.","type":"object","properties":{"artifact":{}},"required":["artifact"]},{"title":"Fetched","description":"Read from the URL on every pull.","type":"object","properties":{"fetch":{"type":"string"}},"required":["fetch"]}]})
             } else if self.0 == "split@1" {
                 // A menu of one form, which Enter takes.
@@ -241,7 +239,7 @@ impl SourceChecker for Roles {
                     .map_or(given.clone(), JsonRef::to_owned)
             });
         // The fixture, not the CLI, chooses the description and completes data.
-        let new = if self.0 == "example.openapi@1" {
+        let new = if matches!(self.0, KIND | RECORDED_KIND) {
             let admin = data.as_ref().is_some_and(|d| d.get("fetch").is_some());
             let (title, n) = if admin {
                 ("Task Manager Admin API 2.0.0", 8900)
@@ -285,8 +283,8 @@ impl SourcePuller for Roles {
         }
         let result = if let Some(result) = data.as_ref().and_then(|d| d.get("result")) {
             result.to_owned()
-        } else if self.0 == "example.openapi@1" {
-            exact(&tasks(&r))
+        } else if matches!(self.0, KIND | RECORDED_KIND) {
+            exact(&tasks(&r, self.0))
         } else {
             exact(&json!({"additions":{},"report":{"added":[],"existing":[],"exhaustive":true}}))
         };
@@ -296,7 +294,7 @@ impl SourcePuller for Roles {
         )
     }
 }
-fn tasks(r: &PullRequest) -> Value {
+fn tasks(r: &PullRequest, kind: &str) -> Value {
     let source = r.source();
     let mut additions = json!({});
     let mut added = Vec::new();
@@ -381,7 +379,8 @@ fn tasks(r: &PullRequest) -> Value {
             }
         }
         if !is_admin {
-            report["omitted"] = json!([{"status":"excluded","reasonCode":"example.openapi.webhooks","message":"Webhooks are not callable targets.","rule":"example.openapi@1 section 3","details":{"webhook":"taskCompleted"}}]);
+            let (name, _) = kind.split_once('@').unwrap();
+            report["omitted"] = json!([{"status":"excluded","reasonCode":format!("{name}.webhooks"),"message":"Webhooks are not callable targets.","rule":format!("{kind} section 3"),"details":{"webhook":"taskCompleted"}}]);
         }
     }
     json!({"additions":additions,"report":report})

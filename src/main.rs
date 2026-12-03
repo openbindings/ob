@@ -33,6 +33,9 @@ mod source_cases;
 mod sources;
 mod storage;
 mod syntax;
+#[cfg(test)]
+#[path = "../tests/support/task_fixture.rs"]
+mod task_fixture;
 mod terminal;
 mod text;
 mod validate;

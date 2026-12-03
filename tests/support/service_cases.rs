@@ -1,5 +1,5 @@
 //! Service sessions using test-only transports and kind roles.
-use crate::{command_id, commands, service, syntax};
+use crate::{command_id, commands, service, syntax, task_fixture};
 #[path = "service_context.rs"]
 mod context;
 #[path = "service_kind.rs"]
@@ -10,7 +10,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
-const TASKS: &str = include_str!("../fixtures/validate/tasks.obi.json");
 const CHALLENGE: &str = include_str!("../fixtures/service-challenge.json");
 const LIST: &str = "[{\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}]\n";
 #[test]
@@ -63,7 +62,10 @@ fn stored_context_reader() {
         None => std::process::exit(2),
     }
 }
-struct Dir(tempfile::TempDir);
+struct Dir {
+    dir: tempfile::TempDir,
+    kind: &'static str,
+}
 struct Run {
     code: i32,
     out: String,
@@ -71,17 +73,24 @@ struct Run {
 }
 impl Dir {
     fn new() -> Self {
-        let dir = Self(
-            tempfile::Builder::new()
+        Self::with_kind(task_fixture::KIND)
+    }
+    fn with_kind(kind: &'static str) -> Self {
+        let dir = Self {
+            dir: tempfile::Builder::new()
                 .prefix("service-")
                 .tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target"))
                 .unwrap(),
-        );
-        fs::write(dir.0.path().join("tasks.obi.json"), TASKS).unwrap();
+            kind,
+        };
+        fs::write(dir.path("tasks.obi.json"), dir.sample()).unwrap();
         dir
     }
+    fn sample(&self) -> &'static str {
+        task_fixture::document(self.kind)
+    }
     fn path(&self, name: &str) -> PathBuf {
-        self.0.path().join(name)
+        self.dir.path().join(name)
     }
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
@@ -91,14 +100,15 @@ impl Dir {
             "--nocapture",
             "--quiet",
         ])
-        .current_dir(self.0.path())
+        .current_dir(self.dir.path())
         .env(
             "OB_SERVICE_FIXTURE_ARGS",
             serde_json::to_string(args).unwrap(),
         )
+        .env(task_fixture::KIND_ENV, self.kind)
         .env("OB_SERVICE_FIXTURE_HTTP", "1")
         .env("OB_CONFIG_DIR", self.path("config"))
-        .env("TMPDIR", self.0.path())
+        .env("TMPDIR", self.dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -113,7 +123,7 @@ impl Dir {
                 "--nocapture",
                 "--quiet",
             ])
-            .current_dir(self.0.path())
+            .current_dir(self.dir.path())
             .env(
                 "OB_STORED_CONTEXT_ARGS",
                 serde_json::to_string(&[doc, source]).unwrap(),
@@ -295,7 +305,7 @@ fn j22_preflight_context_storage_replacement_and_masking() {
     assert_eq!(d.invoke(&["listTasks", "--preflight"]).code, 3);
 }
 /// J21, then J23, which continues it, in the sessions' installation: this
-/// ob invokes example.openapi@1 built in and nothing else, so createTask's
+/// ob invokes the Tasks HTTP fixture built in and nothing else, so createTask's
 /// binding createTask.mcp, of kind example.mcp@1, is one it cannot invoke.
 #[test]
 fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
@@ -365,7 +375,7 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
     d.invoke(&["createTask", "--binding", "httpApi", "--input", input]).exact(
         3,
         "",
-        "error: createTask has 2 bindings through source httpApi; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '<value>'\nhint: ob invoke tasks.obi.json createTask --binding createTask.http2 --input '<value>'\n",
+        "error: createTask has 2 bindings through source httpApi; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   fixture.openapi@1   preference 10\n  createTask.http2   httpApi   fixture.openapi@1   preference 10\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '<value>'\nhint: ob invoke tasks.obi.json createTask --binding createTask.http2 --input '<value>'\n",
     );
 }
 /// Several bindings ob can invoke, one through a delegate: without
@@ -400,8 +410,8 @@ fn several_invocable_bindings_are_listed_and_an_ordered_list_uses_the_first() {
 #[test]
 fn j18_reachable_external_refuses_before_context_and_dispatch() {
     let d = Dir::new();
-    let doc=TASKS.replace("\"done\": { \"type\": \"boolean\" }",r#""done": { "type": "boolean" }, "dueDate": {"$ref":"https://schemas.example.com/common/date.json"}"#);
-    assert_ne!(TASKS, doc);
+    let doc=d.sample().replace("\"done\": { \"type\": \"boolean\" }",r#""done": { "type": "boolean" }, "dueDate": {"$ref":"https://schemas.example.com/common/date.json"}"#);
+    assert_ne!(d.sample(), doc);
     fs::write(d.path("tasks.obi.json"), doc).unwrap();
     let expected = "error: the output schema of listTasks references a schema tasks.obi.json does not contain, so nothing was sent (ERR_EXTERNAL_SCHEMA)\n  https://schemas.example.com/common/date.json, through #/schemas/Task (at /schemas/Task/properties/dueDate/$ref)\nhint: ob bundle tasks.obi.json embeds it\n";
     d.invoke(&["listTasks"]).exact(3, "", expected);
@@ -517,7 +527,7 @@ fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, 
     let out = Command::new("python3")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/service_terminal.py"))
         .arg(std::env::current_exe().unwrap())
-        .current_dir(d.0.path())
+        .current_dir(d.dir.path())
         .env(
             "OB_SERVICE_FIXTURE_ARGS",
             serde_json::to_string(args).unwrap(),
@@ -528,7 +538,8 @@ fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, 
         )
         // Relative, so a question that names it reads one way everywhere.
         .env("OB_CONFIG_DIR", "config")
-        .env("TMPDIR", d.0.path())
+        .env("TMPDIR", d.dir.path())
+        .env(task_fixture::KIND_ENV, d.kind)
         .env("OB_SERVICE_TTY_PAUSE", pause.to_string())
         .output()
         .unwrap();
@@ -537,7 +548,7 @@ fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, 
 #[cfg(unix)]
 #[test]
 fn j18_j21_terminal_challenge_never_echoes_the_answer() {
-    let d = Dir::new();
+    let d = Dir::with_kind(task_fixture::RECORDED_KIND);
     let r = terminal(
         &d,
         &["invoke", "tasks.obi.json", "listTasks"],
@@ -617,7 +628,7 @@ fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
         ("not echoed):", "private-fixture-key"),
         ("[Y/n] ", "n"),
     ];
-    let asked = "listTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] n\n";
+    let asked = "listTasks.http needs context; fixture.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  fixture.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] n\n";
     let warning = "warning: the answer for source httpApi was not stored, so the next call needs it again\nhint: ob context set tasks.obi.json httpApi - stores it\n";
     terminal(
         &d,
@@ -895,7 +906,7 @@ fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
 #[test]
 fn naming_bindings_this_ob_cannot_invoke_gives_the_calls_it_can_make() {
     let d = Dir::new();
-    let mut doc: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(d.sample()).unwrap();
     doc["sources"]["grpcApi"] = serde_json::json!({"kind": "example.grpc@1"});
     doc["bindings"]["createTask.grpc"] =
         serde_json::json!({"operation": "createTask", "source": "grpcApi"});
@@ -1234,7 +1245,7 @@ fn context_json_reports_validate_against_their_published_schemas() {
 #[test]
 fn one_record_ob_cannot_read_is_named_and_stops_nothing_else() {
     let d = Dir::new();
-    fs::write(d.path("other.obi.json"), TASKS).unwrap();
+    fs::write(d.path("other.obi.json"), d.sample()).unwrap();
     let set = |doc: &str, value: &str| {
         let r = d.run(&["context", "set", doc, "httpApi", "-"], value);
         r.exact(0, "", &format!("stored context for {doc} httpApi\n"));
@@ -1325,7 +1336,7 @@ fn one_record_ob_cannot_read_is_named_and_stops_nothing_else() {
 fn a_record_open_to_others_or_that_is_no_file_stops_nothing_else() {
     use std::os::unix::fs::PermissionsExt;
     let d = Dir::new();
-    fs::write(d.path("other.obi.json"), TASKS).unwrap();
+    fs::write(d.path("other.obi.json"), d.sample()).unwrap();
     let set = |doc: &str, value: &str| {
         let r = d.run(&["context", "set", doc, "httpApi", "-"], value);
         r.exact(0, "", &format!("stored context for {doc} httpApi\n"));
@@ -1871,8 +1882,8 @@ fn a_deadline_can_cancel_waiting_for_a_busy_context_store() {
 #[cfg(unix)]
 #[test]
 fn j18_invocation_succeeds_after_the_referenced_schema_was_embedded() {
-    let d = Dir::new();
-    let mut doc: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    let d = Dir::with_kind(task_fixture::RECORDED_KIND);
+    let mut doc: serde_json::Value = serde_json::from_str(d.sample()).unwrap();
     let id = "https://schemas.example.com/common/date.json";
     doc["schemas"]["Task"]["properties"]["dueDate"] = serde_json::json!({"$ref":id});
     doc["schemas"]["date"] = serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$id":id,"type":"string","format":"date"});
@@ -1940,7 +1951,14 @@ fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
 fn stored_context_survives_equivalent_spellings_of_the_same_entry() {
     let d = Dir::new();
     d.store();
-    let parent = d.0.path().file_name().unwrap().to_str().unwrap().to_owned();
+    let parent = d
+        .dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
     let dotted = format!("../{parent}/./tasks.obi.json");
     let r = d.run(&["context", "list", &dotted, "httpApi"], "");
     assert_eq!(r.code, 0, "same file through ..: {}", r.err);
@@ -2042,7 +2060,7 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
     );
     // A document that no longer has the source: the record is listed, and
     // the hint removes it.
-    fs::write(d.path("gone.obi.json"), TASKS).unwrap();
+    fs::write(d.path("gone.obi.json"), d.sample()).unwrap();
     d.run(
         &["context", "set", "gone.obi.json", "httpApi", "-"],
         r#"{"apiKey":"k"}"#,
@@ -2050,7 +2068,7 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
     .exact(0, "", "stored context for gone.obi.json httpApi\n");
     fs::write(
         d.path("gone.obi.json"),
-        TASKS.replace("\"httpApi\"", "\"restApi\""),
+        d.sample().replace("\"httpApi\"", "\"restApi\""),
     )
     .unwrap();
     d.run(&["context", "list", "gone.obi.json", "httpApi"], "").exact(
@@ -2286,7 +2304,7 @@ fn context_reports_use_the_report_layout() {
     let long = "a-directory-name-long-enough-to-push-a-document-path-past-eighty-characters";
     fs::create_dir(d.path(long)).unwrap();
     let doc = format!("{long}/tasks.obi.json");
-    fs::write(d.path(&doc), TASKS).unwrap();
+    fs::write(d.path(&doc), d.sample()).unwrap();
     fs::write(
         d.path("context.json"),
         "{\"secr\\u0065t\": 900719925474099312345,\n \"scopes\": [\"a\",  \"b\"], \"nested\": {\"items\": [{\"x\": 1.50}], \"empty\": {}}}",
@@ -2329,7 +2347,7 @@ fn context_reports_use_the_report_layout() {
 fn context_list_marks_a_record_its_source_no_longer_matches() {
     let d = Dir::new();
     d.store();
-    fs::write(d.path("other.obi.json"), TASKS).unwrap();
+    fs::write(d.path("other.obi.json"), d.sample()).unwrap();
     d.run(
         &["context", "set", "other.obi.json", "httpApi", "-"],
         r#"{"apiKey":"k"}"#,
@@ -2346,7 +2364,7 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
     );
     fs::write(
         d.path("tasks.obi.json"),
-        TASKS.replace(
+        d.sample().replace(
             "https://api.example.com/openapi.json",
             "https://api.example.com/v2/openapi.json",
         ),
@@ -2392,15 +2410,15 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
 #[test]
 fn copyable_commands_name_standard_input_by_its_placeholder() {
     let d = Dir::new();
-    let mut two: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    let mut two: serde_json::Value = serde_json::from_str(d.sample()).unwrap();
     two["bindings"]["createTask.http2"] = two["bindings"]["createTask.http"].clone();
     d.run(&["invoke", "-", "createTask", "--input", r#"{"title":"Plan"}"#], &two.to_string())
         .exact(
             3,
             "",
-            "error: createTask has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke '<obi>' createTask --binding createTask.http --input '<value>'\nhint: ob invoke '<obi>' createTask --binding createTask.http2 --input '<value>'\n",
+            "error: createTask has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   fixture.openapi@1   preference 10\n  createTask.http2   httpApi   fixture.openapi@1   preference 10\nhint: ob invoke '<obi>' createTask --binding createTask.http --input '<value>'\nhint: ob invoke '<obi>' createTask --binding createTask.http2 --input '<value>'\n",
         );
-    d.run(&["invoke", "-", "listTasks"], TASKS).exact(
+    d.run(&["invoke", "-", "listTasks"], d.sample()).exact(
         3,
         "",
         "using binding listTasks.http\nerror: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke '<obi>' listTasks --preflight prints what to supply; give --context @FILE for this call\n",
@@ -3438,7 +3456,7 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
     d.store();
     fs::write(
         d.path("tasks.obi.json"),
-        TASKS.replace("\"httpApi\"", "\"restApi\""),
+        d.sample().replace("\"httpApi\"", "\"restApi\""),
     )
     .unwrap();
     list("tasks.obi.json", Some("httpApi")).exact(
@@ -3451,7 +3469,7 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
         "",
         "removed the context stored for tasks.obi.json httpApi\n",
     );
-    fs::write(d.path("tasks.obi.json"), TASKS).unwrap();
+    fs::write(d.path("tasks.obi.json"), d.sample()).unwrap();
     // Nothing stored, for a source the document has.
     remove("tasks.obi.json", "httpApi").exact(
         0,
@@ -3483,7 +3501,7 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
     // but ob show refuses one (R2), and as the pages' exit 3 says.
     fs::write(
         d.path("future.obi.json"),
-        TASKS.replacen("\"0.2.0\"", "\"0.3.0\"", 1),
+        d.sample().replacen("\"0.2.0\"", "\"0.3.0\"", 1),
     )
     .unwrap();
     for run in [
@@ -3736,7 +3754,7 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
 fn a_hint_that_gives_the_call_again_keeps_its_options() {
     let d = Dir::new();
     fs::write(d.path("ctx.json"), r#"{"apiKey":"fixture-key"}"#).unwrap();
-    let mut doc: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(d.sample()).unwrap();
     doc["bindings"]["createTask.http2"] = doc["bindings"]["createTask.http"].clone();
     fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
     let hints = |operation: &str, extra: &[&str]| -> Vec<String> {

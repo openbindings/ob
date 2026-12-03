@@ -23,11 +23,10 @@ const PAGE: &str = include_str!("fixtures/validate-page.txt");
 /// 3.1 kind. Its source gives only the location of the description, which
 /// the kind does not fetch, so the targets of its bindings go unchecked.
 fn built_in_tasks() -> String {
+    let sample: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    let http_kind = sample["sources"]["httpApi"]["kind"].as_str().unwrap();
     [
-        (
-            "\"kind\": \"example.openapi@1\",\n      \"data\": { \"origin\": ",
-            "\"kind\": \"local.openapi-3.1.r3\",\n      \"data\": { \"location\": ",
-        ),
+        (r#""data": { "origin": "#, r#""data": { "location": "#),
         (
             r##"{ "target": "#/paths/~1tasks/post" }"##,
             r#"{ "path": "/tasks", "method": "post" }"#,
@@ -42,10 +41,13 @@ fn built_in_tasks() -> String {
         ),
     ]
     .into_iter()
-    .fold(TASKS.to_owned(), |tasks, (sample, built_in)| {
-        assert!(tasks.contains(sample), "{sample}");
-        tasks.replace(sample, built_in)
-    })
+    .fold(
+        TASKS.replace(http_kind, "local.openapi-3.1.r3"),
+        |tasks, (sample, built_in)| {
+            assert!(tasks.contains(sample), "{sample}");
+            tasks.replace(sample, built_in)
+        },
+    )
 }
 
 /// A working directory holding the sessions' documents.

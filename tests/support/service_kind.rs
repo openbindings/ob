@@ -15,15 +15,14 @@ use std::{
 use crate::kinds::{
     Carried, Content, Diagnosed, Exchange, Hop, KindRefusal, Provider, Registry, Shown,
 };
+use crate::task_fixture::{self, KIND, RECORDED_KIND};
 /// A test kind, and what its transport recorded of the requests of the
 /// last call it carried.
 struct Fixture(&'static str, std::cell::RefCell<Exchange>);
-/// The sessions' installation, which invokes example.openapi@1 built in
-/// and supports no other kind of tasks.obi.json (example.mcp@1 has no
-/// provider), beside the test-only fixture kinds. fixture.delegate is
-/// invoked through delegate d_91c2, a registration an earlier ob wrote and
-/// this ob's delegate add refuses (choice 74): it tests ob's handling of an
-/// invoke delegate and stands for no session. fixture.located is
+/// The Tasks HTTP source has a built-in invoker. Its MCP source has none.
+/// fixture.delegate is invoked through delegate d_91c2, a registration an
+/// earlier ob wrote and this ob's delegate add refuses (choice 74). It
+/// tests ob's handling of an invoke delegate. fixture.located is
 /// fixture.echo with words for the context that sends a call elsewhere.
 /// The built-in fixtures elect, as the OpenAPI kinds do, through security
 /// and server, and say when an answer ob gives from what it holds replaces
@@ -31,7 +30,7 @@ struct Fixture(&'static str, std::cell::RefCell<Exchange>);
 pub(super) fn registry() -> Registry {
     let mut registry = Registry::default();
     for kind in [
-        "example.openapi@1",
+        task_fixture::installed_kind(),
         "fixture.echo",
         "fixture.exec",
         "fixture.delegate",
@@ -184,7 +183,7 @@ impl BindingInvoker for Fixture {
             "preflight-error" => Err(InvocationError::execution_failed()),
             "preflight-cancelled" => Err(InvocationError::cancelled()),
             "preflight-refused" => Err(InvocationError::refused()),
-            _ if self.0 == "example.openapi@1"
+            _ if matches!(self.0, KIND | RECORDED_KIND)
                 || matches!(mode.as_str(), "challenge" | "advisory-challenge") =>
             {
                 Ok(needs(&r).then(challenge))
@@ -208,7 +207,7 @@ impl BindingInvoker for Fixture {
                 return io.send(value).await;
             }
             let mode = behavior(&r);
-            if (self.0 == "example.openapi@1"
+            if (matches!(self.0, KIND | RECORDED_KIND)
                 || matches!(mode.as_str(), "challenge" | "late-challenge"))
                 && needs(&r)
             {
@@ -476,7 +475,7 @@ impl BindingInvoker for Fixture {
                     io.send(output(&serde_json::to_string(&keys).unwrap()))
                         .await?;
                 }
-                _ if self.0.starts_with("example.") => tasks(&r, io).await?,
+                _ if matches!(self.0, KIND | RECORDED_KIND) => tasks(&r, io).await?,
                 _ => {
                     while let Some(v) = io.next().await {
                         io.send(v).await?;

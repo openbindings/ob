@@ -4223,7 +4223,7 @@ fn merge_writes_copied_entries_in_the_documents_layout() {
             "input": {"type": "object", "properties": {"channel": {"type": "string"}, "text": {"$ref": "#/schemas/Text"}}, "required": ["channel"]}},
         "count": {"output": {"type": "integer"}}
     }));
-    from["sources"] = json!({"api": {"kind": "example.openapi@1"}});
+    from["sources"] = json!({"api": {"kind": "fixture.openapi@1"}});
     from["bindings"] = json!({"send.api": {"operation": "send", "source": "api"}});
     from["schemas"] = json!({"Text": {"type": "string", "maxLength": 500}});
     f.write("from", &four(&from));

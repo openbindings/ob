@@ -21,7 +21,7 @@ use std::{
     rc::Rc,
 };
 
-pub(crate) const KIND: &str = "example.openapi@1";
+pub(crate) use crate::task_fixture::KIND;
 #[derive(Clone, Default)]
 pub(crate) struct Local {
     pub calls: Rc<Cell<usize>>,
@@ -293,7 +293,7 @@ impl BindingInvoker for Local {
                 // listens where the delegate should be.
                 "down" => {
                     return Err(InvocationError::new(
-                        "example.openapi.unreachable",
+                        "fixture.openapi.unreachable",
                         Some(
                             JsonValue::string(
                                 "Could not connect to 127.0.0.1:9, so the request was not sent.",
@@ -308,7 +308,7 @@ impl BindingInvoker for Local {
                 "exited" => {
                     let _ = io.next().await;
                     return Err(InvocationError::new(
-                        "example.openapi.http",
+                        "fixture.openapi.http",
                         Some(
                             JsonValue::string(
                                 "The exchange with 127.0.0.1:9 failed before a response arrived.",
@@ -321,7 +321,7 @@ impl BindingInvoker for Local {
                 // A delegate that answered, unusably, with a message.
                 "status" => {
                     return Err(InvocationError::new(
-                        "example.openapi.status",
+                        "fixture.openapi.status",
                         Some(
                             JsonValue::string(
                                 "The API returned HTTP status 500, which the operation does not declare.",
