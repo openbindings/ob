@@ -2307,13 +2307,19 @@ fn context_reports_use_the_report_layout() {
     d.run(&["context", "list", "-F", "json"], "").exact(
         0,
         &format!(
-            "{{\n  \"formatVersion\": 1,\n  \"contexts\": [\n    {{\n      \"document\": {document},\n      \"source\": \"httpApi\",\n      \"context\": {{\n        \"secr\\u0065t\": {{ \"masked\": true }},\n        \"scopes\": {{ \"masked\": true }},\n        \"nested\": {{ \"masked\": true }}\n      }},\n      \"stale\": false\n    }}\n  ],\n  \"warnings\": []\n}}\n"
+            "{{\n  \"formatVersion\": 1,\n  \"contexts\": [\n    {{\n      \"document\": {document},\n      \"source\": \"httpApi\",\n      \"context\": {{\n        \"secr\\u0065t\": {{ \"masked\": true }},\n        \"scopes\": {{ \"masked\": true }},\n        \"nested\": {{\n          \"items\": {{ \"masked\": true }},\n          \"empty\": {{}}\n        }}\n      }},\n      \"stale\": false\n    }}\n  ],\n  \"warnings\": []\n}}\n"
         ),
         "",
     );
     let r = d.run(&["context", "list"], "");
     let rows: Vec<_> = r.out.lines().collect();
     assert_eq!(rows[0].find("SOURCE"), rows[1].find("httpApi"), "{}", r.out);
+    // Names at every depth, decoded; never a value.
+    assert!(
+        rows[1].contains(" nested (empty, items), scopes, secret "),
+        "{}",
+        r.out
+    );
     assert!(path.len() > 80);
 }
 /// Every record in the list says whether it is stale: one that no longer
@@ -3070,9 +3076,10 @@ hint: if the service is elsewhere, give its host as the context member host: ";
 /// What a built-in kind's transport recorded of a call's requests says
 /// what an error carrying nothing does not. A call none of whose requests
 /// was sent could not reach its service (exit 2, nothing sent), with the
-/// operation's other bindings to try; the status a server answered with is
-/// named; and after a request a server answered, such as a redirect,
-/// something was sent, so the call may have taken effect.
+/// operation's other bindings to try; a status the binding does not map,
+/// which a server answered, is said as what happened, with nothing of
+/// effects (AL-048); and after a request a server answered, such as a
+/// redirect, something was sent, so the call may have taken effect.
 #[test]
 fn what_a_calls_requests_showed_says_what_its_error_does_not() {
     let d = Dir::new();
@@ -3113,12 +3120,12 @@ fn what_a_calls_requests_showed_says_what_its_error_does_not() {
     call("answered").exact(
         1,
         "",
-        "using binding b\nerror: b did not complete; the call may have taken effect: https://api.test answered with status 404 (fixture.status)\n",
+        "using binding b\nerror: https://api.test answered with status 404; the call did not succeed (fixture.status)\n",
     );
     // The diagnostics of the response the call ended on (OA31-134): its
     // Retry-After after the status, as given, and its content on one line
     // below, controls escaped; never in a frame.
-    let diagnosed = "using binding b\nerror: b did not complete; the call may have taken effect: https://api.test answered with status 429, Retry-After: 7 (fixture.status)\n  content: {\"title\":\"Slow down\", \"token\":\"<masked>\",\"bell\":\"\\u0007\"}\n";
+    let diagnosed = "using binding b\nerror: https://api.test answered with status 429, Retry-After: 7; the call did not succeed (fixture.status)\n  content: {\"title\":\"Slow down\", \"token\":\"<masked>\",\"bell\":\"\\u0007\"}\n";
     call("diagnosed").exact(1, "", diagnosed);
     d.run(&["invoke", "echo", "echo", "--frames"], "").exact(
         1,

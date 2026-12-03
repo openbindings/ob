@@ -158,7 +158,7 @@ fn constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu() {
     assert_eq!(r.value()["origin"], "https://b.test", "{}", r.err);
     assert_eq!(
         r.err,
-        "using binding call\ncall needs context; fixture.echo says: Choose the operation server to send the request to.\n  server: 1) https://a.test   2) https://b.test   3) A base URL of the caller's own\n> 2\nStore this for s in config/contexts? [Y/n] y\nstored context for api s\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://b.test.\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares\n  api_key (not echoed):\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; added 2 members: credentials, security; kept 1 member: server\n"
+        "using binding call\ncall needs context; fixture.echo says: Choose the operation server to send the request to.\n  server: 1) https://a.test   2) https://b.test   3) A base URL of the caller's own\n> 2\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; for operation call: server\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://b.test.\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares\n  api_key (not echoed):\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; added 1 member: credentials; for operation call: added 1 member: security, kept 1 member: server\n"
     );
 }
 
@@ -212,9 +212,11 @@ fn what_ob_cannot_walk_is_asked_for_privately_and_a_constant_is_not_asked() {
 /// C2: an answer is added to what is stored as the challenge's schema
 /// describes it. Credentials for a second origin, or for a second scheme
 /// at one origin, are added beside those stored, and the summary says the
-/// member holding them was updated; a member the schema closes, the exact
-/// security set or a server, replaces what was stored whole, so a base URL
-/// of the caller's own never joins a stored declared server's URL.
+/// member holding them was updated; the security set each operation's
+/// answer chose is stored for that operation (Decision panel 2026-12-02,
+/// item 53). A member the schema closes, a server, replaces whole what the
+/// operation carried, so a base URL of the caller's own never joins a
+/// stored declared server's URL.
 #[cfg(unix)]
 #[test]
 fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
@@ -225,18 +227,23 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
         ("token", "secured:bearer"),
     ]);
     for (operation, asked, typed, stored) in [
-        ("here", "api_key", "good-here", "stored context for api s\n"),
+        (
+            "here",
+            "api_key",
+            "good-here",
+            "stored context for api s; for operation here: security\n",
+        ),
         (
             "there",
             "api_key",
             "good-there",
-            "stored context for api s; updated 1 member: credentials; kept 1 member: security\n",
+            "stored context for api s; updated 1 member: credentials; for operation there: security\n",
         ),
         (
             "token",
             "bearer",
             "good-token",
-            "stored context for api s; replaced 1 member: security; updated 1 member: credentials\n",
+            "stored context for api s; updated 1 member: credentials; for operation token: security\n",
         ),
     ] {
         let r = terminal(
@@ -250,7 +257,6 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
     assert_eq!(
         d.stored_json("api", "s"),
         serde_json::json!({
-            "security": ["bearer"],
             "credentials": {
                 "https://api.test": {"api_key": "good-here", "bearer": "good-token"},
                 "https://b.test": {"api_key": "good-there"}
@@ -277,13 +283,21 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
     );
     assert_eq!(r.value()["origin"], "https://own.test", "{}", r.err);
     assert!(
-        r.err.contains("\n  fixture.echo says of baseUrl: An absolute http or https URL with no userinfo, query or fragment; it replaces the operation's servers\n  A base URL of the caller's own (baseUrl): https://own.test\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; replaced 1 member: server\n"),
+        r.err.contains("\n  fixture.echo says of baseUrl: An absolute http or https URL with no userinfo, query or fragment; it replaces the operation's servers\n  A base URL of the caller's own (baseUrl): https://own.test\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; kept 1 member: server; for operation call: server\n"),
         "{}",
         r.err
     );
+    // The source's server stays as ob context set stored it; the call's is
+    // the operation's own, whole.
     assert_eq!(
         d.stored_json("api", "s")["server"],
-        serde_json::json!({"baseUrl": "https://own.test"})
+        serde_json::json!({"url": "https://c.test"})
+    );
+    let listed = d.run(&["context", "list", "-F", "json"], "").out;
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(
+        listed["contexts"][0]["choices"]["call"]["server"],
+        serde_json::json!({"baseUrl": {"masked": true}})
     );
     assert_eq!(d.run(&["invoke", "api", "call"], "").code, 0);
 }
@@ -294,10 +308,10 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
 /// newly acquire. Two operations with different security alternatives,
 /// called in turn by a script with no terminal, both succeed, though the
 /// stored security set names only one of them; --preflight, which then
-/// predicts nothing missing, says so. An answer that elects another
-/// alternative than the stored set is said once, in the kind's words, since
-/// the caller elected that set. Values that answer two alternatives are no
-/// one answer, so ob does not choose between them.
+/// predicts nothing missing, says so. A set stored for the source that an
+/// operation does not offer is no choice of that operation's, so nothing is
+/// said of it (Decision panel 2026-12-02, item 53). Values that answer two
+/// alternatives are no one answer, so ob does not choose between them.
 #[test]
 fn what_ob_holds_answers_a_challenge_without_asking() {
     let d = Dir::new();
@@ -311,14 +325,12 @@ fn what_ob_holds_answers_a_challenge_without_asking() {
         r#"{"security":["api_key"],"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
     )
     .exact(0, "", "stored context for api s\n");
-    let replaced = "warning: ob answered the challenge of token from the context it holds: the security set [\"bearer\"] replaces [\"api_key\"]\n";
     for operation in ["token", "key", "token", "key"] {
         let r = d.run(&["invoke", "api", operation], "");
+        assert_eq!(r.err, format!("using binding {operation}\n"));
         let scheme = if operation == "key" {
-            assert_eq!(r.err, "using binding key\n");
             "api_key"
         } else {
-            assert_eq!(r.err, format!("using binding token\n{replaced}"));
             "bearer"
         };
         assert_eq!(r.value()["security"], serde_json::json!([scheme]));
@@ -326,7 +338,7 @@ fn what_ob_holds_answers_a_challenge_without_asking() {
     d.run(&["invoke", "api", "token", "--preflight"], "").exact(
         0,
         "{\"binding\":\"token\",\"source\":\"s\",\"challenge\":null}\n",
-        replaced,
+        "",
     );
     // What was stored is as it was: nothing was acquired.
     assert_eq!(
@@ -355,7 +367,8 @@ fn what_ob_holds_answers_a_challenge_without_asking() {
 /// storing when what ob holds answers the challenge; when it answers only
 /// part of it, ob asks for the rest, here the alternative held values
 /// cannot choose and a count, and the value it holds goes into the answer
-/// unasked.
+/// unasked. The alternative a person chose is stored for the operation
+/// (Decision panel 2026-12-02, item 53).
 #[cfg(unix)]
 #[test]
 fn a_terminal_asks_only_for_what_ob_does_not_hold() {
@@ -370,13 +383,7 @@ fn a_terminal_asks_only_for_what_ob_does_not_hold() {
     )
     .exact(0, "", "stored context for api s\n");
     let r = terminal(&d, &["invoke", "api", "key"], &[]);
-    assert_eq!(
-        (r.code, r.err.as_str()),
-        (
-            0,
-            "using binding key\nwarning: ob answered the challenge of key from the context it holds: the security set [\"api_key\"] replaces [\"bearer\"]\n"
-        )
-    );
+    assert_eq!((r.code, r.err.as_str()), (0, "using binding key\n"));
     d.run(
         &["context", "set", "api", "s", "-"],
         r#"{"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
@@ -398,7 +405,7 @@ fn a_terminal_asks_only_for_what_ob_does_not_hold() {
         r.err
     );
     assert!(
-        r.err.ends_with("  1) api_key   2) bearer\n> 2\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; added 1 member: security; kept 1 member: credentials\n"),
+        r.err.ends_with("  1) api_key   2) bearer\n> 2\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; kept 1 member: credentials; for operation either: security\n"),
         "{}",
         r.err
     );
@@ -476,7 +483,7 @@ fn an_attempt_after_a_challenge_carries_only_the_answer() {
         );
         assert_eq!(r.value(), only("bearer"), "{}", r.err);
         assert!(
-            r.err.ends_with("stored context for api s; replaced 1 member: security; updated 1 member: credentials; kept 1 member: note\n"),
+            r.err.ends_with("stored context for api s; updated 1 member: credentials; kept 2 members: note, security; for operation token: security\n"),
             "{}",
             r.err
         );
@@ -498,7 +505,7 @@ fn an_attempt_after_a_challenge_carries_only_the_answer() {
     d.run(&["invoke", "api", "key"], "").exact(
         3,
         "",
-        "using binding key\nwarning: ob answered the challenge of key from the context it holds: the security set [\"api_key\"] replaces [\"basic\"]\nerror: key needs different context for s: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  the server at https://api.test rejected the credentials for api_key, answering 401\nhint: ob context set api s - stores it in place of the stored object, which holds note, a member this challenge does not ask for\n",
+        "using binding key\nerror: key needs different context for s: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  the server at https://api.test rejected the credentials for api_key, answering 401\nhint: ob context set api s - stores it in place of the stored object, which holds note, a member this challenge does not ask for\n",
     );
 }
 
@@ -580,8 +587,10 @@ fn after_a_rejection_ob_asks_again_for_exactly_the_credentials_carried() {
 /// I09, I10: ob says the server rejected credentials only when the
 /// rejected request carried some. A credential elected with no security
 /// set given is named (I09). An anonymous request carried none, so none is
-/// named (I10), and a credential ob holds but did not send is no rejected
-/// one: it answers the challenge unasked.
+/// named (I10). A credential --context holds but the request did not send
+/// is no rejected one, but the anonymous alternative --context elected is
+/// the caller's, which ob never replaces: it stops with the challenge
+/// (Decision panel 2026-12-02, item 53).
 #[test]
 fn a_rejection_names_credentials_only_when_the_request_carried_some() {
     let d = Dir::new();
@@ -609,23 +618,451 @@ fn a_rejection_names_credentials_only_when_the_request_carried_some() {
         "unsent.json",
         r#"{"security":[],"credentials":{"https://api.test":{"api_key":"good-k"}}}"#,
     );
-    let r = d.run(&["invoke", "api", "anon", "--context", &unsent], "");
-    // The caller elected the anonymous alternative, which ob replaced.
-    assert_eq!(
-        (r.code, r.err.as_str()),
-        (
-            0,
-            "using binding anon\nwarning: ob answered the challenge of anon from the context it holds: the security set [\"api_key\"] replaces []\n"
-        )
+    d.run(&["invoke", "api", "anon", "--context", &unsent], "").exact(
+        3,
+        "",
+        "using binding anon\nerror: anon needs different context for s: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  the context gives a security the binding does not accept, and ob does not choose another in its place\nhint: ob invoke api anon --preflight prints what to supply; correct the object in unsent.json\n",
     );
-    assert_eq!(r.value()["security"], serde_json::json!(["api_key"]));
     assert_eq!(
         requests(&d),
         [
             "https://api.test api_key 401",
             "https://api.test - 401",
-            "https://api.test - 401",
-            "https://api.test api_key 200"
+            "https://api.test - 401"
         ]
+    );
+}
+
+/// Decision panel 2026-12-02, item 53 (AL-026): a security set --context
+/// elects is the caller's, and ob never replaces it with another
+/// alternative whose credentials it holds: the call stops with the
+/// binding's challenge (exit 3), as OA31-100 step 4 says, and nothing is
+/// sent.
+#[test]
+fn an_election_given_with_context_is_never_replaced() {
+    let d = Dir::new();
+    d.api(&[("token", "secured:bearer")]);
+    fs::write(
+        d.path("a.json"),
+        r#"{"security":["api_key"],"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
+    )
+    .unwrap();
+    d.run(&["invoke", "api", "token", "--context", "@a.json"], "").exact(
+        3,
+        "",
+        "using binding token\nerror: token needs different context for s: The supplied security set names none of the operation's usable security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  the context gives a security the binding does not accept, and ob does not choose another in its place\nhint: ob invoke api token --preflight prints what to supply; correct the object in a.json\n",
+    );
+    assert!(requests(&d).is_empty());
+}
+
+/// Decision panel 2026-12-02, item 53: what a person chooses among an
+/// operation's alternatives is stored for that operation, beside the
+/// credentials stored for the source. An operation that does not offer it
+/// is not given it, so a public operation's call says nothing of it (O8);
+/// another operation that offers the same alternative is offered it where
+/// the credentials held leave the choice open (r3-own30yaml F4); one that
+/// offers none of the choices stored stops with its challenge rather than
+/// ob choosing. ob context set replaces the source's object and keeps the
+/// choices, which ob context list names.
+#[cfg(unix)]
+#[test]
+fn a_choice_is_stored_for_its_operation_and_offered_where_it_fits() {
+    let d = Dir::new();
+    d.api(&[
+        ("pick", "secured:api_key|bearer"),
+        ("other", "secured:bearer|basic"),
+        ("third", "secured:api_key|basic"),
+        ("public", "secured:"),
+    ]);
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t","basic":{"username":"u","password":"good-p"}}}}"#,
+    )
+    .exact(0, "", "stored context for api s\n");
+    let r = terminal(
+        &d,
+        &["invoke", "api", "pick"],
+        &[("> ", "2"), ("[Y/n] ", "y")],
+    );
+    assert_eq!(
+        r.value()["security"],
+        serde_json::json!(["bearer"]),
+        "{}",
+        r.err
+    );
+    assert!(
+        r.err.ends_with(
+            "stored context for api s; kept 1 member: credentials; for operation pick: security\n"
+        ),
+        "{}",
+        r.err
+    );
+    assert!(d.stored_json("api", "s").get("security").is_none());
+    let call = |operation: &str| {
+        let r = d.run(&["invoke", "api", operation], "");
+        assert_eq!(r.err, format!("using binding {operation}\n"));
+        r.value()["security"].clone()
+    };
+    // The anonymous alternative needs nothing, and nothing is said.
+    d.run(&["invoke", "api", "public", "--preflight"], "")
+        .exact(
+            0,
+            "{\"binding\":\"public\",\"source\":\"s\",\"challenge\":null}\n",
+            "",
+        );
+    assert_eq!(call("pick"), serde_json::json!(["bearer"]));
+    assert_eq!(call("other"), serde_json::json!(["bearer"]));
+    let r = d.run(&["invoke", "api", "third"], "");
+    assert_eq!(r.code, 3, "{}", r.err);
+    assert!(
+        r.err.contains("several of the operation's security alternatives; choose one for https://api.test. (CONTEXT_REQUIRED)\n"),
+        "{}",
+        r.err
+    );
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"credentials":{"https://api.test":{"bearer":"good-t2"}}}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for api s; replaced 1 member: credentials\n",
+    );
+    assert_eq!(call("pick"), serde_json::json!(["bearer"]));
+    let listed = d.run(&["context", "list", "api", "s"], "");
+    assert!(
+        listed
+            .out
+            .contains(" credentials (https://api.test (bearer)); for operation pick: security "),
+        "{}",
+        listed.out
+    );
+}
+
+/// Decision panel 2026-12-02, item 53 (r3-own30yaml F5): a server a person
+/// chooses for one operation is stored for it and given to no other
+/// operation; one that offers the same server, and asks for one, is
+/// offered it.
+#[cfg(unix)]
+#[test]
+fn a_server_chosen_for_one_operation_stays_with_it() {
+    let d = Dir::new();
+    d.api(&[
+        ("report", "servers:api_key"),
+        ("other", "servers:api_key"),
+        ("plain", "secured:api_key"),
+    ]);
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"credentials":{"https://api.test":{"api_key":"good-k"},"https://b.test":{"api_key":"good-b"}}}"#,
+    )
+    .exact(0, "", "stored context for api s\n");
+    let r = terminal(
+        &d,
+        &["invoke", "api", "report"],
+        &[("> ", "2"), ("[Y/n] ", "y")],
+    );
+    assert_eq!(r.value()["origin"], "https://b.test", "{}", r.err);
+    assert!(
+        r.err.ends_with(
+            "stored context for api s; kept 1 member: credentials; for operation report: server\n"
+        ),
+        "{}",
+        r.err
+    );
+    let r = d.run(&["invoke", "api", "plain"], "");
+    assert_eq!(
+        r.value()["received"]["members"],
+        serde_json::json!(["credentials"]),
+        "{}",
+        r.err
+    );
+    let r = d.run(&["invoke", "api", "other"], "");
+    assert_eq!(
+        (r.err.as_str(), &r.value()["origin"]),
+        (
+            "using binding other\n",
+            &serde_json::json!("https://b.test")
+        )
+    );
+}
+
+/// Decision panel 2026-12-02, item 55: a moved document finds no context
+/// stored under its new path, and at a terminal ob offers to move the
+/// record its old path left, the choices stored for its operations with
+/// it. Without a terminal it asks nothing and stops as before.
+#[cfg(unix)]
+#[test]
+fn a_moved_document_is_offered_the_context_it_left() {
+    let d = Dir::new();
+    d.api(&[
+        ("pick", "secured:api_key|bearer"),
+        ("other", "secured:api_key|bearer"),
+    ]);
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
+    )
+    .exact(0, "", "stored context for api s\n");
+    let r = terminal(
+        &d,
+        &["invoke", "api", "pick"],
+        &[("> ", "2"), ("[Y/n] ", "y")],
+    );
+    assert_eq!(
+        r.value()["security"],
+        serde_json::json!(["bearer"]),
+        "{}",
+        r.err
+    );
+    fs::create_dir(d.path("moved")).unwrap();
+    fs::rename(d.path("api"), d.path("moved/api")).unwrap();
+    let r = d.run(&["invoke", "moved/api", "pick"], "");
+    assert_eq!(r.code, 3, "{}", r.err);
+    assert!(!r.err.contains("Move it"), "{}", r.err);
+    let r = terminal(&d, &["invoke", "moved/api", "pick"], &[("[y/N] ", "y")]);
+    assert_eq!(
+        r.value()["security"],
+        serde_json::json!(["bearer"]),
+        "{}",
+        r.err
+    );
+    assert_eq!(
+        r.err,
+        "using binding pick\nContext is stored for source s of api, which no longer has this entry. Move it to moved/api? [y/N] y\nmoved the context stored for api s to moved/api\n"
+    );
+    let r = d.run(&["invoke", "moved/api", "pick"], "");
+    assert_eq!(
+        (r.err.as_str(), &r.value()["security"]),
+        ("using binding pick\n", &serde_json::json!(["bearer"]))
+    );
+    let listed = d.run(&["context", "list"], "");
+    assert!(
+        listed.out.contains("moved/api")
+            && listed.out.contains("; for operation pick: security ")
+            && !listed.out.lines().any(|line| line.starts_with("api ")),
+        "{}",
+        listed.out
+    );
+}
+
+/// Decision panel 2026-12-02, item 55: the original of a copied document
+/// still has its source, so its record stays where it is, and the copy is
+/// asked for context as any document with none stored. A person who says
+/// no to moving a record is asked for context the same way.
+#[cfg(unix)]
+#[test]
+fn a_copy_is_not_offered_the_context_of_its_original() {
+    let d = Dir::new();
+    d.api(&[("call", "secured:api_key")]);
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"credentials":{"https://api.test":{"api_key":"good-k"}}}"#,
+    )
+    .exact(0, "", "stored context for api s\n");
+    fs::copy(d.path("api"), d.path("copy")).unwrap();
+    let r = terminal(
+        &d,
+        &["invoke", "copy", "call"],
+        &[("api_key (not echoed):", "good-copy"), ("[Y/n] ", "n")],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(!r.err.contains("Move it"), "{}", r.err);
+    fs::rename(d.path("api"), d.path("moved")).unwrap();
+    let r = terminal(
+        &d,
+        &["invoke", "moved", "call"],
+        &[
+            ("[y/N] ", "n"),
+            ("api_key (not echoed):", "good-new"),
+            ("[Y/n] ", "n"),
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(
+        r.err.contains("Context is stored for source s of api, which no longer has this entry. Move it to moved? [y/N] n\n"),
+        "{}",
+        r.err
+    );
+    let listed = d.run(&["context", "list", "-F", "json"], "");
+    let listed: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
+    let documents: Vec<_> = (listed["contexts"].as_array().unwrap().iter())
+        .map(|record| {
+            record["document"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(documents, ["api"]);
+}
+
+/// Decision panel 2026-12-02, round 2, row 79: ob context set --operation
+/// stores the choices for one operation, named by its key or an alias, as
+/// an answer at a terminal stores them, and a call of that operation alone
+/// gets them; every other operation still gets the source's object whole.
+/// ob context remove --operation removes them and keeps the rest, and a
+/// record left with nothing in it goes.
+#[test]
+fn ob_context_set_operation_stores_one_operations_choices() {
+    let d = Dir::new();
+    d.api(&[("report", "servers:api_key"), ("other", "servers:api_key")]);
+    let mut document: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(d.path("api")).unwrap()).unwrap();
+    document["operations"]["report"]["aliases"] = serde_json::json!(["getReport"]);
+    fs::write(d.path("api"), document.to_string()).unwrap();
+    let source = r#"{"server":{"url":"https://a.test"},"credentials":{"https://a.test":{"api_key":"good-a"},"https://b.test":{"api_key":"good-b"}}}"#;
+    d.run(&["context", "set", "api", "s", "-"], source)
+        .exact(0, "", "stored context for api s\n");
+    let chosen = r#"{"server":{"url":"https://b.test"}}"#;
+    d.run(
+        &[
+            "context",
+            "set",
+            "api",
+            "s",
+            "--operation",
+            "getReport",
+            "-",
+        ],
+        chosen,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for api s; for operation report: server\n",
+    );
+    d.run(
+        &["context", "set", "api", "s", "--operation", "report", "-"],
+        chosen,
+    )
+    .exact(0, "", "no change\n");
+    let origin = |operation: &str| {
+        let r = d.run(&["invoke", "api", operation], "");
+        assert_eq!(r.err, format!("using binding {operation}\n"));
+        r.value()["origin"].clone()
+    };
+    assert_eq!(origin("report"), "https://b.test");
+    assert_eq!(origin("other"), "https://a.test");
+    assert_eq!(
+        d.stored_json("api", "s"),
+        serde_json::from_str::<serde_json::Value>(source).unwrap()
+    );
+    let listed = d.run(&["context", "list", "api", "s"], "");
+    assert!(
+        listed.out.contains("; for operation report: server "),
+        "{}",
+        listed.out
+    );
+    d.run(
+        &["context", "remove", "api", "s", "--operation", "getReport"],
+        "",
+    )
+    .exact(
+        0,
+        "",
+        "removed the choices stored for operation report of api s\n",
+    );
+    d.run(
+        &["context", "remove", "api", "s", "--operation", "report"],
+        "",
+    )
+    .exact(
+        0,
+        "",
+        "already absent: choices for operation report of api s\n",
+    );
+    assert_eq!(origin("report"), "https://a.test");
+    // A record that holds one operation's choices alone goes with them.
+    d.run(&["context", "remove", "api", "s"], "").exact(
+        0,
+        "",
+        "removed the context stored for api s\n",
+    );
+    d.run(
+        &["context", "set", "api", "s", "--operation", "report", "-"],
+        chosen,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for api s; for operation report: server\n",
+    );
+    d.run(
+        &["context", "remove", "api", "s", "--operation", "report"],
+        "",
+    )
+    .exact(
+        0,
+        "",
+        "removed the choices stored for operation report of api s\n",
+    );
+    let listed = d.run(&["context", "list", "-F", "json"], "").out;
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["contexts"], serde_json::json!([]), "{listed}");
+}
+
+/// Decision panel 2026-12-02, round 2, row 79: what ob context set
+/// --operation refuses, storing nothing: a member that is no choice of the
+/// kind's, such as a credential, which belongs to the source; an empty
+/// object; a name that identifies no operation; an operation with no
+/// binding to the source; and a kind that names no choice.
+#[test]
+fn ob_context_set_operation_refuses_what_is_no_choice_of_that_operation() {
+    let d = Dir::new();
+    d.api(&[("report", "servers:api_key")]);
+    let mut document: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(d.path("api")).unwrap()).unwrap();
+    document["operations"]["unbound"] = serde_json::json!({});
+    fs::write(d.path("api"), document.to_string()).unwrap();
+    let set = |operation: &str, value: &str| {
+        d.run(
+            &["context", "set", "api", "s", "--operation", operation, "-"],
+            value,
+        )
+    };
+    for (operation, value, said) in [
+        (
+            "report",
+            r#"{"server":{"url":"https://b.test"},"credentials":{}}"#,
+            "error: the object has credentials, which --operation does not store: it stores only security and server, and the rest of a source's context is stored for the source\n",
+        ),
+        (
+            "report",
+            "{}",
+            "error: the object has no members, so it chooses nothing for operation report\nhint: ob context remove api s --operation report removes the choices stored for it\n",
+        ),
+        (
+            "reprt",
+            "{}",
+            "error: no operation named \"reprt\" in api (ERR_OPERATION_NOT_FOUND)\nhint: did you mean report?\n",
+        ),
+        (
+            "unbound",
+            "{}",
+            "error: operation unbound has no binding to source s in api, so no call uses a choice stored for it\n",
+        ),
+    ] {
+        set(operation, value).exact(2, "", said);
+    }
+    let listed = d.run(&["context", "list", "-F", "json"], "").out;
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["contexts"], serde_json::json!([]), "{listed}");
+    // Nothing is stored for a mistyped name, so remove reads the document.
+    d.run(&["context", "remove", "api", "s", "--operation", "reprt"], "")
+        .exact(
+            2,
+            "",
+            "error: no operation named \"reprt\" in api (ERR_OPERATION_NOT_FOUND)\nhint: did you mean report?\n",
+        );
+    document["sources"]["s"]["kind"] = serde_json::json!("fixture.delegate");
+    fs::write(d.path("api"), document.to_string()).unwrap();
+    set("report", r#"{"server":{"url":"https://b.test"}}"#).exact(
+        2,
+        "",
+        "error: kind fixture.delegate of source s names no choice ob stores for an operation, so --operation stores nothing for it\n",
     );
 }

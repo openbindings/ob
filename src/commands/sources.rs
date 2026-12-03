@@ -119,7 +119,8 @@ after redirects, or --location for a file or standard input. ob warns of
 a location with a query, which the document stores; of an operation whose
 servers are all relative in a source with no location, where calls ask
 for a base URL; and of files its Path Items come from, whose operations
-cannot be called.
+cannot be called. A description --from reads, JSON or YAML, is held to the
+limits of a document (ob help documents): 32 MiB and 1,000,000 values.
 
 A kind's check may need context, such as a token to read a description
 behind sign-in. Stored context belongs to one exact source entry, its

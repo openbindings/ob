@@ -55,7 +55,9 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Option<
         });
         return Some(finish(id, m, result, warnings));
     }
-    run_using(id, m, crate::kinds::Registry::default, warnings)
+    // ob context set --operation asks the built-in kinds alone which
+    // choices they elect per operation: no delegate's kind names one.
+    run_using(id, m, crate::installed_kinds::builtins, warnings)
 }
 
 pub(crate) fn run_using(
@@ -67,7 +69,7 @@ pub(crate) fn run_using(
     use CommandId::*;
     let result = match id {
         Invoke => invoke::run(m, warnings, async |_| Ok(registry())),
-        ContextSet | ContextList | ContextRemove => context::run(id, m, warnings),
+        ContextSet | ContextList | ContextRemove => context::run(id, m, registry, warnings),
         _ => return None,
     };
     Some(finish(id, m, result, warnings))

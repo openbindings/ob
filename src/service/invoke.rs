@@ -484,14 +484,17 @@ async fn execute(
     })?;
     let call = Call {
         opts,
+        operation: op.key().to_owned(),
         binding,
         provider,
         deadline,
         warnings,
         other_entry: Default::default(),
         stored: Default::default(),
+        candidates: Default::default(),
         replaced: Default::default(),
         asked: Default::default(),
+        looked_elsewhere: Default::default(),
     };
     if !opts.preflight {
         // A deprecated operation or binding is warned of before the call
@@ -573,6 +576,7 @@ async fn execute(
                         &call.binding,
                         carrier.as_ref(),
                         explanation.as_ref(),
+                        call.provider.unmapped_status(&error),
                     );
                     // The binding's own refusal of a call that gave it
                     // nothing, where the operation needs something, not
@@ -878,6 +882,9 @@ fn binding_rows(registry: &Registry, bindings: &[Binding]) -> Vec<String> {
 
 struct Call<'a> {
     opts: &'a Options<'a>,
+    /// The key of the operation called, for which a choice a person makes
+    /// among the alternatives the kind elects between is stored.
+    operation: String,
     binding: Binding,
     provider: &'a Provider,
     deadline: &'a Deadline,
@@ -887,11 +894,17 @@ struct Call<'a> {
     /// The context stored for the source when the call began, which ob
     /// context set would replace.
     stored: std::cell::OnceCell<Context>,
+    /// The choices stored for the source's other operations, which ob
+    /// offers where this operation offers the same ([prompt::held]).
+    candidates: std::cell::OnceCell<Vec<Context>>,
     /// ob has said that an answer it gave from what it holds replaced a
     /// choice the context made.
     replaced: Cell<bool>,
     /// How many times ob has asked a person for context in this call.
     asked: Cell<usize>,
+    /// ob has looked for context stored for this source's entry under
+    /// another document ([Call::moved]).
+    looked_elsewhere: Cell<bool>,
 }
 /// The most times ob asks a person for context in one call. A service that
 /// rejects every answer would otherwise be asked, and sent a request,
@@ -1133,16 +1146,94 @@ impl Call<'_> {
             return Ok(None);
         };
         match read_on_worker(move || store::Store::configured()?.lookup(&k)).await? {
-            store::Lookup::Found(context) => {
-                let _ = self.stored.set(context.clone());
-                Ok(Some(context))
-            }
+            store::Lookup::Found(found) => self.using(found).map(Some),
             store::Lookup::OtherEntry => {
                 self.other_entry.set(true);
                 Ok(None)
             }
             store::Lookup::Absent => Ok(None),
         }
+    }
+    /// What a binding gets of what is stored for its source: the source's
+    /// context with the choices stored for this operation in place of the
+    /// source's. The other operations' choices are offered where this one
+    /// offers the same ([prompt::held]).
+    fn using(&self, found: store::Found) -> Result<Context> {
+        let store::Found {
+            context,
+            mut choices,
+        } = found;
+        let _ = self.stored.set(context.clone());
+        let chosen = choices.remove(&self.operation);
+        let _ = self.candidates.set(choices.into_values().collect());
+        match chosen {
+            Some(chosen) => context::merged(Some(&context), &chosen, &[]),
+            None => Ok(context),
+        }
+    }
+    /// The context stored for this source's entry under another document
+    /// that no longer has it, as a moved document leaves it, which ob offers
+    /// to move here, at a terminal, as the first challenge asks for context
+    /// and the store holds none for this document (Decision panel
+    /// 2026-12-02, item 55). The original of a copy still has the entry, so
+    /// its record stays; and since the document is part of the key, a
+    /// document that embeds the same source gets no stored context unasked.
+    /// The record moves whole, with the choices stored for its operations.
+    /// What the next attempt carries when the person moves it, which the
+    /// call then holds as it holds what is stored.
+    async fn moved(&self, held: &mut Held) -> Result<Option<Context>> {
+        if self.looked_elsewhere.replace(true)
+            || self.opts.context.is_some()
+            || self.stored.get().is_some()
+            || self.other_entry.get()
+            || !self.opts.may_ask()
+        {
+            return Ok(None);
+        }
+        let Some(key) = self.key()? else {
+            return Ok(None);
+        };
+        let wanted = key.clone();
+        let stale = read_on_worker(move || {
+            let mut documents = std::collections::HashMap::new();
+            let found = store::Store::configured()?.elsewhere(&wanted)?;
+            Ok((found.into_iter())
+                .filter(|record| {
+                    let freshness = context::freshness(record, &mut documents);
+                    matches!(freshness, context::Freshness::Stale)
+                })
+                .collect::<Vec<_>>())
+        })
+        .await?;
+        // Of several, none is the one place the document moved from.
+        let [from] = &stale[..] else {
+            return Ok(None);
+        };
+        let source = text::visible(&key.source);
+        let before = context::as_typed(&from.document);
+        let before = text::visible(&before);
+        let question = format!(
+            "Context is stored for source {source} of {before}, which no longer has this entry. Move it to {}? [y/N] ",
+            obi::label(self.opts.doc)
+        );
+        let moved = {
+            let _asking = self.deadline.hold();
+            prompt::confirm(&question, false).await?
+        };
+        if !moved {
+            return Ok(None);
+        }
+        let Some(found) = store::Store::configured()?.relocate(from, &key)? else {
+            return Ok(None);
+        };
+        writeln!(
+            crate::output::stderr(),
+            "moved the context stored for {before} {source} to {}",
+            obi::label(self.opts.doc)
+        )?;
+        let context = self.using(found)?;
+        held.values = Some(context.clone());
+        Ok(Some(context))
     }
     /// Why stored context was not used, when the store holds some for the
     /// source: a reason, so a detail line under the error (STYLE S2).
@@ -1272,6 +1363,7 @@ impl Call<'_> {
                         &self.binding,
                         carrier.as_ref(),
                         None,
+                        self.provider.unmapped_status(&e),
                     ));
                 }
             };
@@ -1280,19 +1372,19 @@ impl Call<'_> {
                 // What ob holds answers it, so the binding is asked again
                 // with that, as the call would be (panel-ob ruling 3); or a
                 // person answers it.
-                let next = match self.unasked(ch, held)? {
-                    Unasked::Next(answer) => {
-                        self.say_replaced(context.as_ref(), &answer);
-                        Some(held.answered(answer)?)
-                    }
-                    Unasked::Changes(place) => {
-                        unchosen = Some(changes(&place));
-                        None
-                    }
-                    _ if self.opts.may_ask() => {
-                        Some(self.acquire(ch, context.as_ref(), None, held).await?)
-                    }
-                    _ => None,
+                let next = match self.moved(held).await? {
+                    Some(moved) => Some(moved),
+                    None => match self.unasked(ch, held)? {
+                        Unasked::Next(answer) => Some(held.answered(answer)?),
+                        Unasked::Changes(place) => {
+                            unchosen = Some(changes(&place));
+                            None
+                        }
+                        _ if self.opts.may_ask() => {
+                            Some(self.acquire(ch, context.as_ref(), None, held).await?)
+                        }
+                        _ => None,
+                    },
                 };
                 if let Some(next) = next {
                     *context = Some(next);
@@ -1452,17 +1544,22 @@ impl Call<'_> {
     /// which would only meet the same challenge again.
     fn unasked(&self, ch: &ContextChallenge, held: &Held) -> Result<Unasked> {
         let document = self.binding.document();
-        let Some(answer) = prompt::held(ch, held.values.as_ref(), document) else {
+        let candidates = self.candidates.get().map_or(&[][..], Vec::as_slice);
+        let choices = self.provider.choices();
+        let found = prompt::held(ch, held.values.as_ref(), document, choices, candidates);
+        let Some(answer) = found else {
             return Ok(Unasked::Lacking);
         };
         if held.carried(&answer.value) {
             return Ok(Unasked::Given);
         }
-        // An answer that gives another value where the caller gave one,
-        // such as the one server a description declares in place of a
-        // server.url that names none, changes the caller's choice: ob gives
-        // it only where the kind can say what it replaced, as it can of a
-        // security alternative, and otherwise answers nothing.
+        // An answer that gives another value where the caller gave one
+        // changes the caller's choice. ob never changes what --context
+        // gives, a security alternative it elects included: the binding's
+        // challenge says what it accepts instead (OA31-100 step 4). Of what
+        // is stored, ob gives another value only where the kind can say
+        // what it replaced, as it can of a security alternative, and so
+        // answers nothing in place of a server.url that names none.
         if let Some(held) = &held.values
             && let Some(place) = changed(
                 held.value().value().view(),
@@ -1472,9 +1569,10 @@ impl Call<'_> {
             let source = self.binding.source().data();
             let carried = held.value().value();
             let answer_value = answer.value.value().value();
-            if (self.provider)
-                .replaced(source.as_ref(), carried, answer_value)
-                .is_none()
+            if self.opts.context.is_some()
+                || (self.provider)
+                    .replaced(source.as_ref(), carried, answer_value)
+                    .is_none()
             {
                 return Ok(Unasked::Changes(place));
             }
@@ -1482,10 +1580,13 @@ impl Call<'_> {
         Ok(Unasked::Next(answer))
     }
     /// Say, once a call, when an answer ob gives from what it holds,
-    /// unasked, replaces a choice the context the attempt carried,
-    /// `carried`, made, such as the security alternative it elected: the
-    /// caller made that choice, and ob changed it without asking. The kind
-    /// names the choice, whose member is its own.
+    /// unasked, after a server rejected the credentials a request carried
+    /// (OA31-125), replaces a choice the context the attempt carried,
+    /// `carried`, made, such as the security alternative it elected: ob
+    /// changed it without asking. The kind names the choice, whose member
+    /// is its own. A choice stored for another operation, or for the
+    /// source, that this operation does not offer is no choice of this
+    /// call's, so nothing is said of it.
     fn say_replaced(&self, carried: Option<&Context>, answer: &prompt::Answer) {
         let Some(carried) = carried.filter(|_| !self.replaced.get()) else {
             return;
@@ -1531,9 +1632,14 @@ impl Call<'_> {
             }
             None => None,
         };
+        if let Some(moved) = self.moved(held).await? {
+            return Ok(moved);
+        }
         let given = match self.unasked(ch, held)? {
             Unasked::Next(answer) => {
-                self.say_replaced(context, &answer);
+                if rejected.is_some() {
+                    self.say_replaced(context, &answer);
+                }
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {
@@ -1600,7 +1706,12 @@ impl Call<'_> {
                 store.destination(&key)?
             );
             if prompt::confirm(&question, true).await? {
-                let stored = store.merge(&key, &answer.value, &answer.open)?;
+                // What the person chose among the operation's alternatives
+                // is stored for the operation; the rest, credentials
+                // included, for the source.
+                let (rest, choice) = context::split(&answer.value, self.provider.choices())?;
+                let choice = choice.as_ref().map(|c| (self.operation.as_str(), c));
+                let stored = store.merge(&key, &rest, &answer.open, choice)?;
                 context::stored_message(&stored, self.opts.doc, &key.source)?;
             } else {
                 self.unstored(&store, &key, ch)?;
@@ -1619,7 +1730,7 @@ impl Call<'_> {
         ch: &ContextChallenge,
     ) -> Result<()> {
         let replaced = match store.lookup(key)? {
-            store::Lookup::Found(stored) => Replaced::of(&stored, ch),
+            store::Lookup::Found(found) => Replaced::of(&found.context, ch),
             store::Lookup::OtherEntry | store::Lookup::Absent => None,
         };
         let warning = Warning::new(format!(
@@ -1753,7 +1864,9 @@ impl Replaced {
 /// carrying the call to a delegate, which `carrier` names, names the
 /// delegate's own binding, whose kind gave the explanation. `opened`: the
 /// call itself had opened, so one that did not complete may have taken
-/// effect, which ob's sentence says.
+/// effect, which ob's sentence says. `unmapped`: `e` is the built-in kind's
+/// code for a status the binding does not map
+/// ([kinds::Provider::unmapped_status]).
 fn terminal(
     e: &InvocationError,
     preflight: bool,
@@ -1761,12 +1874,19 @@ fn terminal(
     binding: &Binding,
     carrier: Option<&kinds::Carrier>,
     explanation: Option<&kinds::Explanation>,
+    unmapped: bool,
 ) -> Error {
     let (b, explanation) = match carrier {
         Some(c) => (c.subject.as_str().into(), c.explanation.as_ref()),
         None => (text::visible(binding.key()), explanation),
     };
+    // A status the binding does not map, which the service answered: ob
+    // says what happened, and nothing of effects (AL-048).
+    let answered = (carrier.is_none() && !preflight && unmapped)
+        .then(|| explanation?.unmapped_answer(e))
+        .flatten();
     let (status, sentence) = match e.code() {
+        _ if let Some(answered) = &answered => (1, answered.clone()),
         _ if unreached(e, explanation) => (2, format!("{b} could not reach its service")),
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
@@ -1788,13 +1908,14 @@ fn terminal(
     // A call that could not reach a delegate, for want of context ob never
     // sends one, says so in its own sentence, whatever its code.
     let sentence = carrier.and_then(|c| c.unasked.clone()).unwrap_or(sentence);
-    let sentence = if status == 1 && opened {
+    let sentence = if status == 1 && opened && answered.is_none() {
         sentence + TAKEN_EFFECT
     } else {
         sentence
     };
     let relayed = (e.data().and_then(|d| d.view().as_str().map(str::to_owned)))
-        .or_else(|| explanation?.words(e));
+        .or_else(|| explanation?.words(e))
+        .filter(|_| answered.is_none());
     let message = match relayed {
         Some(relayed) => format!("{sentence}: {}", text::visible(&relayed)),
         None => sentence,

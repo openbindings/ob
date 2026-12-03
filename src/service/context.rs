@@ -1,4 +1,4 @@
-use super::store::{Key, Store, Stored, document_name};
+use super::store::{Choices, Key, Store, Stored, document_name};
 use super::*;
 use crate::{json::Json, values};
 use openbindings::{Evidence, JsonRef, JsonValue};
@@ -141,6 +141,34 @@ pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result
             "; replaced the context stored when {source} had a different kind or data"
         ));
     }
+    for clause in changes(stored) {
+        line.push_str(&format!("; {clause}"));
+    }
+    // A choice among an operation's alternatives is stored for the
+    // operation alone, and said apart.
+    if let Some((operation, chosen)) = &stored.choice
+        && chosen.changed
+    {
+        let said = match chosen.first {
+            // Nothing was stored for the operation before.
+            true => (chosen.added.iter())
+                .map(|name| text::visible(name).into_owned())
+                .collect::<Vec<_>>(),
+            false => changes(chosen),
+        };
+        line.push_str(&format!(
+            "; for operation {}: {}",
+            text::visible(operation),
+            said.join(", ")
+        ));
+    }
+    writeln!(crate::output::stderr(), "{line}")?;
+    Ok(())
+}
+/// What storing changed of members, a clause each, as the summary says
+/// them: `replaced 1 member: security`.
+fn changes(stored: &Stored) -> Vec<String> {
+    let mut clauses = Vec::new();
     for (verb, names) in [
         ("replaced", &stored.replaced),
         ("updated", &stored.updated),
@@ -150,16 +178,63 @@ pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result
     ] {
         if !names.is_empty() {
             let shown: Vec<_> = names.iter().map(|n| text::visible(n)).collect();
-            line.push_str(&format!(
-                "; {verb} {} member{}: {}",
+            clauses.push(format!(
+                "{verb} {} member{}: {}",
                 names.len(),
                 if names.len() == 1 { "" } else { "s" },
                 shown.join(", ")
             ));
         }
     }
-    writeln!(crate::output::stderr(), "{line}")?;
-    Ok(())
+    clauses
+}
+/// The members of `choice`, a choice made for an operation, that the
+/// operation needs stored for it: each that `source`, the context stored
+/// for the source, lacks or holds another value for, and each the choices
+/// already stored for the operation, `own`, hold. None when none is left.
+pub(super) fn beside(
+    choice: &Context,
+    source: &Context,
+    own: Option<&Context>,
+) -> Result<Option<Context>> {
+    let source = source.value().value();
+    let own = own.map(|own| own.value().value());
+    let mut kept = vec![];
+    for (name, token, value) in entries(choice.value().value().view()) {
+        let named = |object: &openbindings::JsonValue| {
+            name.and_then(|n| n.as_str())
+                .and_then(|n| object.get(n))
+                .map(|v| v.to_owned())
+        };
+        let same =
+            named(source).is_some_and(|held| held.semantic_eq(&value.to_owned()) == Some(true));
+        if !same || own.and_then(named).is_some() {
+            kept.push(format!("{token}:{}", value.text()));
+        }
+    }
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    parse(format!("{{{}}}", kept.join(",")).as_bytes()).map(Some)
+}
+/// `answer` apart: the members `choices` names ([crate::kinds::Provider::choices]),
+/// the choices a person made among an operation's alternatives, if it has
+/// any, and the rest. Every name and value keeps its exact spelling.
+pub(super) fn split(answer: &Context, choices: &[&str]) -> Result<(Context, Option<Context>)> {
+    if choices.is_empty() {
+        return Ok((answer.clone(), None));
+    }
+    let (mut rest, mut chosen) = (vec![], vec![]);
+    for (name, token, value) in entries(answer.value().value().view()) {
+        let part = format!("{token}:{}", value.text());
+        match name.and_then(|n| n.as_str()) {
+            Some(name) if choices.contains(&name) => chosen.push(part),
+            _ => rest.push(part),
+        }
+    }
+    let object = |parts: Vec<String>| parse(format!("{{{}}}", parts.join(",")).as_bytes());
+    let chosen = (!chosen.is_empty()).then(|| object(chosen)).transpose()?;
+    Ok((object(rest)?, chosen))
 }
 /// Each member's decoded name, its name as spelled, and its value.
 type Entry<'a> = (
@@ -248,10 +323,17 @@ fn joined(base: JsonRef<'_>, acquired: JsonRef<'_>, at: &str, open: &[String]) -
     }
     format!("{{{}}}", parts.join(","))
 }
-pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<u8> {
+pub(super) fn run(
+    id: CommandId,
+    m: &ArgMatches,
+    registry: impl FnOnce() -> crate::kinds::Registry,
+    warnings: &Warnings,
+) -> Result<u8> {
     let store = Store::configured()?;
     let doc = arg(m, "obi");
     let source = arg(m, "source");
+    // ob context set and remove take --operation; list does not.
+    let operation = || m.get_one::<String>("operation").map(String::as_str);
     match id {
         CommandId::ContextList => {
             // Given a document, its records; given a source too, that one
@@ -266,14 +348,31 @@ pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<
             return list(&store, only, arg(m, "format") == "json", warnings);
         }
         CommandId::ContextSet => {
-            let key = key(doc, source, warnings)?;
+            let (key, chosen) = match operation() {
+                Some(name) => {
+                    let (key, operation, choices) =
+                        for_operation(doc, source, name, registry, warnings)?;
+                    (key, Some((operation, choices)))
+                }
+                None => (key(doc, source, warnings)?, None),
+            };
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
                     signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","cancelled")) },
                     value = supplied(arg(m,"value"), "<value>") => value,
                 }
             })?;
-            stored_message(&store.set(&key, &value)?, doc, source)?;
+            let stored = match chosen {
+                Some((operation, choices)) => {
+                    only_choices(&value, choices, &operation, doc, source)?;
+                    store.set_choice(&key, &operation, &value)?
+                }
+                None => store.set(&key, &value)?,
+            };
+            stored_message(&stored, doc, source)?;
+        }
+        CommandId::ContextRemove if let Some(name) = operation() => {
+            remove_choice(&store, doc, source, name, warnings)?;
         }
         CommandId::ContextRemove => {
             // A stored record is removed whatever the document now holds,
@@ -296,6 +395,180 @@ pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<
     }
     Ok(0)
 }
+/// What ob context set --operation stores against (Decision panel
+/// 2026-12-02, round 2, row 79): the source's entry, the key of the
+/// operation `name` identifies, and the members the source's kind elects
+/// per operation, such as the built-in OpenAPI kinds' security and server
+/// ([crate::kinds::Provider::choices]). A kind that names none, as a kind
+/// ob reaches through a delegate names none, gets no choice stored.
+fn for_operation(
+    doc: &str,
+    source: &str,
+    name: &str,
+    registry: impl FnOnce() -> crate::kinds::Registry,
+    warnings: &Warnings,
+) -> Result<(Key, String, &'static [&'static str])> {
+    let loaded = read(doc, warnings)?;
+    let entry = entry(doc, &loaded, source)?;
+    let kind = entry
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
+    let key = Key::new(doc, source, kind, entry.get("data"))?;
+    let operation = operation(doc, &loaded, name, source)?;
+    let choices = (registry().get(kind))
+        .map(crate::kinds::Provider::choices)
+        .unwrap_or_default();
+    if choices.is_empty() {
+        return Err(Error::usage(format!(
+            "kind {} of source {} names no choice ob stores for an operation, so --operation stores nothing for it",
+            text::visible(kind),
+            text::visible(source)
+        )));
+    }
+    Ok((key, operation, choices))
+}
+/// Refuse an object ob context set --operation would store that has a
+/// member that is no choice its kind makes per operation, `choices`, since
+/// credentials and the rest of a source's context are stored for the
+/// source; or that has no member, which chooses nothing.
+fn only_choices(
+    value: &Context,
+    choices: &[&str],
+    operation: &str,
+    doc: &str,
+    source: &str,
+) -> Result<()> {
+    let names: Vec<String> = members(value).into_iter().map(|(name, _)| name).collect();
+    if names.is_empty() {
+        return Err(Error::usage(format!(
+            "the object has no members, so it chooses nothing for operation {}",
+            text::visible(operation)
+        ))
+        .hint(format!(
+            "ob context remove {} {} --operation {} removes the choices stored for it",
+            copyable(doc),
+            text::shell(source),
+            text::shell(operation)
+        )));
+    }
+    let others: Vec<String> = (names.iter())
+        .filter(|name| !choices.contains(&name.as_str()))
+        .map(|name| text::visible(name).into_owned())
+        .collect();
+    if others.is_empty() {
+        return Ok(());
+    }
+    Err(Error::usage(format!(
+        "the object has {}, which --operation does not store: it stores only {}, and the rest of a source's context is stored for the source",
+        text::series(&others, "and"),
+        text::series(
+            &choices.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>(),
+            "and"
+        )
+    )))
+}
+/// ob context remove --operation: the choices stored for the operation
+/// `name` identifies go, and the rest of the record stays. When none are
+/// stored under `name` as given, the document is read as ob context set
+/// reads it, so a mistyped name is not reported as removed (choice 73),
+/// and the operation's key, when `name` is an alias, is tried.
+fn remove_choice(
+    store: &Store,
+    doc: &str,
+    source: &str,
+    name: &str,
+    warnings: &Warnings,
+) -> Result<()> {
+    let (shown, key) = (obi::label(doc), text::visible(source));
+    let mut operation = name.to_owned();
+    let mut removed = store.remove_choice(doc, source, name)?;
+    if !removed {
+        let loaded = read(doc, warnings)?;
+        entry(doc, &loaded, source)?;
+        operation = self::operation(doc, &loaded, name, source)?;
+        if operation != name {
+            removed = store.remove_choice(doc, source, &operation)?;
+        }
+    }
+    let operation = text::visible(&operation);
+    let line = if removed {
+        format!("removed the choices stored for operation {operation} of {shown} {key}")
+    } else {
+        format!("already absent: choices for operation {operation} of {shown} {key}")
+    };
+    writeln!(crate::output::stderr(), "{line}")?;
+    Ok(())
+}
+/// The key of the operation `name` identifies in the document, by its key
+/// or an alias (spine, R4), when a binding of it reads the source `source`:
+/// a choice stored for an operation is what a call through that source
+/// gets, so one with no such binding would never be used.
+fn operation(doc: &str, loaded: &Loaded, name: &str, source: &str) -> Result<String> {
+    let root = sources_of(doc, loaded)?.value();
+    let operations: Vec<(&str, JsonRef<'_>)> = (root.get("operations"))
+        .and_then(JsonRef::members)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m.name.as_str()?, m.value)))
+        .collect();
+    let aliases = |entry: JsonRef<'_>| -> Vec<String> {
+        (entry.get("aliases"))
+            .and_then(|a| a.elements())
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str().map(str::to_owned))
+            .collect()
+    };
+    let named: Vec<&str> = (operations.iter())
+        .filter(|(key, entry)| *key == name || aliases(*entry).iter().any(|a| a == name))
+        .map(|(key, _)| *key)
+        .collect();
+    let key = match named[..] {
+        [key] => key,
+        [] => {
+            let mut err = Error::from(crate::validate::not_found(name, &loaded.name));
+            let names: Vec<String> = (operations.iter())
+                .flat_map(|(key, entry)| std::iter::once((*key).to_owned()).chain(aliases(*entry)))
+                .collect();
+            if let Some(close) = crate::names::closest(name, names.iter().map(String::as_str)) {
+                err.hints
+                    .push(format!("did you mean {}?", text::visible(close)));
+                return Err(err);
+            }
+            let keys: Vec<&str> = operations.iter().map(|(key, _)| *key).collect();
+            let fallback = crate::names::There {
+                holder: "it",
+                noun: ("operation", "operations"),
+                names: &keys,
+                list: Some(format!("ob show {}", copyable(doc))),
+            }
+            .fallback();
+            err.message.push_str(&fallback.clause);
+            err.details = fallback.details;
+            err.hints.extend(fallback.hint);
+            return Err(err);
+        }
+        _ => return Err(Error::new(3, "", crate::names::ambiguous(name, &named))),
+    };
+    let bound = (root.get("bindings"))
+        .and_then(JsonRef::members)
+        .into_iter()
+        .flatten()
+        .any(|b| {
+            b.value.get("operation").and_then(|o| o.as_str()) == Some(key)
+                && b.value.get("source").and_then(|s| s.as_str()) == Some(source)
+        });
+    if !bound {
+        return Err(Error::usage(format!(
+            "operation {} has no binding to source {} in {}, so no call uses a choice stored for it",
+            text::visible(key),
+            text::visible(source),
+            obi::label(doc)
+        )));
+    }
+    Ok(key.to_owned())
+}
 /// The object stored for a document and source, every token as stored,
 /// for a test that checks what was stored: ob itself never prints a stored
 /// value, since the kind that asked for it is its only reader (choice 71).
@@ -303,7 +576,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<
 pub(crate) fn stored_text(doc: &str, source: &str) -> Option<String> {
     let store = Store::configured().ok()?;
     let document = document_name(doc).ok()?;
-    let text = |_, context: &Context| context.value().value().text().to_owned();
+    let text = |_, context: &Context, _: &_| context.value().value().text().to_owned();
     let (found, _) = store.list(Some((&document, source)), text).ok()?;
     found.into_iter().next()
 }
@@ -327,23 +600,43 @@ pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'
     fields.sort_by(|a, b| a.0.cmp(&b.0));
     fields
 }
-/// The object with each value shown as {"masked": true}, every name as spelled.
-fn masked(c: &Context) -> Json {
+/// The object with every name, at every depth, as spelled, and each value
+/// that is not an object shown as {"masked": true}: names such as origins
+/// and scheme names say what is stored, and values are the kind's alone.
+fn masked(object: JsonRef<'_>) -> Json {
     Json::Members(
-        c.value()
-            .value()
-            .view()
-            .members()
-            .into_iter()
-            .flatten()
+        (object.members().into_iter().flatten())
             .map(|m| {
-                (
-                    m.name.text().to_owned(),
-                    Json::Line(vec![("masked", Json::Bool(true))]),
-                )
+                let value = match m.value.members() {
+                    Some(_) => masked(m.value),
+                    None => Json::Line(vec![("masked", Json::Bool(true))]),
+                };
+                (m.name.text().to_owned(), value)
             })
             .collect(),
     )
+}
+/// The names in an object, at every depth, as a listing shows them: each
+/// member's name, followed by its object's own in parentheses, such as
+/// `credentials (https://api.test (api_key)), security`.
+fn named_members(object: JsonRef<'_>) -> String {
+    let mut names: Vec<(String, JsonRef<'_>)> = (object.members().into_iter().flatten())
+        .map(|m| {
+            let name = (m.name.as_str().map(str::to_owned)).unwrap_or_else(|| m.name.text().into());
+            (name, m.value)
+        })
+        .collect();
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+    let shown: Vec<String> = (names.into_iter())
+        .map(|(name, value)| {
+            let name = text::visible(&name).into_owned();
+            match value.members().map(|_| named_members(value)) {
+                Some(within) if !within.is_empty() => format!("{name} ({within})"),
+                _ => name,
+            }
+        })
+        .collect();
+    shown.join(", ")
 }
 /// Column widths for a table whose cells are shown in full: a long path
 /// pushes its column out rather than its row (INVENTORY S8-2).
@@ -358,7 +651,7 @@ fn full_widths<const N: usize>(rows: &[[String; N]]) -> Vec<usize> {
         .collect()
 }
 /// Whether stored context still matches its source's entry, so a call uses it.
-enum Freshness {
+pub(super) enum Freshness {
     Current,
     /// No call uses it: the document is gone, or no longer has the source,
     /// or the source has another kind or data.
@@ -376,7 +669,10 @@ impl Freshness {
         }
     }
 }
-fn freshness(record: &Key, documents: &mut HashMap<String, Option<Loaded>>) -> Freshness {
+pub(super) fn freshness(
+    record: &Key,
+    documents: &mut HashMap<String, Option<Loaded>>,
+) -> Freshness {
     if obi::is_url(&record.document) {
         return Freshness::Unknown;
     }
@@ -436,9 +732,22 @@ fn list(
     warnings: &Warnings,
 ) -> Result<u8> {
     let mut documents = HashMap::new();
-    let row = |record: Key, c: &Context| {
-        let names: Vec<_> = members(c).into_iter().map(|(name, _)| name).collect();
-        (record, names, masked(c))
+    let row = |record: Key, c: &Context, choices: &Choices| {
+        let mut names = named_members(c.value().value().view());
+        for (operation, choice) in choices {
+            if !names.is_empty() {
+                names.push_str("; ");
+            }
+            names.push_str(&format!(
+                "for operation {}: {}",
+                text::visible(operation),
+                named_members(choice.value().value().view())
+            ));
+        }
+        let choices: Vec<_> = (choices.iter())
+            .map(|(operation, choice)| (quoted(operation), masked(choice.value().value().view())))
+            .collect();
+        (record, names, masked(c.value().value().view()), choices)
     };
     let one = match &only {
         Some((_, document, Some(source))) => Some((document.as_str(), *source)),
@@ -462,19 +771,22 @@ fn list(
     rows.sort_by(|a, b| (&a.0.document, &a.0.source).cmp(&(&b.0.document, &b.0.source)));
     let rows: Vec<_> = rows
         .into_iter()
-        .map(|(record, names, masked)| {
+        .map(|(record, names, masked, choices)| {
             let stale = freshness(&record, &mut documents).stale();
-            (record, names, masked, stale)
+            (record, names, masked, choices, stale)
         })
         .collect();
     let mut out = crate::output::stdout();
     if json {
-        let entries = rows.iter().map(|(record, _, masked, stale)| {
+        let entries = rows.iter().map(|(record, _, masked, choices, stale)| {
             let mut fields = vec![
                 ("document", Json::string(record.document.as_str())),
                 ("source", Json::string(record.source.as_str())),
                 ("context", masked.clone()),
             ];
+            if !choices.is_empty() {
+                fields.push(("choices", Json::Members(choices.clone())));
+            }
             fields.extend(stale.map(|s| ("stale", Json::Bool(s))));
             Json::Object(fields)
         });
@@ -486,12 +798,8 @@ fn list(
             "MEMBERS".into(),
             "STALE".into(),
         ]];
-        for (record, names, _, stale) in &rows {
-            let members = names
-                .iter()
-                .map(|n| text::visible(n).into_owned())
-                .collect::<Vec<_>>()
-                .join(", ");
+        for (record, members, _, _, stale) in &rows {
+            let members = members.clone();
             // Every record says whether it still applies, and one ob cannot
             // judge says so rather than passing for current.
             let stale = match stale {
@@ -517,7 +825,7 @@ fn list(
     }
     warnings.print(&mut crate::output::stderr())?;
     // Each stale record's own command, with what ob knows of it (choice 79).
-    for (record, ..) in rows.iter().filter(|r| r.3 == Some(true)) {
+    for (record, ..) in rows.iter().filter(|r| r.4 == Some(true)) {
         let hint = format!(
             "ob context remove {} {} removes stale context, which no call uses",
             text::document_argument(&as_typed(&record.document)),

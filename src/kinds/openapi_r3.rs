@@ -143,6 +143,8 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                 }
             }))
             .with_exchange(Rc::new(Exchange::current))
+            .with_unmapped_status(qualified("status"))
+            .with_choices(&["security", "server"])
             .with_replaced(Rc::new(reelected));
         registry.register(match base_url {
             true => provider.with_destination(BASE_URL, BASE_URL_AT),

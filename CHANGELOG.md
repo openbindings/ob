@@ -122,6 +122,37 @@ and is not kept.
   placeholder, and keep `--no-input`. Every URL ob shows, and `ob validate
   -F json`'s `document`, leaves out userinfo, query and fragment, and a
   credential echoed in Base64 or Base64url is masked.
+- A call a built-in OpenAPI kind ends on a status the binding does not map
+  says what happened, such as `https://api.test answered with status 404;
+  the call did not succeed (openbindings.openapi.status)`, and no longer
+  that the call may have taken effect. Its exit status is unchanged.
+- What ob shows of a response's content also masks every value of eight
+  characters or more that the call sent in a header, cookie or query
+  parameter, as sent and as decoded, such as a key a description declares
+  as a header parameter; body values are shown as the server echoed them.
+- A choice a person makes among an operation's alternatives, the security
+  alternative or server a built-in OpenAPI kind elects per call, is stored
+  for that operation, beside the credentials stored for the source, and
+  ob makes it for another operation only where that one offers it and no
+  other stored choice fits. ob never replaces an election `--context`
+  gives: one the operation does not offer stops the call with the
+  challenge (exit 3), and the warning that ob replaced it is gone.
+- `ob context list` shows the names in each stored object at every depth,
+  such as origins and scheme names, and the choices stored for each
+  operation, masking only values; `-F json` adds `choices`. When a
+  document has nothing stored for a source and one stale record for the
+  same entry is kept under another path, as moving the document leaves
+  it, `ob invoke` at a terminal offers to move that record, its choices
+  included.
+- `ob source add --replace` that keeps a replaced source's stored context,
+  with `--keep-context` or a yes at a terminal, keeps the whole record for
+  the new entry, the choices stored for its operations included.
+- `ob context set --operation <name>` stores the choices for one operation,
+  by its key or an alias, such as the server a built-in OpenAPI kind calls
+  it on, and `ob context remove --operation <name>` removes them; the
+  source's object stays. An object with any other member, such as a
+  credential, is refused (exit 2), as is a name that identifies no
+  operation bound to the source.
 - `--apply=` with an empty value is a usage error, distinct from `--apply`.
 - `ob source add --replace` keeps a source's `x-` extensions and a
   description its author wrote, across a change of kind too, and says when

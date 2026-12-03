@@ -71,11 +71,12 @@ pub(super) fn would_remove(path: &str, old: &Document, keys: &[String]) -> Resul
     Ok(warnings)
 }
 /// What an edit does to stored context: the sources whose context goes with
-/// their old entry, and context acquired at a terminal to store against the
-/// entry written.
+/// their old entry, context acquired at a terminal to store against the
+/// entry written, and the sources whose record the new entry keeps whole.
 pub(super) struct Changes<'a> {
     pub forgotten: &'a [String],
     pub stored: &'a [(String, Context)],
+    pub kept: &'a [String],
 }
 /// Publish an edit with its context changes; whether stored context was
 /// removed.
@@ -90,14 +91,22 @@ pub(super) fn commit(
     fn entry<'a>(doc: &'a Document, id: &str) -> Option<JsonRef<'a>> {
         doc.value().get("sources").and_then(|s| s.get(id))
     }
+    use crate::service::store::Next;
     for id in edit.forgotten {
         if let Some(source) = entry(old, id) {
-            changes.push((key(path, id, source)?, None));
+            changes.push((key(path, id, source)?, Next::Removed));
+        }
+    }
+    // A kept record holds its context and choices for the new entry.
+    for id in edit.kept {
+        if let (Some(before), Some(after)) = (entry(old, id), entry(next, id)) {
+            let replaced = key(path, id, before)?;
+            changes.push((key(path, id, after)?, Next::Kept(replaced)));
         }
     }
     for (id, ctx) in edit.stored {
         if let Some(source) = entry(next, id) {
-            changes.push((key(path, id, source)?, Some(ctx.clone())));
+            changes.push((key(path, id, source)?, Next::Acquired(ctx.clone())));
         }
     }
     if changes.is_empty() {

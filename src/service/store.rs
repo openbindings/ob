@@ -7,6 +7,7 @@ use openbindings::Source;
 use openbindings_context::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::{
     fs::{self, File, OpenOptions},
@@ -25,10 +26,23 @@ struct Record {
     #[serde(default)]
     entry: Option<String>,
     context: String,
+    /// The choices a person made for each operation, by its key, among the
+    /// alternatives the kind elects between per call ([Provider::choices]),
+    /// as each one's JSON object: the rest of the context is the source's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    choices: BTreeMap<String, String>,
 }
 impl Record {
     fn context(&self, at: &Place) -> Read<Context> {
         context::parse(self.context.as_bytes()).map_err(|_| at.damaged().into())
+    }
+    fn choices(&self, at: &Place) -> Read<Choices> {
+        (self.choices.iter())
+            .map(|(operation, choice)| {
+                let choice = context::parse(choice.as_bytes()).map_err(|_| at.damaged())?;
+                Ok((operation.clone(), choice))
+            })
+            .collect()
     }
     /// The entry the record was stored for.
     fn key(self) -> Key {
@@ -208,6 +222,7 @@ impl Unlisted {
         }
     }
 }
+#[derive(Clone)]
 pub(crate) struct Key {
     pub document: String,
     pub source: String,
@@ -253,6 +268,16 @@ impl Key {
             && self.entry == record.entry
     }
 }
+/// The choices stored for each operation of a source, by its key: what a
+/// person chose among the alternatives the kind elects between per call,
+/// such as the OpenAPI kinds' security and server ([Provider::choices]).
+pub(crate) type Choices = BTreeMap<String, Context>;
+/// What a record holds for a source: the context every binding of the
+/// source gets, and the choices stored for each operation.
+pub(crate) struct Found {
+    pub context: Context,
+    pub choices: Choices,
+}
 /// What storing changed, by member name, never by value.
 #[derive(Default)]
 pub(crate) struct Stored {
@@ -275,10 +300,27 @@ pub(crate) struct Stored {
     /// What was stored belonged to an earlier kind or data of the source,
     /// so none of it was kept.
     pub earlier: bool,
+    /// The operation a choice was stored for, and what storing changed of
+    /// what was stored for it: its members, by name.
+    pub choice: Option<(String, Box<Stored>)>,
+    /// Nothing was stored before; `added` names every member.
+    pub first: bool,
+}
+/// What an edit leaves stored for a source's entry ([Store::publish]).
+pub(crate) enum Next {
+    /// Nothing: the record goes with the entry.
+    Removed,
+    /// This object, acquired for the entry; the choices stored for its
+    /// operations, if any, stay.
+    Acquired(Context),
+    /// The record stored for the entry this one replaces, the key given,
+    /// whole: its context and the choices stored for its operations
+    /// (ob source add --keep-context).
+    Kept(Key),
 }
 /// What the store holds for a document and source.
 pub(crate) enum Lookup {
-    Found(Context),
+    Found(Found),
     /// A record acquired for an earlier kind or data of the source.
     OtherEntry,
     Absent,
@@ -517,7 +559,7 @@ impl Store {
     }
     pub fn get(&self, key: &Key) -> Result<Option<Context>> {
         Ok(match self.lookup(key)? {
-            Lookup::Found(context) => Some(context),
+            Lookup::Found(found) => Some(found.context),
             Lookup::OtherEntry | Lookup::Absent => None,
         })
     }
@@ -527,34 +569,131 @@ impl Store {
         };
         let found = || -> Read<Lookup> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
-                Some((r, at)) if key.matches(&r) => Lookup::Found(r.context(&at)?),
+                Some((r, at)) if key.matches(&r) => Lookup::Found(Found {
+                    context: r.context(&at)?,
+                    choices: r.choices(&at)?,
+                }),
                 Some(_) => Lookup::OtherEntry,
                 None => Lookup::Absent,
             })
         };
         found().map_err(|unread| unread.stored_for(&key.document, &key.source))
     }
-    /// Store `value` as the whole object for the entry (ob context set).
+    /// Store `value` as the whole object for the entry (ob context set). The
+    /// choices stored for its operations are kept: they are no member of
+    /// the object, and ob context remove removes them.
     pub fn set(&self, key: &Key, value: &Context) -> Result<Stored> {
         let _lock = self.lock(true)?;
-        self.store_locked(key, value, None)
+        self.store_locked(key, value, None, None)
+    }
+    /// Store `value` as the whole choice object for `operation`, in place
+    /// of what is stored for it (ob context set --operation), keeping the
+    /// context stored for the source and for its other operations
+    /// (Decision panel 2026-12-02, round 2, row 79). A record for an
+    /// earlier entry of the source, or one ob cannot read, is replaced, as
+    /// [Store::set] replaces it.
+    pub fn set_choice(&self, key: &Key, operation: &str, value: &Context) -> Result<Stored> {
+        let _lock = self.lock(true)?;
+        let mut stored = Stored::default();
+        let mut found = || -> Read<Option<Found>> {
+            Ok(match self.read(&record_id(&key.document, &key.source))? {
+                Some((r, at)) if key.matches(&r) => Some(Found {
+                    context: r.context(&at)?,
+                    choices: r.choices(&at)?,
+                }),
+                Some(_) => {
+                    stored.earlier = true;
+                    None
+                }
+                None => None,
+            })
+        };
+        let found = match found() {
+            Err(Unread::Record(_)) => None,
+            found => found.map_err(|unread| unread.stored_for(&key.document, &key.source))?,
+        };
+        let (context, mut choices) = match found {
+            Some(found) => (found.context, found.choices),
+            None => (context::parse(b"{}")?, Choices::new()),
+        };
+        let mut chosen = Stored::default();
+        match choices.get(operation) {
+            Some(before) => {
+                compared(&mut chosen, before, value, value, None);
+                chosen.changed =
+                    before.value().value().semantic_eq(value.value().value()) != Some(true);
+            }
+            None => {
+                chosen.added = (context::members(value).into_iter())
+                    .map(|(name, _)| name)
+                    .collect();
+                chosen.first = true;
+                chosen.changed = true;
+            }
+        }
+        stored.choice = Some((operation.to_owned(), Box::new(chosen)));
+        choices.insert(operation.to_owned(), value.clone());
+        stored.changed = self.set_locked(key, &context, Some(&choices))?;
+        Ok(stored)
+    }
+    /// Remove the choices stored for `operation` from the record stored for
+    /// the document and source, whichever entry it was stored for; whether
+    /// any were stored. A record left holding nothing goes.
+    pub fn remove_choice(&self, doc: &str, source: &str, operation: &str) -> Result<bool> {
+        let document = document_name(doc)?;
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(false);
+        };
+        let named = |unread: Unread| unread.stored_for(&document, source);
+        let Some((record, at)) = self.read(&record_id(&document, source)).map_err(named)? else {
+            return Ok(false);
+        };
+        let mut choices = record.choices(&at).map_err(named)?;
+        if choices.remove(operation).is_none() {
+            return Ok(false);
+        }
+        let context = record.context(&at).map_err(named)?;
+        if choices.is_empty() && context::members(&context).is_empty() {
+            self.remove_locked(&document, source)?;
+        } else {
+            self.set_locked(&record.key(), &context, Some(&choices))?;
+        }
+        Ok(true)
     }
     /// Add `value`'s members to what is stored for the entry, keeping the
     /// others: what a person answers at a prompt is what that challenge
     /// asked for, not all the source needs. A member it gives again replaces
     /// what is stored, unless its challenge leaves it an open object, one of
     /// `open` ([context::merged]), which is added to member by member.
-    pub fn merge(&self, key: &Key, value: &Context, open: &[String]) -> Result<Stored> {
+    /// `choice`: what the person chose for an operation among the
+    /// alternatives the kind elects between, added the same way to what is
+    /// stored for that operation alone.
+    pub fn merge(
+        &self,
+        key: &Key,
+        value: &Context,
+        open: &[String],
+        choice: Option<(&str, &Context)>,
+    ) -> Result<Stored> {
         let _lock = self.lock(true)?;
-        self.store_locked(key, value, Some(open))
+        self.store_locked(key, value, Some(open), choice)
     }
     /// `open`: whether `value` is merged, and where.
-    fn store_locked(&self, key: &Key, value: &Context, open: Option<&[String]>) -> Result<Stored> {
+    fn store_locked(
+        &self,
+        key: &Key,
+        value: &Context,
+        open: Option<&[String]>,
+        choice: Option<(&str, &Context)>,
+    ) -> Result<Stored> {
         let merge = open.is_some();
         let mut stored = Stored::default();
-        let mut found = || -> Read<Option<Context>> {
+        let mut found = || -> Read<Option<Found>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
-                Some((r, at)) if key.matches(&r) => Some(r.context(&at)?),
+                Some((r, at)) if key.matches(&r) => Some(Found {
+                    context: r.context(&at)?,
+                    choices: r.choices(&at)?,
+                }),
                 Some(_) => {
                     stored.earlier = true;
                     None
@@ -568,44 +707,55 @@ impl Store {
             Err(Unread::Record(_)) if !merge => None,
             found => found.map_err(|unread| unread.stored_for(&key.document, &key.source))?,
         };
+        let (base, mut choices) = match base {
+            Some(found) => (Some(found.context), found.choices),
+            None => (None, Choices::new()),
+        };
         let next = match (&base, open) {
             (Some(base), Some(open)) => context::merged(Some(base), value, open)?,
             _ => value.clone(),
         };
         if let Some(base) = &base {
-            let old = context::members(base);
-            let given = context::members(value);
-            let after = context::members(&next);
-            stored.added = given
-                .iter()
-                .filter(|(name, _)| !old.iter().any(|(n, _)| n == name))
-                .map(|(name, _)| name.clone())
-                .collect();
-            for (name, old_value) in &old {
-                let now = after.iter().find(|(n, _)| n == name).map(|(_, v)| *v);
-                let same = now.is_some_and(|now| {
-                    (*old_value).to_owned().semantic_eq(&now.to_owned()) == Some(true)
-                });
-                let open = open.unwrap_or_default();
-                match given.iter().find(|(n, _)| n == name) {
-                    Some(_) if same => stored.kept.push(name.clone()),
-                    Some((_, given))
-                        if open.contains(&format!("/{}", super::challenge::token(name)))
-                            && old_value.members().is_some()
-                            && given.members().is_some() =>
-                    {
-                        stored.updated.push(name.clone());
-                    }
-                    Some(_) => stored.replaced.push(name.clone()),
-                    None if merge => stored.kept.push(name.clone()),
-                    None => stored.removed.push(name.clone()),
-                }
-            }
+            compared(&mut stored, base, value, &next, open);
         }
-        stored.changed = self.set_locked(key, &next)?;
+        // A choice the source's context makes already needs no copy for
+        // the operation, unless the operation's own differs.
+        let choice = match choice {
+            Some((operation, choice)) => {
+                let own = choices.get(operation);
+                context::beside(choice, &next, own)?.map(|choice| (operation, choice))
+            }
+            None => None,
+        };
+        if let Some((operation, choice)) = choice {
+            let open = open.unwrap_or_default();
+            let mut chosen = Stored::default();
+            let next = match choices.get(operation) {
+                Some(before) => {
+                    let next = context::merged(Some(before), &choice, open)?;
+                    compared(&mut chosen, before, &choice, &next, Some(open));
+                    chosen.changed =
+                        before.value().value().semantic_eq(next.value().value()) != Some(true);
+                    next
+                }
+                None => {
+                    chosen.added = (context::members(&choice).into_iter())
+                        .map(|(name, _)| name)
+                        .collect();
+                    chosen.first = true;
+                    chosen.changed = true;
+                    choice
+                }
+            };
+            stored.choice = Some((operation.to_owned(), Box::new(chosen)));
+            choices.insert(operation.to_owned(), next);
+        }
+        stored.changed = self.set_locked(key, &next, Some(&choices))?;
         Ok(stored)
     }
-    fn set_locked(&self, key: &Key, value: &Context) -> Result<bool> {
+    /// Write `value` as the context stored for the entry, with `choices`
+    /// for its operations; None keeps those of the entry's record, if any.
+    fn set_locked(&self, key: &Key, value: &Context, choices: Option<&Choices>) -> Result<bool> {
         let id = record_id(&key.document, &key.source);
         // A record ob cannot read is replaced, in the store it names, if any.
         let existing = match self.record_file(&id) {
@@ -620,14 +770,27 @@ impl Store {
         let previous = match existing {
             Some((backend, file)) => self
                 .contents(&id, backend, file)?
-                .and_then(|bytes| decode(&id, &bytes, &place).ok()),
+                .and_then(|bytes| decode(&id, &bytes, &place).ok())
+                .filter(|r| key.matches(r)),
             None => None,
         };
-        if let Some(r) = previous
-            && key.matches(&r)
+        let choices: BTreeMap<String, String> = match choices {
+            Some(choices) => (choices.iter())
+                .map(|(operation, choice)| {
+                    (operation.clone(), choice.value().value().text().into())
+                })
+                .collect(),
+            None => previous
+                .as_ref()
+                .map(|r| r.choices.clone())
+                .unwrap_or_default(),
+        };
+        if let Some(r) = &previous
             && r.context(&place).is_ok_and(|stored| {
                 stored.value().value().semantic_eq(value.value().value()) == Some(true)
             })
+            && r.choices(&place)
+                .is_ok_and(|stored| same_choices(&stored, &choices))
         {
             return Ok(false);
         }
@@ -636,6 +799,7 @@ impl Store {
             source: key.source.clone(),
             entry: key.entry.clone(),
             context: value.value().value().text().into(),
+            choices,
         };
         let bytes = serde_json::to_vec(&record)
             .map_err(|_| Error::usage("cannot write the context record"))?;
@@ -677,7 +841,7 @@ impl Store {
     pub(super) fn list<T>(
         &self,
         only: Option<(&str, &str)>,
-        mut project: impl FnMut(Key, &Context) -> T,
+        mut project: impl FnMut(Key, &Context, &Choices) -> T,
     ) -> Result<(Vec<T>, Vec<Unlisted>)> {
         let (mut entries, mut unlisted) = (vec![], vec![]);
         let Some(_lock) = self.lock(false)? else {
@@ -697,17 +861,20 @@ impl Store {
             }
         }
         for id in ids {
-            let found = || -> Read<Option<(Key, Context)>> {
+            let found = || -> Read<Option<(Key, Context, Choices)>> {
                 Ok(match self.read(&id)? {
                     Some((r, at)) => {
                         let context = r.context(&at)?;
-                        Some((r.key(), context))
+                        let choices = r.choices(&at)?;
+                        Some((r.key(), context, choices))
                     }
                     None => None,
                 })
             };
             match found() {
-                Ok(Some((key, context))) => entries.push(project(key, &context)),
+                Ok(Some((key, context, choices))) => {
+                    entries.push(project(key, &context, &choices));
+                }
                 Ok(None) => (),
                 Err(Unread::Record(record)) => unlisted.push(Unlisted {
                     stored_for: only
@@ -720,6 +887,49 @@ impl Store {
         }
         Ok((entries, unlisted))
     }
+    /// The keys of the records stored for `key`'s source and entry under
+    /// another document: where its context was kept before the document
+    /// was moved or copied (Decision panel 2026-12-02, item 55).
+    pub(crate) fn elsewhere(&self, key: &Key) -> Result<Vec<Key>> {
+        let (found, _) = self.list(None, |record, _, _| record)?;
+        Ok((found.into_iter())
+            .filter(|record| {
+                record.document != key.document
+                    && record.source == key.source
+                    && key.entry.is_some()
+                    && record.entry == key.entry
+            })
+            .collect())
+    }
+    /// Move the record stored for `from` to `to`, the same source and entry
+    /// under another document, with the choices stored for its operations.
+    /// None, and nothing moved, when `to` has a record by now or the record
+    /// no longer matches `from`.
+    pub(crate) fn relocate(&self, from: &Key, to: &Key) -> Result<Option<Found>> {
+        let _lock = self.lock(true)?;
+        let read = |key: &Key| {
+            (self.read(&record_id(&key.document, &key.source)))
+                .map_err(|unread| unread.stored_for(&key.document, &key.source))
+        };
+        if from.source != to.source || from.entry != to.entry || read(to)?.is_some() {
+            return Ok(None);
+        }
+        let Some((record, at)) = read(from)?.filter(|(record, _)| from.matches(record)) else {
+            return Ok(None);
+        };
+        let damaged = |unread: Unread| unread.stored_for(&from.document, &from.source);
+        let found = Found {
+            context: record.context(&at).map_err(damaged)?,
+            choices: record.choices(&at).map_err(damaged)?,
+        };
+        self.set_locked(to, &found.context, Some(&found.choices))?;
+        if let Err(error) = self.remove_locked(&from.document, &from.source) {
+            // Kept under one document only: the new record goes again.
+            let _ = self.remove_locked(&to.document, &to.source);
+            return Err(error);
+        }
+        Ok(Some(found))
+    }
     /// What a record ob cannot read was stored for, where that can be told.
     fn stored_for(&self, id: &str) -> Option<(String, String)> {
         let file = self.bytes(id, true).ok()??;
@@ -730,14 +940,14 @@ impl Store {
     /// restore the original credentials without overwriting a concurrent set.
     pub(crate) fn publish(
         &self,
-        changes: &[(Key, Option<Context>)],
+        changes: &[(Key, Next)],
         publish: impl FnOnce() -> crate::error::Result<()>,
     ) -> Result<bool> {
         if changes.is_empty() {
             publish()?;
             return Ok(false);
         }
-        let creating = changes.iter().any(|(_, v)| v.is_some());
+        let creating = (changes.iter()).any(|(_, next)| !matches!(next, Next::Removed));
         let Some(_lock) = self.lock(creating)? else {
             publish()?;
             return Ok(false);
@@ -745,25 +955,42 @@ impl Store {
         let mut undo = Vec::new();
         let mut removed = false;
         let commit = || -> Result<()> {
-            for (key, value) in changes {
+            for (key, next) in changes {
                 let named = |unread: Unread| unread.stored_for(&key.document, &key.source);
                 let old = self
                     .read(&record_id(&key.document, &key.source))
                     .map_err(named)?;
-                if value.is_none() && !old.as_ref().is_some_and(|(record, _)| key.matches(record)) {
-                    continue;
+                let holds = |entry: &Key| {
+                    old.as_ref()
+                        .is_some_and(|(record, _)| entry.matches(record))
+                };
+                match next {
+                    Next::Removed if !holds(key) => continue,
+                    Next::Kept(replaced) if !holds(replaced) => continue,
+                    _ => (),
                 }
                 let prior = old
                     .map(|(r, at)| -> Result<_> {
                         let ctx = r.context(&at).map_err(named)?;
-                        Ok((r.key(), ctx))
+                        let choices = r.choices(&at).map_err(named)?;
+                        Ok((r.key(), ctx, choices))
                     })
                     .transpose()?;
+                // What a kept record held, which it holds for the new entry.
+                let kept = prior.clone().filter(|_| matches!(next, Next::Kept(_)));
                 undo.push((key, prior));
-                if let Some(value) = value {
-                    self.set_locked(key, value)?;
-                } else {
-                    removed |= self.remove_locked(&key.document, &key.source)?;
+                match next {
+                    Next::Acquired(value) => {
+                        self.set_locked(key, value, None)?;
+                    }
+                    Next::Kept(_) => {
+                        if let Some((_, context, choices)) = &kept {
+                            self.set_locked(key, context, Some(choices))?;
+                        }
+                    }
+                    Next::Removed => {
+                        removed |= self.remove_locked(&key.document, &key.source)?;
+                    }
                 }
             }
             publish()?;
@@ -773,7 +1000,7 @@ impl Store {
             let mut recovered = true;
             for (key, prior) in undo.into_iter().rev() {
                 let result = match prior {
-                    Some((old, value)) => self.set_locked(&old, &value),
+                    Some((old, value, choices)) => self.set_locked(&old, &value, Some(&choices)),
                     None => self.remove_locked(&key.document, &key.source),
                 };
                 recovered &= result.is_ok();
@@ -814,6 +1041,55 @@ impl Store {
         fs::remove_file(self.dir.join(id)).map_err(failed(&self.dir, WRITE))?;
         Ok(present)
     }
+}
+/// What storing `value` in place of, or merged into, `base` changed, by
+/// member name, as `next`: added, kept, replaced, updated or, for a whole
+/// object stored in its place (`open` None), removed.
+fn compared(
+    stored: &mut Stored,
+    base: &Context,
+    value: &Context,
+    next: &Context,
+    open: Option<&[String]>,
+) {
+    let merge = open.is_some();
+    let old = context::members(base);
+    let given = context::members(value);
+    let after = context::members(next);
+    stored.added = given
+        .iter()
+        .filter(|(name, _)| !old.iter().any(|(n, _)| n == name))
+        .map(|(name, _)| name.clone())
+        .collect();
+    for (name, old_value) in &old {
+        let now = after.iter().find(|(n, _)| n == name).map(|(_, v)| *v);
+        let same = now
+            .is_some_and(|now| (*old_value).to_owned().semantic_eq(&now.to_owned()) == Some(true));
+        let open = open.unwrap_or_default();
+        match given.iter().find(|(n, _)| n == name) {
+            Some(_) if same => stored.kept.push(name.clone()),
+            Some((_, given))
+                if open.contains(&format!("/{}", super::challenge::token(name)))
+                    && old_value.members().is_some()
+                    && given.members().is_some() =>
+            {
+                stored.updated.push(name.clone());
+            }
+            Some(_) => stored.replaced.push(name.clone()),
+            None if merge => stored.kept.push(name.clone()),
+            None => stored.removed.push(name.clone()),
+        }
+    }
+}
+/// Whether the choices a record holds, `stored`, are `written`, as JSON
+/// values.
+fn same_choices(stored: &Choices, written: &BTreeMap<String, String>) -> bool {
+    stored.len() == written.len()
+        && stored.iter().all(|(operation, choice)| {
+            (written.get(operation))
+                .and_then(|text| openbindings::JsonValue::parse(text).ok())
+                .is_some_and(|text| choice.value().value().semantic_eq(&text) == Some(true))
+        })
 }
 fn decode(id: &str, bytes: &[u8], at: &Place) -> Read<Record> {
     serde_json::from_slice(bytes)
@@ -1047,10 +1323,10 @@ mod records {
             store.lookup(&key).ok().unwrap(),
             Lookup::OtherEntry
         ));
-        let (listed, unlisted) = store.list(None, |k, _| k.same_entry(&key)).ok().unwrap();
+        let (listed, unlisted) = store.list(None, |k, _, _| k.same_entry(&key)).ok().unwrap();
         assert_eq!((listed, unlisted.len()), (vec![false], 0));
         let stored = store
-            .merge(&key, &context(r#"{"token":"u"}"#), &[])
+            .merge(&key, &context(r#"{"token":"u"}"#), &[], None)
             .ok()
             .unwrap();
         assert!(stored.changed && stored.earlier);

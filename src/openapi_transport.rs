@@ -136,7 +136,7 @@ impl Native {
     ) -> Outcome {
         let url = Url::parse(request.target()).expect("the adapter prepared a canonical URL");
         let origin = url.origin().ascii_serialization();
-        Exchange::withhold(carried(&request, route.as_ref().ok()));
+        noted(&request, route.as_ref().ok());
         let proxy = match &route {
             Ok(Route::Proxy(endpoint)) => Some(endpoint.authority().to_owned()),
             _ => None,
@@ -212,6 +212,14 @@ pub(crate) fn diagnose(response: &ResponseDiagnostics<'_>) {
     });
 }
 
+/// Note what a request carries that no diagnostics ob shows may repeat:
+/// its credentials and the values it sends in a header, cookie or query
+/// parameter.
+fn noted(request: &PreparedRequest, route: Option<&Route>) {
+    Exchange::withhold(carried(request, route));
+    Exchange::sent(sent(request));
+}
+
 /// What a request carries as credentials beyond what the call's context
 /// holds, which no diagnostics ob shows may repeat: each field the client
 /// marks as credential-bearing, whole and, after an authorization scheme,
@@ -235,6 +243,58 @@ pub(crate) fn carried(request: &PreparedRequest, route: Option<&Route>) -> Vec<S
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// What a request sends in a header, cookie or query parameter, which a
+/// response can echo, as a credential's echo is masked ([Exchange::sent]):
+/// each declared header parameter's value, each pair's value in its
+/// `Cookie` field and in its query, as sent and, where the request
+/// percent-encoded it, decoded. Every cookie pair and query pair is a
+/// parameter's or an API key's, since the kinds add no other (OA31-103).
+/// ob's own fields, such as `Accept` and `Content-Type`, are no parameter's.
+pub(crate) fn sent(request: &PreparedRequest) -> Vec<String> {
+    use dynamic_openapi_client::ParameterLocation;
+    let declared: Vec<String> = (request.operation().parameters().into_iter().flatten())
+        .filter(|parameter| parameter.location() == ParameterLocation::Header)
+        .map(|parameter| parameter.name().to_owned())
+        .collect();
+    let mut values = Vec::new();
+    for header in request.headers() {
+        let value = String::from_utf8_lossy(header.value());
+        if header.name().eq_ignore_ascii_case("cookie") {
+            for pair in value.split(';') {
+                sent_value(&mut values, paired(pair.trim()));
+            }
+        } else if declared
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(header.name()))
+        {
+            values.push(value.into_owned());
+        }
+    }
+    if let Some((_, query)) = request.target().split_once('?') {
+        let query = query.split_once('#').map_or(query, |(query, _)| query);
+        for pair in query.split('&') {
+            sent_value(&mut values, paired(pair));
+        }
+    }
+    values.retain(|value| !value.is_empty());
+    values
+}
+
+/// The value of a `name=value` pair, or the whole of one with no `=`.
+fn paired(pair: &str) -> &str {
+    pair.split_once('=').map_or(pair, |(_, value)| value)
+}
+
+/// A value as a request sent it, and decoded too where it was
+/// percent-encoded: a response may repeat either.
+fn sent_value(values: &mut Vec<String>, value: &str) {
+    let decoded = percent_encoding::percent_decode_str(value).decode_utf8_lossy();
+    if decoded != value {
+        values.push(decoded.into_owned());
+    }
+    values.push(value.to_owned());
 }
 
 fn unsent(failure: String, cancellation: &Cancellation) -> Outcome {
@@ -447,11 +507,26 @@ mod tests {
         .await;
     }
 
-    /// A transport that sends nothing: it notes each request as ob's own
-    /// does, then answers with `status`, `Retry-After: 7` and `body`.
+    /// A transport that sends nothing: it checks each request with
+    /// `check`, notes it as ob's own does, then answers with `status`,
+    /// `Retry-After: 7` and `body`.
     struct Scripted {
         status: u16,
         body: &'static [u8],
+        check: fn(&PreparedRequest),
+    }
+
+    /// The credentials the context holds were applied.
+    fn applied(request: &PreparedRequest) {
+        assert!(request.target().ends_with("/read?key=k%261"));
+        let authorization = request
+            .headers()
+            .iter()
+            .find(|h| h.name() == "Authorization");
+        assert_eq!(
+            authorization.map(|h| h.value()),
+            Some(&b"Bearer tok-1/2"[..])
+        );
     }
 
     impl Transport for Scripted {
@@ -463,21 +538,12 @@ mod tests {
             cancellation: Cancellation,
         ) -> Self::Execution<'_> {
             Box::pin(async move {
-                // The credentials the context holds were applied.
-                assert!(request.target().ends_with("/read?key=k%261"));
-                let authorization = request
-                    .headers()
-                    .iter()
-                    .find(|h| h.name() == "Authorization");
-                assert_eq!(
-                    authorization.map(|h| h.value()),
-                    Some(&b"Bearer tok-1/2"[..])
-                );
+                (self.check)(&request);
                 let origin = Url::parse(request.target())
                     .unwrap()
                     .origin()
                     .ascii_serialization();
-                Exchange::withhold(carried(&request, None));
+                noted(&request, None);
                 let (status, body) = (self.status, self.body);
                 let outcome = request
                     .invoke(
@@ -551,7 +617,11 @@ mod tests {
         let call = |status, body| {
             let (document, context) = (document.clone(), context.clone());
             Exchange::observe(false, async move {
-                let registry = crate::kinds::registry_with_openapi(Scripted { status, body });
+                let registry = crate::kinds::registry_with_openapi(Scripted {
+                    status,
+                    body,
+                    check: applied,
+                });
                 let provider = registry.get(openbindings_openapi::KIND_31).unwrap();
                 let mut request = BindingRequest::new(document, "b");
                 request.context = Some(Context::try_from(context).unwrap());
@@ -594,6 +664,70 @@ mod tests {
         assert_eq!(
             exchange.content().as_deref(),
             Some(r#"content: {"auth":"<masked>""#)
+        );
+    }
+
+    /// A key a description declares as a header parameter is input, not a
+    /// credential, and content can echo it as it echoes one (the kind's
+    /// security considerations, section 13). Every value the call sent in a
+    /// header, cookie or query parameter is masked in what ob shows of the
+    /// response, as sent and as decoded, unless it is shorter than eight
+    /// characters, so page=1 leaves every 1 in the content shown. Body
+    /// values stay, and so do fields no parameter declares (Decision panel
+    /// 2026-12-02, item 54).
+    #[tokio::test]
+    async fn values_sent_in_a_header_cookie_or_query_parameter_are_masked() {
+        use openbindings_invocation::{BindingInvokerExt, BindingRequest, CancellationToken};
+        let document = serde_json::json!({
+            "openbindings":"0.2.0", "operations":{"read":{}},
+            "bindings":{"b":{"operation":"read","source":"s","data":{"method":"post","path":"/read"}}},
+            "sources":{"s":{"kind":openbindings_openapi::KIND_31,"data":{"document":{
+                "openapi":"3.1.0","info":{"title":"API","version":"1"},
+                "servers":[{"url":"https://api.test"}],
+                "paths":{"/read":{"post":{
+                    "parameters":[
+                        {"name":"Api-Key","in":"header","schema":{"type":"string"}},
+                        {"name":"session","in":"cookie","schema":{"type":"string"}},
+                        {"name":"filter","in":"query","schema":{"type":"string"}},
+                        {"name":"page","in":"query","schema":{"type":"string"}}],
+                    "requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}},
+                    "responses":{"200":{"description":"done"}}}}}
+            }}}}
+        });
+        let document = openbindings::validate_document(document.to_string())
+            .unwrap()
+            .conformant()
+            .unwrap();
+        fn none(_: &PreparedRequest) {}
+        let echo = br#"{"key":"discourse-key-0123","session":"s3ss10n-value","filter":"status:open now","raw":"status%3Aopen%20now","page":"1","body":"order A-17-long","type":"application/json"}"#;
+        let exchange = Exchange::observe(false, async move {
+            let registry = crate::kinds::registry_with_openapi(Scripted {
+                status: 422,
+                body: echo,
+                check: none,
+            });
+            let provider = registry.get(openbindings_openapi::KIND_31).unwrap();
+            let request = BindingRequest::new(document, "b");
+            let invocation = (provider.invoker().unwrap())
+                .invoke(request, CancellationToken::new())
+                .unwrap();
+            let (mut input, mut output) = invocation.split();
+            let value = openbindings::JsonValue::parse(
+                r#"{"header":{"Api-Key":"discourse-key-0123"},"cookie":{"session":"s3ss10n-value"},
+                    "query":{"filter":"status:open now","page":"1"},"body":{"order":"A-17-long"}}"#,
+            )
+            .unwrap();
+            input.send(value).await.unwrap();
+            input.close();
+            while output.next().await.is_some() {}
+            Exchange::current().unwrap()
+        })
+        .await;
+        assert_eq!(
+            exchange.content().as_deref(),
+            Some(
+                r#"content: {"key":"<masked>","session":"<masked>","filter":"<masked>","raw":"<masked>","page":"1","body":"order A-17-long","type":"application/json"}"#
+            )
         );
     }
 }

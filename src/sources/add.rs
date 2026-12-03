@@ -795,10 +795,11 @@ fn write_checked(
                 } else {
                     "; kept its stored context"
                 });
-                // Stored under the new entry's digest, the record replaces
-                // the old one's; a dry run moves nothing.
+                // The record, the choices stored for its operations
+                // included, is stored again under the new entry's digest;
+                // a dry run moves nothing.
                 if !dry {
-                    result.stored.push((key.into(), context.clone()));
+                    result.kept.push(key.into());
                 }
                 kept_context = Some(context);
             }

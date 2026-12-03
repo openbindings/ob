@@ -96,6 +96,26 @@ impl Explanation {
         refusal.or_else(|| self.exchange.as_ref()?.said())
     }
 
+    /// What happened, when the call ended on `error`, the kind's code for a
+    /// status the binding does not map ([Provider::unmapped_status]), and a
+    /// server answered the request the call ended on: the service answered
+    /// with that status, and the call did not succeed. That says nothing of
+    /// effects either way, which is what the outcome claims, where ob's
+    /// general sentence for a call that did not complete says it may have
+    /// taken effect, which reads as nonsense on a GET answered 404
+    /// (AL-048). None otherwise.
+    pub fn unmapped_answer(&self, error: &InvocationError) -> Option<String> {
+        if error.data().is_some() {
+            return None;
+        }
+        let exchange = self.exchange.as_ref()?;
+        let last = exchange.hops.last()?;
+        if last.status.is_none() || last.bound.is_some() || last.failure.is_some() {
+            return None;
+        }
+        Some(format!("{}; the call did not succeed", exchange.said()?))
+    }
+
     /// The line below ob's sentence about a call that ended with `error`,
     /// when the error carries nothing of the kind's own, that shows the
     /// content of the response the call ended on ([Exchange::content]).
@@ -237,6 +257,8 @@ pub struct Provider {
     unrouted: Option<Unrouted>,
     destination: Option<(&'static str, &'static str)>,
     replaced: Option<Replaced>,
+    unmapped: Option<String>,
+    choices: &'static [&'static str],
     preview: bool,
     one_value: bool,
     own_errors: bool,
@@ -342,6 +364,8 @@ impl Provider {
             unrouted: None,
             destination: None,
             replaced: None,
+            unmapped: None,
+            choices: &[],
             preview: false,
             one_value: false,
             own_errors: false,
@@ -541,6 +565,41 @@ impl Provider {
         answer: &JsonValue,
     ) -> Option<String> {
         self.replaced.as_ref()?(source, carried, answer)
+    }
+
+    /// Attach the context members through which a built-in kind elects,
+    /// for each call, among the alternatives an operation offers, such as
+    /// the OpenAPI kinds' security alternative and server (OA31-100,
+    /// OA31-089): a choice a person makes there is one operation's, so ob
+    /// stores it for the operation, beside the context stored for the
+    /// source. No interface carries them either.
+    #[must_use]
+    pub fn with_choices(mut self, members: &'static [&'static str]) -> Self {
+        self.choices = members;
+        self
+    }
+
+    /// The members [Provider::with_choices] attached; none for a kind that
+    /// elects nothing per call.
+    pub fn choices(&self) -> &'static [&'static str] {
+        self.choices
+    }
+
+    /// Attach the code a built-in kind's calls end with when the service
+    /// answered with a status the binding does not map, such as
+    /// `openbindings.openapi.status`: the service answered, and the call did
+    /// not succeed. No interface carries it, so installation code attaches
+    /// none to a delegate's provider.
+    #[must_use]
+    pub fn with_unmapped_status(mut self, code: impl Into<String>) -> Self {
+        self.unmapped = Some(code.into());
+        self
+    }
+
+    /// Whether `error` is the kind's code for a status the binding does not
+    /// map ([Provider::with_unmapped_status]).
+    pub fn unmapped_status(&self, error: &InvocationError) -> bool {
+        self.unmapped.as_deref() == Some(error.code())
     }
 
     /// Attach what a built-in kind's binding target takes as input, given

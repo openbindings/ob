@@ -237,12 +237,16 @@ the schema marks oauth2, offers to sign in through your browser, naming
 the hosts the sign-in reaches first. What the kind says of a challenge
 or a value follows the kind's name; ob does not know where a kind sends
 a call, and names no host for it. It offers to store the answer for the
-source, beside what is already stored for it: the members it acquired
-are added, and only those it asked for again are replaced, as its
-summary says. An answer you decline to store serves that run alone, and
-a warning says so, with the ob context set command that stores it. Then
-it tries the call again. Without a terminal it stops (exit 3) and gives
-the ob context set command, or --context for one call, and the ob invoke
+source, beside what is already stored for it: the members it acquired are
+added, and only those it asked for again are replaced, as its summary
+says. A choice among an operation's alternatives, such as the security
+alternative and the server the OpenAPI kinds elect, is stored for that
+operation; ob gives it to another operation only where that one offers it
+and no other stored choice fits, and ob context set --operation stores one
+from a script. An answer you decline to store serves that run alone, and a
+warning says so, with the ob context set command that stores it. Then it
+tries the call again. Without a terminal it stops (exit 3) and gives the
+ob context set command, or --context for one call, and the ob invoke
 --preflight command that prints the schema.
 
 ob stores context per document and source entry, since context is about
@@ -251,19 +255,31 @@ path, made absolute, or its URL, and the source's exact entry in it, its
 key, its kind and its data, with absent data distinct from null. A
 source whose key, kind or data changes starts with no stored context,
 and its kind asks again for what it needs. A document read from standard
-input has no key and so no stored context. A binding gets only the
-context stored for its own source's entry, whole; a kind reading a
-source for ob source add or ob source pull gets the same. A source
-renamed, changed or removed in your editor leaves its record unused,
-never handed to another entry: ob context list marks it stale, with the
-ob context remove command that removes it. ob source add --replace keeps
-a source's record only when the kind and data are unchanged, and ob
-source pull --apply drops it when it changes the source entry. A
-document's URL names its records, query included, in listings and
-commands, so keep a secret out of it.
+input has no key and so no stored context. A binding gets only the context
+stored for its own source's entry, whole, with the choices stored for its
+operation in place of the source's; a kind reading a source for ob source
+add or ob source pull gets the source's. A source renamed, changed or
+removed in your editor leaves its record unused, never handed to another
+entry: ob context list marks it stale, with the ob context remove command
+that removes it. When a document has nothing stored for a source, and one
+stale record for the same entry is kept under another path, as moving the
+document leaves it, ob invoke at a terminal offers to move that record,
+its choices included, the first time the binding asks for context; the
+original of a copy still has the entry, so its record stays. ob source add
+--replace keeps a source's record when the kind and data are unchanged,
+and otherwise removes it, unless the kind is a built-in OpenAPI kind and
+stays: then --keep-context, or a yes at a terminal, keeps the record,
+choices included, for the new data, as a newer description brings, and a
+replace that removes it names --keep-context in a hint. ob source pull
+--apply drops it when it changes the source entry. A document's URL names
+its records, query included, in listings and commands, so keep a secret
+out of it.
 
---context on ob invoke, ob source add and ob source pull gives one run
-its context in place of what is stored; the two never merge.
+--context on ob invoke, ob source add and ob source pull gives one run its
+context in place of what is stored; the two never merge. ob never changes
+a value --context gives: when the binding wants another, such as a
+security alternative the operation offers in place of one it does not, the
+call stops with the challenge (exit 3).
 
 Stored context lives in the OS keychain where there is one (macOS
 Keychain, Windows Credential Manager, the Secret Service), otherwise in
@@ -298,33 +314,54 @@ pub(super) fn cmd_context_set() -> Command {
         "set",
         "Store the context for a source",
         PAGE_CONTEXT_SET,
-        "ob context set <obi> <source> <value>",
+        "ob context set [options] <obi> <source> <value>",
     )
     .arg(positional("obi", true, false))
     .arg(positional("source", true, false))
     .arg(positional("value", true, false))
+    .arg(text("operation").value_name("name"))
 }
 const PAGE_CONTEXT_SET: &str = r####"Store the context for a source
 
-Usage: ob context set <obi> <source> <value>
+Usage: ob context set [options] <obi> <source> <value>
 
 Store the context object for one source of a document: the JSON object a
 challenge's schema described, read from <value>: - for standard input,
 or @FILE. Secrets never go on the command line, where shell history
 keeps them, so inline JSON is refused (exit 2). At a terminal, give -
-and ob reads until the input ends. Storing what is already stored is
-"no change"; storing replaces the whole object, and when it replaces
-one, the summary names the members added, replaced, kept and removed,
-against what was stored, as ob invoke's does.
+and ob reads until the input ends. Storing what is already stored is "no
+change"; storing replaces the whole object, and when it replaces one, the
+summary names the members added, replaced, kept and removed, against what
+was stored, as ob invoke's does. The choices stored for the source's
+operations stay: they are no member of the object, and ob context remove
+removes them with it.
 
 ob gives this object, whole, to a binding of <source> when it invokes,
-and to the kind when it checks or pulls the source. Which members the
-object needs is what the last challenge's schema said: ob invoke
---preflight prints it, ob source add and ob source pull print it when
-they stop for want of context, and ob invoke, when it stops, gives the
---preflight command and names what the stored object lacks. ob does not
-check the object against that schema here: the kind consumes it on the
+with any choice stored for the binding's operation in place of the
+object's, and to the kind when it checks or pulls the source. Which
+members the object needs is what the last challenge's schema said: ob
+invoke --preflight prints it, ob source add and ob source pull print it
+when they stop for want of context, and ob invoke, when it stops, gives
+the --preflight command and names what the stored object lacks. ob does
+not check the object against that schema here: the kind consumes it on the
 next attempt and challenges again if something is missing.
+
+With --operation, the object holds the choices for one operation of
+<source>, named by its key or an alias: the members its kind elects per
+call, security and server for the built-in OpenAPI kinds, as an answer at
+a terminal stores them. It replaces the choices stored for that operation
+alone, and a binding of it gets them in place of the source object's; the
+source object stays, and every other operation's binding still gets it
+whole. Any other member, such as a credential, belongs to the source
+object, so ob refuses it (exit 2), as it refuses an empty object, a name
+that identifies no operation, an operation with no binding to <source>,
+and a kind that names no such choice.
+
+Windows Credential Manager holds a record, the source's object and every
+operation's choices together, to 2,560 bytes: storing more is refused
+(exit 2) and leaves the record as it was. ob context remove --operation
+makes room, and OB_CONFIG_DIR keeps the store in files instead (ob context
+--help).
 
 The document is identified by its path, made absolute, or by its URL;
 <source> is the source's key in it. ob reads the document for that
@@ -342,7 +379,9 @@ Arguments:
   <value>     The context object: - for standard input, or @FILE
 
 Options:
-  -h, --help    Print help (see a summary with '-h')
+      --operation <name>    Store the object for this operation alone, by
+                            key or alias: its choices
+  -h, --help                Print help (see a summary with '-h')
 
 Examples:
   # From a secret in the environment; when it is not set, jq fails and
@@ -356,15 +395,22 @@ Examples:
   # Pasted at a terminal, ending with Ctrl-D
   ob context set tasks.obi.json httpApi -
 
+  # The server one operation calls, from a script
+  echo '{"server":{"url":"https://eu.api.example.com","variables":{}}}' \
+      | ob context set tasks.obi.json httpApi --operation getReport -
+
 Exit status:
   0    stored, or no change
   1    no OBI is published at the origin given as <obi>; nothing was
        stored
   2    bad arguments, such as inline JSON as <value>, a file that does not
        exist, or input that is not a JSON object; <obi> cannot be read, or
-       has no source <source>; nothing was stored
-  3    refused: <obi> declares a version outside the 0.2 line; nothing was
-       stored
+       has no source <source>; with --operation, a name that identifies no
+       operation bound to <source>, or an object with other members than
+       its kind's choices; on Windows, a record over 2,560 bytes; nothing
+       was stored
+  3    refused: <obi> declares a version outside the 0.2 line, or
+       --operation names several operations (OBI-05); nothing was stored
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_context_list() -> Command {
@@ -382,14 +428,17 @@ const PAGE_CONTEXT_LIST: &str = r####"List the sources that have stored context
 
 Usage: ob context list [options] [<obi> [<source>]]
 
-List each document and source that has stored context, and the members
-of each object, with every value masked; given a document, only its
-sources, and given a source too, that one record. A document under the
+List each document and source that has stored context, the names in each
+object at every depth, such as origins and scheme names, and the choices
+stored for each operation, with every value masked; given a document, only
+its sources, and given a source too, that one record. A document under the
 current directory is shown by its path from there, as you would type it,
 and any other by its absolute path or URL. -F json prints contexts, each
-with document (always the absolute path, or the URL), source and
-context, the object with each value shown as {"masked":true}. ob never
-prints a stored value: the kind that asked for it is its only reader.
+with document (always the absolute path, or the URL), source and context,
+the object as stored but for each value that is not an object, shown as
+{"masked":true}, and choices, when there are any, each operation's object
+masked the same way. ob never prints a stored value: the kind that asked
+for it is its only reader.
 
 STALE says whether a call would still use each record: yes when its
 document is gone or no longer has the source, or the source now has
@@ -439,19 +488,21 @@ pub(super) fn cmd_context_remove() -> Command {
         "remove",
         "Remove the context stored for a source",
         PAGE_CONTEXT_REMOVE,
-        "ob context remove <obi> <source>",
+        "ob context remove [options] <obi> <source>",
     )
     .arg(positional("obi", true, false))
     .arg(positional("source", true, false))
+    .arg(text("operation").value_name("name"))
 }
 const PAGE_CONTEXT_REMOVE: &str = r####"Remove the context stored for a source
 
-Usage: ob context remove <obi> <source>
+Usage: ob context remove [options] <obi> <source>
 
-Remove the context object stored for one source of a document. To change a
-member, store the whole object again with ob context set. A stored record
-is removed whatever the document now holds, so a record ob context list
-marks stale is removed the same way.
+Remove the context object stored for one source of a document, with the
+choices stored for its operations. To change a member, store the whole
+object again with ob context set. A stored record is removed whatever the
+document now holds, so a record ob context list marks stale is removed the
+same way.
 
 When nothing is stored, ob reads the document. For a source it has, the
 record is already absent: ob says so and exits 0, so a script that removes
@@ -459,25 +510,37 @@ what it stored can run twice. A document ob cannot read, or a source key
 it does not have, is an error (exit 2), and the key gets the close key or
 the list, as ob context set gives them.
 
+With --operation, ob removes only the choices stored for that operation,
+named by its key or an alias, and keeps the rest of the record; a record
+left with nothing in it goes. When none are stored for it, ob reads the
+document as above, and a name that identifies no operation bound to
+<source> is an error (exit 2).
+
 Arguments:
   <obi>       The document: a path or a URL, as ob context list shows it
   <source>    The source's key in the document
 
 Options:
-  -h, --help    Print help (see a summary with '-h')
+      --operation <name>    Remove only the choices stored for this
+                            operation, by key or alias
+  -h, --help                Print help (see a summary with '-h')
 
 Examples:
   # Remove what is stored for one source
   ob context remove tasks.obi.json httpApi
+
+  # Remove the choices stored for one operation
+  ob context remove tasks.obi.json httpApi --operation getReport
 
 Exit status:
   0    removed, or already absent
   1    nothing is stored, and no OBI is published at the origin given as
        <obi>
   2    bad arguments; or nothing is stored, and <obi> cannot be read or
-       has no source <source>
+       has no source <source>, or --operation names no operation bound to
+       <source>
   3    refused: nothing is stored, and <obi> declares a version outside
-       the 0.2 line
+       the 0.2 line, or --operation names several operations (OBI-05)
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_kind() -> Command {
