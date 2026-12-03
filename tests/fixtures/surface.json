@@ -517,6 +517,15 @@
               "default": "text"
             },
             {
+              "name": "prefix",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
               "name": "context",
               "short": null,
               "takesValue": true,
@@ -640,6 +649,15 @@
               "repeatable": false,
               "required": false,
               "default": "text"
+            },
+            {
+              "name": "prefix",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
             },
             {
               "name": "context",

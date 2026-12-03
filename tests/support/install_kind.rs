@@ -27,6 +27,7 @@ pub(crate) use crate::task_fixture::KIND;
 #[derive(Clone, Default)]
 pub(crate) struct Local {
     pub calls: Rc<Cell<usize>>,
+    pub pull_prefix: Rc<RefCell<Option<String>>>,
     pub prompted: Rc<Cell<usize>>,
     /// Whether the built-in kind's own calls execute what their data names.
     pub executes: bool,
@@ -223,6 +224,10 @@ impl BindingInvoker for Local {
                 }
                 PULL_SOURCE => {
                     let request = io.next().await.unwrap();
+                    *self.pull_prefix.borrow_mut() = request
+                        .get("keyPrefix")
+                        .and_then(|p| p.as_str())
+                        .map(str::to_owned);
                     if self.context(kind, request.view()).is_err() {
                         return io
                             .send(exact(json!({"challenge": challenge().value().value()})))

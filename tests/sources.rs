@@ -1018,3 +1018,92 @@ fn the_contested_hint_settles_the_contest() {
     let r = s.ob(&check).code(0);
     assert!(!r.stderr.contains("contested"), "{}", r.stderr);
 }
+
+#[test]
+fn a_source_prefix_survives_replacement_and_applies_to_new_operations() {
+    let s = Session::new();
+    s.ob(&["init", "doc"]).code(0);
+    let api = |shape: &str| {
+        json!({
+            "openapi":"3.1.0","info":{"title":"Items","version":"1"},"servers":[{"url":"https://example.test"}],
+            "components":{"schemas":{"Item":{"type":shape}}},
+            "paths":{"/items":{"get":{"operationId":"listItems","parameters":[{"in":"query","name":"q","schema":{"type":shape}}],"responses":{"200":{"description":"ok",
+                "content":{"application/json":{"schema":{"$ref":"#/components/schemas/Item"}}}}}}}}
+        })
+    };
+    let add = |key: &str, api: &Value, flags: &[&str]| {
+        s.put_json("api.json", api);
+        s.ob(&[
+            &["source", "add", "doc", key, "--from", "api.json"][..],
+            flags,
+        ]
+        .concat())
+            .code(0)
+    };
+    add("invoices", &api("integer"), &["--pull"]);
+    let billing = api("string");
+    let conflict = add("billing", &billing, &["--pull"]);
+    assert!(conflict.stderr.contains("conflict"), "{}", conflict.stderr);
+    s.ob(&["source", "pull", "doc", "billing", "--prefix", "billing_"])
+        .code(0);
+    let doc = s.json("doc");
+    assert_eq!(doc["schemas"]["billing_Item"]["type"], "string");
+    assert!(
+        doc["operations"]["billing_listItems"]
+            .to_string()
+            .contains("#/schemas/billing_Item")
+    );
+    assert_eq!(
+        doc["sources"]["billing"]["x-ob-pull"],
+        json!({"prefix":"billing_"})
+    );
+    let mut more = billing.clone();
+    more["paths"]["/more"] = more["paths"]["/items"].clone();
+    more["paths"]["/more"]["get"]["operationId"] = "moreItems".into();
+    add("billing", &more, &["--replace"]);
+    let before = s.text("doc");
+    let checked = s
+        .ob(&["source", "pull", "doc", "billing", "--check", "-F", "json"])
+        .code(0);
+    assert!(
+        checked.stdout.contains("billing_moreItems"),
+        "{}",
+        checked.stdout
+    );
+    assert_eq!(s.text("doc"), before);
+    s.ob(&["source", "pull", "doc", "billing"]).code(0);
+    let after = s.json("doc");
+    assert!(after["operations"]["billing_moreItems"].is_object());
+    assert!(after["operations"].get("moreItems").is_none());
+    let third = add(
+        "subscriptions",
+        &api("integer"),
+        &["--pull", "--prefix", "billing_"],
+    );
+    assert!(third.stderr.contains("sources billing and subscriptions both pull with the prefix billing_; give one of them another prefix"),"{}",third.stderr);
+}
+
+#[test]
+fn a_bad_pull_prefix_names_its_origin_and_leaves_the_document_alone() {
+    let s = Session::new();
+    s.put("doc", BASE);
+    for flag in ["", "billing/"] {
+        let before = s.text("doc");
+        let r = s.ob(&["source", "pull", "doc", "--prefix", flag]).code(2);
+        assert!(r.stderr.contains("--prefix"), "{}", r.stderr);
+        assert_eq!(s.text("doc"), before);
+    }
+    for (member, at) in [
+        (json!(false), "/sources/x/x-ob-pull"),
+        (json!({"prefix":7}), "/sources/x/x-ob-pull/prefix"),
+        (json!({"prefix":"bad key"}), "/sources/x/x-ob-pull/prefix"),
+    ] {
+        let mut doc: Value = serde_json::from_str(BASE).unwrap();
+        doc["sources"]["x"] = json!({"kind":KIND,"x-ob-pull":member});
+        s.put_json("doc", &doc);
+        let before = s.text("doc");
+        let r = s.ob(&["source", "pull", "doc", "--check"]).code(2);
+        assert!(r.stderr.contains(at), "{}", r.stderr);
+        assert_eq!(s.text("doc"), before);
+    }
+}

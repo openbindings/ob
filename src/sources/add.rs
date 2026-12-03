@@ -617,6 +617,11 @@ fn write_checked(
         .get("sources")
         .and_then(|sources| sources.get(key));
     let mut source = Document::from_json(checked.source.value().value().clone());
+    if source.value().get("x-ob-pull").is_some() {
+        source = source
+            .remove("/x-ob-pull")
+            .map_err(|e| Error::usage(e.to_string()))?;
+    }
     if let Some(desc) = checked.description.as_deref() {
         source = source
             .set("/description", &string(desc)?)

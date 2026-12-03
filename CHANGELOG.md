@@ -16,6 +16,9 @@ and is not kept.
 
 ### Added
 
+- `ob source pull --prefix` and `ob source add --pull --prefix` store a
+  per-source key prefix for later pulls and checks. A conflict between two
+  sources with the same prefix names both sources.
 - Eighteen commands, on the rule that ob does what needs OpenBindings and you
   edit the file:
   - documents: `ob init`; `ob show <obi> [<part>]`, a document or one part of

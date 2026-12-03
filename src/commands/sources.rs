@@ -74,6 +74,7 @@ pub(super) fn cmd_source_add() -> Command {
     .arg(boolean("replace"))
     .arg(boolean("keep-context"))
     .arg(boolean("pull"))
+    .arg(text("prefix").value_name("prefix"))
     .arg(boolean("yes"))
     .arg(text("context").value_name("@FILE|-"))
     .arg(boolean("dry-run"))
@@ -210,6 +211,7 @@ Options:
                                source of the same kind, without asking
       --pull                   Pull what the source offers in the same
                                write
+      --prefix <prefix>        With --pull, store the prefix for later pulls.
       --yes                    Run a check that executes something without
                                asking
       --context <@FILE|->      Context for the kind's check, a JSON
@@ -267,6 +269,7 @@ pub(super) fn cmd_source_pull() -> Command {
     )
     .arg(positional("obi", true, false))
     .arg(positional("key", false, true))
+    .arg(text("prefix").value_name("prefix"))
     .arg(repeated("add").value_name("binding"))
     .arg(boolean("yes"))
     .arg(optional_value("apply", "entry"))
@@ -398,6 +401,7 @@ Arguments:
   <key>    A source to pull (repeatable); with none, every source
 
 Options:
+      --prefix <prefix>        Store the key prefix for this and later pulls.
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)

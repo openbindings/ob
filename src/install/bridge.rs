@@ -1123,13 +1123,16 @@ impl Delegate {
 }
 
 pub(super) fn pull_payload(request: &PullRequest) -> Call<JsonValue> {
-    let fields = std::collections::BTreeMap::from([
+    let mut fields = std::collections::BTreeMap::from([
         ("interface", request.interface().value().to_owned()),
         (
             "source",
             JsonValue::string(request.source()).map_err(|_| InvocationError::frame_protocol())?,
         ),
     ]);
+    if let Some(prefix) = request.key_prefix() {
+        fields.insert("keyPrefix", prefix.json().to_owned());
+    }
     JsonValue::from_serializable(&fields).map_err(|_| InvocationError::frame_protocol())
 }
 pub(super) fn check_payload(request: &CheckSourceRequest) -> Call<JsonValue> {

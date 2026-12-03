@@ -122,6 +122,7 @@ fn target() -> ConformantDocument {
 fn delegate_roles_round_trip_exact_values_and_isolate_context() {
     let local = Local::default();
     let count = local.calls.clone();
+    let prefix = local.pull_prefix.clone();
     let remote = bridge::Delegate::new(
         "d_7f3a".into(),
         install_fake::bridge_document(
@@ -168,7 +169,10 @@ fn delegate_roles_round_trip_exact_values_and_isolate_context() {
             let doc = target();
             let (result, _) = remote
                 .pull_source(
-                    PullRequest::new(doc.clone(), "remote").with_context(ctx.clone()),
+                    PullRequest::new(doc.clone(), "remote")
+                        .with_key_prefix("billing_")
+                        .unwrap()
+                        .with_context(ctx.clone()),
                     cancel.clone(),
                 )
                 .await
@@ -176,6 +180,7 @@ fn delegate_roles_round_trip_exact_values_and_isolate_context() {
                 .into_pulled()
                 .unwrap();
             assert!(result.report().exhaustive());
+            assert_eq!(prefix.borrow().as_deref(), Some("billing_"));
             let request = BindingRequest::new(doc, "echo.remote").with_context(ctx);
             assert!(
                 remote

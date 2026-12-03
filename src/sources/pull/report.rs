@@ -98,6 +98,7 @@ pub(super) fn render(
         refresh,
         ..Steps::default()
     };
+    let mut prefix_reach = None;
     for (row, entries) in rows.iter().zip(&entries) {
         let mut fields = vec![
             ("source", Json::string(&row.key)),
@@ -156,6 +157,7 @@ pub(super) fn render(
             totals.add(p, mode);
             warnings(&mut notes, row, p, &mut contests, m);
             steps.collect(row, p, m, mode);
+            shared_prefix_hints(doc, row, p, &mut prefix_reach, &mut notes)?;
         }
         sources.push(Json::Object(fields));
     }
@@ -164,13 +166,101 @@ pub(super) fn render(
     }
     steps.write(&mut notes, m);
     // With nothing to check, a check says no more than that.
-    let summary = if rows.is_empty() && mode == Mode::Check {
+    let mut summary = if rows.is_empty() && mode == Mode::Check {
         String::new()
     } else {
         totals.line(mode, many(m, "apply").contains(&""))
     };
+    for row in rows.iter().filter(|row| row.prefix_changed) {
+        let verb = Tense::of(mode == Mode::Dry).verb(("store", "stored"));
+        let saved = format!(
+            "{verb} prefix {} for source {}",
+            one(m, "prefix"),
+            text::visible(&row.key)
+        );
+        if summary == "no change" || summary.is_empty() {
+            summary = saved;
+        } else {
+            summary.push_str("; ");
+            summary.push_str(&saved);
+        }
+    }
     Ok((Json::Array(sources), notes, summary))
 }
+/// Attribute a conflicting entry to the sources whose bindings reach it.
+fn shared_prefix_hints(
+    doc: &Document,
+    row: &Row,
+    pull: &Pulled,
+    reach: &mut Option<Reach>,
+    notes: &mut Notes,
+) -> Result<()> {
+    let root = doc.value().view();
+    let sources = root.get("sources");
+    let stored = |key: &str| {
+        sources?
+            .get(key)?
+            .get(PULL_SETTINGS)?
+            .get("prefix")?
+            .as_str()
+    };
+    let Some(prefix) = stored(&row.key) else {
+        return Ok(());
+    };
+    for loss in latest(pull)
+        .omitted()
+        .into_iter()
+        .flatten()
+        .filter(|loss| loss.status() == OmittedStatus::Conflict)
+    {
+        let Some(existing) = loss.existing().and_then(|s| s.as_str()) else {
+            continue;
+        };
+        let Some((map, key)) = existing.split_once('/') else {
+            continue;
+        };
+        let mut operations = BTreeSet::new();
+        match map {
+            "schemas" => {
+                if reach.is_none() {
+                    *reach = Some(Reach::of(doc)?);
+                }
+                operations.extend(
+                    reach
+                        .as_ref()
+                        .unwrap()
+                        .operations(&[&label(map, key)])
+                        .into_iter()
+                        .map(|(k, _)| k),
+                );
+            }
+            "operations" => {
+                operations.insert(key.to_owned());
+            }
+            "bindings" => {}
+            _ => continue,
+        }
+        for (binding, entry) in super::entries(root, "bindings") {
+            let Some(owner) = entry.get("source").and_then(JsonRef::as_str) else {
+                continue;
+            };
+            if owner != row.key
+                && stored(owner) == Some(prefix)
+                && ((map == "bindings" && binding == key)
+                    || entry
+                        .get("operation")
+                        .and_then(JsonRef::as_str)
+                        .is_some_and(|op| operations.contains(op)))
+            {
+                let mut keys = [row.key.as_str(), owner];
+                keys.sort_unstable();
+                notes.hint(format!("sources {} and {} both pull with the prefix {prefix}; give one of them another prefix",text::visible(keys[0]),text::visible(keys[1])));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Each contested entry with every source that contests it: the report of
 /// each names the entry, and the run warns of it once.
 fn contests(rows: &[Row]) -> BTreeMap<String, BTreeSet<String>> {
