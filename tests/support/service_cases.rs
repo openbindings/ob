@@ -2986,32 +2986,24 @@ fn every_binding_not_found_exits_2_and_a_consumed_operation_says_so() {
         assert!(r.err.contains("(ERR_BINDING_NOT_FOUND)"), "{}", r.err);
     }
 }
-/// A connection the built-in kind could not make sent nothing: ob reports it
-/// as the network failure it is, with the status ob show gives
-/// one (exit 2), never as a refusal. The code means this only under the
-/// kind that defines it.
+/// A connection the built-in kind could not make sent nothing, as what its
+/// transport recorded of the call's requests shows: ob reports it as the
+/// network failure it is (exit 2), never as a refusal.
 #[test]
 fn a_connection_the_kind_could_not_make_is_a_network_failure() {
     let d = Dir::new();
-    fs::write(d.path("ctx.json"), r#"{"apiKey":"fixture-key"}"#).unwrap();
     let call = |extra: &[&str]| {
-        let mut args = vec!["invoke", "echo", "echo", "--context", "@ctx.json"];
+        let mut args = vec!["invoke", "echo", "echo"];
         args.extend(extra);
         d.run(&args, "")
     };
-    d.echo("unreachable", "example.openapi@1", "");
-    let failed = "error: b could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n";
+    d.echo("unsent", "fixture.echo", "");
+    let failed = "error: b could not reach its service: nothing was sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n";
     call(&[]).exact(2, "", &format!("using binding b\n{failed}"));
     call(&["--frames"]).exact(
         2,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"example.openapi.unreachable\",\"data\":\"Could not connect to api.test:443, so the request was not sent.\"}}\n",
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_EXECUTION_FAILED\"}}\n",
         &format!("using binding b\n{failed}"),
-    );
-    d.echo("unreachable", "fixture.echo", "");
-    call(&[]).exact(
-        1,
-        "",
-        "using binding b\nerror: b did not complete; the call may have taken effect: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n",
     );
 }
 /// A call that could make no connection gets its kind's words for the
@@ -3688,9 +3680,10 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
     fs::write(d.path("ctx.json"), r#"{"apiKey":"fixture-key"}"#).unwrap();
     fs::write(
         d.path("two"),
-        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"example.openapi@1"},"local":{"kind":"fixture.echo"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unreachable"},"echo.local":{"operation":"echo","source":"local","data":"echo"}}}"#,
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.echo"},"local":{"kind":"fixture.echo"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unsent"},"echo.local":{"operation":"echo","source":"local","data":"echo"}}}"#,
     )
     .unwrap();
+    let unsent = "echo.api could not reach its service: nothing was sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)";
     d.run(
         &[
             "invoke", "two", "echo", "--binding", "echo.api", "--context", "@ctx.json", "--input",
@@ -3701,28 +3694,14 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
     .exact(
         2,
         "",
-        "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input '<value>' calls it through source local\n",
-    );
-    // consumer C8: --preflight prints the error: line the call would print,
-    // with the same next tries, each kept a preflight.
-    d.run(
-        &[
-            "invoke", "two", "echo", "--binding", "echo.api", "--context", "@ctx.json", "--input",
-            "1", "--preflight",
-        ],
-        "",
-    )
-    .exact(
-        2,
-        "",
-        "error: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input '<value>' --preflight checks it through source local\n",
+        &format!("using binding echo.api\nerror: {unsent}\nhint: ob invoke two echo --binding echo.local --input '<value>' calls it through source local\n"),
     );
     // A binding through the same source keeps the context and the
     // confirmation; one through another source gets neither, and every other
     // option is kept as given (panel g9, S1).
     fs::write(
         d.path("two"),
-        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"example.openapi@1"},"local":{"kind":"fixture.echo"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unreachable"},"echo.api2":{"operation":"echo","source":"api","data":"unreachable"},"echo.local":{"operation":"echo","source":"local","data":"echo"}}}"#,
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.echo"},"local":{"kind":"fixture.echo"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unsent"},"echo.api2":{"operation":"echo","source":"api","data":"unsent"},"echo.local":{"operation":"echo","source":"local","data":"echo"}}}"#,
     )
     .unwrap();
     d.run(
@@ -3734,9 +3713,9 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
     )
     .exact(
         2,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"example.openapi.unreachable\",\"data\":\"Could not connect to api.test:443, so the request was not sent.\"}}\n",
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_EXECUTION_FAILED\"}}\n",
         &format!(
-            "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.api2 --input '<value>' --context {} --yes --frames --timeout 1m30s calls it through source api\nhint: ob invoke two echo --binding echo.local --input '<value>' --frames --timeout 1m30s calls it through source local\n",
+            "using binding echo.api\nerror: {unsent}\nhint: ob invoke two echo --binding echo.api2 --input '<value>' --context {} --yes --frames --timeout 1m30s calls it through source api\nhint: ob invoke two echo --binding echo.local --input '<value>' --frames --timeout 1m30s calls it through source local\n",
             at("ctx.json")
         ),
     );

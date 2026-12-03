@@ -94,7 +94,7 @@ fn close<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Close
 
 /// Every close kind to suggest for `typed`, which none of them is: the same
 /// kind in another case or at another version; then each kind one of whose
-/// words is the typed name (`openapi` for `example.openapi@1` and for
+/// words is the typed name (`openapi` for `com.acme.openapi@1` and for
 /// `local.openapi-3.1.r3`); then near spellings, within a third of the
 /// kind's longest word in edits, at most three ([edits_allowed]). Kinds are
 /// still compared whole: a suggestion is never used in place of the kind
@@ -524,13 +524,13 @@ mod tests {
             close_kinds(
                 "openapi",
                 [
-                    "example.openapi@1",
+                    "com.acme.openapi@1",
                     "local.openapi-3.1.r3",
                     "local.openapi-3.0.r3"
                 ]
             ),
             [
-                "example.openapi@1",
+                "com.acme.openapi@1",
                 "local.openapi-3.1.r3",
                 "local.openapi-3.0.r3"
             ]

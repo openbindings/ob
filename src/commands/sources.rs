@@ -151,14 +151,12 @@ OpenAPI kind, which sends a credential only to its origin, ob asks at a
 terminal whether to keep it instead; --keep-context says yes in a script.
 
 The form of the data decides what ob source pull --check compares the
-bindings with. With example.openapi@1, a source in the form "Reference
-the document at a URL" is read from the URL on every pull, so --check
-sees the API as it is now. "Embed the document fetched from a URL" and
-"Embed a document you have" store the document in the source, and the
-URL of a fetched one is not kept, so --check compares with that copy,
-and a job that checks such a source against the API re-adds it with
---dry-run, which says whether the source would change (ob source pull
---help). ob kind <kind> lists the kind's forms.
+bindings with. The built-in OpenAPI kinds hold the description in the
+source, with the URL it came from as its location when ob knows it, so
+--check compares with that copy, and a job that checks such a source
+against the API re-adds it with --dry-run, which says whether the source
+would change (ob source pull --help). ob kind <kind> lists the kind's
+forms.
 
 The document gains one source and no operations or bindings; ob source
 pull adds those, and a hint gives that command. Add needs this ob to
@@ -168,9 +166,11 @@ what each kind supports. A kind this ob supports only otherwise, such as
 for invoke, or for nothing, is refused, and the hint says to write the
 entry in your editor, unchecked (ob validate --kinds checks the data of a
 kind ob can ask about, and gives another no verdict); a kind's name close
-to one this ob supports keeps its did-you-mean. The kind built into this
-ob, example.openapi@1, is a preview: how its operations take input,
-report error responses and use credentials may change.
+to one this ob supports keeps its did-you-mean. The kinds built into
+this ob, local.openapi-3.1.r3 and local.openapi-3.0.r3, are previews
+under private names: how their operations take input, report error
+responses and use credentials may change, and a changed kind takes a
+new name.
 
 --pull runs ob source pull's plain pull of the source in the same write,
 once its check passes: additions are written, conflicts left out and
@@ -433,8 +433,8 @@ Examples:
   ob source pull tasks.obi.json --check
 
   # In CI: also fail when an embedded source's description has changed
-  ob source add tasks.obi.json httpApi --kind example.openapi@1 --replace \
-      --data '{"fetch":"https://api.example.com/openapi.json"}' --dry-run \
+  ob source add tasks.obi.json httpApi \
+      --from https://api.example.com/openapi.json --replace --dry-run \
       -F json | jq -e '.change == "no-change"' > /dev/null &&
     ob source pull tasks.obi.json httpApi --check
 

@@ -1499,8 +1499,8 @@ hint: keep what a has with --ours, or take what b has with --theirs
 fn a_source_clash_hints_the_route_that_takes_from_s_source() {
     let f = Files::new();
     let api = |version: &str| {
-        json!({"kind":"example.openapi@1","description":format!("T {version}"),
-            "data":{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":version},"paths":{}}}})
+        json!({"kind":"local.openapi-3.1.r3",
+            "data":{"document":{"openapi":"3.1.0","info":{"title":"T","version":version},"paths":{}}}})
     };
     let mut a = doc(json!({"ship":{}}));
     a["sources"] = json!({"api": api("1")});
@@ -1512,7 +1512,7 @@ fn a_source_clash_hints_the_route_that_takes_from_s_source() {
         "track.api":{"operation":"track","source":"api"}});
     f.json("a", a.clone());
     f.json("the b", b.clone());
-    const ROUTE: &str = "hint: to take the b's source api, replace yours with it, then merge again:\n    ob show 'the b' sources/api -F json | jq .data | ob source add a api --kind example.openapi@1 --replace --data -\n";
+    const ROUTE: &str = "hint: to take the b's source api, replace yours with it, then merge again:\n    ob show 'the b' sources/api -F json | jq .data | ob source add a api --kind local.openapi-3.1.r3 --replace --data -\n";
     for extra in [&[][..], &["--theirs"]] {
         let out = f.run(&[&["merge", "a", "the b"][..], extra].concat(), 3);
         assert!(stderr(&out).ends_with(ROUTE), "{}", stderr(&out));
@@ -1532,7 +1532,7 @@ fn a_source_clash_hints_the_route_that_takes_from_s_source() {
             "a",
             "api",
             "--kind",
-            "example.openapi@1",
+            "local.openapi-3.1.r3",
             "--replace",
             "--data",
             "-",

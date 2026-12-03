@@ -1,7 +1,8 @@
 # Releasing ob
 
 **Publication is currently disabled.** The maintained Rust CLI implements its
-command surface; the OpenAPI kind it builds in, `example.openapi@1`, is a preview.
+command surface; the OpenAPI kinds it builds in, `local.openapi-3.1.r3` and
+`local.openapi-3.0.r3`, are previews.
 No Rust release has been made.
 Merging source into `release/0.2` does not authorize publishing a package,
 creating a release tag, updating Homebrew, or replacing an installed binary.

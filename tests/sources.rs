@@ -1,5 +1,6 @@
-//! Source commands with the built-in example.openapi@1 kind, reading OpenAPI
-//! descriptions from a loopback server. The review's checks, as tests.
+//! Source commands with the built-in OpenAPI 3.1 kind, reading OpenAPI
+//! descriptions embedded or from a loopback server. The review's checks, as
+//! tests.
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -19,6 +20,7 @@ const V2: &str = include_str!("fixtures/sources/v2.json");
 /// v1 with a search operation over a changed Task.
 const V3: &str = include_str!("fixtures/sources/v3.json");
 const BASE: &str = r#"{"openbindings":"0.2.0","name":"Tasks","version":"1.0.0","operations":{}}"#;
+const KIND: &str = "local.openapi-3.1.r3";
 
 type Files = Arc<Mutex<HashMap<String, String>>>;
 
@@ -154,22 +156,14 @@ impl Reply {
     }
 }
 
-/// A formatted document with httpApi added from the server's origin, pulled.
+/// A formatted document with httpApi added from the description the server
+/// serves, pulled.
 fn pulled(s: &Session, server: &Server, file: &str) {
     s.put(file, BASE);
     s.ob(&["fmt", file]).code(0);
-    let data = json!({"origin": server.url("/openapi.json")}).to_string();
-    s.ob(&[
-        "source",
-        "add",
-        file,
-        "httpApi",
-        "--kind",
-        "example.openapi@1",
-        "--data",
-        &data,
-    ])
-    .code(0);
+    let url = server.url("/openapi.json");
+    s.ob(&["source", "add", file, "httpApi", "--from", &url])
+        .code(0);
     s.ob(&["fmt", "--check", file]).code(0);
     s.ob(&["source", "pull", file, "httpApi"]).code(0);
 }
@@ -185,19 +179,12 @@ fn added_and_pulled_entries_keep_the_document_layout() {
     // lays out the data it belongs to.
     s.put("two.json", BASE);
     s.ob(&["fmt", "two.json"]).code(0);
-    let artifact = format!("{{\"artifact\":{V1}}}");
+    let document = format!("{{\"document\":{V1}}}");
     s.ob_in(
         &[
-            "source",
-            "add",
-            "two.json",
-            "httpApi",
-            "--kind",
-            "example.openapi@1",
-            "--data",
-            "-",
+            "source", "add", "two.json", "httpApi", "--kind", KIND, "--data", "-",
         ],
-        &artifact,
+        &document,
     )
     .code(0);
     s.ob(&["source", "pull", "two.json"]).code(0);
@@ -215,6 +202,9 @@ fn applying_a_schema_proposal_keeps_the_authors_annotations() {
     doc["schemas"]["NewTask"]["properties"]["title"]["examples"] = json!(["Plan"]);
     s.put_json("annot.json", &doc);
     server.serve("/openapi.json", V2);
+    let url = server.url("/openapi.json");
+    let replace = ["source", "add", "annot.json", "httpApi", "--replace"];
+    s.ob(&[&replace[..], &["--from", &url]].concat()).code(0);
     let r = s
         .ob(&[
             "source",
@@ -230,81 +220,35 @@ fn applying_a_schema_proposal_keeps_the_authors_annotations() {
     assert!(schema["properties"].get("dueDate").is_some());
 }
 
+/// A source whose description the kind cannot read: named, the pull is
+/// refused with the kind's reason after ob's sentence and the kind's code
+/// closing the line (S4), as for ob invoke; unnamed, the source is skipped,
+/// and its row and its JSON entry carry the code the refusal ends with
+/// (choice 79).
 #[test]
-#[ignore = "requires a loopback socket; run with --include-ignored on a socket-enabled host"]
 fn a_source_that_cannot_be_read_says_why() {
-    let (s, server) = (Session::new(), Server::start());
-    pulled(&s, &server, "missing.json");
-    let mut doc = s.json("missing.json");
-    doc["sources"]["httpApi"]["data"]["origin"] = json!(server.url("/missing.json"));
+    let s = Session::new();
+    let mut doc: Value = serde_json::from_str(BASE).unwrap();
+    let location = "https://api.example.test/openapi.json";
+    doc["sources"] = json!({"httpApi": {"kind": KIND, "data": {"location": location}}});
     s.put_json("missing.json", &doc);
-    // The kind's reason follows ob's sentence, and the kind's code closes
-    // the line (S4), as it does for ob invoke.
-    let at = server.origin.trim_start_matches("http://");
-    let hint = "hint: ob kind example.openapi@1 shows what the kind reads\n";
-    let r = s.ob(&["source", "pull", "missing.json", "httpApi"]).code(2);
-    assert_eq!(
-        r.stderr,
-        format!(
-            "error: example.openapi@1 could not read source httpApi: {at} answered HTTP 404 \
-             instead of serving the OpenAPI document. (example.openapi.acquisition)\n{hint}"
-        )
-    );
-    let add = |data: Value| {
-        s.ob(&[
-            "source",
-            "add",
-            "missing.json",
-            "other",
-            "--kind",
-            "example.openapi@1",
-            "--data",
-            &data.to_string(),
-        ])
-        .code(2)
-        .stderr
-    };
-    assert_eq!(
-        add(json!({"origin": server.url("/missing.json")})),
-        format!(
-            "error: example.openapi@1 could not check the source: {at} answered HTTP 404 \
-             instead of serving the OpenAPI document. (example.openapi.acquisition)\n{hint}"
-        )
-    );
-    // A host nothing listens on: what the kind reads is no next step there,
-    // so no hint names it (STYLE S6; panel g9, S6).
-    let closed = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    assert_eq!(
-        add(json!({"fetch": format!("http://{closed}/openapi.json")})),
-        format!(
-            "error: example.openapi@1 could not check the source: Could not connect to \
-             {closed} to read the OpenAPI document. (example.openapi.unreachable)\n"
-        )
-    );
-    doc["sources"]["httpApi"]["data"]["origin"] = json!(format!("http://{closed}"));
-    s.put_json("missing.json", &doc);
-    let r = s.ob(&["source", "pull", "missing.json", "httpApi"]).code(2);
-    assert_eq!(
-        r.stderr,
-        format!(
-            "error: example.openapi@1 could not read source httpApi: Could not connect to \
-             {closed} to read the OpenAPI document. (example.openapi.unreachable)\n"
-        )
-    );
-    // Unnamed, the source is skipped, and its row and its JSON entry carry
-    // the code the refusal ends with (choice 79).
+    let code = "openbindings.openapi.document-retrieval-unimplemented";
     let message = format!(
-        "example.openapi@1 could not read source httpApi: Could not connect to {closed} to \
-         read the OpenAPI document."
+        "{KIND} could not read source httpApi: OpenAPI adapter admission: \
+         document-retrieval-unimplemented"
+    );
+    let r = s.ob(&["source", "pull", "missing.json", "httpApi"]).code(2);
+    assert_eq!(
+        r.stderr,
+        format!(
+            "error: {message} ({code})\nhint: --from fetches the description at the location \
+             and embeds it:\n    ob source add missing.json httpApi --from {location} --replace\n"
+        )
     );
     let r = s.ob(&["source", "pull", "missing.json"]).code(4);
     assert!(
-        r.stderr.starts_with(&format!(
-            "httpApi   example.openapi@1   skipped: {message} (example.openapi.unreachable)\n"
-        )),
+        r.stderr
+            .starts_with(&format!("httpApi   {KIND}   skipped: {message} ({code})\n")),
         "{}",
         r.stderr
     );
@@ -314,9 +258,31 @@ fn a_source_that_cannot_be_read_says_why() {
     let report: Value = serde_json::from_str(&r.stdout).unwrap();
     assert_eq!(
         report["sources"][0],
-        json!({"source":"httpApi","kind":"example.openapi@1","provider":"built-in",
-            "skipped":"unreadable","message":message,"code":"example.openapi.unreachable"})
+        json!({"source":"httpApi","kind":KIND,"provider":"built-in",
+            "skipped":"unreadable","message":message,"code":code})
     );
+}
+
+/// A description at a host nothing listens on: what the kinds read is no
+/// next step there, so no hint names it (STYLE S6; panel g9, S6).
+#[test]
+#[ignore = "requires a loopback socket; run with --include-ignored on a socket-enabled host"]
+fn a_description_at_a_host_nothing_listens_on_gets_no_hint() {
+    let s = Session::new();
+    s.put("missing.json", BASE);
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let url = format!("http://{closed}/openapi.json");
+    let r = s
+        .ob(&["source", "add", "missing.json", "other", "--from", &url])
+        .code(2);
+    assert_eq!(
+        r.stderr,
+        format!("error: cannot read {url}: the connection was refused\n")
+    );
+    assert_eq!(s.text("missing.json"), BASE);
 }
 
 #[test]
@@ -325,20 +291,10 @@ fn add_refuses_a_taken_key_unless_the_entry_is_identical() {
     let (s, server) = (Session::new(), Server::start());
     pulled(&s, &server, "taken.json");
     let before = s.text("taken.json");
-    // The kind's check, which runs nothing, says what entry the data stands
-    // for: another description is refused, and nothing is written.
-    let data = json!({"fetch": server.url("/v2.json?probe=4")}).to_string();
+    // Another description is refused, and nothing is written.
+    let v2 = server.url("/v2.json?probe=4");
     let r = s
-        .ob(&[
-            "source",
-            "add",
-            "taken.json",
-            "httpApi",
-            "--kind",
-            "example.openapi@1",
-            "--data",
-            &data,
-        ])
+        .ob(&["source", "add", "taken.json", "httpApi", "--from", &v2])
         .code(3);
     assert_eq!(
         r.stderr,
@@ -347,17 +303,8 @@ fn add_refuses_a_taken_key_unless_the_entry_is_identical() {
     assert_eq!(s.text("taken.json"), before);
     // e2e2-provider: the same command again is no change, though the
     // stored entry embeds what the fetch read.
-    let fetch = json!({"fetch": server.url("/v1.json")}).to_string();
-    let add = [
-        "source",
-        "add",
-        "taken.json",
-        "fetched",
-        "--kind",
-        "example.openapi@1",
-        "--data",
-        &fetch,
-    ];
+    let v1 = server.url("/v1.json");
+    let add = ["source", "add", "taken.json", "fetched", "--from", &v1];
     s.ob(&add).code(0);
     let fetched = s.text("taken.json");
     assert_eq!(s.ob(&add).code(0).stderr, "no change\n");
@@ -373,7 +320,7 @@ fn add_refuses_a_taken_key_unless_the_entry_is_identical() {
             "taken.json",
             "httpApi",
             "--kind",
-            "example.openapi@1",
+            KIND,
             "--data",
             &stored,
         ])
@@ -394,7 +341,7 @@ fn data_that_fails_the_kinds_schema_names_the_problem() {
             "doc.json",
             "x",
             "--kind",
-            "example.openapi@1",
+            KIND,
             "--data",
             r#"{"url":"http://x"}"#,
         ])
@@ -402,7 +349,7 @@ fn data_that_fails_the_kinds_schema_names_the_problem() {
     let mut lines = r.stderr.lines();
     assert_eq!(
         lines.next(),
-        Some("error: example.openapi@1: source data does not satisfy the kind's schema")
+        Some(format!("error: {KIND}: source data does not satisfy the kind's schema").as_str())
     );
     assert!(
         lines.next().is_some_and(|l| l.starts_with("  at /")),
@@ -410,8 +357,9 @@ fn data_that_fails_the_kinds_schema_names_the_problem() {
         r.stderr
     );
     assert!(
-        r.stderr
-            .ends_with("hint: ob kind example.openapi@1 shows the source-data schema\n"),
+        r.stderr.ends_with(&format!(
+            "hint: ob kind {KIND} shows the source-data schema\n"
+        )),
         "{}",
         r.stderr
     );
@@ -422,33 +370,17 @@ fn data_that_fails_the_kinds_schema_names_the_problem() {
 fn pulling_two_sources_that_share_a_schema_converges() {
     let (s, server) = (Session::new(), Server::start());
     s.put("two.json", BASE);
-    let artifact = format!("{{\"artifact\":{V1}}}");
+    let document = format!("{{\"document\":{V1}}}");
     s.ob_in(
         &[
-            "source",
-            "add",
-            "two.json",
-            "httpApi",
-            "--kind",
-            "example.openapi@1",
-            "--data",
-            "-",
+            "source", "add", "two.json", "httpApi", "--kind", KIND, "--data", "-",
         ],
-        &artifact,
+        &document,
     )
     .code(0);
-    let data = json!({"fetch": server.url("/v2.json")}).to_string();
-    s.ob(&[
-        "source",
-        "add",
-        "two.json",
-        "adminApi",
-        "--kind",
-        "example.openapi@1",
-        "--data",
-        &data,
-    ])
-    .code(0);
+    let v2 = server.url("/v2.json");
+    s.ob(&["source", "add", "two.json", "adminApi", "--from", &v2])
+        .code(0);
     let first = s.ob(&["source", "pull", "two.json", "--apply"]).code(0);
     // adminApi's NewTask differs from the one httpApi added in the same run.
     assert!(
@@ -484,7 +416,7 @@ fn pulling_two_sources_that_share_a_schema_converges() {
     );
     assert_eq!(
         admin["affected"],
-        json!([{"entry":"schemas/NewTask","operation":"createTask","bindings":["createTask.httpApi"],"dependencies":[],"bound":false}])
+        json!([{"entry":"schemas/NewTask","operation":"createTask","bindings":["createTask.httpApi"],"dependencies":[]}])
     );
     // Choosing one source's shape leaves the other stale, as the warning says.
     let choose = "--apply=schemas/NewTask";
@@ -572,17 +504,10 @@ fn operation(id: &str) -> Value {
 fn embedded(s: &Session, file: &str, description: &str) {
     s.put(file, BASE);
     s.ob(&["fmt", file]).code(0);
-    let data = format!("{{\"artifact\":{description}}}");
+    let data = format!("{{\"document\":{description}}}");
     s.ob_in(
         &[
-            "source",
-            "add",
-            file,
-            "httpApi",
-            "--kind",
-            "example.openapi@1",
-            "--data",
-            "-",
+            "source", "add", file, "httpApi", "--kind", KIND, "--data", "-",
         ],
         &data,
     )
@@ -590,7 +515,7 @@ fn embedded(s: &Session, file: &str, description: &str) {
     s.ob(&["source", "pull", file, "httpApi"]).code(0);
 }
 fn replace_embedded(s: &Session, file: &str, description: &str) {
-    let data = format!("{{\"artifact\":{description}}}");
+    let data = format!("{{\"document\":{description}}}");
     s.ob_in(
         &[
             "source",
@@ -598,7 +523,7 @@ fn replace_embedded(s: &Session, file: &str, description: &str) {
             file,
             "httpApi",
             "--kind",
-            "example.openapi@1",
+            KIND,
             "--data",
             "-",
             "--replace",
@@ -639,7 +564,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
     // apart from what was applied.
     assert!(
         r.stderr
-            .contains("  applied     schemas/Task: adds property dueDate (dangerous)\n")
+            .contains("  applied     schemas/Task: The source now describes this schema differently. (dangerous)\n")
             && r.stderr.contains(
                 "  added       operations/searchTasks, bindings/searchTasks.httpApi\nadded 1 operation and 1 binding; applied 1 proposal (1 dangerous); 1 omitted\n"
             ),
@@ -660,7 +585,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
     let before = s.text("c.json");
     let r = s.ob(&["source", "pull", "c.json", "httpApi"]).code(0);
     assert!(
-        r.stderr.ends_with("  current     bindings/searchTasks.httpApi\nno change; 1 omitted\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"),
+        r.stderr.ends_with("  current     schemas/Task\nno change; 1 omitted\nwarning: httpApi: excluded under OA31-025: A webhook describes requests the API makes, which are not targets of the kind.\n"),
         "{}",
         r.stderr
     );
@@ -753,17 +678,10 @@ fn a_conflict_over_an_operation_says_which_schemas_differ_and_offers_no_hand_bin
         &json!({"openbindings":"0.2.0","name":"Tasks","version":"1.0.0","operations":{
             "completeTask":{"input":{"type":"object","properties":{"taskId":{"type":"string"}}}}}}),
     );
-    let data = format!("{{\"artifact\":{V1}}}");
+    let data = format!("{{\"document\":{V1}}}");
     s.ob_in(
         &[
-            "source",
-            "add",
-            "n.json",
-            "httpApi",
-            "--kind",
-            "example.openapi@1",
-            "--data",
-            "-",
+            "source", "add", "n.json", "httpApi", "--kind", KIND, "--data", "-",
         ],
         &data,
     )
@@ -789,10 +707,9 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     embedded(&s, "e.json", V1);
     // e2e-provider: an embedded description is compared with itself. One
     // hint on a passing check, never two (e2e2-ci), says in plain words what
-    // was compared, with the kind's own words for the form, and gives the
-    // pipeline that checks a newer description (e2e3-provider F2,
-    // e2e3-contracts F9). ob reads no URL from the kind's data, so the
-    // pipeline holds a placeholder for it.
+    // was compared and gives the pipeline that checks a newer description
+    // (e2e3-provider F2, e2e3-contracts F9). The source holds no location,
+    // so the pipeline holds a placeholder for its data.
     // The report is the check's result, on standard output (item 30). The
     // route is a re-add's dry run, which compares the whole source, where
     // the check compares only what the bindings rest on (panel g16, Opus 2).
@@ -800,18 +717,16 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     assert!(
         r.stdout
             .ends_with("\nfound nothing stale, unmatched or in conflict; 1 omitted\n")
-            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds, in the kind's form \"Embed a document you have\"; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add e.json httpApi --kind example.openapi@1 --replace --data '<data>' --dry-run\n"),
+            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add e.json httpApi --kind local.openapi-3.1.r3 --replace --data '<data>' --dry-run\n"),
         "{}\n{}",
         r.stdout,
         r.stderr
     );
-    // The form's title is quoted as its name, never a capitalized phrase
-    // inside ob's sentence (e2e4-provider F6, e2e4-ci F15).
     assert_eq!(r.stderr.matches("hint:").count(), 1, "{}", r.stderr);
     // Re-adding a newer description without writing, and checking that,
     // finds the drift the plain check could not.
     let before = s.text("e.json");
-    let data = format!("{{\"artifact\":{V3}}}");
+    let data = format!("{{\"document\":{V3}}}");
     s.put("v3.data", &data);
     let added = s.ob_in(
         &[
@@ -820,7 +735,7 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
             "-",
             "httpApi",
             "--kind",
-            "example.openapi@1",
+            KIND,
             "--data",
             "@v3.data",
             "--replace",
@@ -839,8 +754,8 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     // the source changes, and the same description again changes nothing.
     let mut moved: Value = serde_json::from_str(V1).unwrap();
     moved["servers"][0]["url"] = json!("http://localhost:18089");
-    s.put("moved.data", &json!({"artifact":moved}).to_string());
-    s.put("same.data", &format!("{{\"artifact\":{V1}}}"));
+    s.put("moved.data", &json!({"document":moved}).to_string());
+    s.put("same.data", &format!("{{\"document\":{V1}}}"));
     let replace = |data: &str, extra: &[&str]| {
         let mut args = vec![
             "source",
@@ -848,7 +763,7 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
             "e.json",
             "httpApi",
             "--kind",
-            "example.openapi@1",
+            KIND,
             "--replace",
             "--data",
             data,
@@ -863,7 +778,7 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
             "-",
             "httpApi",
             "--kind",
-            "example.openapi@1",
+            KIND,
             "--data",
             "@moved.data",
             "--replace",
@@ -996,8 +911,7 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     let r = add("openapi");
     assert!(
         r.stderr.ends_with(&format!(
-            "{}hint: did you mean example.openapi@1?\n\
-             hint: did you mean local.openapi-3.1.r3?\n\
+            "{}hint: did you mean local.openapi-3.1.r3?\n\
              hint: did you mean local.openapi-3.0.r3?\n{registrations}",
             unestablished("openapi")
         )),
@@ -1007,8 +921,8 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
 }
 
 /// Choice 78: a pull follows its source, so it undoes a schema's rename, and
-/// says so: its rows name the references that move and a warning the schema
-/// left with none, where they said "changes anyOf" and no more.
+/// says so: a warning names the schema left with no references, and the
+/// references that move away from it.
 #[test]
 fn a_pull_that_undoes_a_rename_says_so() {
     let s = Session::new();
@@ -1038,22 +952,22 @@ fn a_pull_that_undoes_a_rename_says_so() {
         "c.json",
         &api(json!({"id":{"type":"string"},"bay":{"type":"string"}})),
     );
-    let row = |verb: &str, binding: &str, operation: &str| {
+    let row = |verb: &str, binding: &str| {
         format!(
-            "  {verb:<14}bindings/{binding}: {operation}'s output: changes anyOf: $ref #/schemas/StockItem becomes #/schemas/Item (non-breaking)\n"
+            "  {verb:<14}bindings/{binding}: The binding or its operation differs from what the source now describes. (dangerous)\n"
         )
     };
     let apply = ["source", "pull", "c.json", "httpApi", "--apply"];
     let dry = s.ob(&[&apply[..], &["--dry-run"]].concat()).code(0).stderr;
     assert!(
-        dry.contains(&row("would apply", "getItem.httpApi", "getItem"))
-            && dry.contains(&row("would apply", "listItems.httpApi", "listItems"))
-            && dry.ends_with("\nwould add 1 schema; would apply 2 proposals\nwarning: schemas/StockItem would have no references left: bindings/getItem.httpApi and bindings/listItems.httpApi, as proposed, name schemas/Item\n"),
+        dry.contains(&row("would apply", "getItem.httpApi"))
+            && dry.contains(&row("would apply", "listItems.httpApi"))
+            && dry.ends_with("\nwould add 1 schema; would apply 2 proposals (2 dangerous)\nwarning: schemas/StockItem would have no references left: bindings/getItem.httpApi and bindings/listItems.httpApi, as proposed, name schemas/Item\n"),
         "{dry}"
     );
     let applied = s.ob(&apply).code(0).stderr;
     assert!(
-        applied.ends_with("\nadded 1 schema; applied 2 proposals\nwarning: schemas/StockItem has no references left: bindings/getItem.httpApi and bindings/listItems.httpApi, as applied, name schemas/Item\n"),
+        applied.ends_with("\nadded 1 schema; applied 2 proposals (2 dangerous)\nwarning: schemas/StockItem has no references left: bindings/getItem.httpApi and bindings/listItems.httpApi, as applied, name schemas/Item\n"),
         "{applied}"
     );
     let shown = s.ob(&["show", "c.json"]).code(0).stdout;
@@ -1075,8 +989,8 @@ fn the_contested_hint_settles_the_contest() {
             "components":{"schemas":{"Order":{"type":"object","properties":{"id":{"type":"string"},own:{"type":"string"}}}}}})
     };
     let add = |key: &str, own: &str| {
-        let data = json!({"artifact":api(key, own)}).to_string();
-        let kind = ["--kind", "example.openapi@1", "--replace", "--data", "-"];
+        let data = json!({"document":api(key, own)}).to_string();
+        let kind = ["--kind", KIND, "--replace", "--data", "-"];
         let args = [&["source", "add", "c.json", key][..], &kind].concat();
         s.ob_in(&args, &data).code(0);
     };
@@ -1108,68 +1022,4 @@ fn the_contested_hint_settles_the_contest() {
     s.put_json("c.json", &doc);
     let r = s.ob(&check).code(0);
     assert!(!r.stderr.contains("contested"), "{}", r.stderr);
-}
-
-/// Choice 79 (e2e10-evaluator seam 3): a source read from a URL derives its
-/// description from what the URL serves now, while its data stays the
-/// same, so ob cannot tell its own earlier description from the author's.
-/// A replace that keeps one which differs from what the kind derives now
-/// says so, naming both, and removing it takes the kind's.
-#[test]
-#[ignore = "requires a loopback socket; run with --include-ignored on a socket-enabled host"]
-fn a_replace_that_keeps_a_description_the_kind_no_longer_derives_says_so() {
-    let (s, server) = (Session::new(), Server::start());
-    pulled(&s, &server, "live.json");
-    let before = s.json("live.json")["sources"]["httpApi"]["description"].clone();
-    assert_eq!(before, "Task Manager API 1.4.0");
-    server.serve("/openapi.json", V2);
-    let data = json!({"origin": server.url("/openapi.json")}).to_string();
-    let add = |extra: &[&str]| {
-        let args = [
-            &[
-                "source",
-                "add",
-                "live.json",
-                "httpApi",
-                "--kind",
-                "example.openapi@1",
-                "--data",
-                &data,
-                "--replace",
-            ][..],
-            extra,
-        ]
-        .concat();
-        s.ob(&args).code(0)
-    };
-    let warning = "warning: source httpApi keeps its description \"Task Manager API 1.4.0\", though example.openapi@1 now derives \"Task Manager API 1.5.0\"\n\
-                   hint: to take the kind's, remove the description of source httpApi in your editor and run the add again\n";
-    assert_eq!(add(&[]).stderr, format!("no change\n{warning}"));
-    let r = add(&["--dry-run"]);
-    assert_eq!(
-        r.stderr,
-        format!(
-            "no change\n{}",
-            warning.replacen(" keeps ", " would keep ", 1)
-        )
-    );
-    let j: Value = serde_json::from_str(&add(&["-F", "json"]).stdout).unwrap();
-    assert_eq!(
-        j["warnings"][0]["message"],
-        "source httpApi keeps its description \"Task Manager API 1.4.0\", though example.openapi@1 now derives \"Task Manager API 1.5.0\""
-    );
-    let mut doc = s.json("live.json");
-    doc["sources"]["httpApi"]
-        .as_object_mut()
-        .unwrap()
-        .remove("description");
-    s.put_json("live.json", &doc);
-    let r = add(&[]);
-    assert!(
-        r.stderr
-            .starts_with("replaced source httpApi (example.openapi@1, Task Manager API 1.5.0"),
-        "{}",
-        r.stderr
-    );
-    assert!(!r.stderr.contains("warning:"), "{}", r.stderr);
 }

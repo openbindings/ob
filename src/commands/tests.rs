@@ -285,7 +285,7 @@ fn missing_required_flags_invalid_types_and_repeated_singletons_refuse() {
         vec!["ob", "delegate", "add", "x"],
         vec!["ob", "show", "x", "-F", "yaml"],
         vec!["ob", "show", "x", "-F", "json", "-F", "text"],
-        vec!["ob", "kind", "example.openapi@1", "example.other@1"],
+        vec!["ob", "kind", "local.openapi-3.1.r3", "local.openapi-3.0.r3"],
         vec!["ob", "delegate", "add", "x", "--job", "inspect"],
         vec!["ob", "show", "x", "createTask", "extra"],
         vec!["ob", "bundle"],
@@ -553,7 +553,7 @@ fn example_groups(page: &str) -> Vec<(String, Vec<Vec<String>>)> {
 /// Help examples are runnable as written (STYLE S14): every group says
 /// what it does in a comment, every command parses, and a kind an example
 /// names is one this build has, or the example says a delegate provides
-/// it (the built-in example.openapi@1 is the only kind built in).
+/// it (the built-in OpenAPI kinds are the only kinds built in).
 #[test]
 fn every_help_example_is_commented_parses_and_names_a_kind_this_build_has() {
     fn walk(command: &Command, path: &str, out: &mut Vec<(String, String)>) {
@@ -580,13 +580,11 @@ fn every_help_example_is_commented_parses_and_names_a_kind_this_build_has() {
                         "{path}: {words:?}: {error}"
                     );
                 }
-                for (i, word) in words.iter().enumerate() {
-                    let named = word.starts_with("example.") && word.contains('@');
-                    let kind = named
-                        && (words[i - 1] == "--kind"
-                            || words[i - 1] == "kind"
-                            || words[i - 1].starts_with("--kind"));
-                    if kind && word != "example.openapi@1" {
+                for (i, word) in words.iter().enumerate().skip(1) {
+                    let kind = !word.starts_with('-')
+                        && (words[i - 1] == "--kind" || words[i - 1] == "kind");
+                    let built_in = [openbindings_openapi::KIND_31, openbindings_openapi::KIND_30];
+                    if kind && !built_in.contains(&word.as_str()) {
                         assert!(
                             comment.contains("delegate"),
                             "{path}: {word} is not built in: {comment}"
@@ -619,7 +617,10 @@ fn start_here_commands_parse() {
         .split("Start here:\n")
         .nth(1)
         .and_then(|rest| rest.split("\n\n").next())
-        .unwrap();
+        .unwrap()
+        // A command continued on the next line, indented as pages indent
+        // one, is one command.
+        .replace(" \\\n      ", " ");
     let mut count = 0;
     for line in start.lines().filter(|l| l.starts_with("  ob ")) {
         let command = line.trim().split("   ").next().unwrap();

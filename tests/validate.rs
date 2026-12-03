@@ -19,6 +19,35 @@ const ACME: &str = include_str!("fixtures/validate/acme-tasks.obi.json");
 const DRAFT: &str = include_str!("fixtures/validate/draft.obi.json");
 const PAGE: &str = include_str!("fixtures/validate-page.txt");
 
+/// The sample, line for line, with its HTTP API under the built-in OpenAPI
+/// 3.1 kind. Its source gives only the location of the description, which
+/// the kind does not fetch, so the targets of its bindings go unchecked.
+fn built_in_tasks() -> String {
+    [
+        (
+            "\"kind\": \"example.openapi@1\",\n      \"data\": { \"origin\": ",
+            "\"kind\": \"local.openapi-3.1.r3\",\n      \"data\": { \"location\": ",
+        ),
+        (
+            r##"{ "target": "#/paths/~1tasks/post" }"##,
+            r#"{ "path": "/tasks", "method": "post" }"#,
+        ),
+        (
+            r##"{ "target": "#/paths/~1tasks/get" }"##,
+            r#"{ "path": "/tasks", "method": "get" }"#,
+        ),
+        (
+            r##"{ "target": "#/paths/~1tasks~1{id}~1complete/post" }"##,
+            r#"{ "path": "/tasks/{id}/complete", "method": "post" }"#,
+        ),
+    ]
+    .into_iter()
+    .fold(TASKS.to_owned(), |tasks, (sample, built_in)| {
+        assert!(tasks.contains(sample), "{sample}");
+        tasks.replace(sample, built_in)
+    })
+}
+
 /// A working directory holding the sessions' documents.
 struct Dir(PathBuf);
 
@@ -323,6 +352,7 @@ tasks.obi.json: conformant; 2 example values satisfy their schemas (OpenBindings
 #[test]
 fn kinds_and_examples_combine_in_one_run() {
     let dir = Dir::new();
+    dir.write("tasks.obi.json", built_in_tasks());
     let (text, code) = dir.console(&["validate", "tasks.obi.json", "--kinds", "--examples"]);
     // The kind check's warning follows the result line (S2).
     assert!(
@@ -1353,6 +1383,7 @@ fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
     assert_eq!(empty.code, 0);
     assert_eq!(empty.json()["documents"][0]["kinds"], serde_json::json!([]));
 
+    dir.write("tasks.obi.json", built_in_tasks());
     let unchecked = dir.run(&["validate", "tasks.obi.json", "--kinds", "-F", "json"]);
     assert_eq!(unchecked.code, 4);
     let report = unchecked.json();
@@ -1366,7 +1397,7 @@ fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
     assert!(
         kinds
             .iter()
-            .all(|row| if row["kind"] == "example.openapi@1" {
+            .all(|row| if row["kind"] == "local.openapi-3.1.r3" {
                 row["outcome"] == "satisfies" && row["provider"] == "built-in"
             } else {
                 row["outcome"] == "no-verdict" && row["reason"] == "kind-unsupported"
@@ -1423,10 +1454,12 @@ fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
         "tasks.obi.json:66:18: example.mcp@1: source data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /sources/mcpServer)
 tasks.obi.json:80:23: example.mcp@1: binding data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /bindings/createTask.mcp)
 tasks.obi.json: conformant; 2 kind checks without a verdict (OpenBindings 0.2.0, revision c1419c9)
-warning: the target of each of 3 bindings in tasks.obi.json was not checked: source httpApi references its OpenAPI document instead of embedding it; ob source pull tasks.obi.json httpApi --check checks them
-  binding createTask.http (at /bindings/createTask.http/data/target)
-  binding listTasks.http (at /bindings/listTasks.http/data/target)
-  binding completeTask.http (at /bindings/completeTask.http/data/target)
+warning: the target of each of 3 bindings in tasks.obi.json was not checked: source httpApi holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)
+  binding createTask.http (at /bindings/createTask.http/data/path)
+  binding listTasks.http (at /bindings/listTasks.http/data/path)
+  binding completeTask.http (at /bindings/completeTask.http/data/path)
+hint: --from fetches the description at the location and embeds it:
+    ob source add tasks.obi.json httpApi --from https://api.example.com/openapi.json --replace
 "
     );
 }
@@ -1440,12 +1473,12 @@ fn the_report_carries_every_warning_the_check_printed() {
     let dir = Dir::new();
     let remote = |path: &str| {
         serde_json::json!({"operation": "read", "source": "remote",
-            "data": {"target": format!("#/paths/~1{path}/get")}})
+            "data": {"path": format!("/{path}"), "method": "get"}})
     };
     let mut document = serde_json::json!({
         "openbindings": "0.2.0",
         "operations": {
-            "remove": {"input": {"type": "object"}},
+            "remove": {"input": {"type": "string"}},
             "read": {
                 "input": {"$ref": "https://schemas.example.com/note.json#/$defs/a"},
                 "output": {"$ref": "https://schemas.example.com/note.json#/$defs/b"}
@@ -1453,7 +1486,7 @@ fn the_report_carries_every_warning_the_check_printed() {
             "count": {"output": {"type": "string"}, "examples": {"basic": {"output": 1}}}
         },
         "sources": {
-            "embedded": {"kind": "example.openapi@1", "data": {"artifact": {
+            "embedded": {"kind": "local.openapi-3.1.r3", "data": {"document": {
                 "openapi": "3.1.0", "info": {"title": "Tasks", "version": "1"},
                 "paths": {"/tasks/{id}": {"delete": {
                     "parameters": [{"in": "path", "name": "id", "required": true,
@@ -1461,13 +1494,13 @@ fn the_report_carries_every_warning_the_check_printed() {
                     "responses": {"204": {"description": "Removed"}}
                 }}}
             }}},
-            "remote": {"kind": "example.openapi@1",
-                "data": {"origin": "https://api.example.com/openapi.json"}},
+            "remote": {"kind": "local.openapi-3.1.r3",
+                "data": {"location": "https://api.example.com/openapi.json"}},
             "other": {"kind": "example.mcp@1"}
         },
         "bindings": {
             "remove.embedded": {"operation": "remove", "source": "embedded",
-                "data": {"target": "#/paths/~1tasks~1{id}/delete"}},
+                "data": {"path": "/tasks/{id}", "method": "delete"}},
             "read.remote": remote("notes"),
             "read.again": remote("again")
         }
@@ -1535,8 +1568,8 @@ fn the_report_carries_every_warning_the_check_printed() {
             delegates.join("d_0001.obi").display()
         ),
         "delegate d_0002 could not be asked: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in".to_owned(),
-        "notes: binding remove.embedded's target takes a string as its input (the path parameter id itself), but operation remove's input is an object, so no input satisfies both; ob kind example.openapi@1 shows the input mapping".to_owned(),
-        "the target of each of 2 bindings in notes was not checked: source remote references its OpenAPI document instead of embedding it; ob source pull notes remote --check checks them".to_owned(),
+        "notes: binding remove.embedded's target takes an object as its input (the native HTTP request: path, query, header, cookie and body), but operation remove's input is a string, so no input satisfies both; ob kind local.openapi-3.1.r3 shows the input mapping".to_owned(),
+        "the target of each of 2 bindings in notes was not checked: source remote holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)".to_owned(),
         example("notes"),
         external("notes"),
     ];
@@ -1572,7 +1605,7 @@ fn kinds_warnings_follow_the_result_line() {
     let document = serde_json::json!({
         "openbindings": "0.2.0",
         "operations": {
-            "remove": {"input": {"type": "object"}},
+            "remove": {"input": {"type": "string"}},
             "read": {
                 "output": {"$ref": "https://schemas.example.com/note.json"},
                 "examples": {"basic": {"output": 1}}
@@ -1583,15 +1616,15 @@ fn kinds_warnings_follow_the_result_line() {
             }
         },
         "sources": {
-            "embedded": {"kind": "example.openapi@1", "data": {"artifact": artifact}},
-            "remote": {"kind": "example.openapi@1",
-                "data": {"origin": "https://api.example.com/openapi.json"}}
+            "embedded": {"kind": "local.openapi-3.1.r3", "data": {"document": artifact}},
+            "remote": {"kind": "local.openapi-3.1.r3",
+                "data": {"location": "https://api.example.com/openapi.json"}}
         },
         "bindings": {
             "remove.embedded": {"operation": "remove", "source": "embedded",
-                "data": {"target": "#/paths/~1tasks~1{id}/delete"}},
+                "data": {"path": "/tasks/{id}", "method": "delete"}},
             "read.remote": {"operation": "read", "source": "remote",
-                "data": {"target": "#/paths/~1notes/get"}}
+                "data": {"path": "/notes", "method": "get"}}
         }
     });
     dir.write(
@@ -1603,8 +1636,10 @@ fn kinds_warnings_follow_the_result_line() {
     assert_eq!(
         text,
         "notes.obi.json: conformant; 2 sources and 2 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision c1419c9)
-warning: notes.obi.json: binding remove.embedded's target takes a string as its input (the path parameter id itself), but operation remove's input is an object, so no input satisfies both; ob kind example.openapi@1 shows the input mapping
-warning: binding read.remote's target in notes.obi.json was not checked: source remote references its OpenAPI document instead of embedding it; ob source pull notes.obi.json remote --check checks it
+warning: notes.obi.json: binding remove.embedded's target takes an object as its input (the native HTTP request: path, query, header, cookie and body), but operation remove's input is a string, so no input satisfies both; ob kind local.openapi-3.1.r3 shows the input mapping
+warning: binding read.remote's target in notes.obi.json was not checked: source remote holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)
+hint: --from fetches the description at the location and embeds it:
+    ob source add notes.obi.json remote --from https://api.example.com/openapi.json --replace
 warning: an example value fails its schema; ob validate notes.obi.json --examples lists it
 warning: notes.obi.json references a schema it does not contain
   https://schemas.example.com/note.json (at /operations/read/output/$ref)
@@ -1647,7 +1682,7 @@ fn kinds_on_a_draft_keeps_its_findings_and_skips_the_kind_data() {
 #[test]
 fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
     let dir = Dir::new();
-    let mut contract: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    let mut contract: serde_json::Value = serde_json::from_str(&built_in_tasks()).unwrap();
     contract["bindings"]
         .as_object_mut()
         .unwrap()
@@ -1698,29 +1733,29 @@ fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
 }
 
 /// A document whose source of the built-in kind embeds its OpenAPI document,
-/// with one binding for each target given: one the document lacks
+/// with one binding for the GET of each path given: one the document lacks
 /// satisfies the kind's schema and fails its check.
-fn embedded(targets: &[&str]) -> serde_json::Value {
+fn embedded(paths: &[&str]) -> serde_json::Value {
     let artifact = serde_json::json!({
         "openapi": "3.1.0",
         "info": {"title": "Notes", "version": "1"},
         "paths": {"/notes": {"get": {"responses": {"200": {"description": "The notes"}}}}}
     });
-    let bindings: serde_json::Map<_, _> = targets
+    let bindings: serde_json::Map<_, _> = paths
         .iter()
         .enumerate()
-        .map(|(i, target)| {
+        .map(|(i, path)| {
             (
                 format!("list.{i}"),
                 serde_json::json!({"operation": "list", "source": "api",
-                    "data": {"target": target}}),
+                    "data": {"path": path, "method": "get"}}),
             )
         })
         .collect();
     serde_json::json!({
         "openbindings": "0.2.0",
         "operations": {"list": {}},
-        "sources": {"api": {"kind": "example.openapi@1", "data": {"artifact": artifact}}},
+        "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": artifact}}},
         "bindings": bindings
     })
 }
@@ -1728,14 +1763,14 @@ fn embedded(targets: &[&str]) -> serde_json::Value {
 #[test]
 fn a_target_the_embedded_document_lacks_fails_the_kinds_check() {
     let dir = Dir::new();
-    let document = embedded(&["#/paths/~1notes/get", "#/paths/~1nowhere/get"]);
+    let document = embedded(&["/notes", "/nowhere"]);
     dir.write("target", serde_json::to_string_pretty(&document).unwrap());
     let run = dir.run(&["validate", "target", "--kinds"]);
     assert_eq!(run.code, 1, "{run:?}");
     assert_eq!(
         run.stdout.lines().collect::<Vec<_>>(),
         [
-            "target:12:19: example.openapi@1: binding data: the embedded OpenAPI document has no path /nowhere (at /bindings/list.1/data/target)",
+            "target:14:17: local.openapi-3.1.r3: binding data: the embedded OpenAPI document has no path /nowhere (at /bindings/list.1/data/path)",
             "target: conformant; of 1 source and 2 bindings, 1 fails its kind's check (OpenBindings 0.2.0, revision c1419c9)",
         ]
     );
@@ -2218,7 +2253,7 @@ fn a_did_you_mean_never_names_an_operation_bound_through_the_same_source() {
 #[test]
 fn plain_validate_warns_of_kind_data_that_fails_a_built_in_check() {
     let dir = Dir::new();
-    let mut document = embedded(&["#/paths/~1notes/get", "#/paths/~1nowhere/get"]);
+    let mut document = embedded(&["/notes", "/nowhere"]);
     dir.write("one", serde_json::to_string_pretty(&document).unwrap());
     // The result, the exit status and the findings are unchanged; the
     // warning follows the result line, as the examples warning does.
@@ -2291,6 +2326,7 @@ fn plain_validate_warns_of_kind_data_that_fails_a_built_in_check() {
 #[test]
 fn plain_validate_repeats_none_of_the_kinds_warnings() {
     let dir = Dir::new();
+    dir.write("tasks.obi.json", built_in_tasks());
     // tasks.obi.json's MCP source has a kind this ob does not support built
     // in, and its HTTP bindings' targets cannot be checked: --kinds says
     // both, plain validate neither, and counts no failure.
@@ -2869,19 +2905,19 @@ fn an_unreadable_document_says_why_in_json() {
     }
 }
 
-/// ob source pull reads a path or -, never a URL (R1), so the command that
-/// checks a binding's target in a document read from a URL reads it
-/// through ob show, as the bundle hints do (STYLE S6; e2e8-provider F4).
+/// ob writes no document read from a URL (R1), so a binding's target left
+/// unchecked there gets no ob source add --from that embeds the
+/// description, which a file gets.
 #[test]
 #[ignore = "requires a loopback listener"]
-fn a_target_unchecked_in_a_url_is_checked_through_ob_show() {
+fn a_target_unchecked_in_a_url_gets_no_command_that_writes_it() {
     const REMOTE: &str = r##"{
   "openbindings": "0.2.0",
   "operations": {"read": {}},
-  "sources": {"remote": {"kind": "example.openapi@1",
-    "data": {"origin": "https://api.example.com/openapi.json"}}},
+  "sources": {"remote": {"kind": "local.openapi-3.1.r3",
+    "data": {"location": "https://api.example.com/openapi.json"}}},
   "bindings": {"read.remote": {"operation": "read", "source": "remote",
-    "data": {"target": "#/paths/~1notes/get"}}}
+    "data": {"path": "/notes", "method": "get"}}}
 }"##;
     let dir = Dir::new();
     let url = format!("{}/notes.obi.json", serve(200, REMOTE));
@@ -2891,7 +2927,7 @@ fn a_target_unchecked_in_a_url_is_checked_through_ob_show() {
         (
             0,
             format!(
-                "warning: binding read.remote's target in {url} was not checked: source remote references its OpenAPI document instead of embedding it; ob show {url} -F json | ob source pull - remote --check checks it\n"
+                "warning: binding read.remote's target in {url} was not checked: source remote holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)\n"
             )
         )
     );
@@ -3583,7 +3619,7 @@ const FIXTURE: &str = r#"{
 /// The sample document inside a case, four columns in and two lines down,
 /// with an example input that fails its schema.
 fn carrier() -> String {
-    let tasks = TASKS.replacen(
+    let tasks = built_in_tasks().replacen(
         r#""input": { "title": "Plan the release" }"#,
         r#""input": { "title": 42 }"#,
         1,
@@ -3967,10 +4003,10 @@ createTask
   example basic, output   satisfies
 carrier.json at /cases/0/interface: conformant; 2 kind checks without a verdict; 1 of 2 example values fails its schema (OpenBindings 0.2.0, revision c1419c9)
 ",
-            "warning: the target of each of 3 bindings in carrier.json at /cases/0/interface was not checked: source httpApi references its OpenAPI document instead of embedding it
-  binding createTask.http (at /cases/0/interface/bindings/createTask.http/data/target)
-  binding listTasks.http (at /cases/0/interface/bindings/listTasks.http/data/target)
-  binding completeTask.http (at /cases/0/interface/bindings/completeTask.http/data/target)
+            "warning: the target of each of 3 bindings in carrier.json at /cases/0/interface was not checked: source httpApi holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)
+  binding createTask.http (at /cases/0/interface/bindings/createTask.http/data/path)
+  binding listTasks.http (at /cases/0/interface/bindings/listTasks.http/data/path)
+  binding completeTask.http (at /cases/0/interface/bindings/completeTask.http/data/path)
 "
         )
     );
@@ -3989,7 +4025,7 @@ carrier.json at /cases/0/interface: conformant; 2 kind checks without a verdict;
     assert_eq!(&text[697..699], "42");
     assert_eq!(
         entry["kinds"][2]["warnings"][0]["location"]["pointer"],
-        "/cases/0/interface/bindings/createTask.http/data/target"
+        "/cases/0/interface/bindings/createTask.http/data/path"
     );
     // The plain check warns of the failing example with the command that
     // lists it, which names the pointer, quoted for the shell where it

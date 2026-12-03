@@ -221,39 +221,29 @@ fn a_documents_url_is_named_without_its_query() {
 
 /// A signal at a hidden prompt ends ob as it would anywhere, and leaves the
 /// terminal showing what is typed (R11 I2, B-P18): at ob context set's
-/// prompt, and at the one ob source add asks a kind's challenge at, which
-/// Ctrl-C ends too. (ob invoke and ob context set handle Ctrl-C.)
+/// prompt. (ob invoke and ob context set handle Ctrl-C.) No built-in kind's
+/// check asks for context, so ob source add asks at no hidden prompt.
 #[cfg(unix)]
 #[test]
-#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn a_signal_at_a_hidden_prompt_leaves_the_echo_on() {
     let dir = scratch();
     std::fs::write(dir.path().join("tasks.obi.json"), TASKS).unwrap();
-    let origin = serve(&[("/openapi.json", "401")]);
-    let data = format!("{{\"fetch\":\"{origin}/openapi.json\"}}");
-    let set = &["context", "set", "tasks.obi.json", "httpApi", "-"][..];
-    let add = ["source", "add", "tasks.obi.json", "two", "--kind"];
-    let add = &[&add[..], &["example.openapi@1", "--data", &data]].concat()[..];
-    for (args, signals) in [
-        (set, &["SIGTERM", "SIGHUP"][..]),
-        (add, &["SIGTERM", "SIGHUP", "SIGINT"]),
-    ] {
-        for signal in signals {
-            let out = Command::new("python3")
-                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/hidden_signal.py"))
-                .args([signal, env!("CARGO_BIN_EXE_ob")])
-                .args(args)
-                .current_dir(dir.path())
-                .env("OB_CONFIG_DIR", dir.path().join("config"))
-                .output()
-                .unwrap();
-            assert_eq!(
-                String::from_utf8(out.stdout).unwrap(),
-                format!("{signal} echo on\n"),
-                "{args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
+    let set = ["context", "set", "tasks.obi.json", "httpApi", "-"];
+    for signal in ["SIGTERM", "SIGHUP"] {
+        let out = Command::new("python3")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/hidden_signal.py"))
+            .args([signal, env!("CARGO_BIN_EXE_ob")])
+            .args(set)
+            .current_dir(dir.path())
+            .env("OB_CONFIG_DIR", dir.path().join("config"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("{signal} echo on\n"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
 
@@ -450,7 +440,7 @@ fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
     let put = |name: &str, text: &str| std::fs::write(scratch.path().join(name), text).unwrap();
     put(
         "d.obi.json",
-        r#"{"openbindings":"0.2.0","operations":{"op":{"input":{}}},"sources":{"s":{"kind":"example.openapi@1","data":{"artifact":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}}}},"bindings":{"op.s":{"operation":"op","source":"s","data":"/paths/~1x/get"}}}"#,
+        r#"{"openbindings":"0.2.0","operations":{"op":{"input":{}}},"sources":{"s":{"kind":"local.openapi-3.1.r3","data":{"document":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}}}},"bindings":{"op.s":{"operation":"op","source":"s","data":{"path":"/x","method":"get"}}}}"#,
     );
     std::fs::create_dir(scratch.path().join("dir")).unwrap();
     let nodes = format!("{{\"a\":[{}0]}}", "0,".repeat(1_000_000));
@@ -498,7 +488,7 @@ fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
         "d.obi.json",
         "t",
         "--kind",
-        "example.openapi@1",
+        "local.openapi-3.1.r3",
         "--dry-run",
         "--data",
     ];

@@ -35,7 +35,11 @@ and is not kept.
   - this installation: `ob kind [<kind>]`, which also names the provider ob
     would use for each job, and `ob delegate add`, `list` and `remove`;
   - `ob completion` for Bash, Zsh, Fish and PowerShell.
-- The built-in `example.openapi@1` kind, a preview.
+- The built-in kinds `local.openapi-3.1.r3` and `local.openapi-3.0.r3`, for
+  OpenAPI 3.1 and 3.0 descriptions and the HTTP APIs they describe, previews
+  under private names; `ob source add --from` reads a description from a
+  file, standard input or a URL and adds it under the kind its edition
+  selects.
 - Every command that reads a document takes a path, standard input or a URL,
   an origin read at its well-known path.
 - Help: every page, the root help and five topics (`ob help obi`, `documents`,
@@ -141,6 +145,12 @@ and is not kept.
   legacy qualification tooling, and Go-only CI from the active branch.
 - The GoReleaser configuration and automatic Go release workflow. Publication
   is disabled while the Rust implementation is a command-surface preview.
+- The built-in preview kind `example.openapi@1`, which earlier builds of this
+  working draft carried; the OpenAPI kinds above take its place. Its name
+  stays an illustration, as in the published interfaces' examples. A source
+  of that kind is one this ob does not support; `ob source add <obi> <key>
+  --from <description> --replace` adds its description again under the
+  kind its edition selects.
 
 ## 0.1.0 — 2026-04-15
 

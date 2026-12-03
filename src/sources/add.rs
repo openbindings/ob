@@ -546,31 +546,23 @@ fn proposed_data(
     })
 }
 /// The attempt again with its data embedded, as the hint of data that is an
-/// OpenAPI description itself, where the built-in kind takes it embedded: the
-/// route ob gives for such a document wherever it reads one. An OpenAPI 3.0
-/// or 3.1 description is read with --from, from the file given, standard
-/// input again, or `<file>` where neither was; the preview kind's is
-/// embedded in the form it takes.
+/// OpenAPI description itself, where a built-in OpenAPI kind takes it
+/// embedded: the route ob gives for such a document wherever it reads one.
+/// An OpenAPI 3.0 or 3.1 description is read with --from, from the file
+/// given, standard input again, or `<file>` where neither was.
 fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<String> {
-    if provider.origin() != "built-in" {
+    if !is_r3(provider) {
         return None;
     }
+    openbindings_openapi::kind_for(data.text())?;
     let file = arg(m, "data").and_then(|data| data.strip_prefix('@'));
-    if is_r3(provider) {
-        openbindings_openapi::kind_for(data.text())?;
-        let from = match (arg(m, "data"), file) {
-            (_, Some(file)) => text::document_argument(file),
-            (Some("-"), None) => "-".into(),
-            _ => "'<file>'".into(),
-        };
-        let add = with_context(command(m, None, &format!(" --from {from}")), m);
-        return Some(crate::service::openapi_r3_route(&add));
-    }
-    let add = |kind| with_context(attempt(m, kind, Some("-")), m);
-    let kind = provider.kind();
-    (kind == crate::kinds::OPENAPI)
-        .then(|| crate::service::openapi_embedding(data.view(), file, &add(kind)))
-        .flatten()
+    let from = match (arg(m, "data"), file) {
+        (_, Some(file)) => text::document_argument(file),
+        (Some("-"), None) => "-".into(),
+        _ => "'<file>'".into(),
+    };
+    let add = with_context(command(m, None, &format!(" --from {from}")), m);
+    Some(crate::service::openapi_r3_route(&add))
 }
 /// The attempt with the --context it was given, a file for standard input,
 /// which the attempt's data or document may need.

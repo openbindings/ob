@@ -108,7 +108,7 @@ fn a_result_that_cannot_be_written_is_no_verdict_and_no_success() {
         &["context", "list", "-F", "json"],
         &["kind"],
         &["kind", "-F", "json"],
-        &["kind", "example.openapi@1"],
+        &["kind", "local.openapi-3.1.r3"],
         &["kind", "no.such@1"],
         &["delegate", "list"],
         &["delegate", "list", "-F", "json"],
@@ -181,16 +181,22 @@ fn a_run_that_wrote_a_file_says_so_when_its_report_cannot_be_written() {
     // Merged already, it is written no more.
     dir.fails(&["merge", "a.obi.json", one, "-F", "json"], "", "");
 
-    let get = |id: &str, answer: &str| {
-        let content = json!({answer: {"schema": {}}});
-        json!({"get": {"operationId": id, "responses": {"200": {
-            "description": "ok", "content": content}}}})
+    let content = json!({"application/json": {"schema": {}}});
+    let list = json!({"get": {"operationId": "list", "responses": {"200": {
+        "description": "ok", "content": content}}}});
+    // Two paths that are one once template names are disregarded, which
+    // every pull leaves out and warns of.
+    let page = |name: &str| {
+        let parameter =
+            json!({"name": name, "in": "path", "required": true, "schema": {"type": "string"}});
+        json!({"get": {"operationId": format!("page{name}"), "parameters": [parameter],
+            "responses": {"200": {"description": "ok"}}}})
     };
     let api = json!({"openapi": "3.1.0", "info": {"title": "Api", "version": "1"},
         "servers": [{"url": "http://127.0.0.1:9"}],
-        "paths": {"/list": get("list", "application/json"), "/page": get("page", "text/html")}});
-    let data = json!({ "artifact": api }).to_string();
-    let kind = ["--kind", "example.openapi@1", "--data"];
+        "paths": {"/list": list, "/page/{a}": page("a"), "/page/{b}": page("b")}});
+    let data = json!({ "document": api }).to_string();
+    let kind = ["--kind", "local.openapi-3.1.r3", "--data"];
     let add = ["source", "add", "a.obi.json", "api", "-F", "json"];
     dir.fails(&[&add[..], &kind, &[&data]].concat(), "", written);
     assert!(dir.text("a.obi.json").contains("\"sources\""));
@@ -239,11 +245,13 @@ fn a_registration_made_is_said_when_its_id_cannot_be_written() {
             post["requestBody"] = any.clone();
         }
         paths[format!("/{name}")] = json!({ "post": post });
-        let target = format!("#/paths/~1{name}/post");
-        obi["bindings"][name] =
-            json!({"operation": key, "source": "http", "data": {"target": target}});
+        let mut data = json!({"path": format!("/{name}"), "method": "post"});
+        if name != "listKinds" {
+            data["input"] = json!({"body": "*"});
+        }
+        obi["bindings"][name] = json!({"operation": key, "source": "http", "data": data});
     }
-    obi["sources"] = json!({"http": {"kind": "example.openapi@1", "data": {"artifact": {
+    obi["sources"] = json!({"http": {"kind": "local.openapi-3.1.r3", "data": {"document": {
         "openapi": "3.1.0", "info": {"title": "Puller", "version": "1"},
         "servers": [{"url": "http://127.0.0.1:9"}], "paths": paths}}}});
     dir.put("delegate.obi.json", &obi.to_string());
@@ -268,12 +276,13 @@ fn serve(body: &'static str) -> (String, std::sync::mpsc::Receiver<()>) {
                 }
             }
             let _ = asked.send(());
-            write!(
+            // A call cancelled once its request was sent may have closed
+            // its end, which is no failure of the server's.
+            let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
-            )
-            .unwrap();
+            );
         }
     });
     (origin, requests)
@@ -298,12 +307,12 @@ fn service(origin: &str) -> String {
     });
     let binding = |path: &str| {
         json!({"operation": path, "source": "api",
-            "data": {"target": format!("#/paths/~1{path}/get")}})
+            "data": {"path": format!("/{path}"), "method": "get"}})
     };
     json!({
         "openbindings": "0.2.0",
         "operations": {"list": {}, "secret": {}},
-        "sources": {"api": {"kind": "example.openapi@1", "data": {"artifact": api}}},
+        "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}}},
         "bindings": {"list.api": binding("list"), "secret.api": binding("secret")}
     })
     .to_string()
@@ -317,11 +326,19 @@ fn an_opened_call_whose_output_cannot_be_written_may_have_taken_effect() {
     dir.put("s.obi.json", &service(&origin));
     let using = "using binding list.api\n";
     let unsaid = format!("error: {UNWRITTEN}; the call may have taken effect\n");
+    // The frames begin with the binding closing its input, which can come
+    // before the request is sent, so only a call without --frames is sure
+    // to reach the service. ob has exited, so a request it sent is on its
+    // way, and one second is time enough to take it.
+    let reached = |frames: &[&str]| match frames {
+        [] => requests.recv_timeout(Duration::from_secs(10)).unwrap(),
+        _ => requests.recv_timeout(Duration::from_secs(1)).unwrap_or(()),
+    };
     for frames in [&[][..], &["--frames"]] {
         let call = [&["invoke", "s.obi.json", "list"][..], frames].concat();
         let (code, said) = dir.run(&call, "");
         assert_eq!((code, said), (1, format!("{using}{unsaid}")), "{call:?}");
-        requests.recv_timeout(Duration::from_secs(10)).unwrap();
+        reached(frames);
     }
     // Nothing is sent to answer --preflight, or in a call refused before it
     // opens, whose own error and status its lost frame does not change.
@@ -340,7 +357,7 @@ fn an_opened_call_whose_output_cannot_be_written_may_have_taken_effect() {
     for frames in [&[][..], &["--frames"]] {
         let call = [&["invoke", "s.obi.json", "list"][..], frames].concat();
         assert_eq!(dir.unread(&call), (1, using.to_owned()), "{call:?}");
-        requests.recv_timeout(Duration::from_secs(10)).unwrap();
+        reached(frames);
     }
     let (code, said) = dir.unread(&refused);
     assert_eq!(code, 3, "{said}");
@@ -395,7 +412,7 @@ fn a_reader_that_went_away_leaves_the_answer() {
     dir.put("integer.obi.json", &typed("integer").to_string());
     // A source that no longer offers secret: its binding is unmatched.
     let mut drift: Value = serde_json::from_str(&service("http://127.0.0.1:9")).unwrap();
-    let paths = &mut drift["sources"]["api"]["data"]["artifact"]["paths"];
+    let paths = &mut drift["sources"]["api"]["data"]["document"]["paths"];
     paths.as_object_mut().unwrap().remove("/secret");
     dir.put("drift.obi.json", &drift.to_string());
     for args in [
@@ -498,7 +515,10 @@ fn a_message_on_standard_error_is_written_at_once() {
     starts(&["source", "pull", "one.obi.json", "--wat"], hinted);
     starts(&["source", "pull", "no.obi.json"], hinted);
     starts(&["delegate", "add", "one.obi.json"], hinted);
-    starts(&["kind", "example.openapi@2"], &[&["hint: "]]);
+    starts(
+        &["kind", "local.openapi-3.1.r4"],
+        &[&["hint: "], &["hint: "]],
+    );
     // An error's details, as many lines as it has, and its hints.
     let no_binding = ["invoke", "s.obi.json", "list", "--binding", "wat"];
     starts(&no_binding, &[&["error: ", "  list.api "]]);

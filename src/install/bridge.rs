@@ -493,11 +493,10 @@ pub(crate) fn call_failed(op: &'static str, error: &std::io::Error) -> Option<St
 /// Whether a delegate's call failed with an error the delegate itself
 /// answered, as with a status its operation does not declare: it could be
 /// asked, so its registration is not what to look at (STYLE S6). ob reaches
-/// a delegate only through a kind it invokes built in, whose codes say so,
-/// or whose record of the call's requests shows a server answered the last.
+/// a delegate only through a kind it invokes built in, whose record of the
+/// call's requests shows a server answered the last.
 pub(crate) fn answered_with_error(error: &std::io::Error) -> bool {
-    crate::kinds::invocation_error(error).is_some_and(|e| crate::kinds::responded(e.code()))
-        || crate::kinds::explanation(error).is_some_and(Explanation::answered)
+    crate::kinds::explanation(error).is_some_and(Explanation::answered)
 }
 
 #[derive(Clone)]

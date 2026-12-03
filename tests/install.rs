@@ -256,7 +256,7 @@ fn j28_the_group_states_each_job_and_refuses_an_invoke_bridge() {
         (text(&refused.stdout), text(&refused.stderr)),
         (
             "",
-            "error: cannot register for invoke: openbindings.binding-invoker.invokeBinding exchanges a stream of frames, but the binding ob would call it through, invokeBinding.http, uses example.openapi@1, which carries one value each way per call; nothing was registered (ERR_DELEGATE)\n"
+            "error: cannot register for invoke: openbindings.binding-invoker.invokeBinding exchanges a stream of frames, but the binding ob would call it through, invokeBinding.http, uses local.openapi-3.1.r3, which carries one value each way per call; nothing was registered (ERR_DELEGATE)\n"
         )
     );
     assert_eq!(text(&s.call(&["delegate", "list"], 0).stdout), empty);
@@ -293,7 +293,7 @@ fn invoke_registrations_from_an_earlier_ob_are_listed_and_cannot_be_asked() {
     // no kind this ob invokes built in; the job table with an advertising
     // bridge is exercised with the test-only host
     // (the_job_rule_selects_the_advertised_bridge_byte_for_byte).
-    let result = s.call(&["kind", "example.openapi@1", "-F", "json"], 0);
+    let result = s.call(&["kind", "local.openapi-3.1.r3", "-F", "json"], 0);
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     let cause = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in";
     assert_eq!(
@@ -325,8 +325,8 @@ fn invoke_registrations_from_an_earlier_ob_are_listed_and_cannot_be_asked() {
 /// registrations (choice 75). It has no code of ob's.
 #[test]
 fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
-    let closed = "its openbindings.kind-descriptor.listKinds call failed: Could not connect to \
-         127.0.0.1:9, so the request was not sent. (example.openapi.unreachable)";
+    let closed = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to \
+         http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)";
     let unbound = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob \
          invokes built in";
     let refused = |s: &Install, warnings: &str, who: &str| {
@@ -428,9 +428,9 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
             .join("delegates")
             .join(format!("{unread}.obi"));
     fs::write(&damaged, b"damaged").unwrap();
-    let call = "its openbindings.kind-descriptor.listKinds call failed: Could not connect to \
-         127.0.0.1:9, so the request was not sent.";
-    let code = "example.openapi.unreachable";
+    let call = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to \
+         http://127.0.0.1:9: connection or TLS establishment failed";
+    let code = "ERR_EXECUTION_FAILED";
     let binding = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob \
          invokes built in";
     let record = format!("{} is not a valid registration record", damaged.display());
@@ -450,7 +450,7 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
          warning: delegate {unbound} could not be asked: {binding}\n"
     );
     assert_eq!(text(&listed.stderr), warnings);
-    let described = s.call(&["kind", "example.openapi@1", "-F", "json"], 0);
+    let described = s.call(&["kind", "local.openapi-3.1.r3", "-F", "json"], 0);
     let mut description: Value = serde_json::from_slice(&described.stdout).unwrap();
     let builtin = json!({"provider":"built-in","preference":0,"supported":true});
     assert_eq!(
@@ -489,7 +489,7 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
 #[test]
 fn the_only_provider_to_answer_is_not_said_to_be_the_only_one_that_supports_the_kind() {
     let reasons = |s: &Install, pull: &str, invoke: &str| {
-        let page = s.call(&["kind", "example.openapi@1"], 0);
+        let page = s.call(&["kind", "local.openapi-3.1.r3"], 0);
         assert!(
             text(&page.stdout).ends_with(&format!(
                 "\nJOB      PROVIDER   REASON\npull     built in   {pull}\ninvoke   built in   {invoke}\n"
@@ -497,7 +497,7 @@ fn the_only_provider_to_answer_is_not_said_to_be_the_only_one_that_supports_the_
             "{}",
             text(&page.stdout)
         );
-        let report = s.json(&["kind", "example.openapi@1"]);
+        let report = s.json(&["kind", "local.openapi-3.1.r3"]);
         for job in [0, 1] {
             assert_eq!(report["jobs"][job]["provider"], "built-in");
             assert_eq!(report["jobs"][job]["reason"], "only-supporter");
@@ -833,13 +833,13 @@ fn reports_carry_every_warning_about_a_registration() {
     let all = [ignored.clone(), skipped.clone(), unasked.clone()];
     assert_eq!(found(&["delegate", "list"], 0), all[..2]);
     assert_eq!(found(&["kind"], 0), all);
-    assert_eq!(found(&["kind", "example.openapi@1"], 0), all);
+    assert_eq!(found(&["kind", "local.openapi-3.1.r3"], 0), all);
     assert_eq!(found(&["source", "pull", "doc", "--check"], 4), all);
     assert_eq!(found(&["source", "pull", "doc", "--dry-run"], 4), all);
-    let artifact =
-        r#"{"artifact":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{}}}"#;
+    let document =
+        r#"{"document":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{}}}"#;
     let add = ["source", "add", "doc", "t", "--kind"];
-    let add = [&add[..], &["example.openapi@1", "--data", artifact]].concat();
+    let add = [&add[..], &["local.openapi-3.1.r3", "--data", document]].concat();
     let add = [&add[..], &["--dry-run"]].concat();
     // Built-in support outranks the delegate, which is not asked.
     assert_eq!(found(&add, 0), all[..2]);
@@ -853,7 +853,7 @@ fn reports_carry_every_warning_about_a_registration() {
     let record = fs::read_to_string(&rank).unwrap();
     fs::write(&rank, record.replacen("{}}", "{\"pull\":\"1\"}}", 1)).unwrap();
     assert_eq!(
-        found(&["kind", "example.openapi@1"], 0)[2],
+        found(&["kind", "local.openapi-3.1.r3"], 0)[2],
         format!("{unasked}; it might have ranked above the provider chosen")
     );
     // Every other command that chose a provider says who served in its
@@ -863,10 +863,10 @@ fn reports_carry_every_warning_about_a_registration() {
         all[2] = format!("{unasked}; using built-in support for {what}");
         all
     };
-    assert_eq!(found(&add, 0), instead("example.openapi@1"));
+    assert_eq!(found(&add, 0), instead("local.openapi-3.1.r3"));
     s.file(
         "api.obi.json",
-        format!(r#"{{"openbindings":"0.2.0","operations":{{}},"sources":{{"api":{{"kind":"example.openapi@1","data":{artifact}}}}}}}"#),
+        format!(r#"{{"openbindings":"0.2.0","operations":{{}},"sources":{{"api":{{"kind":"local.openapi-3.1.r3","data":{document}}}}}}}"#),
     );
     let pull = ["source", "pull", "api.obi.json", "--check"];
     assert_eq!(found(&pull, 0), instead("pull"));
@@ -1580,7 +1580,7 @@ fn exact_preferences_sort_and_unknown_support_stays_distinct() {
     }
     // Parse as exact JSON: this report includes a finite number outside
     // binary64. ob kind <kind> lists every candidate in rank order.
-    let out = s.call(&["kind", "example.openapi@1", "-F", "json"], 0);
+    let out = s.call(&["kind", "local.openapi-3.1.r3", "-F", "json"], 0);
     let value = openbindings::JsonValue::parse(out.stdout).unwrap();
     let pull = value.at("/jobs/0").unwrap();
     let order: Vec<_> = pull
@@ -1817,7 +1817,7 @@ fn one_damaged_record_is_skipped_with_a_warning_and_its_id_never_reused() {
     // Every listing and every assembly of the installed kinds goes on.
     for args in [
         vec!["delegate", "list", "-F", "json"],
-        vec!["kind", "example.openapi@1"],
+        vec!["kind", "local.openapi-3.1.r3"],
         vec!["kind"],
     ] {
         let out = s.call(&args, 0);
@@ -1865,15 +1865,19 @@ fn framed_elsewhere() -> Value {
 /// It says what the delegate pages say, in their words (choice 74).
 const REACH: &str = "hint: registering calls nothing; ob reaches a delegate only through bindings of a kind it invokes built in, which ob kind lists\n";
 /// A delegate OBI with every operation bound through the built-in OpenAPI
-/// kind, which carries one value each way per call.
+/// 3.1 kind, which carries one value each way per call.
 fn bound_through_openapi(contract: &str) -> Value {
     let mut doc: Value = serde_json::from_str(contract).unwrap();
-    doc["sources"] = json!({"api": {"kind": "example.openapi@1", "data": {"origin": "https://tools.example.com"}}});
+    let ok = json!({"responses": {"200": {"description": "ok"}}});
+    doc["sources"] = json!({"api": {"kind": openbindings_openapi::KIND_31, "data": {"document": {
+        "openapi": "3.1.0", "info": {"title": "Tools", "version": "1"},
+        "servers": [{"url": "https://tools.example.com"}],
+        "paths": {"/kinds": {"get": ok}, "/b": {"post": ok}}}}}});
     let mut bindings = serde_json::Map::new();
     for op in doc["operations"].as_object().unwrap().keys() {
         bindings.insert(
             op.clone(),
-            json!({"operation": op, "source": "api", "data": {"target": "#/paths/~1kinds/get"}}),
+            json!({"operation": op, "source": "api", "data": {"path": "/kinds", "method": "get"}}),
         );
     }
     doc["bindings"] = bindings.into();
@@ -1889,7 +1893,7 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     let s = Install::new();
     let frames = "openbindings.binding-invoker.invokeBinding exchanges a stream of frames, \
          but the binding ob would call it through";
-    let one_value = "uses example.openapi@1, which carries one value each way per call; \
+    let one_value = "uses local.openapi-3.1.r3, which carries one value each way per call; \
          nothing was registered (ERR_DELEGATE)";
     // The binding already uses a kind ob invokes built in, and none carries
     // frames, so no step follows: no hint (S6).
@@ -1963,7 +1967,7 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     aliased["bindings"]["openbindings.binding-invoker.invokeBinding"]["operation"] =
         "invoke".into();
     aliased["bindings"]["second"] =
-        json!({"operation": "invoke", "source": "api", "data": {"target": "#/paths/~1b/post"}});
+        json!({"operation": "invoke", "source": "api", "data": {"path": "/b", "method": "post"}});
     let refused = s.input(
         &["delegate", "add", "-", "--job", "invoke"],
         aliased.to_string().as_bytes(),
@@ -2115,8 +2119,9 @@ fn loopback(reply: fn(&str) -> (u16, &'static str)) -> (String, Asked) {
     });
     (origin, paths)
 }
-/// Bind each operation through the built-in OpenAPI kind to `POST /<path>`
-/// at `origin`; listKinds takes no body.
+/// Bind each operation through the built-in OpenAPI 3.1 kind to
+/// `POST /<path>` at `origin`, its input the request body; listKinds takes
+/// no body.
 fn bound(doc: &mut Value, origin: &str, operations: &[(&str, &str)]) {
     let any =
         json!({"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}});
@@ -2124,16 +2129,18 @@ fn bound(doc: &mut Value, origin: &str, operations: &[(&str, &str)]) {
     let mut bindings = serde_json::Map::new();
     for (op, path) in operations {
         let mut post = json!({"responses": any});
+        let mut data = json!({"path": format!("/{path}"), "method": "post", "input": {}});
         if *path != "listKinds" {
             post["requestBody"] = json!({"content": {"application/json": {"schema": {}}}});
+            data["input"] = json!({"body": "*"});
         }
         paths.insert(format!("/{path}"), json!({ "post": post }));
         bindings.insert(
             format!("{path}.http"),
-            json!({"operation": op, "source": "http", "data": {"target": format!("#/paths/~1{path}/post")}}),
+            json!({"operation": op, "source": "http", "data": data}),
         );
     }
-    doc["sources"] = json!({"http": {"kind": "example.openapi@1", "data": {"artifact": {
+    doc["sources"] = json!({"http": {"kind": openbindings_openapi::KIND_31, "data": {"document": {
         "openapi": "3.1.0", "info": {"title": "Mini", "version": "0.1.0"},
         "servers": [{"url": origin}], "paths": paths}}}});
     doc["bindings"] = bindings.into();
@@ -2162,8 +2169,8 @@ fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
     assert_eq!(
         text(&out.stderr),
         "using binding echo.e\n\
-         error: binding invokeBinding.http of delegate d_0001 (Mini Invoker) refused the call: \
-         The operation takes one input value, and a second one arrived. (ERR_REFUSED)\n"
+         error: binding invokeBinding.http of delegate d_0001 (Mini Invoker) refused the call \
+         (ERR_REFUSED)\n"
     );
     // The delegate was asked about the kind, and never called.
     assert_eq!(*paths.lock().unwrap(), ["/listKinds", "/describeKind"]);
@@ -2239,14 +2246,13 @@ fn a_delegate_that_exits_mid_call_is_not_said_to_be_unreachable() {
         let s = Install::new();
         assert_eq!(s.add(&doc.to_string(), "pull"), "d_0001");
         let out = s.call(&["kind"], 0);
-        let at = to.trim_start_matches("http://");
         let words = if to == CLOSED {
             format!(
-                "Could not connect to {at}, so the request was not sent. (example.openapi.unreachable)"
+                "nothing was sent to {to}: connection or TLS establishment failed (ERR_EXECUTION_FAILED)"
             )
         } else {
             format!(
-                "The exchange with {at} failed before a response arrived. (example.openapi.http)"
+                "the request to {to} got no response: request dispatch failed (ERR_EXECUTION_FAILED)"
             )
         };
         assert_eq!(
@@ -2275,8 +2281,8 @@ fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
     assert!(stderr.starts_with(cause), "{stderr}");
     assert!(
         stderr.ends_with(
-            " answered HTTP 500, which the operation does not declare: not implemented. \
-             (example.openapi.status)\nhint: ob delegate list shows registration d_0001\n"
+            " answered with status 500 (openbindings.openapi.status)\n\
+             hint: ob delegate list shows registration d_0001\n"
         ),
         "{stderr}"
     );
@@ -2316,10 +2322,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
         let head = format!("error: {sentence} through delegate d_0001: its {op} call failed: ");
         assert!(stderr.starts_with(&head), "{stderr}");
         assert!(
-            stderr.ends_with(
-                " answered HTTP 500, which the operation does not declare: not implemented. \
-                 (example.openapi.status)\n"
-            ),
+            stderr.ends_with(" answered with status 500 (openbindings.openapi.status)\n"),
             "{stderr}"
         );
     };
@@ -2353,7 +2356,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
     assert!(paths.lock().unwrap().contains(&"/pullSource".to_owned()));
     // One that could not be asked: the registration says how ob reaches it.
     let mut away = doc.clone();
-    away["sources"]["http"]["data"]["artifact"]["paths"]["/pullSource"]["servers"] =
+    away["sources"]["http"]["data"]["document"]["paths"]["/pullSource"]["servers"] =
         json!([{"url": CLOSED}]);
     let s = seeded_for("pull", &away);
     s.file(
@@ -2364,8 +2367,8 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
     assert_eq!(
         text(&pull.stderr),
         "error: mini.text@1 could not read source t through delegate d_0001: its \
-         openbindings.source-puller.pullSource call failed: Could not connect to 127.0.0.1:9, \
-         so the request was not sent. (example.openapi.unreachable)\n\
+         openbindings.source-puller.pullSource call failed: nothing was sent to \
+         http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n\
          hint: ob delegate list shows registration d_0001\n"
     );
 }
@@ -2376,7 +2379,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
 fn an_add_names_the_delegate_that_does_not_check_the_kind() {
-    const UNCHECKED: &str = r#"[{"kind":"example.openapi@1","supports":["openbindings.source-puller.pullSource"]},{"kind":"mini.text@1","supports":["openbindings.source-puller.pullSource"]}]"#;
+    const UNCHECKED: &str = r#"[{"kind":"local.openapi-3.1.r3","supports":["openbindings.source-puller.pullSource"]},{"kind":"mini.text@1","supports":["openbindings.source-puller.pullSource"]}]"#;
     let unchecked: Reply = |path| match path {
         "/listKinds" => (200, UNCHECKED),
         _ => (500, r#"{"message":"not asked"}"#),
@@ -2385,7 +2388,7 @@ fn an_add_names_the_delegate_that_does_not_check_the_kind() {
         "/listKinds" => (200, UNCHECKED),
         "/describeKind" => (
             200,
-            r#"{"kind":"example.openapi@1","description":"Pulls.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false}}"#,
+            r#"{"kind":"local.openapi-3.1.r3","description":"Pulls.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false}}"#,
         ),
         _ => (500, r#"{"message":"not asked"}"#),
     };
@@ -2400,8 +2403,8 @@ fn an_add_names_the_delegate_that_does_not_check_the_kind() {
     for (reply, kind, hint) in [
         (
             openapi,
-            "example.openapi@1",
-            "ob kind example.openapi@1 shows why",
+            "local.openapi-3.1.r3",
+            "ob kind local.openapi-3.1.r3 shows why",
         ),
         (
             text_kind,
@@ -2422,7 +2425,7 @@ fn an_add_names_the_delegate_that_does_not_check_the_kind() {
             "--kind",
             kind,
             "--data",
-            r#"{"origin":"http://127.0.0.1:9/openapi.json"}"#,
+            r#"{"location":"http://127.0.0.1:9/openapi.json"}"#,
         ];
         let add = s.call(&add, 3);
         assert_eq!(
@@ -2743,7 +2746,7 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
         assert_eq!(candidate["provider"], "d_0001");
         if why.starts_with("could not") {
             assert_eq!(candidate["answered"], false);
-            assert_eq!(candidate["code"], "example.openapi.status");
+            assert_eq!(candidate["code"], "openbindings.openapi.status");
         } else {
             assert_eq!(candidate["supported"], false);
         }
@@ -2804,15 +2807,15 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
         |path| match path {
             "/listKinds" => (
                 200,
-                r#"[{"kind":"example.openapi@1","supports":["openbindings.source-puller.pullSource"]}]"#,
+                r#"[{"kind":"local.openapi-3.1.r3","supports":["openbindings.source-puller.pullSource"]}]"#,
             ),
             _ => (500, r#"{"message":"boom"}"#),
         },
         text_puller,
     );
-    let kind = s.call(&["kind", "example.openapi@1"], 0);
+    let kind = s.call(&["kind", "local.openapi-3.1.r3"], 0);
     assert!(
-        text(&kind.stdout).starts_with("example.openapi@1 (built in, preview)\n")
+        text(&kind.stdout).starts_with("local.openapi-3.1.r3 (built in, preview)\n")
             && text(&kind.stdout).contains("\npull     built in"),
         "{}",
         text(&kind.stdout)
@@ -2909,15 +2912,23 @@ fn an_invoke_delegate_that_cannot_describe_the_kind_is_passed_over() {
 /// Require a bearer token for the operations at `paths` of the API
 /// [bound] wrote.
 fn secured(doc: &mut Value, paths: &[&str]) {
-    let artifact = &mut doc["sources"]["http"]["data"]["artifact"];
-    artifact["components"] =
+    let document = &mut doc["sources"]["http"]["data"]["document"];
+    document["components"] =
         json!({"securitySchemes": {"token": {"type": "http", "scheme": "bearer"}}});
     for path in paths {
-        artifact["paths"][format!("/{path}")]["post"]["security"] = json!([{"token": []}]);
+        document["paths"][format!("/{path}")]["post"]["security"] = json!([{"token": []}]);
     }
 }
-const UNSUPPLIED: &str = "the API it is reached through needs context, which ob never sends a \
-     delegate: The HTTP API requires credentials. (CONTEXT_REQUIRED)\n";
+/// What ob says of a delegate whose API at `doc`'s server asks for context.
+fn unsupplied(doc: &Value) -> String {
+    let server = &doc["sources"]["http"]["data"]["document"]["servers"][0]["url"];
+    format!(
+        "the API it is reached through needs context, which ob never sends a delegate: Supply \
+         the credentials of one of the operation's security alternatives for {}. \
+         (CONTEXT_REQUIRED)\n",
+        server.as_str().unwrap()
+    )
+}
 
 /// The kind carrying ob's call to a delegate asks for context before the
 /// call reaches the delegate. Stored context and --context never go to a
@@ -2942,8 +2953,9 @@ fn a_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
         r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
     );
     let refused = format!(
-        "error: delegate d_0001 could not be asked: {UNSUPPLIED}\
-         hint: ob delegate list shows registration d_0001\n"
+        "error: delegate d_0001 could not be asked: {}\
+         hint: ob delegate list shows registration d_0001\n",
+        unsupplied(&doc)
     );
     let pull = s.call(&["source", "pull", "doc.obi.json", "t"], 3);
     assert_eq!(text(&pull.stderr), refused);
@@ -2973,7 +2985,7 @@ fn a_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
         ("describeKind", vec!["kind", "mini.text@1"], 4),
     ] {
         let mut doc = doc.clone();
-        doc["sources"]["http"]["data"]["artifact"]["paths"]["/listKinds"]["post"]
+        doc["sources"]["http"]["data"]["document"]["paths"]["/listKinds"]["post"]
             .as_object_mut()
             .unwrap()
             .remove("security");
@@ -2981,19 +2993,25 @@ fn a_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
         let s = seeded_for("pull", &doc);
         let out = s.call(&command, status);
         let expected = if secure == "listKinds" {
-            format!("warning: delegate d_0001 could not be asked: {UNSUPPLIED}")
+            format!(
+                "warning: delegate d_0001 could not be asked: {}",
+                unsupplied(&doc)
+            )
         } else {
             format!(
-                "error: could not describe mini.text@1 through delegate d_0001: {UNSUPPLIED}\
-                 hint: ob delegate list shows registration d_0001\n"
+                "error: could not describe mini.text@1 through delegate d_0001: {}\
+                 hint: ob delegate list shows registration d_0001\n",
+                unsupplied(&doc)
             )
         };
         assert_eq!(text(&out.stderr), expected);
     }
 }
 
-/// The same for a call: invokeBinding's wire call and preflightBinding end
-/// in the carrying kind's challenge, not in the delegate's answer.
+/// The same for a preflight: preflightBinding ends in the carrying kind's
+/// challenge, not in the delegate's answer. invokeBinding's wire call ends
+/// sooner: the built-in kinds carry one value each way per call, so they
+/// refuse its second frame before anything is sent (choice 74).
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
 fn an_invoke_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
@@ -3014,15 +3032,19 @@ fn an_invoke_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
     let call = s.call(&["invoke", "echo.obi.json", "echo"], 3);
     assert_eq!(
         text(&call.stderr),
-        format!("using binding echo.e\nerror: delegate d_0001 could not be asked: {UNSUPPLIED}")
+        "using binding echo.e\nerror: binding invokeBinding.http of delegate d_0001 \
+         (Mini Invoker) refused the call (ERR_REFUSED)\n"
     );
     // A preflight reports a requirement only as its result, so the failure
     // claims no cause and the binding could not answer.
     let preflight = s.call(&["invoke", "echo.obi.json", "echo", "--preflight"], 4);
     assert_eq!(
         text(&preflight.stderr),
-        format!("error: delegate d_0001 could not be asked: {UNSUPPLIED}")
-            .replace("CONTEXT_REQUIRED", "ERR_EXECUTION_FAILED")
+        format!(
+            "error: delegate d_0001 could not be asked: {}",
+            unsupplied(&doc)
+        )
+        .replace("CONTEXT_REQUIRED", "ERR_EXECUTION_FAILED")
     );
     let asked = paths.lock().unwrap().clone();
     assert!(
@@ -3119,12 +3141,12 @@ fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {
     let s = seeded(&doc);
     s.file(
         "api.obi.json",
-        r##"{"openbindings":"0.2.0","operations":{"get":{}},"sources":{"api":{"kind":"example.openapi@1","data":{"origin":"http://127.0.0.1:9/openapi.json"}}},"bindings":{"get.api":{"operation":"get","source":"api","data":{"target":"#/paths/~1get/get"}}}}"##,
+        r##"{"openbindings":"0.2.0","operations":{"get":{}},"sources":{"api":{"kind":"local.openapi-3.1.r3","data":{"document":{"openapi":"3.1.0","info":{"title":"A","version":"1"},"servers":[{"url":"http://127.0.0.1:9"}],"paths":{"/get":{"get":{"responses":{"200":{"description":"ok"}}}}}}}}},"bindings":{"get.api":{"operation":"get","source":"api","data":{"path":"/get","method":"get"}}}}"##,
     );
     let run = |args: &[&str]| {
         s.command(args).output().unwrap();
     };
-    // Built-in support serves example.openapi@1 for invoke and wins at the
+    // Built-in support serves local.openapi-3.1.r3 for invoke and wins at the
     // delegate's preference, 0, whatever the delegate would answer. (ob kind
     // <kind> asks every delegate: it lists every candidate.)
     for args in [
@@ -3174,17 +3196,6 @@ fn a_real_r3_binding_carries_delegate_queries_and_reports_connection_failure() {
             r#"{"additions":{},"report":{"exhaustive":true,"added":[]}}"#,
         ),
     });
-    let source = &mut doc["sources"]["http"];
-    let embedded = source["data"]["artifact"].take();
-    *source = json!({"kind":openbindings_openapi::KIND_31,"data":{"document":embedded}});
-    for (key, binding) in doc["bindings"].as_object_mut().unwrap() {
-        let path = key.strip_suffix(".http").unwrap();
-        binding["data"] = if path == "listKinds" {
-            json!({"path":"/listKinds","method":"post","input":{}})
-        } else {
-            json!({"path":format!("/{path}"),"method":"post","input":{"body":"*"}})
-        };
-    }
     let s = Install::new();
     assert_eq!(s.add(&doc.to_string(), "pull"), "d_0001");
     let list = s.call(&["kind"], 0);
@@ -3230,7 +3241,6 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
     assert_eq!(
         text(&list.stdout),
         "KIND                   SUPPORTS               PROVIDER\n\
-         example.openapi@1      check, pull, invoke    built in (preview)\n\
          local.openapi-3.1.r3   check, pull, invoke    built in (preview)\n\
          local.openapi-3.0.r3   check, pull, invoke    built in (preview)\n\
          mini.none@1            -                      delegate d_0001\n"
@@ -3246,7 +3256,7 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
         assert!(text(&out.stdout).lines().all(|line| !line.ends_with(' ')));
     }
     // JSON says it as an empty array, as ever.
-    assert_eq!(s.json(&["kind"])["kinds"][3]["supports"], json!([]));
+    assert_eq!(s.json(&["kind"])["kinds"][2]["supports"], json!([]));
     assert_eq!(s.json(&["kind", "mini.none@1"])["supports"], json!([]));
 }
 /// A delegate ranked below the provider chosen cannot be chosen, so it is
