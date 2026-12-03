@@ -1123,3 +1123,6 @@ fn a_bad_pull_prefix_names_its_origin_and_leaves_the_document_alone() {
         assert_eq!(s.text("doc"), before);
     }
 }
+
+#[path = "support/source_check.rs"]
+mod source_check;

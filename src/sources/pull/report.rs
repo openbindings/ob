@@ -78,6 +78,7 @@ pub(super) fn render(
     refresh: bool,
 ) -> Result<(Json, Notes, String)> {
     let mode = Mode::of(m);
+    let bare_apply = many(m, "apply").contains(&"");
     let width = rows
         .iter()
         .map(|r| r.key.chars().take(100).count())
@@ -86,7 +87,7 @@ pub(super) fn render(
     // Each source's entry rows, the label column measured over them all.
     let entries: Vec<_> = rows
         .iter()
-        .map(|row| row.pulled.as_ref().map(|p| entries(p, mode)))
+        .map(|row| row.pulled.as_ref().map(|p| entries(p, mode, bare_apply)))
         .collect();
     let labels = label_width(entries.iter().flatten().flatten());
     let mut notes = Notes::default();
@@ -100,6 +101,14 @@ pub(super) fn render(
     };
     let mut prefix_reach = None;
     for (row, entries) in rows.iter().zip(&entries) {
+        for key in &row.records.orphaned {
+            notes.warn(format!(
+                "source {} has a kept record for {}, which is no binding of that source",
+                text::visible(&row.key),
+                text::visible(key)
+            ));
+        }
+        totals.cleared += row.records.cleared;
         let mut fields = vec![
             ("source", Json::string(&row.key)),
             ("kind", Json::string(&row.kind)),
@@ -135,7 +144,7 @@ pub(super) fn render(
             }
         }
         if let (Some(p), Some(entries)) = (&row.pulled, entries) {
-            fields.extend(details(p));
+            fields.extend(details(p, mode));
             // A delegate's pull says so on the source's line; the built-in
             // kind's line is the draft's (J11, J16).
             let through = match row.provider.as_deref() {
@@ -154,9 +163,28 @@ pub(super) fn render(
                     text::visible(detail)
                 )?;
             }
-            totals.add(p, mode);
+            totals.add(p, mode, bare_apply);
             warnings(&mut notes, row, p, &mut contests, m);
             steps.collect(row, p, m, mode);
+            if many(m, "apply").is_empty() && many(m, "add").is_empty() && !flag(m, "prune") {
+                let mut bindings = p
+                    .proposals
+                    .iter()
+                    .map(|q| q.label.as_str())
+                    .filter(|label| label.starts_with("bindings/") && !p.kept.contains_key(*label));
+                if let Some(first) = bindings.next() {
+                    let entry = if bindings.next().is_some() {
+                        "bindings/<key>"
+                    } else {
+                        first
+                    };
+                    notes.hint(format!(
+                        "ob source pull {} {} --keep={entry} keeps a binding adapted by hand as it is",
+                        hint_document(one(m, "obi")),
+                        text::shell(&row.key),
+                    ));
+                }
+            }
             shared_prefix_hints(doc, row, p, &mut prefix_reach, &mut notes)?;
         }
         sources.push(Json::Object(fields));
@@ -169,7 +197,7 @@ pub(super) fn render(
     let mut summary = if rows.is_empty() && mode == Mode::Check {
         String::new()
     } else {
-        totals.line(mode, many(m, "apply").contains(&""))
+        totals.line(mode, bare_apply)
     };
     for row in rows.iter().filter(|row| row.prefix_changed) {
         let verb = Tense::of(mode == Mode::Dry).verb(("store", "stored"));
@@ -274,7 +302,7 @@ fn contests(rows: &[Row]) -> BTreeMap<String, BTreeSet<String>> {
     }
     contests
 }
-fn details(p: &Pulled) -> edit::Fields {
+fn details(p: &Pulled, mode: Mode) -> edit::Fields {
     let mut affected = Vec::new();
     let mut contested = Vec::new();
     let mut compatibility = Vec::new();
@@ -347,6 +375,30 @@ fn details(p: &Pulled) -> edit::Fields {
         ("droppedAnnotations", Json::Array(dropped)),
         ("differs", Json::Array(differs.collect())),
     ];
+    if mode == Mode::Check {
+        let passed: Vec<_> = p
+            .report
+            .existing()
+            .into_iter()
+            .flatten()
+            .filter(only_unjudged_members)
+            .map(|entry| format!("bindings/{}", proposal::target(&entry).1))
+            .collect();
+        if !passed.is_empty() {
+            fields.push(("passedUnassessed", strings(passed)));
+        }
+    }
+    let kept: Vec<_> = kept_proposals(p)
+        .map(|(label, matches)| {
+            Json::Object(vec![
+                ("entry", Json::string(label)),
+                ("matches", Json::Bool(*matches)),
+            ])
+        })
+        .collect();
+    if !kept.is_empty() {
+        fields.push(("kept", Json::Array(kept)));
+    }
     if let Some(after) = &p.after {
         fields.push((
             "reportAfterApply",
@@ -354,6 +406,12 @@ fn details(p: &Pulled) -> edit::Fields {
         ));
     }
     fields
+}
+/// The keep records still in force after any named proposals were applied.
+fn kept_proposals(p: &Pulled) -> impl Iterator<Item = (&String, &bool)> {
+    p.kept
+        .iter()
+        .filter(|(label, _)| !p.applied.contains(label))
 }
 fn verdict_name(verdict: openbindings_schema_comparison::Verdict) -> &'static str {
     use openbindings_schema_comparison::Verdict;
@@ -452,7 +510,7 @@ fn label_width<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> usize {
 }
 /// One row for each entry of the source, the same in every mode: what was
 /// applied, pruned, then each existing entry by status, then each addition.
-fn entries(p: &Pulled, mode: Mode) -> Vec<Entry> {
+fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
     let mut rows = Vec::new();
     let existing: Vec<_> = p.report.existing().into_iter().flatten().collect();
     for label in &p.applied {
@@ -505,7 +563,7 @@ fn entries(p: &Pulled, mode: Mode) -> Vec<Entry> {
             }
         }
         for entry in existing.iter().filter(|e| e.status() == status) {
-            rows.extend(existing_entry(p, entry, mode));
+            rows.extend(existing_entry(p, entry, mode, bare_apply));
         }
     }
     let makes = if mode.written() { "added" } else { "would add" };
@@ -554,7 +612,7 @@ fn what_changed(p: &Pulled, e: &ExistingEntry, label: &str) -> String {
         .unwrap_or_default()
 }
 /// Each entry is named by its label, `<map>/<key>`, the name --apply takes.
-fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
+fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -> Option<Entry> {
     let (map, key) = proposal::target(e);
     let label = format!("{map}/{key}");
     if p.applied.contains(&label) {
@@ -594,7 +652,25 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
     {
         detail.push_str(&format!(" ({})", word(code)));
     }
-    Some((e.status().as_str(), detail))
+    if mode == Mode::Check && only_unjudged_members(e) {
+        detail.push_str("; check passes for this binding");
+    }
+    let Some(matches) = p.kept.get(&label) else {
+        return Some((e.status().as_str(), detail));
+    };
+    let status = if *matches {
+        detail.push_str("; the proposal matches the one kept");
+        "kept"
+    } else {
+        detail.push_str("; the source proposes something else since the binding was kept");
+        "stale"
+    };
+    let status = match (bare_apply, mode) {
+        (true, Mode::Dry) => "would leave as kept",
+        (true, _) => "left as kept",
+        _ => status,
+    };
+    Some((status, detail))
 }
 /// The kind's class for a proposal and, when ob compat's profile finds an
 /// operation it changes incompatible, that verdict beside it, so the two
@@ -642,6 +718,8 @@ struct Totals {
     /// Proposals not applied.
     left: usize,
     stale: usize,
+    kept: usize,
+    cleared: usize,
     unmatched: usize,
     /// Whether an unmatched entry is something other than a binding.
     unmatched_other: bool,
@@ -657,7 +735,7 @@ struct Totals {
     skipped: usize,
 }
 impl Totals {
-    fn add(&mut self, p: &Pulled, mode: Mode) {
+    fn add(&mut self, p: &Pulled, mode: Mode, bare_apply: bool) {
         self.read += 1;
         for (total, n) in self.added.iter_mut().zip(counts(p, mode)) {
             *total += n;
@@ -673,11 +751,15 @@ impl Totals {
             }
         }
         self.pruned += p.pruned.len();
-        self.left += p.proposals.len() - p.applied.len();
+        let kept = kept_proposals(p)
+            .filter(|(_, matches)| bare_apply || **matches)
+            .count();
+        self.kept += kept;
+        self.left += p.proposals.len() - p.applied.len() - kept;
         for e in p.report.existing().into_iter().flatten() {
             let (map, key) = proposal::target(&e);
             match e.status() {
-                ExistingStatus::Stale => self.stale += 1,
+                ExistingStatus::Stale if super::kept_match(p, &e) != Some(true) => self.stale += 1,
                 ExistingStatus::Unmatched if !(map == "bindings" && p.pruned.contains(&key)) => {
                     self.unmatched += 1;
                     self.unmatched_other |= map != "bindings";
@@ -791,11 +873,27 @@ impl Totals {
                         count(self.pruned, "binding")
                     ));
                 }
-                if parts.is_empty() {
+                if parts.is_empty() && self.kept == 0 && self.cleared == 0 {
                     parts.push("no change".into());
                 }
                 parts.extend(left);
             }
+        }
+        if self.kept > 0 {
+            parts.push(if bare_apply {
+                let verb = Tense::of(!mode.written()).verb(("leave", "left"));
+                format!("{verb} {} as kept", count(self.kept, "binding"))
+            } else {
+                entries(self.kept, "kept")
+            });
+        }
+        if self.cleared > 0 {
+            let tense = Tense::of(!mode.written());
+            parts.push(format!(
+                "{} {}",
+                tense.verb(("clear", "cleared")),
+                count(self.cleared, "kept record")
+            ));
         }
         if self.omitted > 0 {
             parts.push(format!("{} omitted", self.omitted));
@@ -826,9 +924,8 @@ struct Steps {
     offered: Vec<(String, bool)>,
     additions: Vec<String>,
     contested: Contested,
-    /// Whether a plain --apply of the document as a dry run leaves it would
-    /// hold back a proposal this run names.
-    dry_held: bool,
+    /// Whether a plain --apply would leave a kept proposal or one named in a dry run.
+    held_back: bool,
     proposals: Vec<String>,
     prune: Vec<String>,
     compared: Vec<String>,
@@ -1001,12 +1098,15 @@ impl Steps {
                 continue;
             }
             if p.applied.contains(&item.label) {
-                self.dry_held |= mode == Mode::Dry && item.held().is_some();
+                self.held_back |= mode == Mode::Dry
+                    && (p.kept.contains_key(&item.label) || item.held().is_some());
                 continue;
             }
+            let kept = p.kept.contains_key(&item.label);
+            self.held_back |= kept;
             if let Some(held) = item.held() {
                 self.named(&key, &item.label).held = Some(held);
-            } else {
+            } else if !kept {
                 left = true;
             }
         }
@@ -1035,7 +1135,7 @@ impl Steps {
         // only where ob source add can run, for a kind whose check this ob
         // runs (e2e8-ci F3).
         if mode == Mode::Check
-            && super::verdict(&p.report, &p.meets) == Status::Done
+            && super::verdict(p) == Status::Done
             && let Some(re_add) = &p.re_add
         {
             let mut what = format!(
@@ -1185,7 +1285,7 @@ impl Steps {
         // What --apply leaves is named above it: each proposal it holds back
         // by its own hint, each contested one by its warning. One that a dry
         // run named needs no hint: it is the command just typed.
-        let leaves = self.dry_held
+        let leaves = self.held_back
             || self.named.iter().any(|step| step.held.is_some())
             || self.read.iter().any(|(_, sources)| !sources.is_empty());
         if !self.proposals.is_empty() {
@@ -1231,7 +1331,7 @@ fn counts_text(counts: [usize; 3]) -> Vec<String> {
 }
 /// The report an omission is read from: the pull run again after applying,
 /// when there was one, so a conflict that applying resolved is not repeated.
-fn latest(p: &Pulled) -> &PullReport {
+pub(super) fn latest(p: &Pulled) -> &PullReport {
     p.after.as_ref().map_or(&p.report, |a| &a.report)
 }
 /// An item the pull left out, other than as a conflict: what it is, and the

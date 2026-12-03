@@ -16,6 +16,10 @@ and is not kept.
 
 ### Added
 
+- `ob source pull --keep=<entry>` records the source's proposal for a binding
+  adapted by hand. Later checks pass that binding while its proposal matches.
+  Plain `--apply` leaves a kept binding in place even when its proposal changes.
+  Applying the named binding takes the proposal and clears the record.
 - `ob source pull <key> --prefix` and `ob source add --pull --prefix` store a
   per-source key prefix for later pulls and checks. A pull that sets one
   names exactly one source. A conflict between two sources with the same
@@ -68,6 +72,9 @@ and is not kept.
 
 ### Changed
 
+- `ob source pull --check` passes an OpenAPI binding with a note when the
+  puller finds that only members it cannot judge differ. The report still
+  lists the binding as unassessed with its reason.
 - Check original OpenAPI description bytes for plain YAML merge keys before
   embedding them.
 - Apply OpenBindings revision `e045514` and the 0.1 delegate interfaces.

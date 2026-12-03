@@ -273,6 +273,7 @@ pub(super) fn cmd_source_pull() -> Command {
     .arg(repeated("add").value_name("binding"))
     .arg(boolean("yes"))
     .arg(optional_value("apply", "entry"))
+    .arg(repeated("keep").value_name("entry").require_equals(true))
     .arg(boolean("prune"))
     .arg(boolean("check"))
     .arg(boolean("quiet").short('q'))
@@ -323,8 +324,8 @@ What pull writes, and what it leaves to you:
     breaking (a caller that satisfied the old input or relied on the old
     output may fail), dangerous (a caller may fail depending on how it was
     written, or the kind cannot classify the change) or non-breaking.
-    --apply=<entry> applies the named one. --apply applies every proposal but
-    a source entry's, whatever its class, and those on an operation others
+    --apply=<entry> applies the named one. --apply leaves kept bindings and
+    source entries whatever their class, and proposals on an operation others
     rely on that are breaking or dangerous, remove its input or output, or
     that ob compat's profile finds incompatible with the operation as it is.
     Others rely on it, as its row says (affected, in JSON), when other
@@ -365,19 +366,18 @@ the closing line, a rule of the kind, invalid in the source, or not supported
 by this ob. Pulling again changes nothing. Data a pull writes that its kind's
 own schema rejects gets a warning, not a refusal.
 
---check writes nothing: it runs the pull and exits 1 when anything is stale or
-unmatched, or left out as a conflict over what the source's bindings reach,
-and its closing line says what it found; -q prints none of it. What a pull
-would add does not fail it, so a document that binds part of a source passes.
-An unassessed entry gives no verdict (exit 4), and so, in a pull that is not
-complete, does an unmatched one; a stale entry still fails, and a definite
-failure anywhere in the run outranks no verdict. --check compares the bindings
-with the source data the document holds: for an embedded source, that copy. It
-compares operations, schemas and binding data, not the rest of a source's
-data, such as a server or a security scheme; re-adding the source with
---dry-run says whether a newer description changes it, as the last example
-checks (ob source add --help compares a kind's forms). --dry-run writes
-nothing and prints the unified diff, its rows and closing line saying would.
+--check writes nothing and -q prints nothing. It fails on stale entries without a
+matching record, unmatched entries in a complete pull or conflicts over what the
+source's bindings reach. Additions alone pass. --keep records the source's
+proposal for a hand-adapted binding. An OpenAPI binding passes with a note if
+only members the kind cannot judge differ. Other unassessed entries and unmatched
+entries in an incomplete pull give no verdict unless something fails. --check
+compares the bindings with the source data the document holds: for an embedded
+source, that copy. It compares operations, schemas and binding data, not the rest
+of a source's data, such as a server or a security scheme; re-adding the source
+with --dry-run says whether a newer description changes it, as the last example
+checks (ob source add --help compares a kind's forms). --dry-run writes nothing
+and prints the unified diff, its rows and closing line saying would.
 
 A kind may need context to read a source, such as a token: built-in support
 gets what is stored for the source's exact entry, or --context in its place,
@@ -391,9 +391,9 @@ never writes a result that violates a rule. Like every command that changes
 a document, it changes <obi> in place, or filters - to standard output (see
 'ob help documents'). With -F json, the report holds the patch applied and,
 per source, the kind's report exactly as returned (added, existing, omitted,
-exhaustive, limitation) and ob's members: provider (built-in or a delegate's
-ID), appliedProposals, appliedAdditions, pruned, affected, contested,
-compatibility, differs, reportAfterApply (the pull run again after --apply),
+exhaustive, limitation) and ob's members: provider (built-in or a delegate's ID),
+appliedProposals, appliedAdditions, pruned, affected, contested, compatibility,
+differs, kept, passedUnassessed, reportAfterApply (the pull after --apply),
 droppedAnnotations and skipped, with its code; --check has no change or patch.
 
 Arguments:
@@ -405,6 +405,7 @@ Options:
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)
+      --keep=<entry>           Keep a binding as adapted (repeatable)
       --apply[=<entry>]        Apply the proposals, or the named one:
                                bindings/<key>, schemas/<key> or
                                sources/<key> (repeatable)
@@ -445,8 +446,8 @@ Examples:
 Exit status:
   0    pulled: the selected changes were applied, or no change;
        with --check, the check passed
-  1    with --check: something is stale, unmatched in a complete pull, or
-       left out as a conflict over what the source's bindings reach
+  1    with --check: stale without a matching record, unmatched in a complete
+       pull, or a conflict over what the source's bindings reach
   2    bad arguments, such as an --apply=<entry> that names nothing the
        source offers; a source key that identifies nothing; <obi> is a URL
        or cannot be read; or a source named by <key> could not be read
@@ -456,6 +457,6 @@ Exit status:
        not confirmed; --prune in a pull that is not complete; or a result
        that would break a rule; nothing was written
   4    with no <key>, a source was skipped and nothing failed; with
-       --check, nothing fails but an entry is unassessed, or unmatched
-       in a pull that is not complete
+       --check, nothing fails but an unassessed entry lacks a passing note
+       or an incomplete pull finds an unmatched entry
   See 'ob help exit-codes'."####;

@@ -32,6 +32,20 @@ pub(super) fn digest(kind: &str, data: Option<JsonRef<'_>>) -> String {
     format!("{:x}", hash.finalize())
 }
 
+/// Digest the named parts of a binding proposal using the same exact JSON
+/// encoding as context entries, under a separate versioned domain.
+pub(crate) fn proposal_digest(
+    parts: &std::collections::BTreeMap<String, openbindings::JsonValue>,
+) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"ob kept binding proposal 1\0");
+    for (name, part) in parts {
+        framed(&mut hash, name.as_bytes());
+        value(&mut hash, part.view());
+    }
+    format!("sha256:{:x}", hash.finalize())
+}
+
 /// Bytes after their length, so no two sequences of them run together.
 fn framed(hash: &mut Sha256, bytes: &[u8]) {
     hash.update((bytes.len() as u64).to_be_bytes());
