@@ -523,9 +523,7 @@ async fn execute(
         let predicted = call
             .preflight(&invoker, control, &mut context, &mut held)
             .await;
-        // A preflight sends nothing, so it has no record of requests to
-        // read; only its kind's code can say it could not reach a service.
-        if let Some(status) = predicted.map_err(|e| call.other_bindings(e, false, &op, registry))? {
+        if let Some(status) = predicted? {
             return Ok(status);
         }
     }
@@ -567,8 +565,7 @@ async fn execute(
                 } else {
                     let explanation = (carrier.is_none())
                         .then(|| call.explain(&error, context.as_ref(), &sent, exchange));
-                    let unsent =
-                        unreached(&error, call.binding.source().kind(), explanation.as_ref());
+                    let unsent = unreached(&error, explanation.as_ref());
                     let mut err = terminal(
                         &error,
                         false,
@@ -599,7 +596,10 @@ async fn execute(
                     err.hints
                         .extend(call.elsewhere(explanation.as_ref(), context.as_ref()));
                     err.hints.extend(call.fetched(explanation.as_ref()));
-                    return Err(call.other_bindings(err, unsent, &op, registry));
+                    if unsent {
+                        err.hints.extend(call.other_bindings(&op, registry));
+                    }
+                    return Err(err);
                 }
             }
         }
@@ -942,41 +942,24 @@ impl Held {
     }
 }
 impl Call<'_> {
-    /// A binding that could not reach its service sent nothing, so the same
-    /// command through each of the operation's other bindings ob can invoke
-    /// is a safe next try, for a call and --preflight alike (the invoke
-    /// page's Errors), once it leaves out what was given for this source.
-    /// `unsent`: what its kind recorded of the call's requests shows it
-    /// sent nothing ([unreached]); otherwise only the kind's code can say so.
-    fn other_bindings(
-        &self,
-        mut err: Error,
-        unsent: bool,
-        op: &Operation,
-        registry: &Registry,
-    ) -> Error {
-        if !unsent && !kinds::unreachable(self.binding.source().kind(), &err.code) {
-            return err;
-        }
-        let verb = if self.opts.preflight {
-            "checks"
-        } else {
-            "calls"
-        };
+    /// A binding that could not reach its service, as what its kind
+    /// recorded of the call's requests shows ([unreached]), sent nothing,
+    /// so the same command through each of the operation's other bindings
+    /// ob can invoke is a safe next try (the invoke page's Errors), once it
+    /// leaves out what was given for this source: a hint for each.
+    fn other_bindings(&self, op: &Operation, registry: &Registry) -> Vec<String> {
         let used = self.binding.source_key();
-        err.hints.extend(
-            ordered_bindings(op)
-                .iter()
-                .filter(|b| b.key() != self.binding.key() && registry.can_invoke(b.source().kind()))
-                .map(|b| {
-                    format!(
-                        "{} {verb} it through source {}",
-                        self.opts.retry_after(b, std::iter::once(used)),
-                        text::visible(b.source_key())
-                    )
-                }),
-        );
-        err
+        ordered_bindings(op)
+            .iter()
+            .filter(|b| b.key() != self.binding.key() && registry.can_invoke(b.source().kind()))
+            .map(|b| {
+                format!(
+                    "{} calls it through source {}",
+                    self.opts.retry_after(b, std::iter::once(used)),
+                    text::visible(b.source_key())
+                )
+            })
+            .collect()
     }
     /// Where a call that could make no connection may go instead: the
     /// kind's words for the context that names another destination, and
@@ -1768,9 +1751,9 @@ impl Replaced {
 /// said in what the built-in kind that carried the call told ob of it
 /// through its hooks, `explanation`, when it told anything. A failure in
 /// carrying the call to a delegate, which `carrier` names, names the
-/// delegate's own binding, whose kind governs the code and gave the
-/// explanation. `opened`: the call itself had opened, so one that did not
-/// complete may have taken effect, which ob's sentence says.
+/// delegate's own binding, whose kind gave the explanation. `opened`: the
+/// call itself had opened, so one that did not complete may have taken
+/// effect, which ob's sentence says.
 fn terminal(
     e: &InvocationError,
     preflight: bool,
@@ -1779,17 +1762,12 @@ fn terminal(
     carrier: Option<&kinds::Carrier>,
     explanation: Option<&kinds::Explanation>,
 ) -> Error {
-    let source = binding.source();
-    let (b, kind, explanation) = match carrier {
-        Some(c) => (
-            c.subject.as_str().into(),
-            c.kind.as_str(),
-            c.explanation.as_ref(),
-        ),
-        None => (text::visible(binding.key()), source.kind(), explanation),
+    let (b, explanation) = match carrier {
+        Some(c) => (c.subject.as_str().into(), c.explanation.as_ref()),
+        None => (text::visible(binding.key()), explanation),
     };
     let (status, sentence) = match e.code() {
-        _ if unreached(e, kind, explanation) => (2, format!("{b} could not reach its service")),
+        _ if unreached(e, explanation) => (2, format!("{b} could not reach its service")),
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
         "ERR_CANCELLED" => (
@@ -1839,15 +1817,14 @@ fn terminal(
     error
 }
 /// Whether the call ending with `e` could not reach its service, so it sent
-/// nothing: the code of its kind, `kind`, says so, or what the kind told ob
-/// of it shows that none of the call's requests was sent. A refusal says so
-/// already, and a challenge or a cancellation is no failure to reach.
-fn unreached(e: &InvocationError, kind: &str, explanation: Option<&kinds::Explanation>) -> bool {
-    kinds::unreachable(kind, e.code())
-        || (!matches!(
-            e.code(),
-            "ERR_REFUSED" | "CONTEXT_REQUIRED" | "ERR_CANCELLED"
-        ) && explanation.and_then(kinds::Explanation::unsent).is_some())
+/// nothing: what its kind told ob of it shows that none of the call's
+/// requests was sent. A refusal says so already, and a challenge or a
+/// cancellation is no failure to reach.
+fn unreached(e: &InvocationError, explanation: Option<&kinds::Explanation>) -> bool {
+    !matches!(
+        e.code(),
+        "ERR_REFUSED" | "CONTEXT_REQUIRED" | "ERR_CANCELLED"
+    ) && explanation.and_then(kinds::Explanation::unsent).is_some()
 }
 async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     invocation: Invocation<F>,

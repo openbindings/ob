@@ -112,22 +112,6 @@ pub(crate) fn openapi_route(v: &openbindings::DocumentValidation, name: &str) ->
 pub(crate) fn openapi_r3_route(add: &str) -> String {
     stands_for(add)
 }
-/// For `value`, the content of `file`, that is an OpenAPI description, the
-/// route that embeds it: `add`, the ob source add command that takes the data
-/// from standard input. A description with no file to read again is read from
-/// the placeholder.
-pub(crate) fn openapi_embedding(
-    value: openbindings::JsonRef<'_>,
-    file: Option<&str>,
-    add: &str,
-) -> Option<String> {
-    let file = file.map_or("'<file>'".into(), text::document_argument);
-    is_openapi(value).then(|| stands_for(&format!("jq '{{artifact: .}}' {file} | {add}")))
-}
-fn is_openapi(value: openbindings::JsonRef<'_>) -> bool {
-    let version = value.get("openapi");
-    version.is_some_and(|version| version.as_str().is_some())
-}
 fn stands_for(command: &str) -> String {
     format!("it is an OpenAPI description, which a source of an OBI can stand for:\n    {command}")
 }

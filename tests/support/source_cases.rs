@@ -2232,6 +2232,36 @@ fn replace_keeps_a_description_the_author_wrote() {
         r.stderr
             .starts_with("replaced source api (example.openapi@1, Our tasks service, 9 KB)\n")
     );
+    // Choice 79 (e2e10-evaluator seam 3): ob cannot tell a kept description
+    // that differs from the one the kind derives now from one the kind
+    // derived from earlier data, so it keeps it and says so, naming both, and
+    // removing it takes the kind's.
+    let warning = "warning: source api keeps its description \"Our tasks service\", though example.openapi@1 now derives \"Task Manager Admin API 2.0.0\"\n\
+                   hint: to take the kind's, remove the description of source api in your editor and run the add again\n";
+    assert!(r.stderr.contains(&format!("\n{warning}")), "{}", r.stderr);
+    assert_eq!(add(fetch, &[]).stderr, format!("no change\n{warning}"));
+    assert_eq!(
+        add(fetch, &["--dry-run"]).stderr,
+        format!(
+            "no change\n{}",
+            warning.replacen(" keeps ", " would keep ", 1)
+        )
+    );
+    assert_eq!(
+        add(fetch, &["-F", "json"]).json()["warnings"][0]["message"],
+        "source api keeps its description \"Our tasks service\", though example.openapi@1 now derives \"Task Manager Admin API 2.0.0\""
+    );
+    let mut written = s.doc();
+    (written["sources"]["api"].as_object_mut().unwrap()).remove("description");
+    s.put("doc", &written.to_string());
+    let r = add(fetch, &[]);
+    assert_eq!(
+        s.doc()["sources"]["api"]["description"],
+        "Task Manager Admin API 2.0.0",
+        "{}",
+        r.stderr
+    );
+    assert!(!r.stderr.contains("warning:"), "{}", r.stderr);
 }
 #[test]
 fn a_kind_named_without_its_prefix_or_version_is_suggested() {
@@ -2283,95 +2313,6 @@ fn source_data_that_fails_the_schema_names_each_problem() {
             .ends_with("hint: ob kind example.openapi@1 shows the source-data schema\n")
     );
 }
-/// A-P3 and C-P8 of e2e10: an OpenAPI description given as the data, which the
-/// built-in kind takes embedded, gets the route ob gives for such a document
-/// wherever it reads one, as the attempt again with every option it was given.
-#[test]
-fn an_openapi_description_given_as_source_data_gets_the_route_that_embeds_it() {
-    let s = Session::new();
-    s.put("doc", EMPTY);
-    let api = r#"{"openapi":"3.1.0","info":{}}"#;
-    s.put("the api.json", api);
-    let hint = |r: Reply| {
-        let stderr = r.code(2).stderr;
-        let (head, hint) = stderr.split_once("hint: ").unwrap();
-        assert!(
-            head.starts_with(
-                "error: example.openapi@1: source data does not satisfy the kind's schema\n  at /"
-            ),
-            "{stderr}"
-        );
-        hint.strip_prefix(
-            "it is an OpenAPI description, which a source of an OBI can stand for:\n    ",
-        )
-        .unwrap_or_else(|| panic!("{stderr}"))
-        .to_owned()
-    };
-    let add = |obi: &str, data: &str, more: &[&str], input: &str| {
-        let args = [
-            "add",
-            obi,
-            "x y",
-            "--kind",
-            "example.openapi@1",
-            "--data",
-            data,
-        ];
-        s.stdin(&[&args[..], more].concat(), input)
-    };
-    // The key breaks the name grammar only in a document that meets it.
-    s.put("doc", &EMPTY.replace("{}", r#"{"x y":{}}"#));
-    assert_eq!(
-        hint(add("doc", "@the api.json", &[], "")),
-        "jq '{artifact: .}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data -\n"
-    );
-    assert_eq!(
-        hint(add(
-            "doc",
-            "@the api.json",
-            &[
-                "--replace",
-                "--yes",
-                "--dry-run",
-                "-F",
-                "json",
-                "--context",
-                "@ctx"
-            ],
-            ""
-        )),
-        format!(
-            "jq '{{artifact: .}}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data - --replace --yes --dry-run -F json --context {}\n",
-            at("ctx")
-        )
-    );
-    for (data, input) in [("-", api), (api, "")] {
-        assert_eq!(
-            hint(add("doc", data, &[], input)),
-            "jq '{artifact: .}' '<file>' | ob source add doc 'x y' --kind example.openapi@1 --data -\n"
-        );
-    }
-    // Both read again: the document, and context pasted on standard input.
-    assert_eq!(
-        hint(add("-", "@the api.json", &[], &s.text("doc"))),
-        "jq '{artifact: .}' 'the api.json' | ob source add '<obi>' 'x y' --kind example.openapi@1 --data -\n"
-    );
-    assert_eq!(
-        hint(add("doc", "@the api.json", &["--context", "-"], "{}")),
-        format!(
-            "jq '{{artifact: .}}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data - --context {}\n",
-            at("FILE")
-        )
-    );
-    // Any other data is shown the schema, under any kind.
-    for (kind, data) in [("example.openapi@1", r#"{"openapi":3}"#), ("forms@1", api)] {
-        let r = s.cmd(&["add", "doc", "x", "--kind", kind, "--data", data]);
-        assert!(r.code(2).stderr.ends_with(&format!(
-            "hint: ob kind {kind} shows the source-data schema\n"
-        )));
-    }
-}
-
 #[test]
 fn output_reaches_a_terminal_in_the_order_written() {
     let s = Session::new();

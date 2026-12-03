@@ -304,7 +304,7 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
     },
     "b": {"input": {"type": "integer"}, "examples": {"two": {"input": "x", "output": 1}}}
   },
-  "sources": {"api": {"kind": "example.openapi@1", "data": 5}},
+  "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": 5}},
   "bindings": {"b.api": {"operation": "b", "source": "api", "data": {"target": 7}}}
 }
 "#;
@@ -472,7 +472,7 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
 fn source_reports_satisfy_their_published_schemas_and_a_check_has_no_change() {
     let artifact: Value = parse(include_str!("fixtures/sources/v1.json"));
     let doc = json!({"openbindings":"0.2.0","operations":{},
-        "sources":{"api":{"kind":"example.openapi@1","data":{"artifact":artifact}}}})
+        "sources":{"api":{"kind":"local.openapi-3.1.r3","data":{"document":artifact}}}})
     .to_string();
     let base = "https://reports.test/1/";
     let set = ExternalSchemas::new(
@@ -528,7 +528,7 @@ fn source_reports_satisfy_their_published_schemas_and_a_check_has_no_change() {
             "{args:?}: {out}"
         );
     }
-    let replaced = json!({"artifact": artifact}).to_string();
+    let replaced = json!({"document": artifact}).to_string();
     let d = dir();
     fs::write(d.path().join("doc.obi.json"), &doc).unwrap();
     fs::write(d.path().join("data.json"), &replaced).unwrap();
@@ -538,7 +538,7 @@ fn source_reports_satisfy_their_published_schemas_and_a_check_has_no_change() {
         "doc.obi.json",
         "api",
         "--kind",
-        "example.openapi@1",
+        "local.openapi-3.1.r3",
         "--replace",
         "--data",
         "@data.json",

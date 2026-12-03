@@ -78,7 +78,7 @@ fn removed_commands_get_a_fixed_hint() {
         ),
         (vec!["source", "status", "x"], "ob source pull --check"),
         (
-            vec!["kind", "check", "example.openapi@1"],
+            vec!["kind", "check", "local.openapi-3.1.r3"],
             "ob kind lists what this ob supports",
         ),
         (
@@ -188,11 +188,11 @@ fn removed_service_commands_get_the_drafted_hint() {
             "ob kind lists the kinds; ob kind <kind> describes one",
         ),
         (
-            vec!["kind", "describe", "example.openapi@1"],
+            vec!["kind", "describe", "local.openapi-3.1.r3"],
             "ob kind lists the kinds; ob kind <kind> describes one",
         ),
         (
-            vec!["kind", "check", "example.openapi@1"],
+            vec!["kind", "check", "local.openapi-3.1.r3"],
             "ob kind lists what this ob supports; ob kind <kind> describes a kind",
         ),
         (
@@ -815,7 +815,7 @@ fn the_exit_codes_topic_says_a_bare_pull_can_write_before_exiting_four() {
     let path = dir.path();
     let document = serde_json::json!({
         "openbindings":"0.2.0", "operations":{}, "sources":{
-            "api":{"kind":"example.openapi@1","data":{"artifact":{
+            "api":{"kind":"local.openapi-3.1.r3","data":{"document":{
                 "openapi":"3.1.0", "info":{"title":"Fixture","version":"1"},
                 "paths":{"/hello":{"get":{"operationId":"hello","responses":{
                     "200":{"description":"OK","content":{"application/json":{

@@ -10,11 +10,12 @@ Start here:
   ob init tasks.obi.json --name "Task Manager"
                                             start a document
   ob source add tasks.obi.json httpApi      add a source (the built-in OpenAPI
-                                            kind is a preview)
+                                            kinds are previews)
   ob source pull tasks.obi.json             pull its operations in
   ob show tasks.obi.json                    see what a document describes
   ob validate tasks.obi.json                check that it conforms
-  ob invoke tasks.obi.json createTask --input '{"title":"Plan the release"}'
+  ob invoke tasks.obi.json createTask \
+      --input '{"body":{"title":"Plan the release"}}'
                                             call one of its operations
 
 Write and change a document in any editor; ob validate checks the result

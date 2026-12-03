@@ -71,10 +71,10 @@ Examples:
   # Start from the operations of a shared contract
   ob init tasks.obi.json && ob merge tasks.obi.json acme-tasks.obi.json
 
-  # Start from an OpenAPI description, with the built-in kind (a preview)
+  # Start from an OpenAPI description, with a built-in kind (a preview)
   ob init tasks.obi.json --name "Task Manager" \
-    && ob source add tasks.obi.json httpApi --kind example.openapi@1 \
-         --data '{"fetch":"https://api.example.com/openapi.json"}' \
+    && ob source add tasks.obi.json httpApi \
+         --from https://api.example.com/openapi.json \
     && ob source pull tasks.obi.json httpApi
 
 Exit status:

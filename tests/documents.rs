@@ -1710,7 +1710,7 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
     let refused = format!(
         "error: package.json declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n{hint}"
     );
-    let api = r#"{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{}}}"#;
+    let api = r#"{"document":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{}}}"#;
     for args in [
         vec!["bundle", "package.json"],
         vec!["bundle", "package.json", "--dry-run"],
@@ -1721,7 +1721,7 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
             "package.json",
             "s",
             "--kind",
-            "example.openapi@1",
+            "local.openapi-3.1.r3",
             "--data",
             api,
         ],
@@ -1786,7 +1786,7 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
 fn edits_write_newlines_in_strings_as_short_escapes() {
     let d = Dir::new();
     d.put("p.obi.json", MIN);
-    let api = r#"{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{"/a":{"get":{"operationId":"getA","summary":"List tasks","description":"Returns every task.","responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"type":"string"}}}}}}}}}}"#;
+    let api = r#"{"document":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{"/a":{"get":{"operationId":"getA","summary":"List tasks","description":"Returns every task.","responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"type":"string"}}}}}}}}}}"#;
     d.run(
         &[
             "source",
@@ -1794,7 +1794,7 @@ fn edits_write_newlines_in_strings_as_short_escapes() {
             "p.obi.json",
             "s",
             "--kind",
-            "example.openapi@1",
+            "local.openapi-3.1.r3",
             "--data",
             api,
         ],
@@ -1944,9 +1944,9 @@ fn a_document_on_one_line_stays_on_it_until_fmt() {
 
     // A source and a pull, into maps that are absent, then into ones that
     // hold entries; the report lays its values out as every report does.
-    let api = r#"{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{"/a":{"get":{"operationId":"getA","responses":{"200":{"description":"ok"}}}}}}}"#;
+    let api = r#"{"document":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{"/a":{"get":{"operationId":"getA","responses":{"200":{"description":"ok"}}}}}}}"#;
     let add = |key: &str| {
-        let kind = "example.openapi@1";
+        let kind = "local.openapi-3.1.r3";
         d.run(
             &[
                 "source",
@@ -1968,7 +1968,7 @@ fn a_document_on_one_line_stays_on_it_until_fmt() {
     assert_eq!(
         added,
         format!(
-            "{},\"sources\":{{\"s\":{{\"kind\":\"example.openapi@1\",\"data\":{api},\"description\":\"T 1\"}}}}}}\n",
+            "{},\"sources\":{{\"s\":{{\"kind\":\"local.openapi-3.1.r3\",\"data\":{api}}}}}}}\n",
             &one[..one.len() - 1]
         )
     );
@@ -1997,12 +1997,12 @@ fn a_document_on_one_line_stays_on_it_until_fmt() {
     assert_eq!(pulled.lines().count(), 1, "{pulled}");
     assert!(
         pulled.contains(
-            r##""getA.s":{"operation":"getA","source":"s","data":{"target":"#/paths/~1a/get"}}"##
+            r##""getA.s":{"operation":"getA","source":"s","data":{"path":"/a","method":"get","input":{}}}"##
         ),
         "{pulled}"
     );
-    // As jq -c writes it: no space but the one in each source's description.
-    assert_eq!(pulled.replace("\"T 1\"", "").matches(' ').count(), 0);
+    // As jq -c writes it: no space.
+    assert_eq!(pulled.matches(' ').count(), 0);
     d.run(&["validate", "pull.json"], "").code(0);
 }
 

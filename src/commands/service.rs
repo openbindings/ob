@@ -67,12 +67,12 @@ that embeds them, through ob show for a document read from a URL.
 Errors: an error's message goes to standard error and, when the failure has
 a code, ends with it: one the interfaces define for the call, such as
 ERR_BINDING_NOT_FOUND or CONTEXT_REQUIRED; one the kind defines, such as
-example.openapi.unreachable when the built-in kind could not reach the
-service (exit 2, nothing sent; hints give the other bindings); or one of
-ob's own, such as ERR_DOCUMENT_UNREADABLE. ob help interfaces lists all but
-the kind's. Bad arguments, and input or context ob cannot read before the
-call, have none (exit 2). The binding that carried the call is named on
-standard error, so a script knows where to store context.
+openbindings.openapi.status for an error status the binding does not map;
+or one of ob's own, such as ERR_DOCUMENT_UNREADABLE. ob help interfaces
+lists all but the kind's. When the service cannot be reached, hints give
+the other bindings. Bad arguments, and input or context ob cannot read
+before the call, have none (exit 2). The binding that carried the call is
+named on standard error, so a script knows where to store context.
 
 --frames prints every frame of the call on standard output instead of the
 output values, one JSON object per line, as the interfaces define them and
@@ -278,8 +278,8 @@ so a CI job can use a throwaway store.
 Stored context and --context are never sent to a delegate, which
 acquires its own context (ob delegate --help), so context stored for a
 source whose kind ob supports only through a delegate is never used. A
-delegate reached through the built-in kind, over HTTP, cannot ask for
-context either: that kind carries none of a delegate's own errors, and an
+delegate reached through the built-in kinds, over HTTP, cannot ask for
+context either: those kinds carry none of a delegate's own errors, and an
 API that needs context makes the delegate one ob could not ask. In CI,
 configure the delegate's own context.
 
@@ -500,19 +500,21 @@ check, its pull and a call under it do, the schemas of its data, and the
 provider ob would use for each job.
 
 A kind is the exact string a source carries to say how its data and its
-bindings' data are read. Kinds are compared whole: example.openapi@1 and
-example.openapi@2 are unrelated kinds, and so are two strings that differ
-only in case. Support is per exact kind and per operation, built in or
-through a delegate: check (ob source add), pull (ob source pull) and
-invoke (ob invoke) are supported separately, so ob may support a kind for
-invoke and not for pull (ob help interfaces says where the names come
+bindings' data are read. Kinds are compared whole: local.openapi-3.1.r3
+and local.openapi-3.0.r3 are unrelated kinds, and so are two strings that
+differ only in case. Support is per exact kind and per operation, built
+in or through a delegate: check (ob source add), pull (ob source pull)
+and invoke (ob invoke) are supported separately, so ob may support a kind
+for invoke and not for pull (ob help interfaces says where the names come
 from). ob kind reports what this installation can do with a kind; it
 never judges a document, which may use any kind.
 
-This ob has one kind built in, example.openapi@1, for OpenAPI 3.1
-documents and the HTTP APIs they describe. It is a preview: how its
-operations take input, report error responses and use credentials may
-change. Other kinds come through delegates (ob delegate --help).
+This ob has two kinds built in, local.openapi-3.1.r3 for OpenAPI 3.1
+documents and local.openapi-3.0.r3 for OpenAPI 3.0 documents, and the
+HTTP APIs they describe. They are previews under private names: how
+their operations take input, report error responses and use credentials
+may change, and a changed kind takes a new name. Other kinds come
+through delegates (ob delegate --help).
 
 Listing. Each kind is shown with the operations it is supported for and
 whether that support is built in or comes from a delegate, given by its
@@ -536,11 +538,12 @@ its check (ob source add asks before a check that executes), its pull
 (ob invoke asks before a call that executes); then its source-data
 schema and its binding-data schema, which ob source add prompts from and
 ob validate --kinds checks against. An agent fills them as it fills any
-JSON Schema. The built-in example.openapi@1 says (built in, preview),
-what may change, how an operation's input maps onto a request (a single
-path parameter is the input itself; several parameters and a body form
-one object) and how responses map onto its output (declared error
-statuses are outputs).
+JSON Schema. The built-in OpenAPI kinds say (built in, preview), how an
+operation's input becomes a request (the native request of path, query,
+header, cookie and body, or a member map in the binding naming the input
+member for each part) and how responses become its output (a 2xx's
+content; another status fails the call unless the binding's failure
+lists it).
 
 Last, for each job, pull and invoke, the provider ob would use and why,
 under the rule in ob delegate --help: the only one that supports the
@@ -571,7 +574,7 @@ not be asked, ob cannot answer: it prints no report, warns about the
 delegate, and exits 4 with an error.
 
 Arguments:
-  <kind>    An exact kind, such as example.openapi@1; without one, ob
+  <kind>    An exact kind, such as local.openapi-3.1.r3; without one, ob
             lists the kinds it supports
 
 Options:
@@ -582,11 +585,11 @@ Examples:
   # Every kind this ob supports, and for what
   ob kind
 
-  # The built-in kind (a preview): what it reads, does and stores
-  ob kind example.openapi@1
+  # A built-in kind (a preview): what it reads, does and stores
+  ob kind local.openapi-3.1.r3
 
   # Its source-data schema, which ob source add prompts from
-  ob kind example.openapi@1 -F json | jq .sourceData
+  ob kind local.openapi-3.1.r3 -F json | jq .sourceData
 
   # The kinds ob can invoke, for a script
   ob kind -F json | jq -r \
@@ -628,8 +631,8 @@ ob consults the descriptor of the one it would pull the kind with, or,
 where nothing pulls it, invoke it with.
 
 ob reaches a delegate by calling the operations its OBI declares, through
-bindings of a kind ob invokes built in. The built-in example.openapi@1
-carries one value each way per call, so an HTTP API it describes can serve
+bindings of a kind ob invokes built in. The built-in OpenAPI kinds carry
+one value each way per call, so an HTTP API they describe can serve
 every operation of the pull job, and the Kind Descriptor and
 preflightBinding operations of the invoke job, but not invokeBinding,
 which exchanges a stream of frames. ob delegate add refuses a registration
@@ -734,8 +737,8 @@ Stored context and --context never go to a delegate: they are for ob's
 own calls only, because the interfaces forbid choosing a secret's
 recipient by delegate preference or registration. A delegate acquires
 its own context, so context stored for a source whose kind only a
-delegate supports is never used. One reached through the built-in kind,
-over HTTP, cannot ask for context: that kind carries none of the
+delegate supports is never used. One reached through the built-in kinds,
+over HTTP, cannot ask for context: those kinds carry none of the
 delegate's own errors, and an API that needs context makes it a delegate
 ob could not ask. In CI, configure the delegate's own context. A delegate
 that pulls receives the whole document, every source's data included.

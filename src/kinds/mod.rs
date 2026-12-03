@@ -1,11 +1,12 @@
 //! Kind providers for `ob source`, `ob binding`, and `ob invoke`.
 //!
-//! Build a registry with [registry]. [Registry::iter] lists one row per
-//! provider and exact kind, in registration order. [Registry::get] selects
-//! the descriptor and source checker of the winning pull provider, or the
-//! winning invoke provider if nobody pulls. [Registry::for_invoke] selects
-//! the invoke job independently. Higher preference wins within a job, then
-//! built in at a tie, then registration order. Built-in preference is zero.
+//! Build a registry with [registry_with_openapi]. [Registry::iter] lists one
+//! row per provider and exact kind, in registration order. [Registry::get]
+//! selects the descriptor and source checker of the winning pull provider,
+//! or the winning invoke provider if nobody pulls. [Registry::for_invoke]
+//! selects the invoke job independently. Higher preference wins within a
+//! job, then built in at a tie, then registration order. Built-in
+//! preference is zero.
 //!
 //! [Provider::origin] returns `"built-in"` or the delegate's registration ID.
 //! The role accessors return the SDK roles themselves. Import
@@ -37,7 +38,6 @@ mod diagnosed;
 mod exchange;
 mod input;
 mod invoke;
-mod openapi;
 mod openapi_r3;
 mod provider;
 
@@ -49,9 +49,6 @@ pub use provider::{
     BindingCheck, BindingProblem, Carrier, Explained, Explanation, KindFailure, KindRefusal,
     Provider, ProviderError, Uncallable, Unchecked, explanation, invocation_error, kind_code,
 };
-
-/// The built-in kind whose sources stand for OpenAPI descriptions.
-pub const OPENAPI: &str = openapi::KIND;
 
 #[derive(Clone, Default)]
 pub struct Registry {
@@ -136,39 +133,14 @@ impl Cause {
     }
 }
 
-pub fn registry() -> Registry {
-    let mut registry = Registry::default();
-    // One HTTP request and its response: a call rejects a second input and
-    // emits at most one output (docs/kinds/example.openapi@1.md, sections 2
-    // and 4). A response is that output or an error of the kind's own, so a
-    // call carries no error of the operation's.
-    registry.register(openapi::provider().marked_one_value().marked_own_errors());
-    registry
-}
-
-/// The CLI's built-ins, with its host policy for the OpenAPI adapter.
+/// The CLI's built-ins, the OpenAPI kinds, with its host policy for the
+/// adapter and `transport` carrying their requests.
 pub fn registry_with_openapi<T: openbindings_openapi::Transport + 'static>(
     transport: T,
 ) -> Registry {
-    let mut registry = registry();
+    let mut registry = Registry::default();
     openapi_r3::register(&mut registry, transport);
     registry
-}
-
-/// Whether `code`, from a failure of `kind`, is the built-in kind's for a
-/// connection that could not be made, so nothing was sent
-/// (docs/kinds/example.openapi@1.md). A kind's code means what that kind
-/// defines, so it is read with the kind.
-pub fn unreachable(kind: &str, code: &str) -> bool {
-    openapi::unreachable(kind, code)
-}
-
-/// Whether `code`, from a failed call under a kind ob invokes built in, is
-/// that kind's for a complete response the operation does not declare: the
-/// service was reached and answered, in its own words
-/// (docs/kinds/example.openapi@1.md).
-pub fn responded(code: &str) -> bool {
-    openapi::responded(code)
 }
 
 impl Registry {

@@ -468,8 +468,7 @@ fn strings<I: IntoIterator<Item = impl AsRef<str>>>(items: I) -> Json {
 /// as the binding carrying the call reported it, with the registration to
 /// look at, as for a kind a delegate could not describe, unless the delegate
 /// itself answered with an error, or that the delegate could not be asked
-/// ([unasked]). What the kind reads is the next step, except where the
-/// service could not be reached.
+/// ([unasked]). What the kind reads is the next step.
 fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static str) -> Error {
     if let Some(error) = unasked(error, provider) {
         return error;
@@ -495,11 +494,7 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
     };
     let kind = provider.kind();
     let code = crate::kinds::kind_code(error).unwrap_or_default();
-    let error = Error::usage(message).coded(code);
-    if crate::kinds::unreachable(kind, code) {
-        return error;
-    }
-    error.hint(format!(
+    Error::usage(message).coded(code).hint(format!(
         "ob kind {} shows what the kind reads",
         text::shell(kind)
     ))

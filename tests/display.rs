@@ -193,7 +193,7 @@ fn an_edits_diff_its_report_and_its_document() {
     let pulled = json!({
         "openbindings": "0.2.0",
         "operations": {},
-        "sources": {"api": {"kind": "example.openapi@1", "data": {"artifact": api("http://x.invalid")}}}
+        "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api("http://x.invalid")}}}
     });
     dir.put("pull.obi.json", &pulled);
     dir.check(&["source", "pull", "pull.obi.json", "--dry-run"], "", 0);
@@ -202,9 +202,10 @@ fn an_edits_diff_its_report_and_its_document() {
     dir.check(&report, "", 0);
 }
 
-/// An OpenAPI description with hidden characters in what it says and answers.
+/// An OpenAPI description with hidden characters in what it says and answers,
+/// and in the name of the security scheme a challenge names.
 fn api(server: &str) -> Value {
-    let secured = json!([{"key": []}]);
+    let secured = json!([{ hidden(): [] }]);
     let answer = json!({"200": {"description": "ok", "content": {"application/json": {
         "schema": {"type": "object"}
     }}}});
@@ -213,7 +214,7 @@ fn api(server: &str) -> Value {
         "info": {"title": "Hidden", "version": "1"},
         "servers": [{"url": server}],
         "components": {"securitySchemes": {
-            "key": {"type": "apiKey", "in": "header", "name": "X-Key", "description": hidden()}
+            hidden(): {"type": "apiKey", "in": "header", "name": "X-Key", "description": hidden()}
         }},
         "paths": {
             "/list": {"get": {"operationId": "list", "description": hidden(), "responses": answer}},
@@ -247,22 +248,25 @@ fn values_frames_and_preflight() {
     });
     let dir = Dir::new();
     let binding = |path: &str| {
-        let target = format!("#/paths/~1{path}/get");
-        json!({"operation": path, "source": "api", "data": {"target": target}})
+        let data = json!({"path": format!("/{path}"), "method": "get"});
+        json!({"operation": path, "source": "api", "data": data})
     };
     dir.put(
         "doc.obi.json",
         &json!({
             "openbindings": "0.2.0",
             "operations": {"list": {}, "secret": {}},
-            "sources": {"api": {"kind": "example.openapi@1", "data": {"artifact": api(&origin)}}},
+            "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api(&origin)}}},
             "bindings": {"list.api": binding("list"), "secret.api": binding("secret")}
         }),
     );
     let call = ["invoke", "doc.obi.json"];
     dir.check(&[&call[..], &["list"]].concat(), "", 0);
     let frames = dir.check(&[&call[..], &["list", "--frames"]].concat(), "", 0);
-    assert!(frames.starts_with("{\"kind\":\"output\""), "{frames}");
+    assert!(
+        (frames.lines()).any(|frame| frame.starts_with("{\"kind\":\"output\"")),
+        "{frames}"
+    );
     // The error frame, whose data is the kind's, and the answer of a
     // preflight, which is the same challenge.
     let error = dir.check(&[&call[..], &["secret", "--frames"]].concat(), "", 3);

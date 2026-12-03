@@ -168,7 +168,7 @@ fn both_editions_add_pull_describe_and_are_suggested() {
         fs::remove_file(work.0.path().join("sample.obi.json")).unwrap();
     }
     let described = work.run(&["kind", "openapi"], 1);
-    for kind in ["example.openapi@1", KIND_31, KIND_30] {
+    for kind in [KIND_31, KIND_30] {
         assert!(notes(&described).contains(&format!("did you mean {kind}?")));
     }
     work.run(&["init", "sample.obi.json"], 0);
@@ -221,6 +221,103 @@ fn raw_openapi_hints_use_the_edition_of_the_description() {
         notes(&added).contains("ob source add sample.obi.json api --from raw.json"),
         "{}",
         notes(&added)
+    );
+}
+
+/// A-P3 and C-P8 of e2e10: an OpenAPI description given as the data gets
+/// the route ob gives for such a document wherever it reads one, --from the
+/// file it was read from, standard input again, or `<file>` where neither
+/// was, as the attempt again with every option it was given. Other data is
+/// shown the schema.
+#[test]
+fn a_description_given_as_source_data_gets_the_route_that_embeds_it() {
+    // `@<file>` as a hint gives it: quoted on Windows, where PowerShell
+    // reads a leading @ as splatting.
+    let at = |file: &str| {
+        if cfg!(windows) {
+            format!("'@{file}'")
+        } else {
+            format!("@{file}")
+        }
+    };
+    let work = Work::new();
+    let api = r#"{"openapi":"3.1.0","info":{}}"#;
+    work.file("the api.json", api);
+    work.file("ctx", "{}");
+    // The key breaks the name grammar only in a document that meets it.
+    let doc = r#"{"openbindings":"0.2.0","operations":{"x y":{}}}"#;
+    work.file("doc", doc);
+    let route = |output: Output| {
+        let said = notes(&output);
+        let (head, hint) = said.split_once("hint: ").unwrap();
+        let refused =
+            format!("error: {KIND_31}: source data does not satisfy the kind's schema\n  at /");
+        assert!(head.starts_with(&refused), "{said}");
+        hint.strip_prefix(
+            "it is an OpenAPI description, which a source of an OBI can stand for:\n    ",
+        )
+        .unwrap_or_else(|| panic!("{said}"))
+        .to_owned()
+    };
+    let add = |obi: &str, data: &str, more: &[&str], input: &str| {
+        let args = [
+            "source", "add", obi, "x y", "--kind", KIND_31, "--data", data,
+        ];
+        route(work.filter(&[&args[..], more].concat(), input.as_bytes(), 2))
+    };
+    assert_eq!(
+        add("doc", "@the api.json", &[], ""),
+        "ob source add doc 'x y' --from 'the api.json'\n"
+    );
+    let options = [
+        "--replace",
+        "--yes",
+        "--dry-run",
+        "-F",
+        "json",
+        "--context",
+        "@ctx",
+    ];
+    assert_eq!(
+        add("doc", "@the api.json", &options, ""),
+        format!(
+            "ob source add doc 'x y' --from 'the api.json' --replace --yes --dry-run -F json --context {}\n",
+            at("ctx")
+        )
+    );
+    assert_eq!(
+        add("doc", "-", &[], api),
+        "ob source add doc 'x y' --from -\n"
+    );
+    assert_eq!(
+        add("doc", api, &[], ""),
+        "ob source add doc 'x y' --from '<file>'\n"
+    );
+    // Both read again: the document, and context pasted on standard input.
+    assert_eq!(
+        add("-", "@the api.json", &[], doc),
+        "ob source add '<obi>' 'x y' --from 'the api.json'\n"
+    );
+    assert_eq!(
+        add("doc", "@the api.json", &["--context", "-"], "{}"),
+        format!(
+            "ob source add doc 'x y' --from 'the api.json' --context {}\n",
+            at("FILE")
+        )
+    );
+    let other = r#"{"openapi":3}"#;
+    let shown = work.run(
+        &[
+            "source", "add", "doc", "x", "--kind", KIND_31, "--data", other,
+        ],
+        2,
+    );
+    assert!(
+        notes(&shown).ends_with(&format!(
+            "hint: ob kind {KIND_31} shows the source-data schema\n"
+        )),
+        "{}",
+        notes(&shown)
     );
 }
 
@@ -1346,10 +1443,10 @@ fn from_refuses_editions_without_a_kind_composite_keys_and_other_kinds() {
         notes(&disagreed)
     );
     let mut args = add_from("doc.obi.json", "api", "missing.yaml");
-    args.extend(["--kind".into(), "example.openapi@1".into()]);
+    args.extend(["--kind".into(), "example.grpc@1".into()]);
     let other = run_owned(&work, &args, 2);
     assert!(
-        notes(&other).contains("give the data of example.openapi@1 with --data"),
+        notes(&other).contains("give the data of example.grpc@1 with --data"),
         "{}",
         notes(&other)
     );

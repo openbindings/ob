@@ -1,42 +1,47 @@
-example.openapi@1 (built in, preview)
-  An OpenAPI 3.1 document and the HTTP API it describes, supported here as a
-  preview: how its operations take input, report error responses and use
-  credentials may change. Each operation in the document becomes an
-  operation, and a binding's data points at its path item and method.
-  An embedded document is the source: nothing is re-fetched for it.
-
-  Input: an operation with a request body and no parameters takes the body
-  itself. One with a single path parameter and no body takes that
-  parameter's value itself, such as "t_1" for /tasks/{id}, not an object.
-  Any other takes one object, with each parameter under its own name and the
-  body under body; one with neither takes an empty object or no input.
-
-  Output: the body of each response the operation declares, error statuses
-  included, so a declared 404 body is the call's output and the call
-  succeeds. A status the operation does not declare, or a body where it
-  declares none, fails the call.
-
-  Specification: https://openbindings.com/kinds/openapi-3.1
+local.openapi-3.1.r3 (built in, preview)
+  OpenAPI 3.1 descriptions, read under OpenAPI 3.1.2. A source embeds the
+  entry document, optionally with its location; a binding names one
+  operation by its exact Paths key and lowercase method, with the request
+  media when the declarations do not decide it. The operation's input is the
+  native HTTP request {path, query, header, cookie, body}, or a member map
+  in the binding names the input member that fills each slot.
+  Context selects the server and security and holds credentials:
+  server.url names one of the operation's declared servers by its URL as
+  written, and server.variables gives that server's variables their values
+  by name, in place of their defaults. server.baseUrl, an absolute http or
+  https URL with no userinfo, query or fragment, replaces the declared
+  servers, so a call reaches the service when a sole declared server is
+  wrong or a placeholder. security names the security alternative by its
+  scheme names, and credentials holds each credential under the
+  destination's canonical origin, then its scheme name. A private kind of
+  the OpenBindings OpenAPI adapter, not a published standard.
 
 Supports   check, pull, invoke
-Check      fetches the OpenAPI document when asked to embed it, or confirms
-           it is served at origin; sends no other request (executes nothing
-           on this machine)
-Pull       reads the embedded document, or fetches the one at origin;
-           sends no other request (executes nothing on this machine)
-Invoke     sends the HTTP request the binding's path item and method
-           describe to the document's first server; a document at origin is
-           read afresh for each call, and the request then goes only to that
-           origin unless context names the API origin (executes nothing on
-           this machine)
+Check      Reads the embedded document and the resources this provider was
+           configured with, and returns the source unchanged; it fetches
+           nothing. (executes nothing on this machine)
+Pull       Reads the embedded document and the configured resources,
+           and proposes one operation and binding for each operation it can
+           represent; it fetches nothing. (executes nothing on this machine)
+Invoke     Sends one HTTP request to a server the document declares, or to a
+           base URL the caller's context supplies at server.baseUrl,
+           through the host's transport, plus the redirects it follows,
+           with credentials only for the destination's origin. A server
+           variable the document declares without enum takes the value the
+           caller's context supplies at server.variables, so the caller can
+           choose the host. (executes nothing on this machine)
 
-Source data (one of)
-  Reference the document at a URL         origin: uri
-  Embed the document fetched from a URL   fetch: uri
-  Embed a document you have               artifact: object
+Source data
+  document: JSON   The entry OpenAPI 3.1 document, embedded as a JSON object, or as a string of JSON or YAML text.
+  location: string   An absolute URI with no fragment: the entry document's retrieval URI and the base for its relative references and relative server URLs. Beside a document it is never dereferenced; alone, the entry document is the one obtained from it.
 
 Binding data
-  target: string   A JSON Pointer to the path item and method, after #, such as #/paths/~1tasks~1{id}/get
+  failure: JSON   Which final non-2xx responses become output values.
+  input: JSON   How the operation's input becomes the native request. Without it, the input is the native request.
+  media: string   The concrete media type the request content is sent as, with no boundary parameter, matched to the most specific declared key. Needed only when the declarations do not decide it.
+  method: JSON   A lowercase Path Item method key.
+  output: JSON   How a final 2xx response becomes the output value. Without it, the content's value is the output value.
+  path: string   An exact key of the document's Paths Object.
 
 JOB      PROVIDER   REASON
 pull     built in   the only one that supports the kind
