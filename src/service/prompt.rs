@@ -751,11 +751,15 @@ async fn choose(member: Option<&str>, items: &[String]) -> Result<usize> {
         .collect::<Vec<_>>();
     let named = member.map_or(String::new(), |m| format!("{}: ", text::visible(m)));
     writeln!(crate::output::stderr(), "  {named}{}", choices.join("   "))?;
+    let mut again = false;
+    let shown = text::visible(member.unwrap_or("the choice"));
     loop {
-        let chosen = line("> ", false)
-            .await?
-            .trim()
-            .parse::<usize>()
+        let answer = line("> ", false).await?;
+        if answer.trim().is_empty() {
+            empty(&shown, &mut again)?;
+            continue;
+        }
+        let chosen = answer.trim().parse::<usize>()
             .ok()
             .and_then(|n| n.checked_sub(1))
             .filter(|n| *n < items.len());
