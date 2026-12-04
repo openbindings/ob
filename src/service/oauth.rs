@@ -39,6 +39,17 @@ pub(super) fn offers_sign_in(annotation: &Value) -> bool {
         None => endpoint(given("metadataUrl")).is_ok(),
     }
 }
+pub(super) fn has_http_endpoint(annotation: &Value) -> bool {
+    ["authorizationUrl", "metadataUrl", "tokenUrl"]
+        .iter()
+        .any(|key| {
+            annotation
+                .get(key)
+                .and_then(Value::as_str)
+                .and_then(|s| Url::parse(s).ok())
+                .is_some_and(|url| url.scheme() == "http")
+        })
+}
 /// The hosts a sign-in under `annotation` reaches first, each once, in the
 /// order ob reaches them: the authorization and token endpoints it gives, and
 /// the metadata it reads for one it does not give. A host is shown with its

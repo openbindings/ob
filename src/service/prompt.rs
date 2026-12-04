@@ -1059,8 +1059,8 @@ async fn property(
         // asked only where the annotation gives what a browser sign-in
         // needs: a client-credentials server, say, takes no browser.
         let read: Option<serde_json::Value> = serde_json::from_str(ann.text()).ok();
-        if let Some(annotation) = read.filter(oauth::offers_sign_in) {
-            let hosts = oauth::hosts(&annotation);
+        if let Some(annotation) = read.as_ref().filter(|a| oauth::offers_sign_in(a)) {
+            let hosts = oauth::hosts(annotation);
             let at = match hosts.as_slice() {
                 [] => String::new(),
                 hosts => format!(" at {}", text::visible(&text::series(hosts, "and"))),
@@ -1070,12 +1070,17 @@ async fn property(
                 false,
             )
             .await?
-                && let Some(token) = oauth::acquire(&annotation).await?
+                && let Some(token) = oauth::acquire(annotation).await?
             {
                 return Ok(Some(quoted(&token)));
             }
             // Declined, or the browser did not finish: the token can still
             // be typed.
+        } else if read.as_ref().is_some_and(oauth::has_http_endpoint) {
+            writeln!(
+                crate::output::stderr(),
+                "  browser sign-in needs an HTTPS endpoint"
+            )?;
         }
     }
     if let Some(described) = described {
