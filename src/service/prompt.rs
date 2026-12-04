@@ -1076,10 +1076,12 @@ async fn property(
             }
             // Declined, or the browser did not finish: the token can still
             // be typed.
-        } else if read.as_ref().is_some_and(oauth::has_http_endpoint) {
+        } else {
+            // The built-in kind omits HTTP URLs from its annotation. The
+            // prerequisite still explains why this challenge offers no sign-in.
             writeln!(
                 crate::output::stderr(),
-                "  browser sign-in needs an HTTPS endpoint"
+                "  browser sign-in needs an HTTPS authorization or metadata endpoint"
             )?;
         }
     }
