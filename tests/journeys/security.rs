@@ -181,12 +181,13 @@ fn redirected_operations() {
                 moved(status, format!("{origin}/back")),
             );
             start.expect(Wire::new("GET", "/back", "*/*"), Reply::new(204, ""));
-            call(
+            let returned = call(
                 &j,
                 "read",
                 &["--input", &json!({"X-Label":HEADER}).to_string()],
                 0,
             );
+            assert!(!returned.err.contains("content from"));
             start.expect(
                 bearer(Wire::new("POST", "/items", "*/*").body(JSON, "8")),
                 moved(status, format!("{}/new", other.url)),
@@ -196,7 +197,13 @@ fn redirected_operations() {
                     .says(&["confirmation at a terminal"]);
             } else {
                 other.expect(Wire::new("GET", "/new", "*/*"), Reply::new(204, ""));
-                call(&j, "write", &["--input", r#"{"body":8}"#], 0);
+                let report = call(&j, "write", &["--input", r#"{"body":8}"#], 0);
+                let note = format!(
+                    "content from {}, where a redirect from {origin} led",
+                    other.url
+                );
+                assert_eq!(report.err.lines().filter(|line| *line == note).count(), 1);
+                assert!(!report.out.contains(&note));
             }
         }
         j.finish();

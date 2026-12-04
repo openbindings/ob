@@ -586,7 +586,15 @@ async fn execute(
         })
         .await?;
         match outcome {
-            None => return Ok(0),
+            None => {
+                if let Some(line) = exchange
+                    .as_ref()
+                    .and_then(kinds::Exchange::redirected_content)
+                {
+                    writeln!(crate::output::stderr(), "{line}")?;
+                }
+                return Ok(0);
+            }
             Some(error) => {
                 // A challenge is the binding's, unless the kind carrying the
                 // call to a delegate raised it, which no answer reaches.

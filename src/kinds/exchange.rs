@@ -376,6 +376,17 @@ impl Exchange {
         })
     }
 
+    fn redirect_source(&self, final_origin: &str) -> Option<String> {
+        let first = &self.hops.first()?.origin;
+        (first != final_origin)
+            .then(|| format!(" from {final_origin}, where a redirect from {first} led"))
+    }
+
+    pub fn redirected_content(&self) -> Option<String> {
+        let source = self.redirect_source(&self.hops.last()?.origin)?;
+        Some(format!("content{source}"))
+    }
+
     /// The line below ob's sentence about the call that shows the content
     /// of the response it ended on, as ob keeps it ([Exchange::diagnose]),
     /// saying whose it is when it is not that of the origin the call was
@@ -383,13 +394,9 @@ impl Exchange {
     /// without content.
     pub fn content(&self) -> Option<String> {
         let diagnosed = self.diagnosed.as_ref()?;
-        let whose = match (&diagnosed.proxy, self.hops.first()) {
-            (Some(proxy), _) => format!(" from the proxy at {proxy}"),
-            (None, Some(first)) if first.origin != diagnosed.origin => format!(
-                " from {}, where a redirect from {} led",
-                diagnosed.origin, first.origin
-            ),
-            _ => String::new(),
+        let whose = match &diagnosed.proxy {
+            Some(proxy) => format!(" from the proxy at {proxy}"),
+            None => self.redirect_source(&diagnosed.origin).unwrap_or_default(),
         };
         Some(match diagnosed.content.as_ref()? {
             Content::Octets(1) => format!("content{whose}: 1 byte that is not UTF-8 text"),
