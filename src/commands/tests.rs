@@ -885,7 +885,7 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     );
     let pull = page_text(&["source", "pull"]);
     assert!(
-        topic("source-updates")
+        topic("pulling-sources")
             .unwrap()
             .contains("left out as a conflict")
     );

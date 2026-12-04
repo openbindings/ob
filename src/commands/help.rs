@@ -53,10 +53,10 @@ Help topics:
   validation       Findings, value checks and validation reports
   compatibility    How ob matches operations and compares their schemas
   merging          Conflicts, references and reports when copying operations
-  schemas          Fetching and embedding external schemas
+  bundling         Fetching and embedding external schemas
   formatting       Document layout and canonical JSON
   adding-sources   Source descriptions, replacement and stored context
-  source-updates   Pull reports, proposals and checks
+  pulling-sources  Pull reports, proposals and checks
   invoking         Binding choice, input checks, request limits and errors
   credentials      Credentials for the built-in OpenAPI kinds
   kind-support     Kind descriptions and the provider chosen for each job

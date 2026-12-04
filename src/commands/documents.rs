@@ -451,7 +451,7 @@ To bundle a published document into a local file:
 
   ob show https://api.example.com -F json | ob bundle - > tasks.obi.json
 
-See 'ob help schemas' for rejected schemas, redirects and limits.
+See 'ob help bundling' for rejected schemas, redirects and limits.
 
 Arguments:
   <obi>         The document to change: a path, or - for standard input

@@ -200,7 +200,7 @@ Use --keep=bindings/<key> to record the source's proposal and keep
 the binding you adapted.
 
 --check writes nothing. A check can pass when you bind only part of
-a source. See 'ob help source-updates' for check results and proposals.
+a source. See 'ob help pulling-sources' for check results and proposals.
 
 Arguments:
   <obi>    The document to change: a path, or - for standard input

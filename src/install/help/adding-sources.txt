@@ -104,4 +104,4 @@ the change would remove. With -F json, the report adds the array added
 the replaced entry, or, with --dry-run, would go, and contextKept when it
 was kept for the new entry, or would be.
 
-See 'ob help source-updates' for pull reports.
+See 'ob help pulling-sources' for pull reports.

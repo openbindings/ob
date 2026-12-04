@@ -94,7 +94,7 @@ that know the old name still find it, and, for an operation a pull wrote,
 lets a later pull still match it when the source moves its target, where
 the source's kind matches operations by name. For a built-in OpenAPI
 kind, pull can follow a renamed schema through the references that
-already point to it. See 'ob help source-updates'.
+already point to it. See 'ob help pulling-sources'.
 
 Removing a part works the same way. A source renamed or changed by hand
 starts with no stored context (ob context --help). To claim a shared
