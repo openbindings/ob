@@ -6,8 +6,8 @@ re-add the source with --from to embed the description. For another kind,
 ob kind <kind> shows what the kind uses.
 
 If a source named by <key> cannot be pulled, the run stops. With no
-<key>, ob can skip a source, say why and continue. It exits 4 if none of
-the checks failed or ended with a more serious status.
+<key>, ob can skip a source, say why and continue. A run that skips a
+source exits 4 unless another result has a more serious exit status.
 
 Use --prefix with one source key to store a prefix for the keys that
 source offers. Later pulls and checks use the stored prefix.
@@ -26,11 +26,12 @@ What pull writes, and what it leaves to you:
     the addition it names, by its added binding's key, with or without
     bindings/ (createTask.httpApi), with the operation and schemas it needs, and
     lists the rest as what a pull would add; it takes one <key>. With
-    --apply=<entry> or --prune, additions wait unless --add names them or an
-    applied proposal needs them. Once --apply settles a conflict, a second
-    run can name its binding with --add. A schema the source offers only for
-    a proposal comes with it, and an addition that no added binding or
-    proposal needs is not written, with a warning.
+    --apply=<entry>, --prune, or --keep without plain --apply, additions wait
+    unless --add names them or an applied proposal needs them. Once --apply
+    settles a conflict, a second run can name its binding with --add. A
+    schema the source offers only for a proposal comes with it, and an
+    addition that no added binding or proposal needs is not written, with a
+    warning.
   - Proposals: a binding the source still offers but would now write
     differently (stale), a schema it offers that the document holds
     differently, or, for a kind that may refresh its own source data, the
@@ -89,9 +90,9 @@ the source's x-ob-pull/kept setting and leave your binding and operation
 as written. The record stays with the source, as does its stored context.
 Repeat --keep for several bindings, and use --dry-run to preview the edit.
 A current binding needs no record. An unmatched, unassessed or missing
-binding, or a name that is not a binding key, gives exit 2. Use --keep
-on a separate run from --check. In one run, name a given binding with
-only one of --keep, --apply=<entry> or --add.
+binding, or a name that is not a binding key, gives exit 2. Combining
+--keep with --check also gives exit 2. In one run, name a given binding
+with only one of --keep, --apply=<entry> or --add.
 
 Plain --apply leaves a kept binding in place even when its proposal
 changes. The report says left as kept and counts it in the closing line.
@@ -105,10 +106,11 @@ found. Use -q for the exit status without the report.
 
 The check exits 1 for a stale entry without a matching keep record,
 an unmatched entry in a complete pull, or a conflict over what the
-source's bindings reach. A kept binding passes while its proposal
-matches the record. The row says when the source proposes something
-else. Additions alone pass, so a document that binds only part of the
-source can pass the check.
+source's bindings reach. A kept binding fails when what the source
+proposes for it changes, including when a newer ob or kind reads the
+same description differently. If an upgrade caused the change, re-read
+the proposal and run --keep again. Additions alone pass, so a document
+that binds only part of the source can pass the check.
 
 An OpenAPI binding passes with a note when only members the kind cannot
 judge differ. The row stays unassessed with its reason
@@ -118,9 +120,9 @@ A failure anywhere in the run takes precedence and gives exit 1.
 
 --check compares operations, schemas and binding data using the source
 data the document holds. An embedded description is checked as stored.
-To see whether a newer description changes other data, such as a server
-or security scheme, re-add the source with --dry-run. A pull with
---dry-run prints the diff and says what would change.
+To preview a newer description, including changes to a server or security
+scheme, run ob source add <obi> <key> --from <url> --replace --dry-run.
+A pull with --dry-run prints the diff and says what would change.
 
 A kind may need context to read a source, such as a token: built-in support
 gets what is stored for the source's exact entry, or --context in its place,

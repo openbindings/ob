@@ -2,8 +2,9 @@ Registering delegates and choosing providers
 
 Registering a delegate checks its document against the job's interface,
 keeps a copy of the document and assigns a registration ID. A delegate
-for either job must list and describe its kinds. That description is
-also what ob source add uses to check a source entry when available.
+for either job must list and describe its kinds. ob source add prompts
+from the kind description's source-data schema and calls the delegate's
+checkSource when it provides that operation.
 
 ob reaches a delegate by calling the operations its OBI declares, through
 bindings of a kind ob invokes built in. The built-in OpenAPI kinds carry

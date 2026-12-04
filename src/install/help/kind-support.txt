@@ -6,7 +6,8 @@ and local.openapi-3.0.r3 are unrelated kinds, and so are two strings that
 differ only in case. Support is per exact kind and per operation, built
 in or through a delegate: check (ob source add), pull (ob source pull)
 and invoke (ob invoke) are supported separately, so ob may support a kind
-for invoke and not for pull (see 'ob help interfaces'). ob kind reports what this installation can do with a kind; it
+for invoke and not for pull (see 'ob help interfaces'). ob kind reports what
+this installation can do with a kind; it
 never judges a document, which may use any kind.
 
 This ob has two kinds built in, local.openapi-3.1.r3 for OpenAPI 3.1

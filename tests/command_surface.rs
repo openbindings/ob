@@ -50,7 +50,7 @@ fn help_and_version_work_without_a_document() {
     assert!(short.contains("\nArguments:\n  <obi> "));
     assert!(!short.contains("Exit status:") && long.contains("Exit status:"));
     assert!(short.ends_with("\n\n  See 'ob help exit-codes'.\n"));
-    assert!(long.contains("See 'ob help source-updates'") && !short.contains("source-updates"));
+    assert!(long.contains("See 'ob help pulling-sources'") && !short.contains("pulling-sources"));
     // The version line names the specification release and revision this
     // ob applies, which CI records (choice 3).
     let output = ob().arg("--version").output().unwrap();
@@ -529,7 +529,7 @@ fn usage_errors_are_obs_own_lines() {
         // of a page, and pull is the name of none.
         (
             vec!["help", "pull"],
-            "error: ob help has no topic or command named \"pull\"\nhint: ob help lists them\n",
+            "error: ob help has no topic or command named \"pull\"\nhint: did you mean help pulling-sources?\n",
         ),
         (
             vec!["operation", "example", "list"],

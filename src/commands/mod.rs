@@ -30,15 +30,15 @@ const TOPICS: &[(&str, &str)] = &[
         include_str!("../install/help/compatibility.txt"),
     ),
     ("merging", include_str!("../install/help/merging.txt")),
-    ("schemas", include_str!("../install/help/schemas.txt")),
+    ("bundling", include_str!("../install/help/bundling.txt")),
     ("formatting", include_str!("../install/help/formatting.txt")),
     (
         "adding-sources",
         include_str!("../install/help/adding-sources.txt"),
     ),
     (
-        "source-updates",
-        include_str!("../install/help/source-updates.txt"),
+        "pulling-sources",
+        include_str!("../install/help/pulling-sources.txt"),
     ),
     ("invoking", include_str!("../install/help/invoking.txt")),
     (

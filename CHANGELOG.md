@@ -75,6 +75,14 @@ and is not kept.
 
 ### Changed
 
+- Rename the bundling and source pull help topics to `bundling` and
+  `pulling-sources`.
+- Correct help for compatibility, context, source pulls, and JSON reports.
+  Keep help text within 80 columns.
+- Clarify that a kept binding fails its check when the source proposes
+  something different, including after an upgrade changes the proposal.
+- Explain the plain HTTP rules for OAuth 2.0, OpenID Connect, API keys,
+  and Basic credentials in the credentials help topic.
 - Keep command help under 100 lines and link to topics for detailed
   rules, limits and reports. Update the OpenAPI call and context examples
   for the built-in kinds.

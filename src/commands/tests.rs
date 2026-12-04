@@ -723,6 +723,23 @@ fn command_pages_use_plain_words_and_stay_short() {
 }
 
 #[test]
+fn help_lines_fit_in_eighty_columns() {
+    let pages = full_help_pages();
+    let commands = pages
+        .iter()
+        .map(|(name, page)| (name.as_str(), page.as_str()));
+    for (name, page) in commands.chain(TOPICS.iter().copied()) {
+        for (line_number, line) in page.lines().enumerate() {
+            assert!(
+                line.chars().count() <= 80,
+                "{name}: line {} exceeds 80 columns: {line}",
+                line_number + 1
+            );
+        }
+    }
+}
+
+#[test]
 fn help_references_resolve_and_topics_are_listed() {
     let root = root();
     let help = root.find_subcommand("help").unwrap();
@@ -838,7 +855,8 @@ fn pages_describe_the_round_four_service_behaviour() {
         "the hint names the members the stored object lacks and those it holds that the challenge does not ask for"
     ));
     let list = words(&["context", "list"]);
-    assert!(list.contains("STALE says whether a call would still use each record"));
+    assert!(list.contains("STALE is yes when the document or source is gone"));
+    assert!(list.contains("no when the record still matches"));
     assert!(list.contains("not checked for a URL"));
 }
 
@@ -885,7 +903,7 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     );
     let pull = page_text(&["source", "pull"]);
     assert!(
-        topic("source-updates")
+        topic("pulling-sources")
             .unwrap()
             .contains("left out as a conflict")
     );

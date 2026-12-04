@@ -1,18 +1,18 @@
 Fetching and embedding external schemas
 
-This is the one command that fetches external schemas, and it embeds
-what it fetches. Checks never fetch one, so bundling is what lets them
-read one, and lets ob invoke call an operation whose input or output
-schema references one; ob compat can still give no verdict when it cannot compare
-schemas that differ at an $id written by bundling. ob validate names each external schema a
-conformant document references.
+ob bundle is the one command that fetches external schemas, and it embeds
+what it fetches. Checks never fetch one, so bundling is what lets them read
+one, and lets ob invoke call an operation whose input or output schema
+references one. A new $id can leave ob compat with no verdict because its
+profile does not decide differences at $id. ob validate names each
+external schema a conformant document references.
 
 ob fetches https and http URIs, sending no credentials of its own. It
 follows redirects, never from https to http, and gives up on a retrieval
 that has not finished within 30 seconds. At a terminal it prints
-fetching <uri> on standard error for each schema it fetches. One run
-fetches at most 100 schemas: a larger closure is refused (exit 3), so
-bundle it a few URIs at a time.
+fetching <uri> on standard error for each schema it fetches. A run that
+needs more than 100 fetches exits 3 without writing. Select fewer URIs
+if they and all the schemas they reference fit within the limit.
 
 It refuses a fetched schema that declares a $schema other than 2020-12
 (OBI-09), or an $id other than its URI, and names that $id. Nothing is

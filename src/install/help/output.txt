@@ -64,16 +64,18 @@ after at, and the root of a document or value as /, where JSON gives the
 pointer "". Text numbers the values of a run from 1 (input 1, input 2);
 JSON gives their index from 0.
 
-The reports of the commands that change a document hold the RFC 6902
-patch the change would apply (with --dry-run) or applied, and the
-summary members its help names.
+Successful edit reports from ob merge, ob bundle, ob source add and
+ob source pull include the RFC 6902 patch and the fields each command
+describes. The patch shows what ob applied or what --dry-run previewed.
+ob source pull --check reports its findings by source. ob fmt reports
+layout changes for each document in formatChanges.
 
 JSON Schemas for these reports, format version 1, one file per report,
 are in ob's source repository (https://github.com/openbindings/ob),
 under schemas/reports/1.
 
-Presence: a member copied from the document keeps the document's
-presence; a list ob computes is always present, possibly empty; a member
-that does not apply is omitted. In a document that does not conform, an
-entry whose shape is wrong appears with unreadable: true and its
-location, in place of the facts ob cannot read.
+Members copied from a document keep their original presence. Each report
+schema says which fields are required. Optional lists such as kept and
+passedUnassessed in a pull report are omitted when empty. In a document
+that does not conform, an entry whose shape is wrong appears with
+unreadable: true and its location, in place of the facts ob cannot read.

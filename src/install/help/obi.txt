@@ -43,8 +43,8 @@ The jobs, and the command for each:
   tidy and sign          ob fmt; ob fmt --canonical
   publish one            serve it at /.well-known/openbindings on the
                          service's origin, with the media type
-                         application/vnd.openbindings+json; every command
-                         then finds it from the origin alone
+                         application/vnd.openbindings+json; commands that
+                         read an OBI by URL find it from the origin alone
   call an operation      ob invoke; ob context set for what a call needs
                          beyond its input
   this installation      ob kind; ob delegate
@@ -94,10 +94,11 @@ that know the old name still find it, and, for an operation a pull wrote,
 lets a later pull still match it when the source moves its target, where
 the source's kind matches operations by name. For a built-in OpenAPI
 kind, pull can follow a renamed schema through the references that
-already point to it. See 'ob help source-updates'.
+already point to it. See 'ob help pulling-sources'.
 
-Removing a part works the same way. A source renamed or changed by hand
-starts with no stored context (ob context --help). To claim a shared
+Removing a part works the same way. Changing a source's key, kind or data
+detaches its stored context. Editing its description or pull settings
+keeps that context available (ob context --help). To claim a shared
 contract's operation for one of yours, add the contract's name to your
 operation's aliases; ob compat checks the claim.
 

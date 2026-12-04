@@ -45,8 +45,8 @@ If several bindings can carry the call, choose one with --binding.
 Preflight shows what the binding knows it will ask for. Use
 ob context set to store it or --context @FILE for this call.
 
-When a built-in OpenAPI kind gets an HTTP status the binding does not
-map or cannot read the response, the error shows the status and any
+When a built-in OpenAPI kind gets an HTTP status the binding does not map,
+or when the kind cannot read a response, the error shows the status and any
 Retry-After value as sent, subject to masking and length limits. A
 masked excerpt follows when available. ob makes no retry and does not
 wait on Retry-After. These details stay on standard error with --frames.
@@ -124,21 +124,22 @@ describes; ob acquires, at a terminal or from what you stored; the kind
 consumes. The object's members are whatever that schema described; ob
 defines none of them, and never writes context into a document.
 
-When ob invoke meets a challenge at a terminal, it asks for each value
-the schema describes, naming it by its schema title, or, for a property
-the schema marks oauth2, offers to sign in through your browser, naming
-the hosts the sign-in reaches first. What the kind says of a challenge
-or a value follows the kind's name; ob does not know where a kind sends
-a call, and names no host for it. It offers to store the answer for the
-source, beside what is already stored for it: the members it acquired are
-added, and only those it asked for again are replaced, as its summary
-says. A choice among an operation's alternatives, such as the security
-alternative and the server the OpenAPI kinds elect, is stored for that
-operation; ob gives it to another operation only where that one offers it
-and no other stored choice fits, and ob context set --operation stores one
-from a script. An answer you decline to store serves that run alone, and a
-warning says so, with the ob context set command that stores it. Then it
-tries the call again. Without a terminal it stops (exit 3) and gives the
+At a terminal, ob invoke asks for missing values by their schema titles or
+member names. For a property marked oauth2, it offers browser sign-in with
+a usable HTTPS authorization URL or, if none is supplied, a usable HTTPS
+metadata URL. The prompt shows the hosts ob knows from those endpoints.
+With only a token endpoint, ob asks for the token directly. What the kind
+says of a challenge or a value follows the kind's name; ob does not know
+where a kind sends a call, and names no host for it. It offers to store the
+answer for the source, beside what is already stored for it: the members it
+acquired are added, and only those it asked for again are replaced, as its
+summary says. A choice among an operation's alternatives, such as the
+security alternative and the server the OpenAPI kinds elect, is stored for
+that operation; ob gives it to another operation only where that one offers
+it and no other stored choice fits, and ob context set --operation stores
+one from a script. An answer you decline to store serves that run alone,
+and a warning says so, with the ob context set command that stores it. Then
+it tries the call again. Without a terminal it stops (exit 3) and gives the
 ob context set command, or --context for one call, and the ob invoke
 --preflight command that prints the schema.
 
@@ -185,7 +186,7 @@ OB_CONFIG_DIR points ob at another directory for all its per-user state
 so a CI job can use a throwaway store.
 
 Stored context and --context are never sent to a delegate, which
-acquires its own context (ob delegate --help), so context stored for a
+acquires its own context (ob help delegation), so context stored for a
 source whose kind ob supports only through a delegate is never used. A
 delegate reached through the built-in kinds, over HTTP, cannot ask for
 context either: those kinds carry none of a delegate's own errors, and an
@@ -334,15 +335,13 @@ the object as stored but for each value that is not an object, shown as
 masked the same way. ob never prints a stored value: the kind that asked
 for it is its only reader.
 
-STALE says whether a call would still use each record: yes when its
-document is gone or no longer has the source, or the source now has
-another kind or data; no when the record matches the source's entry; not
-checked for a URL, which listing does not fetch, or a document ob cannot
-read. A hint gives, for each stale record, the ob context remove command
-that removes it, and -F json gives each record stale, true or false
-(absent when not checked). A record with no members shows - for them. A
-record ob cannot read is named in a warning, with the command that
-removes it, and the others are listed.
+STALE is yes when the document or source is gone or the source's kind or
+data changed. It is no when the record still matches, and not checked for a
+URL or a document ob cannot read. A hint gives, for each stale record, the
+ob context remove command that removes it, and -F json gives each record
+stale, true or false (absent when not checked). A record with no members
+shows - for them. A record ob cannot read is named in a warning, with the
+command that removes it, and the others are listed.
 
 Given a document, or a document and a source, for which nothing is stored,
 ob reads the document: one it cannot read, or a source key it does not
@@ -560,12 +559,12 @@ Register another tool as a delegate for one or more jobs. ob reads the
 tool's OBI, which must be conformant (ob help documents), keeps a copy
 exactly as given, and checks, for each job requested, that the OBI's
 operations correspond to one of the job's accepted interfaces
-(ob delegate --help). Admission proceeds on the delegate's correspondence
+(ob help delegation). Admission proceeds on the delegate's correspondence
 claim: it is refused only when an accepted interface's operation key
 identifies no operation of the OBI, or a comparison establishes that two
 contracts are incompatible, or when ob could not call the delegate for the
 job: the job's operation, or listKinds, has no binding ob would call it
-through, as ob delegate --help says (for invoke, no kind built into this
+through, as ob help delegation says (for invoke, no kind built into this
 ob carries invokeBinding's stream of frames, so an invoke registration is
 refused). A comparison that cannot decide does not refuse; ob reports it
 in a warning. A refusal names each missing key and each difference, in
@@ -582,12 +581,12 @@ source or binding fails the check of a kind built into this ob.
 --preference takes JOB=NUMBER and sets this delegate's preference for a
 requested job: any finite number, negative and fractional included, kept
 exactly as given (an explicit zero too). It ranks the delegate under the
-job's rule (see 'ob help delegation'): at 0, the effective preference without one,
-it comes after built-in support; a positive one puts it ahead of built-in
-support, and a negative one makes it a last resort. It counts for every kind
-the delegate supports for the job and never pins the delegate, however
-large. It belongs to ob's registration and is unrelated to a binding's
-preference in a document.
+job's rule (see 'ob help delegation'): at 0, the effective preference
+without one, it comes after built-in support; a positive one puts it ahead
+of built-in support, and a negative one makes it a last resort. It counts
+for every kind the delegate supports for the job and never pins the
+delegate, however large. It belongs to ob's registration and is unrelated
+to a binding's preference in a document.
 
 -F json prints a report whose delegate member is the registration: id,
 interface (the retained OBI), jobs, and jobPreferences.

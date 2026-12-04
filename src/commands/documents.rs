@@ -451,7 +451,7 @@ To bundle a published document into a local file:
 
   ob show https://api.example.com -F json | ob bundle - > tasks.obi.json
 
-See 'ob help schemas' for rejected schemas, redirects and limits.
+See 'ob help bundling' for rejected schemas, redirects and limits.
 
 Arguments:
   <obi>         The document to change: a path, or - for standard input
@@ -512,7 +512,7 @@ every value kept exactly. --check lists the documents that would change,
 and --canonical prints the RFC 8785 form of one.
 
 ob formats OBIs only. A glob that matches a file without an OpenBindings
-version makes the run exit 3. Use a glob such as *.obi.json.
+version makes the run exit 3. Name only the documents you want to format.
 --check writes nothing and exits 1 if any file would change. Use
 --dry-run for a diff, or combine the two for a check with diffs.
 Give - to format standard input to standard output.

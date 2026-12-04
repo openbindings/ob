@@ -32,7 +32,8 @@ ob init writes two spaces, with objects and arrays on one line where
 they fit. The other commands that change a document (ob merge, ob
 bundle, ob source add and ob source pull) do not reformat it: they lay
 out only what they insert, in its whitespace as above, or into a
-document on one line, on that line, and keep every other byte (see 'ob help documents'). ob fmt is what makes a whole document consistent and
+document on one line, on that line, and keep every other byte (see 'ob help
+documents'). ob fmt is what makes a whole document consistent and
 puts its fields in ob's order.
 
 Values are kept exactly: every number and string keeps its spelling, so
