@@ -1,0 +1,241 @@
+//! Resolve a kept proposal's dependencies in the values this source offers.
+use super::*;
+use openbindings::{Edit, ReferenceReport, ReferenceResolution};
+use openbindings_source_pull::BindingProposal;
+use std::collections::btree_map::Entry;
+
+type Values = BTreeMap<String, JsonValue>;
+type Evidence<T> = std::result::Result<T, String>;
+
+/// Each reference site and destination is grouped by the schema it belongs
+/// to. An operation's input and output are separate schemas.
+fn schema_at(pointer: &str) -> Option<String> {
+    let mut parts = pointer.strip_prefix('/')?.split('/');
+    let map = parts.next()?;
+    let key = parts.next()?;
+    match map {
+        "schemas" => Some(format!("{map}/{key}")),
+        "operations" => {
+            let slot = parts.next()?;
+            matches!(slot, "input" | "output").then(|| format!("{map}/{key}/{slot}"))
+        }
+        _ => None,
+    }
+}
+
+type Edges = BTreeMap<String, Vec<Evidence<String>>>;
+
+fn references(doc: &Document) -> Evidence<Edges> {
+    let observed = match doc.references() {
+        ReferenceReport::Complete { references } => references,
+        ReferenceReport::Incomplete { limitation, .. } => {
+            return Err(format!(
+                "cannot trace the proposal's schema references ({})",
+                limitation.code
+            ));
+        }
+    };
+    let mut edges = Edges::new();
+    for r in observed {
+        let Some(from) = r.location.pointer.as_str().and_then(schema_at) else {
+            continue;
+        };
+        let target = match r.resolution {
+            ReferenceResolution::Located { target, .. } => {
+                target.pointer.as_str().and_then(schema_at).ok_or_else(|| {
+                    format!(
+                        "a reference in {from} has no identifiable schema entry or operation slot"
+                    )
+                })
+            }
+            ReferenceResolution::Unresolved { detail } => Err(format!(
+                "{from} refers to {}: {}",
+                r.spelling.as_deref().unwrap_or("an unknown target"),
+                detail.message
+            )),
+        };
+        edges.entry(from).or_default().push(target);
+    }
+    Ok(edges)
+}
+
+pub(super) struct Offers {
+    doc: Document,
+    edges: Evidence<Edges>,
+    unavailable: BTreeMap<String, String>,
+    /// Operation slots for which bindings of this source propose different values.
+    contested: BTreeSet<String>,
+    added_bindings: BTreeMap<String, Vec<String>>,
+}
+
+impl Offers {
+    pub fn new(full: &Document, report: &PullReport, proposals: &[ProposalEdit]) -> Evidence<Self> {
+        let mut unavailable = BTreeMap::new();
+        for row in report.existing().into_iter().flatten() {
+            let (map, name) = proposal::target(&row);
+            if map == "schemas"
+                && !matches!(
+                    row.status(),
+                    ExistingStatus::Current | ExistingStatus::Stale
+                )
+            {
+                let label = format!("schemas/{name}");
+                let mut why = format!("{label} is {}", row.status().as_str());
+                if let Some(message) = row.message() {
+                    why.push_str(&format!(": {}", word(message)));
+                }
+                if let Some(code) = row.reason_code() {
+                    why.push_str(&format!(" ({})", word(code)));
+                }
+                unavailable.insert(label, why);
+            }
+        }
+        // 'full' already holds the additions. Overlay raw schema proposals,
+        // before applying any policy for preserving an author's annotations.
+        let mut writes = BTreeMap::new();
+        let mut contested = BTreeSet::new();
+        for (path, value) in proposals.iter().flat_map(|p| &p.writes) {
+            let Some(label) = schema_at(path) else {
+                continue;
+            };
+            match writes.entry(label.clone()) {
+                Entry::Vacant(e) => {
+                    e.insert(value.as_ref());
+                }
+                Entry::Occupied(e) => {
+                    let same = match (*e.get(), value) {
+                        (Some(a), Some(b)) => a.semantic_eq(b) == Some(true),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !same {
+                        contested.insert(label);
+                    }
+                }
+            }
+        }
+        let mut edits = Vec::new();
+        for (label, value) in writes {
+            if contested.contains(&label) {
+                unavailable.insert(
+                    label.clone(),
+                    format!("the source proposes different values for {label}"),
+                );
+            } else if let Some(value) = value {
+                edits.push(Edit::set_at(&format!("/{label}"), value.clone()));
+            } else {
+                unavailable.insert(
+                    label.clone(),
+                    format!("the source proposes removing {label}"),
+                );
+            }
+        }
+        let doc = full
+            .edit(&edits)
+            .map_err(|e| format!("cannot read the proposed schemas ({})", e.code()))?;
+        let edges = references(&doc);
+        let added_bindings = report
+            .added()
+            .map(|r| {
+                let op = format!("operations/{}", word(r.operation()));
+                let mut needs = if r.reused() {
+                    ["input", "output"]
+                        .into_iter()
+                        .map(|slot| format!("{op}/{slot}"))
+                        .filter(|slot| doc.value().at(&format!("/{slot}")).is_some())
+                        .collect()
+                } else {
+                    vec![op]
+                };
+                needs.extend(r.uses().into_iter().flatten().map(word));
+                (format!("bindings/{}", word(r.binding())), needs)
+            })
+            .collect();
+        Ok(Self {
+            doc,
+            edges,
+            unavailable,
+            contested,
+            added_bindings,
+        })
+    }
+
+    pub fn reached(
+        &self,
+        entry: &ExistingEntry,
+        binding: &BindingProposal,
+        proposal: &ProposalEdit,
+    ) -> Evidence<Values> {
+        // The proposal names the additions its data needs. The existing row
+        // names references from held data, which we follow unless it is removed.
+        let mut roots = proposal.uses.clone();
+        let removes_data = binding
+            .remove()
+            .into_iter()
+            .flatten()
+            .any(|f| f.as_str() == Some("data"));
+        if !removes_data {
+            roots.extend(entry.references().into_iter().flatten().map(word));
+        }
+        let mut own = BTreeSet::new();
+        let mut overrides = Vec::new();
+        for (path, value) in &proposal.writes {
+            if let Some(label) = schema_at(path)
+                && let Some(value) = value
+            {
+                if self.contested.contains(&label) {
+                    overrides.push(Edit::set_at(path, value.clone()));
+                }
+                own.insert(label.clone());
+                roots.push(label);
+            }
+        }
+        let alternative;
+        let alternative_edges;
+        let (doc, edges) = if overrides.is_empty() {
+            (&self.doc, &self.edges)
+        } else {
+            alternative = self
+                .doc
+                .edit(&overrides)
+                .map_err(|e| format!("cannot read the proposed schemas ({})", e.code()))?;
+            alternative_edges = references(&alternative);
+            (&alternative, &alternative_edges)
+        };
+
+        let mut seen = BTreeSet::new();
+        let mut fields = Values::new();
+        while let Some(label) = roots.pop() {
+            if !seen.insert(label.clone()) {
+                continue;
+            }
+            if !own.contains(&label)
+                && let Some(reason) = self.unavailable.get(&label)
+            {
+                return Err(reason.clone());
+            }
+            let value = doc
+                .value()
+                .at(&format!("/{label}"))
+                .ok_or_else(|| format!("the report gives no value for {label}"))?;
+            if let Some(needs) = self.added_bindings.get(&label) {
+                roots.extend(needs.iter().cloned());
+            } else if label.starts_with("operations/") && label.matches('/').count() == 1 {
+                for slot in ["input", "output"] {
+                    if value.get(slot).is_some() {
+                        roots.push(format!("{label}/{slot}"));
+                    }
+                }
+            } else if let Some(targets) = edges.as_ref().map_err(Clone::clone)?.get(&label) {
+                for target in targets {
+                    roots.push(target.clone()?);
+                }
+            }
+            // The binding proposal already carries its own input and output.
+            if !own.contains(&label) {
+                fields.insert(label, value.to_owned());
+            }
+        }
+        Ok(fields)
+    }
+}
