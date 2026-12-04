@@ -75,6 +75,12 @@ and is not kept.
 
 ### Changed
 
+- `ob compat`, `ob merge` and OpenAPI source pulls recognize identical
+  recursive schemas through guarded cycles, including renamed definitions.
+  A changed recursive schema can still give no verdict where the cycle closes.
+- `ob source pull --check` passes a matching whole external OpenAPI output
+  with a note naming the reference. Its contents remain unassessed, so
+  `--prune` still refuses the incomplete pull.
 - Rename the bundling and source pull help topics to `bundling` and
   `pulling-sources`.
 - Correct help for compatibility, context, source pulls, and JSON reports.
