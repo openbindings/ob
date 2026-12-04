@@ -1221,7 +1221,6 @@ impl Call<'_> {
             || self.opts.context.is_some()
             || self.stored.get().is_some()
             || self.other_entry.get()
-            || !self.opts.may_ask()
         {
             return Ok(None);
         }
@@ -1247,6 +1246,13 @@ impl Call<'_> {
         let source = text::visible(&key.source);
         let before = context::as_typed(&from.document);
         let before = text::visible(&before);
+        if !self.opts.may_ask() {
+            self.warnings.warn(format!(
+                "context is stored for source {source} of {before}, which no longer has this entry. Run at a terminal without --no-input for the option to move it to {}",
+                obi::label(self.opts.doc)
+            ));
+            return Ok(None);
+        }
         let question = format!(
             "Context is stored for source {source} of {before}, which no longer has this entry. Move it to {}? [y/N] ",
             obi::label(self.opts.doc)
