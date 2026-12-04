@@ -244,7 +244,7 @@ impl ProviderError for Fault {
     fn into_io(self) -> std::io::Error {
         match self {
             Self::Call(error) => std::io::Error::other(error),
-            Self::Explained(explained) => std::io::Error::other(explained),
+            Self::Explained(explained) => std::io::Error::other(*explained),
             Self::Unsupplied(unsupplied) => std::io::Error::other(unsupplied),
             Self::Answer(unfit) => std::io::Error::other(unfit),
         }
