@@ -3,8 +3,8 @@ use openbindings_openapi::{KIND_30, KIND_31};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
+    io::Write,
+    net::TcpListener,
     process::{Command, Output, Stdio},
     thread::{self, JoinHandle},
     time::Duration,
@@ -670,51 +670,9 @@ fn a_second_input_value_is_refused_with_its_count() {
 
 // The listener never forwards a request. It records the received request
 // and answers it locally, including when acting as an HTTP proxy.
-#[derive(Debug)]
-struct Request {
-    line: String,
-    fields: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl Request {
-    fn read(stream: &TcpStream) -> Self {
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let mut fields = Vec::new();
-        loop {
-            let mut field = String::new();
-            let size = reader.read_line(&mut field).unwrap();
-            if size == 0 || field == "\r\n" {
-                break;
-            }
-            let (name, value) = field.split_once(':').unwrap();
-            fields.push((name.to_ascii_lowercase(), value.trim().to_owned()));
-        }
-        let mut request = Self {
-            line: line.trim_end().to_owned(),
-            fields,
-            body: vec![],
-        };
-        let len = request
-            .field("content-length")
-            .map_or(0, |v| v.parse().unwrap());
-        request.body.resize(len, 0);
-        reader.read_exact(&mut request.body).unwrap();
-        request
-    }
-
-    fn field(&self, name: &str) -> Option<&str> {
-        self.fields
-            .iter()
-            .find(|(field, _)| field == name)
-            .map(|(_, value)| value.as_str())
-    }
-}
+#[path = "support/http_request.rs"]
+mod http_request;
+use http_request::Request;
 
 struct Server {
     origin: String,
