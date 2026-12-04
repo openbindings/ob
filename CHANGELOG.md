@@ -23,6 +23,9 @@ and is not kept.
   adapted by hand. Later checks pass that binding while its proposal matches.
   Plain `--apply` leaves a kept binding in place even when its proposal changes.
   Applying the named binding takes the proposal and clears the record.
+  For an unassessed binding, ob records what pull observed. An unchanged
+  observation passes with `kept, not assessed`. A changed observation or a
+  later proposal fails the check. Prune still requires a complete pull.
 - `ob source pull <key> --prefix` and `ob source add --pull --prefix` store a
   per-source key prefix for later pulls and checks. A pull that sets one
   names exactly one source. A conflict between two sources with the same
@@ -222,15 +225,22 @@ and is not kept.
   An unbound operation gives the same binding hints as `ob compat`.
 - A missing security or server choice points to `ob context set --operation`.
   Two empty menu answers end the call. Secret prompts discard type-ahead.
-  OAuth token prompts explain when browser sign-in needs an HTTPS endpoint.
+  OAuth token prompts name the token endpoint when supplied and explain why
+  browser sign-in is unavailable. ob accepts HTTPS and loopback HTTP flow URLs.
   Short header parameters can be read in excerpts. Credentials stay masked.
-- Context listings mark choices for operations that have left the document.
+- Context listings mark choices for operations that have left the document
+  and show the selected security schemes, server and server variables. A call
+  and its preflight name the operation that lent a choice.
   An unattended call names a matching record left behind when a document moved.
+- `ob context set` names dropped nested members by path. `--dry-run` previews
+  the replacement, including when `--operation` selects an operation's choices.
+- A sent request's failure line includes the method and path with its query.
+  It masks values under the same rules as response excerpts. A successful
+  cross-origin redirect names both origins on standard error.
 - Pull text shows the first ten added operations and groups notes about
   operation IDs. A split description gets one bundle warning naming the files
   the loader and the pull found. Conflicting sources get a prefix hint.
-  The hint to keep a binding names the hand edit it is meant for. Trying to
-  keep an unassessed binding explains the missing proposal and exits 3.
+  The hint to keep a binding names the hand edit it is meant for.
 - Source ingestion names duplicate keys and both locations. An incomplete
   writing pull records that fact on its source until a complete pull clears it.
 
