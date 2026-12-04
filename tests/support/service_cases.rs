@@ -2447,7 +2447,7 @@ fn copyable_commands_name_standard_input_by_its_placeholder() {
 /// AL-047: a value's problems are capped as warnings are, ten in text
 /// and then how many more, with the ob validate command that lists them
 /// all for the value in a file; eleven show whole, as a line counting one
-/// would take its place. Inputs and outputs alike.
+/// would take its place. A withheld output lists every violation.
 #[test]
 fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
     let d = Dir::new();
@@ -2480,8 +2480,8 @@ fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
         1,
         "",
         &format!(
-            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}  and 3 more; ob validate echo --operation echo --output @FILE lists them all\n",
-            lines(10, "value")
+            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}hint: if the description has changed, ob source pull echo --check lists differences from the document\n",
+            lines(13, "value")
         ),
     );
 }
@@ -2498,7 +2498,7 @@ fn a_withheld_output_is_named_at_its_deepest_failing_location() {
         r#""output":{"anyOf":[{"type":"object","properties":{"satellites":{"type":"array","items":{"properties":{"orbit":{"properties":{"planet":{"type":"object"}}}}}}}},{"type":"string"}]}"#,
     );
     let galaxy = r#"{"satellites":[{"orbit":{"planet":null}}]}"#;
-    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: the value is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\n";
+    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: the value is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: if the description has changed, ob source pull echo --check lists differences from the document\n";
     d.run(&["invoke", "echo", "echo", "--input", galaxy], "")
         .exact(1, "", failed);
     d.run(
@@ -2568,7 +2568,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&[], "").exact(
         1,
         "1\n",
-        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
+        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\nhint: if the description has changed, ob source pull echo --check lists differences from the document\n",
     );
 }
 /// The first value from -, a pipe or a device is read and checked before the
