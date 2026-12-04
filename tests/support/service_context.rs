@@ -63,11 +63,16 @@ const DECLINED: &str = "Store this for s in config/contexts? [Y/n] n\nwarning: t
 fn a_nested_challenge_is_asked_for_value_by_value() {
     let d = Dir::new();
     d.api(&[("call", "secured:api_key|basic")]);
+    let empty = terminal(&d, &["invoke", "api", "call"], &[("> ", ""), ("> ", "")]);
+    assert_eq!(empty.code, 3);
+    assert!(empty.err.contains("no value was given for the choice"));
+    assert!(empty.err.contains("(CONTEXT_REQUIRED)"));
+    assert!(d.stored("api", "s").is_none());
     let r = terminal(
         &d,
         &["invoke", "api", "call"],
         &[
-            ("> ", "2"),
+            ("> ", "2\ntyped-before-the-prompt"),
             ("username (not echoed):", "private-user"),
             ("password (not echoed):", "good-private"),
             ("[Y/n] ", "n"),
@@ -85,7 +90,7 @@ fn a_nested_challenge_is_asked_for_value_by_value() {
     assert_eq!(
         r.err,
         format!(
-            "using binding call\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://api.test.\n  1) api_key   2) basic\n> 2\n  fixture.echo says of basic: A user name and password, sent in the Authorization header as HTTP Basic\n  username (not echoed):\n  password (not echoed):\n{DECLINED}"
+            "using binding call\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://api.test.\n  1) api_key   2) basic\n> 2\ntyped-before-the-prompt\n  fixture.echo says of basic: A user name and password, sent in the Authorization header as HTTP Basic\n  username (not echoed):\n  password (not echoed):\n{DECLINED}"
         )
     );
     // The context interface's oauth2 annotation, two members down, still
