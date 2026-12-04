@@ -1107,6 +1107,15 @@ impl Call<'_> {
         request.context = context;
         request
     }
+    fn refusal_reason(
+        &self,
+        context: Option<&Context>,
+        check: kinds::RefusalCheck<'_>,
+    ) -> Option<kinds::KindRefusal> {
+        let mut request = BindingRequest::new(self.binding.document().clone(), self.binding.key());
+        request.context = context.cloned();
+        self.provider.refusal_reason(&request, check)
+    }
     /// What the built-in kind that carried the call tells ob, through its
     /// hooks, of the failure `error` carries nothing of the kind's own of:
     /// what the call's requests showed, read as the call ends, and for a
@@ -1125,12 +1134,10 @@ impl Call<'_> {
             ..Default::default()
         };
         if error.code() == "ERR_REFUSED" && error.data().is_none() && sent.count() <= 1 {
-            let mut request =
-                BindingRequest::new(self.binding.document().clone(), self.binding.key());
-            request.context = context.cloned();
-            explanation.refusal = self
-                .provider
-                .refusal_reason(&request, sent.value(1).as_ref());
+            explanation.refusal = self.refusal_reason(
+                context,
+                kinds::RefusalCheck::Invocation(sent.value(1).as_ref()),
+            );
         } else if error.code() == "ERR_REFUSED"
             && error.data().is_none()
             && self.provider.one_value_per_call()
@@ -1433,17 +1440,28 @@ impl Call<'_> {
                 {
                     return Ok(None);
                 }
-                // A preflight predicts without input, which a kind's reason
-                // for refusing a call is not about, so it is not asked for.
                 Err(e) => {
                     let carrier = self.provider.carrier(&e);
+                    let explanation =
+                        if carrier.is_none() && e.code() == "ERR_REFUSED" && e.data().is_none() {
+                            self.refusal_reason(
+                                context.as_ref(),
+                                kinds::RefusalCheck::Preflight(control),
+                            )
+                            .map(|refusal| kinds::Explanation {
+                                refusal: Some(refusal),
+                                ..Default::default()
+                            })
+                        } else {
+                            None
+                        };
                     return Err(terminal(
                         &e,
                         self.opts.preflight,
                         false,
                         &self.binding,
                         carrier.as_ref(),
-                        None,
+                        explanation.as_ref(),
                         self.provider.unmapped_status(&e),
                     ));
                 }

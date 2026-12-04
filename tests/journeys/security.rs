@@ -50,6 +50,16 @@ fn context_and_schemes() {
     spec["security"] = json!([{"bear":[]}]);
     add(&j, &spec).says(&["cert", "mutualTLS", "no client certificate"]);
     assert!(j.obi()["operations"].get("cert").is_none());
+    // This preflight sends nothing and needs no operation input or credentials.
+    j.file(
+        "remote.json",
+        r#"{"server":{"baseUrl":"http://remote.invalid"}}"#,
+    );
+    call(&j, "bear", &["--preflight", "--context", "@remote.json"], 3).says(&[
+        "bear.kiln would refuse the call: security-unusable:",
+        "requires HTTPS",
+        "ERR_REFUSED",
+    ]);
     let pre = call(&j, "machine", &["--preflight"], 3);
     assert_eq!(pre.json()["binding"], "machine.kiln");
     pre.says(&["machine", "CONTEXT_REQUIRED"]);
@@ -367,7 +377,10 @@ fn combined_credentials() {
         start(),
         Reply::new(302, "").field("Location", format!("{}/finish?serial={QUERY}", archive.url)),
     );
-    call(&j, "press", &[], 1).says(&["status 302"]);
+    call(&j, "press", &[], 1).says(&[&format!(
+        "answered with status 302: a redirect to {} would carry the query credential",
+        archive.url
+    )]);
     api_host.expect(
         start(),
         Reply::new(
@@ -488,5 +501,62 @@ fn move_and_refresh_context() {
     );
     host.expect(wire(), Reply::new(204, ""));
     call(&j, "seal", &[], 0);
+    j.finish();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a terminal and a loopback service for credential prompts"]
+fn pulled_sign_in_and_basic_prompts() {
+    let mut j = Journey::new(
+        "answer the Basic and OAuth challenges of a pulled source",
+        1,
+    );
+    j.protect(&[BASIC, ENCODED, TOKEN]);
+    let host = &j.servers[0];
+    let mut basic = empty("account");
+    basic["security"] = json!([{"basic":[]}]);
+    let mut oauth = empty("login");
+    oauth["security"] = json!([{"login":[]}]);
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/account":{"get":basic},"/login":{"get":oauth}}),
+    );
+    spec["components"] = json!({"securitySchemes":{
+        "basic":{"type":"http","scheme":"basic"},
+        "login":{"type":"oauth2","flows":{"authorizationCode":{
+            "authorizationUrl":format!("{}/authorize",host.url),"tokenUrl":format!("{}/token",host.url),"scopes":{}
+        }}}
+    }});
+    add(&j, &spec);
+    host.expect(
+        Wire::new("GET", "/account", "*/*").field("authorization", format!("Basic {ENCODED}")),
+        Reply::new(204, ""),
+    );
+    j.terminal(
+        &["invoke", DOC, "account"],
+        &[
+            ("username: ", "user"),
+            ("password (not echoed):", BASIC),
+            ("[Y/n] ", "n"),
+        ],
+        0,
+    )
+    .says(&["username: user", "password (not echoed):"]);
+    host.expect(
+        Wire::new("GET", "/login", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+        Reply::new(204, ""),
+    );
+    j.terminal(
+        &["invoke", DOC, "login"],
+        &[
+            ("for login? [y/N] ", "n"),
+            ("not echoed):", TOKEN),
+            ("[Y/n] ", "n"),
+        ],
+        0,
+    )
+    .says(&["Sign in through your browser at 127.0.0.1"]);
     j.finish();
 }

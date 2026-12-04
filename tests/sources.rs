@@ -564,7 +564,7 @@ fn a_named_apply_settles_the_conflict_and_leaves_the_new_offer_for_a_plain_pull(
     assert!(!r.stderr.contains("conflict"), "{}", r.stderr);
     assert!(
         r.stderr
-            .contains("  applied            schemas/Task: The source now describes this schema differently. (dangerous)\n")
+            .contains("  applied            schemas/Task: The proposed schema adds \"/properties/dueDate\". (dangerous)\n")
             && r.stderr.contains(
                 "  a pull would add   operations/searchTasks, bindings/searchTasks.httpApi\napplied 1 proposal (1 dangerous); 1 omitted\n"
             ),

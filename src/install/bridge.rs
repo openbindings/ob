@@ -861,7 +861,8 @@ impl Delegate {
         };
         if error.code() == InvocationError::refused().code() && error.data().is_none() {
             let request = BindingRequest::new(self.interface.clone(), binding.key());
-            explanation.refusal = provider.refusal_reason(&request, sent);
+            explanation.refusal =
+                provider.refusal_reason(&request, crate::kinds::RefusalCheck::Invocation(sent));
         }
         // A call that sent no request has no record that says anything.
         let told = explanation.refusal.is_some()

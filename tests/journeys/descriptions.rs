@@ -387,3 +387,67 @@ fn nested_reference() {
     call(&j, "grade", &["--input", r#"{"body":8}"#], 0);
     j.finish();
 }
+
+#[test]
+#[ignore = "requires a loopback origin for a split OpenAPI description"]
+fn split_inventory_and_schema_loss() {
+    let j = Journey::new(
+        "count the missing Path Item and the response schema file",
+        1,
+    );
+    let host = &j.servers[0];
+    let spec = api(
+        "3.1.1",
+        &host.url,
+        json!({
+            "/pots":{"$ref":"paths.json#/pots"},
+            "/status":{"get":output("status", JSON, json!({"$ref":"schemas/common.json#/Count"}))}
+        }),
+    );
+    let location = format!("{}/spec.json", host.url);
+    j.file("split.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "split.json",
+            "--location",
+            &location,
+        ],
+        0,
+    );
+    j.run(&["source", "pull", DOC, "kiln", "--dry-run"], 0)
+        .says(&[
+            "the description refers to 2 files ob was not given",
+            "paths.json",
+            "schemas/common.json",
+        ]);
+    let report = j
+        .run(
+            &["source", "pull", DOC, "kiln", "--dry-run", "-F", "json"],
+            0,
+        )
+        .json();
+    let raw = &report["sources"][0]["report"];
+    assert_eq!(
+        raw["limitation"]["details"]["inventory"]["requiredResources"],
+        json!([format!("{}/paths.json", host.url)])
+    );
+    assert!(
+        raw["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |entry| entry["lossy"].as_array().is_some_and(|losses| losses
+                    .iter()
+                    .any(|loss| loss["details"]["inventory"]["requiredResources"]
+                        == json!([format!("{}/schemas/common.json", host.url)])))
+            ),
+        "{raw}"
+    );
+    j.finish();
+}

@@ -219,6 +219,16 @@ and is not kept.
 
 ### Fixed
 
+- OpenAPI pulls preserve literal pattern escapes and nullable form fields.
+  A 3.1 binding can select its success media with `responseMedia`. Multipart
+  parts declared `binary` send decoded bytes, and a concrete vendor JSON
+  request media can match a structured-suffix key. The native client sends
+  `Content-Length: 0` for a supplied empty body.
+- OpenAPI preflight reports the cause of a refusal. Failed redirects name
+  a query credential's origin restriction or the redirect limit. Basic
+  prompts echo the user name and hide the password. Browser sign-in can use
+  a loopback HTTP authorization URL from the description. Split-description
+  summaries count missing files named in losses and omissions.
 - Invocation errors give the adapter's reason after an HTTP status and list
   every violation the validator reports for withheld output. For a missing
   operation they suggest close names, including names with a stored prefix.

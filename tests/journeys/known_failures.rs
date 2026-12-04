@@ -29,25 +29,6 @@ fn known_failure_nonobject_form() {
 }
 
 #[test]
-#[ignore = "known failure AL-054: projection keeps an identity escape forbidden by Unicode mode"]
-fn known_failure_identity_escape() {
-    let j = Journey::new("pull a publisher's escaped underscore pattern", 1);
-    let host = &j.servers[0];
-    let mut op = empty("find");
-    op["parameters"] =
-        json!([{"in":"query","name":"code","schema":{"type":"string","pattern":r"^[A-Z\_]+$"}}]);
-    let pulled = add(&j, &api("3.1.1", &host.url, json!({"/find":{"get":op}})));
-    host.expect(
-        Wire::new("GET", "/find?code=A_B", "*/*"),
-        Reply::new(204, ""),
-    );
-    call(&j, "find", &["--input", r#"{"code":"A_B"}"#], 0);
-    pulled.says(&["pattern"]);
-    call(&j, "find", &["--input", r#"{"code":"12"}"#], 3).says(&["/code", "pattern"]);
-    j.finish();
-}
-
-#[test]
 #[ignore = "known failure AL-025: a file with a relative schema identifier lacks its schema-only base"]
 fn known_failure_relative_id() {
     let j = Journey::new(
@@ -118,38 +99,6 @@ fn known_failure_renamed_path_variable() {
 }
 
 #[test]
-#[ignore = "known failure AL-057: pull omits a multipart upload with a nullable string part"]
-fn known_failure_nullable_multipart() {
-    let j = Journey::new("send a FastAPI multipart form with a caption", 1);
-    let host = &j.servers[0];
-    let mut op = empty("upload");
-    body(
-        &mut op,
-        "multipart/form-data",
-        json!({"type":"object","required":["file"],"properties":{
-            "file":{"type":"string","format":"binary"},"caption":{"anyOf":[{"type":"string"},{"type":"null"}]}
-        }}),
-    );
-    add(&j, &api("3.1.0", &host.url, json!({"/photo":{"post":op}})));
-    assert!(
-        j.obi()["bindings"]["upload.kiln"].is_object(),
-        "upload omitted"
-    );
-    let expected = "--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\nContent-Type: text/plain\r\n\r\nclay\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"\r\nContent-Type: text/plain\r\n\r\nCLAY\r\n--{boundary}--\r\n";
-    host.expect(
-        Wire::new("POST", "/photo", "*/*").multipart(expected),
-        Reply::new(204, ""),
-    );
-    call(
-        &j,
-        "upload",
-        &["--input", r#"{"body":{"caption":"clay","file":"CLAY"}}"#],
-        0,
-    );
-    j.finish();
-}
-
-#[test]
 #[ignore = "known failure AL-016: the same operationId at its new path has no retarget proposal"]
 fn known_failure_moved_operation() {
     let j = Journey::new("follow the same published operation to a different path", 1);
@@ -177,31 +126,5 @@ fn known_failure_moved_operation() {
         Reply::new(204, ""),
     );
     call(&j, "count", &[], 0);
-    j.finish();
-}
-
-#[test]
-#[ignore = "known failure AL-056: nullable string form field is decoded as Base64"]
-fn known_failure_fastapi_login_form() {
-    let j = Journey::new("send a nullable FastAPI grant_type as text", 1);
-    let host = &j.servers[0];
-    let mut op = empty("login");
-    let media = "application/x-www-form-urlencoded";
-    body(
-        &mut op,
-        media,
-        json!({"type":"object","properties":{"grant_type":{"anyOf":[{"type":"string","pattern":"^password$"},{"type":"null"}]}}}),
-    );
-    add(&j, &api("3.1.0", &host.url, json!({"/login":{"post":op}})));
-    host.expect(
-        Wire::new("POST", "/login", "*/*").body(media, "grant_type=password"),
-        Reply::new(204, ""),
-    );
-    call(
-        &j,
-        "login",
-        &["--input", r#"{"body":{"grant_type":"password"}}"#],
-        0,
-    );
     j.finish();
 }

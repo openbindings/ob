@@ -41,7 +41,7 @@ For a new kind family, register a sibling module in `tests/journeys.rs`. Its des
 
 ## Known failures
 
-Each of these tests asserts the intended outcome. The CI command selects the green journeys. Run the eight named cases with this command. A passing case is ready to move into CI by dropping the `known_failure_` name prefix and using a loopback ignore reason.
+Each of these tests asserts the intended outcome. The CI command selects the green journeys. Run the four named cases with this command. A passing case is ready to move into CI by dropping the `known_failure_` name prefix and using a loopback ignore reason.
 
 ```sh
 cargo test --locked --test journeys known_failure_ -- --ignored --nocapture
@@ -51,15 +51,12 @@ cargo test --locked --test journeys known_failure_ -- --ignored --nocapture
 | --- | --- | --- |
 | AL-016 | `known_failure_moved_operation` | Moving an operation with the same operationId to another path leaves no named retarget proposal. |
 | AL-025 | `known_failure_relative_id` | An anonymous embedded description cannot resolve a relative schema identifier against its own private base. The projected output accepts a string where the schema requires an integer. |
-| AL-054 | `known_failure_identity_escape` | The projected Unicode-mode pattern retains an escaped underscore. A valid input gives no verdict before sending. |
-| AL-056 | `known_failure_fastapi_login_form` | The nullable string `grant_type=password` is decoded as Base64. The server receives `grant_type=%A5%AB%2C%C2%8A%DD`. |
-| AL-057 | `known_failure_nullable_multipart` | Pull omits an upload with a nullable string caption. The separate passing edition test checks the 3.1 meaning of `format: binary`. |
 | AL-058 | `known_failure_renamed_path_variable` | Renaming only the placeholder leaves its binding unmatched. Pull should update the path and preserve the caller's input name. |
 | AL-076 | `known_failure_nonobject_form` | Pull offers a required array-valued URL-encoded form although only an object can be sent. |
 
 ## Adoption findings
 
-The IDs come from the adoption loop's findings register and the round-three draft and results. The expectations follow the later rulings and the pins in this binary, through ob#84, openapi#35 and openapi-client#102. An entry describing an open question records the boundary of the check.
+The IDs come from the adoption loop's findings register and the round-three draft and results. The expectations follow the later rulings and the pins in this binary, through ob#91, openapi#39 and openapi-client#104. An entry describing an open question records the boundary of the check.
 
 | Finding | What exercises it |
 | --- | --- |
@@ -87,13 +84,16 @@ The IDs come from the adoption loop's findings register and the round-three draf
 | AL-045, AL-069, AL-081 | `move_and_refresh_context` checks copy isolation, per-operation choices across same-kind replacement, and removal with explanation on a kind change. Unix also checks file modes, the repair command, a stale record after a move, noninteractive refusal and an explicit terminal move. |
 | AL-046, AL-086 and ob#84 | `redirected_operations` checks all five redirect statuses on both OpenAPI lines, credentials and declared headers on the same-origin, cross-origin and return hops, POST-to-GET and the terminal consent boundary. `combined_credentials` checks a query key on the first hop, its origin grant, cookie and Basic header handling, and redaction of echoed values. |
 | AL-053 | `terminal_credential` checks that two empty answers send nothing, three rejected answers stop, a subsequent good answer can be stored and the next call needs no terminal. |
-| AL-054, AL-055 | The known pattern case covers the escaped underscore. `acquire_and_repair` checks line, path and both remedies for a plain YAML merge key, including preservation of the OBI. `signed_location_hint` accepts a quoted literal key. |
-| AL-056, AL-057 | The known FastAPI cases check nullable form members. `multipart_editions` independently checks bytes, filename, media type, multipart framing and conflicting form charset. A 3.1 `format: binary` string travels as text with a pull warning. |
+| AL-054, AL-055 | `identity_escape` covers the escaped underscore. `acquire_and_repair` checks line, path and both remedies for a plain YAML merge key, including preservation of the OBI. `signed_location_hint` accepts a quoted literal key. |
+| AL-056, AL-057 | `fastapi_login_form` and `nullable_multipart` check nullable form members. `multipart_editions` independently checks bytes, filename, media type, multipart framing and conflicting form charset. A 3.1 `format: binary` string travels as text with a pull warning. |
 | AL-060 | The draft reported a private CA failure without verifying the trust setup. This HTTP suite does not install a CA. TLS trust and browser/token-endpoint interoperability need a separate fixture. |
 | AL-068, AL-071, AL-072 | The parameter-moving proposal and adapted-output proposal remain open. The proposed fixes for context replacement races and lock waits also remain open. This deterministic command script does not manufacture a scheduling window or pin a new lock policy. |
-| AL-070 | `exchange_failures` counts the 21 requests at the redirect ceiling and checks failures for a coded response and a response that violates the operation's schema. The malformed JSON case separately asserts the missing reading diagnosis. The other requested diagnostic refinements remain open. |
+| AL-070 | `exchange_failures` counts the 21 requests at the redirect ceiling and checks failures for a coded response and a response that violates the operation's schema. The malformed JSON case separately asserts the missing reading diagnosis. The redirect cases check the limit and cross-origin query-credential explanations. |
 | AL-073, AL-074, AL-077, AL-087 | The generator examples retain real shape characteristics such as Huma's read-only schema link, springdoc's wildcard and Swashbuckle's alternate media. Projection of singular `example`, deprecation notices, echoing read-only fields as input and stronger inferred output schemas remain open. |
 | AL-076, AL-083 | The impossible-form pull has a named failing case. `authored_media` checks that `validate --kinds` rejects a hand-written wildcard binding media. |
 | AL-080, AL-082, AL-084 | The SIGTERM result, machine-readable inventory of orphaned entries and large-enum presentation remain open. `keep_apply_prune_and_replace` does check the operation and binding left by prune. |
+| AL-051, AL-078 | `pulled_sign_in_and_basic_prompts` checks the loopback browser offer and terminal echo for Basic credentials from a pulled description. |
+| AL-090, AL-104 | `context_and_schemes` checks the cause of an input-independent preflight refusal. `split_inventory_and_schema_loss` counts files in the inventory and in a loss without a loader. |
+| AL-109, AL-110, AL-114 | `selected_success_media` checks the selected JSON response and the NDJSON refusal. `discord_binary_part` checks decoded file bytes and `explicit_structured_suffix_media` checks the concrete vendor media on the wire. |
 
 Live API outages, publisher credentials, changing hosted descriptions, corpus prevalence, domain-specific results, and human usability belong to the adoption rounds. The local examples reproduce shapes or protocol behavior without redistributing publisher documents. The gate's socket checks use the Rust standard library and ob's existing dependencies.
