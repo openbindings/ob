@@ -179,7 +179,7 @@ pub(super) fn render(
                         first
                     };
                     notes.hint(format!(
-                        "ob source pull {} {} --keep={entry} keeps a binding adapted by hand as it is",
+                        "if you adapted the binding by hand, ob source pull {} {} --keep={entry} keeps it as it is",
                         hint_document(one(m, "obi")),
                         text::shell(&row.key),
                     ));
