@@ -492,6 +492,17 @@ pub(super) fn after_add(
     let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, false)?;
     unreferenced::warn(&doc, &plan.doc, &rows, m, &mut notes);
     data::warn(&rows, &plan.doc, &added, m, &mut notes);
+    let location = doc
+        .value()
+        .get("sources")
+        .and_then(|s| s.get(key))
+        .and_then(|s| s.get("data"))
+        .and_then(|d| d.get("location"))
+        .and_then(JsonRef::as_str);
+    let bundle = from::bundle(one(m, "obi"), key, location);
+    if notes.warnings.iter().any(|w| w.has_hint(&bundle)) {
+        result.warnings.retain(|w| !w.has_hint(&bundle));
+    }
     Ok(AfterAdd {
         plan,
         rendered,

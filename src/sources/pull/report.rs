@@ -570,7 +570,9 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
         }
     }
     let makes = if mode.written() { "added" } else { "would add" };
-    for (a, chosen) in added(p) {
+    let additions_to_list = added(p);
+    let more = additions_to_list.len().saturating_sub(crate::output::SHOWN);
+    for (a, chosen) in additions_to_list.into_iter().take(crate::output::SHOWN) {
         let b = word(a.binding());
         let op = word(a.operation());
         let value = if a.reused() {
@@ -581,6 +583,9 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
         // What --add leaves out is for a pull without it (choice 58, STYLE
         // S10).
         rows.push((if chosen { makes } else { "a pull would add" }, value));
+    }
+    if more > 0 {
+        rows.push(("", format!("and {more} more; -F json lists them all")));
     }
     // Every schema the pull writes is named, so nothing is applied unsaid:
     // in text the first of them on the row, which a description with
@@ -1432,17 +1437,31 @@ fn warnings(
     let mut lost = Alike::default();
     for (a, _) in added(p) {
         for loss in a.lossy().into_iter().flatten() {
-            let said = (
-                text::visible(&word(loss.message())).into_owned(),
-                text::visible(&word(loss.reason_code())).into_owned(),
-            );
-            lost.add(
-                said,
-                format!("bindings/{}", text::visible(&word(a.binding()))),
-            );
+            let reason = word(loss.reason_code());
+            let message = text::visible(&word(loss.message())).into_owned();
+            let binding = format!("bindings/{}", text::visible(&word(a.binding())));
+            if reason == "openbindings.openapi.operation-id-not-used" {
+                lost.add((None, reason), format!("{binding}: {message}"));
+            } else {
+                lost.add((Some(message), reason), binding);
+            }
         }
     }
     for ((message, reason), bindings) in lost.0 {
+        let reason = text::visible(&reason);
+        let Some(message) = message else {
+            notes.warn(match bindings.as_slice() {
+                [one] => Warning::new(format!("{key}: {one} ({reason})")),
+                _ => alike(
+                    format!(
+                        "{key}: {} bindings use a key other than the operationId ({reason})",
+                        bindings.len()
+                    ),
+                    bindings,
+                ),
+            });
+            continue;
+        };
         notes.warn(match bindings.as_slice() {
             [binding] => Warning::new(format!("{key}: {binding}: {message} ({reason})")),
             _ => alike(
