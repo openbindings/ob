@@ -1973,7 +1973,7 @@ fn terminal(
         .then(|| explanation?.unmapped_answer(e))
         .flatten();
     let (status, sentence) = match e.code() {
-        _ if let Some(answered) = &answered => (1, answered.clone()),
+        _ if let Some(answered) = &answered => (1, text::visible(answered).into_owned()),
         _ if unreached(e, explanation) => (2, format!("{b} could not reach its service")),
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
