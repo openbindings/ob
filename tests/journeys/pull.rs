@@ -1,0 +1,214 @@
+use super::{
+    http::{Reply, Wire},
+    openapi::*,
+    runner::{DOC, Journey},
+};
+use serde_json::{Value, json};
+
+#[test]
+#[ignore = "requires a loopback socket to call the usable part of a description"]
+fn explain_exclusions() {
+    let j = Journey::new("pull the usable part of a publisher's catalogue", 1);
+    let host = &j.servers[0];
+    let mut dup = empty("dup");
+    let param = json!({"in":"query","name":"shelf","schema":{"type":"string"}});
+    dup["parameters"] = json!([param, param]);
+    let mut both = empty("both");
+    both["security"] = json!([{"first":[],"second":[]}]);
+    let mut paths = json!({"/dupe":{"get":dup},"/misplaced/{id}":{"get":empty("withoutId")},
+        "/both":{"get":both},"/#fire":{"get":empty("fragment")},"/ping":{"get":empty("shelf/ping")}});
+    let mut schemas = json!({});
+    for i in 0..13 {
+        let schema = format!("Clay{i:02}");
+        schemas[&schema] = json!({"type":"integer"});
+        let mut op = output(
+            &format!("tile{i}"),
+            JSON,
+            json!({"$ref":format!("#/components/schemas/{schema}")}),
+        );
+        op["responses"]["200"]["headers"] = json!({"ETag":{"schema":{"type":"string"}}});
+        paths[format!("/tile{i}")] = json!({"get":op});
+    }
+    let mut spec = api("3.1.0", &host.url, paths);
+    spec["components"] = json!({"securitySchemes":{"first":{"type":"http","scheme":"basic"},"second":{"type":"http","scheme":"bearer"}}});
+    spec["components"]["schemas"] = schemas;
+    let report = add(&j, &spec);
+    report.says(&[
+        "shelf",
+        "query",
+        "OA31-029",
+        "OA31-031",
+        "OA31-098",
+        "OA31-091",
+        "shelf/ping",
+        "shelf_ping",
+        "and 3 more",
+    ]);
+    assert!(
+        report
+            .err
+            .lines()
+            .any(|l| l.contains("schemas/Clay00") && l.contains("and 3 more")),
+        "{}",
+        report.err
+    );
+    let doc = j.obi();
+    for key in ["dup", "withoutId", "both", "fragment"] {
+        assert!(doc["operations"].get(key).is_none(), "{key}");
+    }
+    let grouped = j
+        .run(&["source", "pull", DOC, "--check", "-F", "json"], 0)
+        .json();
+    let report = &grouped["sources"][0]["report"];
+    assert!(
+        report["omitted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["status"] == "excluded" && v.to_string().contains("OA31-098"))
+    );
+    // Exercise loss reporting again on a fresh pull, where every binding is added.
+    j.run(&["init", "copy.obi"], 0);
+    let added = j
+        .run(
+            &[
+                "source",
+                "add",
+                "copy.obi",
+                "kiln",
+                "--from",
+                "service.json",
+                "--pull",
+                "-F",
+                "json",
+            ],
+            0,
+        )
+        .json();
+    let warnings = added["warnings"].as_array().unwrap();
+    let group = warnings
+        .iter()
+        .find(|w| w["message"].as_str().unwrap().contains("13 bindings"))
+        .unwrap();
+    assert_eq!(group["details"].as_array().unwrap().len(), 13);
+    host.expect(Wire::new("GET", "/ping", "*/*"), Reply::new(204, ""));
+    call(&j, "shelf_ping", &[], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a partial catalogue"]
+fn unused_conflict() {
+    let j = Journey::new(
+        "check a curated catalogue with one unbound conflicting offer",
+        1,
+    );
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            &host.url,
+            json!({"/ping":{"get":empty("ping")},"/read":{"get":output("read",JSON,json!({"type":"integer"}))}}),
+        ),
+    );
+    let mut doc = j.obi();
+    doc["bindings"].as_object_mut().unwrap().remove("read.kiln");
+    doc["operations"]["read"]["output"] = json!({"type":"string"});
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
+        .says(&["conflict", "outside what the document binds"]);
+    assert_eq!(j.obi(), doc);
+    host.expect(Wire::new("GET", "/ping", "*/*"), Reply::new(204, ""));
+    call(&j, "ping", &[], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for calls before and after a breaking change"]
+fn required_inside_a_body() {
+    let j = Journey::new("review an update requiring a nested label", 1);
+    let host = &j.servers[0];
+    let mut op = empty("create");
+    body(
+        &mut op,
+        JSON,
+        json!({"type":"object","required":["kiln"],"properties":{"kiln":{"type":"object","properties":{"name":{"type":"string"}}}}}),
+    );
+    let mut spec = api("3.1.0", &host.url, json!({"/orders":{"post":op}}));
+    add(&j, &spec);
+    host.expect(
+        Wire::new("POST", "/orders", "*/*").body(JSON, r#"{"kiln":{}}"#),
+        Reply::new(204, ""),
+    );
+    call(&j, "create", &["--input", r#"{"body":{"kiln":{}}}"#], 0);
+    let mut curated = j.obi();
+    curated["operations"]["create"]["aliases"] = json!(["studio.placeOrder"]);
+    j.file(DOC, curated.to_string());
+    spec["paths"]["/orders"]["post"]["requestBody"]["content"][JSON]["schema"]["properties"]["kiln"]
+        ["required"] = json!(["name"]);
+    j.file("new.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "new.json",
+            "--replace",
+        ],
+        0,
+    );
+    j.run(&["source", "pull", DOC, "--check"], 1)
+        .says(&["create.kiln", "input", "breaking"]);
+    j.run(&["source", "pull", DOC, "--apply"], 0)
+        .says(&["--apply=bindings/create.kiln"]);
+    assert_eq!(
+        j.obi()["operations"]["create"],
+        curated["operations"]["create"]
+    );
+    j.run(&["source", "pull", DOC, "--apply=bindings/create.kiln"], 0);
+    let invalid = call(&j, "create", &["--input", r#"{"body":{"kiln":{}}}"#], 3);
+    invalid.says(&["/body/kiln", "name", "nothing was sent"]);
+    host.expect(
+        Wire::new("POST", "/orders", "*/*").body(JSON, r#"{"kiln":{"name":"a"}}"#),
+        Reply::new(204, ""),
+    );
+    call(
+        &j,
+        "studio.placeOrder",
+        &["--input", r#"{"body":{"kiln":{"name":"a"}}}"#],
+        0,
+    );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a hand-mapped binding"]
+fn refuse_expression() {
+    let j = Journey::new(
+        "call through a renamed parameter and inspect an expression refusal",
+        1,
+    );
+    let host = &j.servers[0];
+    let mut read = empty("read");
+    read["parameters"] = json!([{"in":"query","name":"native","schema":{"type":"integer"}}]);
+    add(&j, &api("3.1.2", &host.url, json!({"/read":{"get":read}})));
+    let mut doc = j.obi();
+    doc["operations"]["read"]["input"]["properties"] = json!({"tray":{"type":"integer"}});
+    doc["bindings"]["read.kiln"]["data"]["input"] = json!({"query":{"native":"tray"}});
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    host.expect(
+        Wire::new("GET", "/read?native=4", "*/*"),
+        Reply::new(204, ""),
+    );
+    call(&j, "read", &["--input", r#"{"tray":4}"#], 0);
+    doc["bindings"]["read.kiln"]["data"]["input"] =
+        Value::String(r#"{"query":{"native":tray}}"#.into());
+    j.file(DOC, doc.to_string());
+    call(&j, "read", &["--input", r#"{"tray":4}"#], 3)
+        .says(&["expression", "adaptation-unimplemented"]);
+    j.finish();
+}

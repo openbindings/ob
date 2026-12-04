@@ -45,6 +45,8 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Every test binary runs, so one that fails hides no other's failures.
       - run: cargo test --locked --no-fail-fast
+      - name: Replay CLI journeys on loopback
+        run: cargo test --locked --test journeys -- --ignored --skip known_failure_ --test-threads=4 --nocapture
       - run: cargo build --locked --release
       - name: Exercise the release binary and verify publication remains disabled
         shell: bash

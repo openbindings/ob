@@ -1,0 +1,96 @@
+{
+  "method": "POST",
+  "operation": "KilnController_fire",
+  "path": "/batch",
+  "accept": "application/json",
+  "response": [
+    "application/json",
+    {
+      "name": "ash"
+    }
+  ],
+  "document": {
+    "openapi": "3.0.0",
+    "info": {
+      "title": "nestjs kiln",
+      "version": "1"
+    },
+    "paths": {
+      "/batch": {
+        "post": {
+          "operationId": "KilnController_fire",
+          "responses": {
+            "200": {
+              "description": "Reading",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Reading"
+                  }
+                }
+              }
+            }
+          },
+          "tags": [
+            "Kiln"
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FireDto"
+                }
+              }
+            }
+          },
+          "security": [
+            {
+              "bearer": []
+            }
+          ]
+        }
+      }
+    },
+    "components": {
+      "schemas": {
+        "FireDto": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        },
+        "Reading": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "securitySchemes": {
+        "bearer": {
+          "type": "http",
+          "scheme": "bearer",
+          "bearerFormat": "JWT"
+        }
+      }
+    }
+  },
+  "input": {
+    "body": {
+      "name": "ash"
+    }
+  },
+  "body": [
+    "application/json",
+    "{\"name\":\"ash\"}"
+  ],
+  "security": "bearer"
+}

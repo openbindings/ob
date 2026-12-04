@@ -1,0 +1,79 @@
+{
+  "method": "GET",
+  "operation": "get-reading",
+  "path": "/readings",
+  "accept": "application/json, application/problem+json",
+  "response": [
+    "application/json",
+    {
+      "$schema": "/schemas/Reading.json",
+      "heat": 28
+    }
+  ],
+  "document": {
+    "openapi": "3.1.1",
+    "info": {
+      "title": "huma kiln",
+      "version": "1"
+    },
+    "paths": {
+      "/readings": {
+        "get": {
+          "operationId": "get-reading",
+          "responses": {
+            "200": {
+              "description": "Reading",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Reading"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Reading",
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ErrorModel"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "components": {
+      "schemas": {
+        "Reading": {
+          "type": "object",
+          "properties": {
+            "$schema": {
+              "type": "string",
+              "readOnly": true
+            },
+            "heat": {
+              "type": "integer"
+            }
+          }
+        },
+        "ErrorModel": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "status": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,230 @@
+use super::{
+    http::{Reply, Wire},
+    openapi::*,
+    runner::{DOC, Journey},
+};
+use serde_json::json;
+
+#[test]
+#[ignore = "requires a loopback socket to compare encoded request and response bodies"]
+fn media_on_the_wire() {
+    let j = Journey::new("publish kiln labels in JSON, plain text and XML", 1);
+    let host = &j.servers[0];
+    let mut paths = json!({});
+    for (id, media) in [
+        ("json", "text/json"),
+        ("text", "text/plain"),
+        ("xml", "text/xml"),
+    ] {
+        let mut op = output(id, media, json!({"type":"string"}));
+        body(&mut op, media, json!({"type":"string"}));
+        paths[format!("/{id}")] = json!({"post":op});
+    }
+    add(&j, &api("3.1.0", &host.url, paths));
+    validate(&j);
+    for (id, declared, sent, value, bytes) in [
+        ("json", "text/json", "text/json", "glaze", r#""glaze""#),
+        ("text", "text/plain", "text/plain", "clay", "clay"),
+        (
+            "text",
+            "text/plain",
+            "text/plain; charset=utf-8",
+            "grès",
+            "grès",
+        ),
+        (
+            "xml",
+            "text/xml",
+            "text/xml; charset=utf-8",
+            "<nom>grès</nom>",
+            "<nom>grès</nom>",
+        ),
+    ] {
+        host.expect(
+            Wire::new("POST", format!("/{id}"), declared).body(sent, bytes),
+            Reply::new(200, bytes).field("Content-Type", sent),
+        );
+        let input = json!({"body":value}).to_string();
+        assert_eq!(call(&j, id, &["--input", &input], 0).json(), value);
+    }
+    call(
+        &j,
+        "xml",
+        &[
+            "--input",
+            r#"{"body":"<?xml version='1.0' encoding='UTF-16'?><nom>grès</nom>"}"#,
+        ],
+        3,
+    )
+    .says(&["UTF-8", "text/xml"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for authored form and JSON bindings"]
+fn authored_media() {
+    let j = Journey::new("keep a form binding beside the published JSON binding", 1);
+    let host = &j.servers[0];
+    let mut op = empty("mark");
+    let form = "application/x-www-form-urlencoded";
+    let schema = json!({"type":"object","properties":{"label":{"type":"string"}}});
+    body(&mut op, JSON, schema.clone());
+    op["requestBody"]["content"][form] = json!({"schema":schema});
+    add(&j, &api("3.0.3", &host.url, json!({"/mark":{"post":op}})));
+    let mut doc = j.obi();
+    doc["bindings"]["mark.kiln"]["data"]["media"] = json!(JSON);
+    let mut form_binding = doc["bindings"]["mark.kiln"].clone();
+    form_binding["data"]["media"] = json!(form);
+    doc["bindings"]["mark.form"] = form_binding;
+    j.file(DOC, doc.to_string());
+    let report = j
+        .run(&["source", "pull", DOC, "--check", "-F", "json"], 0)
+        .json();
+    assert_eq!(
+        report["sources"][0]["passedUnassessed"],
+        json!(["bindings/mark.form"])
+    );
+    j.run(&["source", "pull", DOC, "--apply"], 0);
+    assert_eq!(j.obi()["bindings"]["mark.form"]["data"]["media"], form);
+    assert_eq!(j.obi()["bindings"]["mark.kiln"]["data"]["media"], JSON);
+    j.run(&["source", "pull", DOC, "--prune"], 3)
+        .says(&["mark.form", "not complete"]);
+    for (binding, media, bytes) in [
+        ("mark.form", form, "label=stone+ware"),
+        ("mark.kiln", JSON, r#"{"label":"stone ware"}"#),
+    ] {
+        host.expect(
+            Wire::new("POST", "/mark", "*/*").body(media, bytes),
+            Reply::new(204, ""),
+        );
+        call(
+            &j,
+            "mark",
+            &[
+                "--binding",
+                binding,
+                "--input",
+                r#"{"body":{"label":"stone ware"}}"#,
+            ],
+            0,
+        );
+    }
+    // OA31-024 forbids binding a nonconcrete media key.
+    doc["bindings"]["mark.form"]["data"]["media"] = json!("application/*+json");
+    j.file(DOC, doc.to_string());
+    j.run(&["validate", DOC, "--kinds"], 1)
+        .says(&["mark.form", "media"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for query parameter serialization"]
+fn query_shapes() {
+    let j = Journey::new("filter inventory using structured query parameters", 1);
+    let host = &j.servers[0];
+    let mut paths = json!({});
+    for (id, schema, explode) in [
+        (
+            "filter",
+            json!({"type":"object","properties":{"tone":{"type":"string"}}}),
+            true,
+        ),
+        (
+            "array",
+            json!({"type":"array","items":{"type":"string"}}),
+            true,
+        ),
+        (
+            "unexploded",
+            json!({"type":"object","properties":{"tone":{"type":"string"}}}),
+            false,
+        ),
+    ] {
+        let mut get = empty(id);
+        get["parameters"] = json!([{"in":"query","name":"q","style":"deepObject","explode":explode,"schema":schema}]);
+        paths[format!("/{id}")] = json!({"get":get});
+    }
+    let mut get = empty("content");
+    get["parameters"] =
+        json!([{"in":"query","name":"q","content":{"application/json":{"schema":{}}}}]);
+    paths["/content"] = json!({"get": get});
+    add(&j, &api("3.1.1", &host.url, paths));
+    for (id, input, target) in [
+        (
+            "filter",
+            r#"{"q":{"tone":"a b"}}"#,
+            "/filter?q%5Btone%5D=a%20b",
+        ),
+        ("content", r#"{"q":[]}"#, "/content?q=%5B%5D"),
+        ("content", r#"{"q":{}}"#, "/content?q=%7B%7D"),
+        ("content", r#"{"q":null}"#, "/content?q=null"),
+        ("content", "{}", "/content"),
+    ] {
+        host.expect(Wire::new("GET", target, "*/*"), Reply::new(204, ""));
+        call(&j, id, &["--input", input], 0);
+    }
+    call(&j, "array", &["--input", r#"{"q":["clay"]}"#], 3).says(&["deepObject"]);
+    // Pull leaves the unrepresentable optional parameter out. An author can
+    // still expose it through a hand-written input map; the invoker explains why.
+    let mut doc = j.obi();
+    doc["operations"]["unexploded"]["input"]["properties"]["q"] = json!({"type":"object"});
+    doc["bindings"]["unexploded.kiln"]["data"]["input"]["query"]["q"] = json!("q");
+    j.file(DOC, doc.to_string());
+    call(
+        &j,
+        "unexploded",
+        &["--input", r#"{"q":{"tone":"blue"}}"#],
+        3,
+    )
+    .says(&["explode: true"]);
+    call(&j, "filter", &["--input", "{}", "--input", "{}"], 3).says(&["one input", "2"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a multipart upload"]
+fn multipart_editions() {
+    for (version, wire_part, input, media) in [
+        (
+            "3.0.4",
+            r#"name="sample"; filename="blob""#,
+            "Q0xBWQ==",
+            "application/octet-stream",
+        ),
+        ("3.1.2", r#"name="sample""#, "CLAY", "text/plain"),
+    ] {
+        let j = Journey::new(format!("upload a format: binary member on {version}"), 1);
+        let host = &j.servers[0];
+        let mut op = empty("upload");
+        let schema = json!({"type":"object","required":["sample"],"properties":{"sample":{"type":"string","format":"binary"},"_charset_":{"type":"string"}}});
+        body(&mut op, "multipart/form-data", schema);
+        let pulled = add(&j, &api(version, &host.url, json!({"/photo":{"post":op}})));
+        if version.starts_with("3.1") {
+            pulled.says(&["format", "binary", "sample"]);
+        }
+        let part = format!(
+            "--{{boundary}}\r\nContent-Disposition: form-data; {wire_part}\r\nContent-Type: {media}\r\n\r\nCLAY\r\n--{{boundary}}--\r\n"
+        );
+        host.expect(
+            Wire::new("POST", "/photo", "*/*").multipart(&part),
+            Reply::new(204, ""),
+        );
+        call(
+            &j,
+            "upload",
+            &["--input", &json!({"body":{"sample":input}}).to_string()],
+            0,
+        );
+        call(
+            &j,
+            "upload",
+            &[
+                "--input",
+                &json!({"body":{"sample":input,"_charset_":"UTF-16"}}).to_string(),
+            ],
+            3,
+        )
+        .says(&["_charset_", "UTF-8"]);
+        j.finish();
+    }
+}
