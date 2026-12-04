@@ -392,7 +392,10 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
         .map(|(label, matches)| {
             Json::Object(vec![
                 ("entry", Json::string(label)),
-                ("matches", Json::Bool(*matches)),
+                match matches {
+                    Comparison::Known(value) => ("matches", Json::Bool(*value)),
+                    Comparison::Unknown(reason) => ("reason", Json::string(reason)),
+                },
             ])
         })
         .collect();
@@ -408,7 +411,7 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
     fields
 }
 /// The keep records still in force after any named proposals were applied.
-fn kept_proposals(p: &Pulled) -> impl Iterator<Item = (&String, &bool)> {
+fn kept_proposals(p: &Pulled) -> impl Iterator<Item = (&String, &Comparison)> {
     p.kept
         .iter()
         .filter(|(label, _)| !p.applied.contains(label))
@@ -658,12 +661,19 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
     let Some(matches) = p.kept.get(&label) else {
         return Some((e.status().as_str(), detail));
     };
-    let status = if *matches {
-        detail.push_str("; the proposal matches the one kept");
-        "kept"
-    } else {
-        detail.push_str("; the source proposes something else since the binding was kept");
-        "stale"
+    let status = match matches {
+        Comparison::Known(true) => {
+            detail.push_str("; the proposal matches the one kept");
+            "kept"
+        }
+        Comparison::Known(false) => {
+            detail.push_str("; the source proposes something else since the binding was kept");
+            "stale"
+        }
+        Comparison::Unknown(reason) => {
+            detail.push_str(&format!("; no verdict on the kept proposal: {reason}"));
+            "no verdict"
+        }
     };
     let status = match (bare_apply, mode) {
         (true, Mode::Dry) => "would leave as kept",
@@ -719,6 +729,7 @@ struct Totals {
     left: usize,
     stale: usize,
     kept: usize,
+    kept_without_verdict: usize,
     cleared: usize,
     unmatched: usize,
     /// Whether an unmatched entry is something other than a binding.
@@ -752,14 +763,18 @@ impl Totals {
         }
         self.pruned += p.pruned.len();
         let kept = kept_proposals(p)
-            .filter(|(_, matches)| bare_apply || **matches)
+            .filter(|(_, matches)| bare_apply || matches!(matches, Comparison::Known(true)))
             .count();
         self.kept += kept;
         self.left += p.proposals.len() - p.applied.len() - kept;
         for e in p.report.existing().into_iter().flatten() {
             let (map, key) = proposal::target(&e);
             match e.status() {
-                ExistingStatus::Stale if super::kept_match(p, &e) != Some(true) => self.stale += 1,
+                ExistingStatus::Stale => match super::kept_match(p, &e) {
+                    Some(Comparison::Known(true)) => {}
+                    Some(Comparison::Unknown(_)) => self.kept_without_verdict += 1,
+                    _ => self.stale += 1,
+                },
                 ExistingStatus::Unmatched if !(map == "bindings" && p.pruned.contains(&key)) => {
                     self.unmatched += 1;
                     self.unmatched_other |= map != "bindings";
@@ -811,6 +826,12 @@ impl Totals {
         let unassessed = (self.unassessed > 0).then(|| entries(self.unassessed, "unassessed"));
         let conflicts = (self.conflicts > 0).then(|| count(self.conflicts, "conflict"));
         if mode == Mode::Check {
+            if self.kept_without_verdict > 0 {
+                found.push(format!(
+                    "{} without a verdict",
+                    count(self.kept_without_verdict, "kept binding")
+                ));
+            }
             found.extend(unmatched.into_iter().chain(unassessed).chain(conflicts));
         } else {
             left.extend(unmatched.map(|u| format!("{u} left")));

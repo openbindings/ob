@@ -5129,3 +5129,77 @@ fn a_source_of_a_kind_close_to_a_supported_one_gets_its_did_you_mean() {
         r.stderr
     );
 }
+
+#[test]
+fn kept_digest_follows_the_offered_schema_and_unchanged_binding_data() {
+    let s = Session::new();
+    let mut doc = proposal_only_doc();
+    let result = &mut doc["sources"]["s"]["data"]["result"];
+    result["additions"] = json!({});
+    result["report"]["added"] = json!([]);
+    result["report"]["existing"] = json!([
+        {"binding":"existing","status":"stale","change":"dangerous","proposal":{"output":{"$ref":"#/schemas/S"}},"references":["schemas/FromData"]},
+        {"schema":"S","status":"stale","change":"dangerous","proposal":{"schema":{"$ref":"#/schemas/Offered"}}}
+    ]);
+    doc["bindings"]["existing"]["data"] = json!("kind-owned binding data");
+    // The held and proposed S reach different schemas. The other schemas have
+    // no existing row. They are identified by schema references or by the kind.
+    doc["schemas"] = json!({"S":{"$ref":"#/schemas/Held"},"Held":{},"Offered":{},"FromData":{}});
+    s.put("doc", &doc.to_string());
+    s.cmd(&["pull", "doc", "s", "--keep=existing"]).code(0);
+    let saved = s.doc();
+    for (key, matches) in [("Held", true), ("Offered", false), ("FromData", false)] {
+        let mut changed = saved.clone();
+        changed["schemas"][key]["title"] = json!("edited");
+        s.put("doc", &changed.to_string());
+        // S has its own stale verdict throughout.
+        assert_eq!(
+            s.cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+                .code(1)
+                .json()["sources"][0]["kept"][0]["matches"],
+            matches
+        );
+    }
+}
+
+#[test]
+fn kept_replacement_data_follows_declared_uses_and_held_references() {
+    let s = Session::new();
+    let doc = json!({"openbindings":"0.2.0","operations":{"old":{}},
+        "bindings":{"b":{"operation":"old","source":"s","data":"before"}},
+        "schemas":{"Existing":{},"Unrelated":{}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{"schemas":{"Added":{}}},
+            "report":{"exhaustive":true,"added":[],"existing":[{"binding":"b","status":"stale",
+                "change":"dangerous","references":["schemas/Existing"],
+                "proposal":{"data":"after","uses":["schemas/Added"]}}]}}}}}});
+    s.put("doc", &doc.to_string());
+    let check = |code| {
+        s.cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+            .code(code)
+            .json()["sources"][0]["kept"][0]["matches"]
+            .clone()
+    };
+    s.cmd(&["pull", "doc", "s", "--keep=b"]).code(0);
+    let saved = s.doc();
+    assert_eq!(check(0), true);
+    for (path, matches) in [
+        ("/schemas/Unrelated", true),
+        ("/schemas/Existing", false),
+        ("/sources/s/data/result/additions/schemas/Added", false),
+    ] {
+        let mut changed = saved.clone();
+        *changed.pointer_mut(path).unwrap() = json!({"type":"integer"});
+        s.put("doc", &changed.to_string());
+        assert_eq!(check(i32::from(!matches)), matches, "{path}");
+    }
+
+    let mut removed = saved;
+    removed["sources"]["s"]["data"]["result"]["report"]["existing"][0]["proposal"] =
+        json!({"remove":["data"]});
+    s.put("doc", &removed.to_string());
+    s.cmd(&["pull", "doc", "s", "--keep=b"]).code(0);
+    removed = s.doc();
+    removed["schemas"]["Existing"] = json!({"type":"integer"});
+    s.put("doc", &removed.to_string());
+    assert_eq!(check(0), true);
+}

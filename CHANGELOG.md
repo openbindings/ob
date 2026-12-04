@@ -198,6 +198,11 @@ and is not kept.
 
 ### Fixed
 
+- A kept binding still passes `ob source pull --check` when another binding
+  brings a schema it needs into the document, or that copy is removed.
+  When the pull cannot identify a reached schema, the kept check gives no
+  verdict and says why.
+
 - `ob validate --kinds` names the missing method when a binding's path exists
   in an embedded OpenAPI YAML description.
 - The built-in OpenAPI kinds can again send bearer tokens over plain HTTP

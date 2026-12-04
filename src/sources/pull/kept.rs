@@ -1,6 +1,12 @@
 //! ob's record of the source-side proposal accepted for an adapted binding.
+mod schemas;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) enum Comparison {
+    Known(bool),
+    Unknown(String),
+}
 
 #[derive(Default)]
 pub(super) struct Records {
@@ -47,14 +53,14 @@ impl Records {
         pending: &mut BTreeSet<String>,
         report: &PullReport,
         proposals: &[ProposalEdit],
-        additions: &Additions,
         full: &Document,
-    ) -> Result<BTreeMap<String, bool>> {
+    ) -> Result<BTreeMap<String, Comparison>> {
         let mut kept = BTreeMap::new();
         if pending.is_empty() && self.saved.is_empty() {
             return Ok(kept);
         }
         let by_label: BTreeMap<_, _> = proposals.iter().map(|p| (p.label.as_str(), p)).collect();
+        let mut offers = None;
         for e in report.existing().into_iter().flatten() {
             let (map, name) = proposal::target(&e);
             if map != "bindings" {
@@ -80,7 +86,25 @@ impl Records {
             let edit = by_label
                 .get(label.as_str())
                 .ok_or_else(|| Error::refuse(format!("cannot read the proposal for {label}")))?;
-            let mut fields = additions.for_digest(full, edit)?;
+            let offered =
+                offers.get_or_insert_with(|| schemas::Offers::new(full, report, proposals));
+            let mut fields = match offered
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|o| o.reached(&e, &b, edit))
+            {
+                Ok(values) => values,
+                Err(reason) if requested => {
+                    return Err(Error::new(
+                        Status::NoVerdict,
+                        format!("cannot keep {label}: {}", text::visible(&reason)),
+                    ));
+                }
+                Err(reason) => {
+                    kept.insert(label, Comparison::Unknown(reason));
+                    continue;
+                }
+            };
             for (field, value) in [
                 ("data", b.data()),
                 ("input", b.input()),
@@ -90,31 +114,24 @@ impl Records {
                     fields.insert(field.to_owned(), value);
                 }
             }
-            // remove and uses are sets of names. Their order has no authority.
-            for (field, names) in [
-                (
-                    "remove",
-                    b.remove()
-                        .into_iter()
-                        .flatten()
-                        .map(word)
-                        .collect::<BTreeSet<_>>(),
-                ),
-                ("uses", edit.uses.iter().cloned().collect()),
-            ] {
-                if !names.is_empty() {
-                    fields.insert(
-                        field.into(),
-                        JsonValue::from_serializable(&names)
-                            .map_err(|e| Error::usage(e.to_string()))?,
-                    );
-                }
+            // Dependencies are keyed by the labels they reach, whether an
+            // addition or a held entry. Removal names form an unordered set.
+            let removed: BTreeSet<_> = b.remove().into_iter().flatten().map(word).collect();
+            if !removed.is_empty() {
+                fields.insert(
+                    "remove".into(),
+                    JsonValue::from_serializable(&removed)
+                        .map_err(|e| Error::usage(e.to_string()))?,
+                );
             }
             let digest = crate::service::proposal_digest(&fields);
             if requested {
                 self.saved.insert(name.clone(), digest.clone());
             }
-            kept.insert(label, self.saved.get(&name) == Some(&digest));
+            kept.insert(
+                label,
+                Comparison::Known(self.saved.get(&name) == Some(&digest)),
+            );
         }
         Ok(kept)
     }

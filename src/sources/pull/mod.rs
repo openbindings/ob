@@ -16,6 +16,7 @@ mod proposal;
 mod report;
 mod unreferenced;
 use additions::Additions;
+use kept::Comparison;
 use proposal::{Dropped, ProposalEdit, Reach, Reliance, Risk};
 
 fn word(s: JsonStringRef<'_>) -> String {
@@ -36,7 +37,7 @@ struct Row {
 }
 struct Pulled {
     /// Original binding proposals with a keep record, by entry label and whether it matches.
-    kept: BTreeMap<String, bool>,
+    kept: BTreeMap<String, Comparison>,
     report: PullReport,
     selective_snapshot: Option<ConformantDocument>,
     additions: Additions,
@@ -618,7 +619,7 @@ fn stage(
     let mut additions = Additions::select(&result, full.document(), m)?;
     let proposals = proposal::offered(&report, full.document());
     additions.find_unneeded(&report, full.document(), &proposals);
-    let kept = records.compare(pending, &report, &proposals, &additions, full.document())?;
+    let kept = records.compare(pending, &report, &proposals, full.document())?;
     let selective_snapshot =
         if !proposals.is_empty() && !many(m, "apply").is_empty() && additions.has_unselected() {
             reserve(remaining, full.document().as_bytes().len())?;
@@ -1221,11 +1222,9 @@ fn incomplete(key: &str, report: &PullReport) -> Error {
     }
     error
 }
-fn kept_match(pull: &Pulled, e: &ExistingEntry) -> Option<bool> {
+fn kept_match<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a Comparison> {
     if let openbindings_source_pull::ExistingTarget::Binding(key) = e.target() {
-        pull.kept
-            .get(&format!("bindings/{}", key.as_str()?))
-            .copied()
+        pull.kept.get(&format!("bindings/{}", key.as_str()?))
     } else {
         None
     }
@@ -1256,8 +1255,11 @@ fn verdict(pull: &Pulled) -> Status {
         if conflict { Status::No } else { Status::Done },
         |status, row| {
             status.and(match row.status() {
-                ExistingStatus::Stale if kept_match(pull, &row) == Some(true) => Status::Done,
-                ExistingStatus::Stale => Status::No,
+                ExistingStatus::Stale => match kept_match(pull, &row) {
+                    Some(Comparison::Known(true)) => Status::Done,
+                    Some(Comparison::Unknown(_)) => Status::NoVerdict,
+                    _ => Status::No,
+                },
                 ExistingStatus::Unmatched if complete => Status::No,
                 ExistingStatus::Unassessed if only_unjudged_members(&row) => Status::Done,
                 ExistingStatus::Unmatched | ExistingStatus::Unassessed => Status::NoVerdict,

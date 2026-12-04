@@ -43,11 +43,16 @@
                         },
                         "matches": {
                           "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "description": "Why ob could not compare this proposal with its kept record."
                         }
                       },
-                      "required": [
-                        "entry",
-                        "matches"
+                      "required": ["entry"],
+                      "oneOf": [
+                        {"required": ["matches"]},
+                        {"required": ["reason"]}
                       ]
                     }
                   },

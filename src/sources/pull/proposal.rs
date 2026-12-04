@@ -573,7 +573,7 @@ impl ProposalEdit {
         operations.extend(held.map(|(_, operation)| operation));
         Some((risk, operations))
     }
-    pub fn selected(&self, flags: &[&str], kept: &BTreeMap<String, bool>) -> bool {
+    pub fn selected(&self, flags: &[&str], kept: &BTreeMap<String, Comparison>) -> bool {
         self.contested.is_empty()
             && (flags.contains(&self.label.as_str())
                 || flags.contains(&"") && !kept.contains_key(&self.label) && self.held().is_none())

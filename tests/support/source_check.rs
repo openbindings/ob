@@ -355,3 +355,223 @@ fn check_passes_the_unjudged_body_of_a_handwritten_form_media_binding() {
     assert!(run(&["--check", "-q"]).code(0).stdout.is_empty());
     assert_eq!(s.json("doc"), doc);
 }
+
+fn kept_pair() -> Session {
+    let s = Session::new();
+    let path = |id| {
+        json!({"get":{"operationId":id,"responses":{"200":{"description":"OK",
+        "content":{"application/json":{"schema":{"$ref":"#/components/schemas/S"}}}}}}})
+    };
+    let mut service = description("3.1.0", json!({"/a":path("A"),"/b":path("B")}));
+    service["components"] = json!({"schemas":{"S":{"type":"string","title":"First"}}});
+    s.put_json("doc", &json!({"openbindings":"0.2.0",
+        "sources":{"api":{"kind":KIND,"data":{"document":service}}},
+        "operations":{"A":{"input":{"type":"object","properties":{},"additionalProperties":false},
+                          "output":{"type":"boolean"}}},
+        "bindings":{"A.api":{"operation":"A","source":"api","data":{"path":"/a","method":"get","input":{}}}}}));
+    pair_pull(&s, &["--keep=A.api"]).code(0);
+    s
+}
+
+fn pair_pull(s: &Session, flags: &[&str]) -> Reply {
+    s.ob(&[&["source", "pull", "doc", "api"][..], flags].concat())
+}
+
+fn checked_pair(s: &Session, code: i32) -> Value {
+    let reply = pair_pull(s, &["--check", "-F", "json"]).code(code);
+    let value: Value = serde_json::from_str(&reply.stdout).unwrap();
+    value["sources"][0].clone()
+}
+
+#[test]
+fn kept_hand_adapted_map_passes_with_unrelated_entries_and_a_shared_schema() {
+    for (kind, version) in [("local.openapi-3.0.r3", "3.0.3"), (KIND, "3.1.0")] {
+        let s = Session::new();
+        let mut doc = browse_location();
+        doc["schemas"]["LocalSummary"] = json!({"type":"integer"});
+        doc["operations"]["localSummary"] = json!({"output":{"$ref":"#/schemas/LocalSummary"}});
+        let source = &mut doc["sources"]["stockroom"];
+        source["kind"] = json!(kind);
+        let api = &mut source["data"]["document"];
+        api["openapi"] = json!(version);
+        api["components"]["schemas"]["Item"] = json!({"type":"string","minLength":1});
+        let responses = json!({"200":{"description":"Found","content":{
+            "application/json":{"schema":{"$ref":"#/components/schemas/Item"}}
+        }}});
+        let items = &mut api["paths"]["/items"]["get"];
+        items["responses"] = responses.clone();
+        items["parameters"].as_array_mut().unwrap().push(json!({
+            "name":"aisle","in":"query","required":true,"schema":{"type":"string"}
+        }));
+        api["paths"]["/recent"] = json!({"get":{"operationId":"listRecent","responses":responses}});
+        s.put_json("doc", &doc);
+        let run =
+            |flags: &[&str]| s.ob(&[&["source", "pull", "doc", "stockroom"][..], flags].concat());
+        let check = |code| {
+            let report: Value =
+                serde_json::from_str(&run(&["--check", "-F", "json"]).code(code).stdout).unwrap();
+            report["sources"][0].clone()
+        };
+        let binding = "browseLocation.stockroom";
+        let before = check(1);
+        let row = &before["report"]["existing"][0];
+        assert_eq!(row["binding"], binding);
+        assert_eq!(
+            row["proposal"]["data"]["input"]["query"],
+            json!({"warehouse":"location","aisle":"aisle"})
+        );
+        assert_eq!(row["proposal"]["output"], json!({"$ref":"#/schemas/Item"}));
+        assert!(row.get("references").is_none() && row["proposal"].get("uses").is_none());
+        assert_eq!(
+            before["report"]["added"],
+            json!([{"binding":"listRecent.stockroom","operation":"listRecent"}])
+        );
+
+        run(&["--keep=browseLocation.stockroom"]).code(0);
+        assert!(s.json("doc")["schemas"].get("Item").is_none());
+        let kept = json!([{"entry":"bindings/browseLocation.stockroom","matches":true}]);
+        assert_eq!(check(0)["kept"], kept);
+        run(&["--add=listRecent.stockroom"]).code(0);
+        let mut held = s.json("doc");
+        assert_eq!(
+            held["schemas"]["Item"],
+            json!({"type":"string","minLength":1})
+        );
+        assert_eq!(held["bindings"][binding], doc["bindings"][binding]);
+        assert_eq!(check(0)["kept"], kept);
+
+        held["sources"]["stockroom"]["data"]["document"]["components"]["schemas"]["Item"]["minLength"] =
+            json!(2);
+        s.put_json("doc", &held);
+        assert_eq!(
+            check(1)["kept"],
+            json!([{"entry":"bindings/browseLocation.stockroom","matches":false}])
+        );
+    }
+}
+
+#[test]
+fn kept_schema_moves_between_additions_and_the_document() {
+    let s = kept_pair();
+    let absent = s.json("doc");
+    let check = |code, matches| {
+        assert_eq!(
+            checked_pair(&s, code)["kept"],
+            json!([{"entry":"bindings/A.api","matches":matches}])
+        )
+    };
+    check(0, true);
+    pair_pull(&s, &["--add=B.api"]).code(0);
+    let held = s.json("doc");
+    assert_eq!(
+        held["schemas"]["S"],
+        json!({"title":"First","type":"string"})
+    );
+    check(0, true);
+
+    for (doc, title_changes_digest) in [(&absent, true), (&held, false)] {
+        let mut changed = doc.clone();
+        let offered =
+            &mut changed["sources"]["api"]["data"]["document"]["components"]["schemas"]["S"];
+        offered["type"] = json!("integer");
+        s.put_json("doc", &changed);
+        check(1, false);
+        let mut annotated = doc.clone();
+        annotated["sources"]["api"]["data"]["document"]["components"]["schemas"]["S"]["title"] =
+            json!("Second");
+        s.put_json("doc", &annotated);
+        check(i32::from(title_changes_digest), !title_changes_digest);
+    }
+
+    let mut edited = held.clone();
+    edited["schemas"]["S"]["title"] = json!("Locally documented");
+    s.put_json("doc", &edited);
+    check(1, false);
+    s.put_json("doc", &held);
+    pair_pull(&s, &["--keep=A.api"]).code(0);
+    let mut removed = s.json("doc");
+    assert_eq!(
+        removed["sources"]["api"]["x-ob-pull"],
+        absent["sources"]["api"]["x-ob-pull"]
+    );
+    removed.as_object_mut().unwrap().remove("schemas");
+    removed["operations"].as_object_mut().unwrap().remove("B");
+    removed["bindings"].as_object_mut().unwrap().remove("B.api");
+    s.put_json("doc", &removed);
+    check(0, true);
+}
+
+#[test]
+fn kept_schema_follows_the_proposed_name_and_reports_an_ambiguous_one() {
+    let s = kept_pair();
+    pair_pull(&s, &["--add=B.api"]).code(0);
+    let held = s.json("doc");
+    let mut renamed = held.clone();
+    renamed["operations"]["A"]["output"] = json!({"$ref":"#/schemas/S","maxLength":2});
+    // The held and offered constraints differ so the adapter reports the schema
+    // at the name shown by the references (row 67).
+    renamed["schemas"]["S"]["type"] = json!("integer");
+    s.put_json("doc", &renamed);
+    assert_eq!(checked_pair(&s, 1)["kept"][0]["matches"], true);
+    renamed["schemas"]["Other"] = renamed["schemas"]
+        .as_object_mut()
+        .unwrap()
+        .remove("S")
+        .unwrap();
+    for key in ["A", "B"] {
+        renamed["operations"][key]["output"]["$ref"] = json!("#/schemas/Other");
+    }
+    s.put_json("doc", &renamed);
+    let r = checked_pair(&s, 1);
+    assert_eq!(r["kept"][0]["matches"], false);
+    assert!(
+        r["report"]["existing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["binding"] == "A.api"
+                && row["proposal"]["output"]["$ref"] == "#/schemas/Other")
+    );
+
+    let mut ambiguous = held;
+    ambiguous["schemas"]["Other"] = json!({"type":"boolean"});
+    ambiguous["operations"]["B"]["output"] = json!({"$ref":"#/schemas/Other"});
+    ambiguous["operations"]["C"] = ambiguous["operations"]["B"].clone();
+    ambiguous["operations"]["C"]["output"] = json!({"$ref":"#/schemas/S"});
+    ambiguous["bindings"]["C.api"] =
+        json!({"operation":"C","source":"api","data":{"path":"/c","method":"get","input":{}}});
+    let api = &mut ambiguous["sources"]["api"]["data"]["document"];
+    api["paths"]["/c"] = api["paths"]["/b"].clone();
+    api["paths"]["/c"]["get"]["operationId"] = json!("C");
+    for t in ["integer", "array"] {
+        ambiguous["sources"]["api"]["data"]["document"]["components"]["schemas"]["S"] =
+            json!({"type":t});
+        s.put_json("doc", &ambiguous);
+        let kept = &checked_pair(&s, 4)["kept"][0];
+        assert_eq!(kept["entry"], "bindings/A.api");
+        assert!(kept.get("matches").is_none());
+        assert!(
+            kept["reason"]
+                .as_str()
+                .unwrap()
+                .contains("schemas/S is unassessed")
+        );
+        assert!(
+            kept["reason"]
+                .as_str()
+                .unwrap()
+                .contains("openbindings.openapi.schema-reference-ambiguous")
+        );
+        let note = pair_pull(&s, &["--check"]).code(4);
+        assert!(
+            note.stdout
+                .lines()
+                .any(|line| line.contains("bindings/A.api")
+                    && line.contains("no verdict on the kept proposal: schemas/S is unassessed")),
+            "{}",
+            note.stdout
+        );
+        pair_pull(&s, &["--keep=A.api"]).code(4);
+        assert_eq!(s.json("doc"), ambiguous);
+    }
+}
