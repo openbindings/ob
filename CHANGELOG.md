@@ -229,7 +229,6 @@ and is not kept.
   prompts echo the user name and hide the password. Browser sign-in can use
   a loopback HTTP authorization URL from the description. Split-description
   summaries count missing files named in losses and omissions.
-
 - Invocation errors give the adapter's reason after an HTTP status and list
   every violation the validator reports for withheld output. For a missing
   operation they suggest close names, including names with a stored prefix.
