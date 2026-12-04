@@ -65,6 +65,15 @@ pub(crate) fn route(url: &str) -> Result<Route, String> {
     decide(url, |name| std::env::var_os(name))
 }
 
+pub(crate) fn loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    }
+}
+
 fn decide(url: &str, env: impl Fn(&str) -> Option<OsString>) -> Result<Route, String> {
     if env(CGI).is_some() {
         return Ok(Route::Direct);
@@ -78,12 +87,7 @@ fn decide(url: &str, env: impl Fn(&str) -> Option<OsString>) -> Result<Route, St
         Some("https") => HTTPS,
         _ => return Ok(Route::Direct),
     };
-    if url::Url::parse(url).is_ok_and(|url| match url.host() {
-        Some(url::Host::Domain("localhost")) => true,
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        _ => false,
-    }) {
+    if url::Url::parse(url).is_ok_and(|url| loopback(&url)) {
         return Ok(Route::Direct);
     }
     // As the matcher reads a variable: the first spelling set as text.

@@ -126,9 +126,10 @@ defines none of them, and never writes context into a document.
 
 At a terminal, ob invoke asks for missing values by their schema titles or
 member names. For a property marked oauth2, it offers browser sign-in with
-a usable HTTPS authorization URL or, if none is supplied, a usable HTTPS
-metadata URL. The prompt shows the hosts ob knows from those endpoints.
-With only a token endpoint, ob asks for the token directly. What the kind
+an authorization URL or, if absent, a metadata URL. Endpoints must use
+HTTPS or loopback HTTP. The prompt names the hosts. When browser sign-in
+is unavailable, ob explains why, names the token endpoint if supplied,
+and asks for the token directly. What the kind
 says of a challenge or a value follows the kind's name; ob does not know
 where a kind sends a call, and names no host for it. It offers to store the
 answer for the source, beside what is already stored for it: the members it

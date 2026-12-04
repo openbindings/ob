@@ -1058,8 +1058,21 @@ async fn property(
         // knows where the sign-in goes before saying yes (choice 79). It is
         // asked only where the annotation gives what a browser sign-in
         // needs: a client-credentials server, say, takes no browser.
-        let read: Option<serde_json::Value> = serde_json::from_str(ann.text()).ok();
-        if let Some(annotation) = read.as_ref().filter(|a| oauth::offers_sign_in(a)) {
+        let annotation: serde_json::Value = serde_json::from_str(ann.text()).unwrap_or_default();
+        let annotation = &annotation;
+        if let Err(why) = oauth::sign_in(annotation) {
+            if let Some(url) = annotation.get("tokenUrl").and_then(|v| v.as_str()) {
+                writeln!(
+                    crate::output::stderr(),
+                    "  a token comes from {}",
+                    text::public_url(url)
+                )?;
+            }
+            writeln!(
+                crate::output::stderr(),
+                "  browser sign-in is unavailable: {why}"
+            )?;
+        } else {
             let hosts = oauth::hosts(annotation);
             let at = match hosts.as_slice() {
                 [] => String::new(),
@@ -1076,13 +1089,6 @@ async fn property(
             }
             // Declined, or the browser did not finish: the token can still
             // be typed.
-        } else {
-            // The built-in kind omits HTTP URLs from its annotation. The
-            // prerequisite still explains why this challenge offers no sign-in.
-            writeln!(
-                crate::output::stderr(),
-                "  browser sign-in needs an HTTPS authorization or metadata endpoint"
-            )?;
         }
     }
     if let Some(described) = described {
