@@ -495,7 +495,7 @@ async fn execute(
             e.code.as_str(),
             "ERR_OPERATION_VALIDATION_FAILED" | "ERR_SCHEMA_UNRESOLVED"
         ) {
-            e.details = listed(opts, &op, "input", e.details);
+            e.details = listed_input(opts, &op, e.details);
         }
         e
     })?;
@@ -2141,17 +2141,25 @@ fn invalid_value(
         }
         ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
     });
-    error.details = listed(opts, op, side, details);
+    match failure.direction() {
+        Direction::Input => error.details = listed_input(opts, op, details),
+        Direction::Output => {
+            error.details = details;
+            error.hints.push(format!(
+                "if the description has changed, ob source pull {} --check lists differences from the document",
+                copyable(opts.doc)
+            ));
+        }
+    }
     error
 }
 /// The lines under a value's error, at most ten in text, as warnings are
 /// capped (STYLE S5), then how many more and the ob validate command that
-/// lists every one, for the value given it in a file. `side`: input or
-/// output, its option.
-fn listed(opts: &Options<'_>, op: &Operation, side: &str, details: Vec<String>) -> Vec<String> {
+/// lists every one for the input given it in a file.
+fn listed_input(opts: &Options<'_>, op: &Operation, details: Vec<String>) -> Vec<String> {
     crate::output::capped(&details, |n| {
         format!(
-            "and {n} more; ob validate {} --operation {} --{side} @FILE lists them all",
+            "and {n} more; ob validate {} --operation {} --input @FILE lists them all",
             copyable(opts.doc),
             text::shell(op.key())
         )
