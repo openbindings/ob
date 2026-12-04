@@ -214,16 +214,6 @@ pub(super) fn render(
     } else {
         totals.line(mode, bare_apply)
     };
-    let mut note = |saved: String| {
-        if summary == "no change" || summary.is_empty() {
-            summary = saved;
-        } else if let Some(rest) = summary.strip_prefix("no change; ") {
-            summary = format!("{saved}; {rest}");
-        } else {
-            summary.push_str("; ");
-            summary.push_str(&saved);
-        }
-    };
     for row in rows.iter().filter(|row| row.prefix_changed) {
         let verb = Tense::of(mode == Mode::Dry).verb(("store", "stored"));
         let saved = format!(
@@ -231,20 +221,13 @@ pub(super) fn render(
             one(m, "prefix"),
             text::visible(&row.key)
         );
-        note(saved);
-    }
-    for row in rows {
-        if let Some(partial) = row.partial_changed {
-            let verb = if partial {
-                ("record", "recorded")
-            } else {
-                ("clear", "cleared")
-            };
-            let verb = Tense::of(mode == Mode::Dry).verb(verb);
-            note(format!(
-                "{verb} the partial pull for source {}",
-                text::visible(&row.key)
-            ));
+        if summary == "no change" || summary.is_empty() {
+            summary = saved;
+        } else if let Some(rest) = summary.strip_prefix("no change; ") {
+            summary = format!("{saved}; {rest}");
+        } else {
+            summary.push_str("; ");
+            summary.push_str(&saved);
         }
     }
     Ok((Json::Array(sources), notes, summary))

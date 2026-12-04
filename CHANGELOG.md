@@ -220,8 +220,10 @@ and is not kept.
 ### Fixed
 
 - Invocation errors give the adapter's reason after an HTTP status and list
-  every violation the validator reports for withheld output. They point to a
-  source check after a partial pull and suggest names with a stored prefix.
+  every violation the validator reports for withheld output. For a missing
+  operation they suggest close names, including names with a stored prefix.
+  When none is close and the document has sources, they suggest checking
+  what the sources leave out.
   An unbound operation gives the same binding hints as `ob compat`.
 - A missing security or server choice points to `ob context set --operation`.
   Two empty menu answers end the call. Secret prompts discard type-ahead.
@@ -241,8 +243,7 @@ and is not kept.
   operation IDs. A split description gets one bundle warning naming the files
   the loader and the pull found. Conflicting sources get a prefix hint.
   The hint to keep a binding names the hand edit it is meant for.
-- Source ingestion names duplicate keys and both locations. An incomplete
-  writing pull records that fact on its source until a complete pull clears it.
+- Source ingestion names duplicate keys and both locations.
 
 - A kept binding still passes `ob source pull --check` when another binding
   brings a schema it needs into the document, or that copy is removed.

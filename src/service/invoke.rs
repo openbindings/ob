@@ -262,17 +262,18 @@ async fn call(
             // With no close match, the error lists what there is to call.
             if e.hints.is_empty() {
                 listing(&mut e, "it", opts.doc, &proof);
-            }
-            let doc = proof.document().clone();
-            if doc.value().get("sources").is_some()
-                && read_on_worker(move || Ok(crate::sources::partial_inventory(&doc)))
-                    .await
-                    .unwrap_or(false)
-            {
-                e.hints.push(format!(
-                    "ob source pull {} --check lists what the source left out",
-                    copyable(opts.doc)
-                ));
+                if proof
+                    .document()
+                    .value()
+                    .get("sources")
+                    .and_then(|s| s.members())
+                    .is_some_and(|mut sources| sources.next().is_some())
+                {
+                    e.hints.push(format!(
+                        "ob source pull {} --check lists anything the sources leave out",
+                        copyable(opts.doc)
+                    ));
+                }
             }
             return Err(e);
         }

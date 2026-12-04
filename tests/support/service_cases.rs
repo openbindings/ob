@@ -3333,13 +3333,24 @@ fn an_unknown_operation_lists_the_operations_there_are() {
     d.invoke(&["addNote"]).exact(
         2,
         "",
-        "error: no operation named \"addNote\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send (no binding)\n",
+        "error: no operation named \"addNote\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send (no binding)\nhint: ob source pull tasks.obi.json --check lists anything the sources leave out\n",
     );
     d.invoke(&["listTask"]).exact(
         2,
         "",
         "error: no operation named \"listTask\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean listTasks?\n",
     );
+    for sources in ["", r#","sources":{}"#] {
+        fs::write(
+            d.path("bare.obi.json"),
+            format!(r#"{{"openbindings":"0.2.0","operations":{{"read":{{}}}}{sources}}}"#),
+        )
+        .unwrap();
+        let missing = d.run(&["invoke", "bare.obi.json", "addNote"], "");
+        assert_eq!(missing.code, 2, "{}", missing.err);
+        assert!(missing.err.contains("ERR_OPERATION_NOT_FOUND"));
+        assert!(!missing.err.contains("ob source pull"));
+    }
 }
 /// When no operation has a binding, no call can reach one: ob invoke's
 /// list says so and gives compat's two ways to bind them, a pull and the

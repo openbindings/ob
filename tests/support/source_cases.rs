@@ -4677,12 +4677,12 @@ fn a_delegates_words_for_a_partial_read_follow_obs_after_a_colon() {
     s.put("doc", &doc("delegate@1").to_string());
     assert_eq!(
         s.cmd(&["pull", "doc", "d"]).code(0).stderr,
-        "d   delegate@1   read in part, through delegate d_test: only first page\nrecorded the partial pull for source d\n"
+        "d   delegate@1   read in part, through delegate d_test: only first page\nno change\n"
     );
     s.put("doc", &doc("test@1").to_string());
     assert_eq!(
         s.cmd(&["pull", "doc", "d"]).code(0).stderr,
-        "d   test@1   read in part: only first page\nrecorded the partial pull for source d\n"
+        "d   test@1   read in part: only first page\nno change\n"
     );
 }
 

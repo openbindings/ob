@@ -145,39 +145,6 @@ fn shown(from: &str) -> String {
     }
 }
 
-/// Older documents carry no pull history. For an embedded OpenAPI source,
-/// the client's inventory can still identify a description read in part.
-pub(crate) fn partial_inventory(doc: &openbindings::Document) -> bool {
-    let options = crate::kinds::openapi_options();
-    super::entries(doc.value().view(), "sources").any(|(_, source)| {
-        if source
-            .get("x-ob-pull")
-            .and_then(|p| p.get("partial"))
-            .and_then(JsonRef::as_bool)
-            == Some(true)
-        {
-            return true;
-        }
-        let Some(data) = source.get("data").filter(|_| {
-            source
-                .get("kind")
-                .and_then(JsonRef::as_str)
-                .is_some_and(|k| KINDS.contains(&k))
-        }) else {
-            return false;
-        };
-        let Some(document) = data.get("document") else {
-            return false;
-        };
-        let bytes = document
-            .as_str()
-            .unwrap_or_else(|| document.text())
-            .as_bytes();
-        let location = data.get("location").and_then(JsonRef::as_str);
-        parse(bytes, location, &options).is_ok_and(|d| !d.discovery_complete())
-    })
-}
-
 /// The code the built-in OpenAPI kinds refuse a source with whose data holds
 /// a `location` and no `document`: the kinds read such a source by
 /// dereferencing the location (OA31-011), which the adapter never does.

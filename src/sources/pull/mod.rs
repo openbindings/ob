@@ -32,7 +32,6 @@ struct Row {
     provider: Option<String>,
     pulled: Option<Pulled>,
     prefix_changed: bool,
-    partial_changed: Option<bool>,
     records: kept::Records,
     skipped: Option<(&'static str, Error)>,
 }
@@ -337,7 +336,6 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
             pulled: None,
             skipped: None,
             prefix_changed: false,
-            partial_changed: None,
             records: kept::Records::read(source, key, &doc)?,
         };
         if explicit.is_some()
@@ -421,10 +419,6 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
         for row in &mut rows {
             if let Some(p) = &row.pulled {
                 row.records.clear_resolved(p);
-                let partial = report::latest(p).limitation().is_some();
-                if record_partial(&mut plan, &row.key, partial)? {
-                    row.partial_changed = Some(partial);
-                }
             }
             row.records.write(&mut plan, &row.key)?;
         }
@@ -577,40 +571,6 @@ fn prefix<'a>(source: JsonRef<'a>, key: &str) -> Result<Option<&'a str>> {
                 "{path}/prefix must be a string containing a nonempty OpenBindings name (OBI-04)"
             ))
         })
-}
-
-/// Keep the outcome of the last writing pull with its source. Checks and
-/// skipped pulls leave the record alone. A complete pull clears the mark.
-fn record_partial(plan: &mut Plan, key: &str, partial: bool) -> Result<bool> {
-    let settings = format!("{}/{PULL_SETTINGS}", label("sources", key));
-    let mark = format!("{settings}/partial");
-    if plan
-        .doc
-        .value()
-        .at(&mark)
-        .and_then(JsonRef::as_bool)
-        .unwrap_or(false)
-        == partial
-    {
-        return Ok(false);
-    }
-    match (plan.doc.value().at(&settings), partial) {
-        (None, true) => plan.batch(vec![(
-            settings,
-            Some(JsonValue::parse(r#"{"partial":true}"#).unwrap()),
-        )]),
-        (Some(_), true) => plan.batch(vec![(mark, Some(JsonValue::parse("true").unwrap()))]),
-        (Some(old), false) if old.get("partial").is_some() => {
-            let remove = if old.members().is_some_and(|m| m.len() == 1) {
-                settings
-            } else {
-                mark
-            };
-            plan.batch(vec![(remove, None)])
-        }
-        _ => Ok(()),
-    }?;
-    Ok(true)
 }
 
 fn store_prefix(plan: &mut Plan, key: &str, value: &str) -> Result<()> {

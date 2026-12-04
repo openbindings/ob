@@ -1145,7 +1145,7 @@ fn duplicate_keys_name_the_member_in_its_source_format() {
 }
 
 #[test]
-fn a_partial_pull_counts_the_files_and_explains_a_missing_operation() {
+fn a_partial_pull_counts_the_files_and_gives_one_bundle_hint() {
     let s = Session::new();
     let description = json!({
         "openapi": "3.1.0", "info": {"title":"Split", "version":"1"},
@@ -1201,35 +1201,6 @@ fn a_partial_pull_counts_the_files_and_explains_a_missing_operation() {
                     .any(|line| line.starts_with("  ") && line.ends_with(file))
             );
         }
-        let missing = || {
-            s.ob(&["invoke", "doc", "health", "--no-input", "--preflight"])
-                .code(2)
-        };
-        assert!(
-            missing()
-                .stderr
-                .contains("ob source pull doc --check lists what the source left out")
-        );
-        let mut doc = s.json("doc");
-        assert_eq!(doc["sources"]["s"]["x-ob-pull"]["partial"], true);
-        doc["sources"]["s"]
-            .as_object_mut()
-            .unwrap()
-            .remove("x-ob-pull");
-        s.put_json("doc", &doc);
-        assert!(missing().stderr.contains("ob source pull doc --check"));
-        doc["sources"]["s"]["x-ob-pull"] = json!({"partial":true, "prefix":"api."});
-        doc["sources"]["s"]["data"]["document"] = serde_json::from_str(V1).unwrap();
-        s.put_json("doc", &doc);
-        let before = s.text("doc");
-        s.ob(&["source", "pull", "doc", "s", "--dry-run"]).code(0);
-        assert_eq!(s.text("doc"), before);
-        s.ob(&["source", "pull", "doc", "s"]).code(0);
-        assert_eq!(
-            s.json("doc")["sources"]["s"]["x-ob-pull"],
-            json!({"prefix":"api."})
-        );
-        assert!(!missing().stderr.contains("lists what the source left out"));
     }
 }
 
