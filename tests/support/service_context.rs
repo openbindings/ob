@@ -1013,6 +1013,19 @@ fn a_dry_run_names_nested_removals_and_preserves_the_record() {
     let listed: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
     assert!(listed["contexts"][0].get("choices").is_none());
     assert_eq!(preview.err, set(&["--operation", "report"], choice).err);
+    // A changed source entry replaces the old record, including the operation's choices.
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&fs::read(d.path("api")).unwrap()).unwrap();
+    document["sources"]["s"]["data"] = serde_json::json!({"version":2});
+    fs::write(d.path("api"), document.to_string()).unwrap();
+    let earlier = set(&["--dry-run"], "{}");
+    assert!(
+        earlier.err.contains("/credentials/https:~1~1a.test/one")
+            && earlier.err.contains("/choices/report/server/url"),
+        "{}",
+        earlier.err
+    );
+    assert_eq!(earlier.err, set(&[], "{}").err);
 }
 
 #[test]

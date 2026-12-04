@@ -44,6 +44,39 @@ impl Record {
             })
             .collect()
     }
+    /// Names a whole replacement drops from a record left by an earlier entry.
+    fn removed_by(
+        &self,
+        at: &Place,
+        source: Option<&Context>,
+        choice: Option<(&str, &Context)>,
+        removed: &mut Vec<String>,
+    ) {
+        if let Ok(old) = self.context(at) {
+            removed_members(
+                old.value().value().view(),
+                source.map(|s| s.value().value().view()),
+                "",
+                removed,
+            );
+        }
+        for (operation, stored) in &self.choices {
+            let path = format!("/choices/{}", super::challenge::token(operation));
+            let next = choice.filter(|(name, _)| *name == operation);
+            if next.is_none() {
+                removed.push(path.clone());
+            }
+            if let Ok(old) = context::parse(stored.as_bytes()) {
+                removed_members(
+                    old.value().value().view(),
+                    next.map(|(_, c)| c.value().value().view()),
+                    &path,
+                    removed,
+                );
+            }
+        }
+    }
+
     /// The entry the record was stored for.
     fn key(self) -> Key {
         Key {
@@ -607,8 +640,9 @@ impl Store {
                     context: r.context(&at)?,
                     choices: r.choices(&at)?,
                 }),
-                Some(_) => {
+                Some((r, at)) => {
                     stored.earlier = true;
+                    r.removed_by(&at, None, Some((operation, value)), &mut stored.removed);
                     None
                 }
                 None => None,
@@ -704,8 +738,11 @@ impl Store {
                     context: r.context(&at)?,
                     choices: r.choices(&at)?,
                 }),
-                Some(_) => {
+                Some((r, at)) => {
                     stored.earlier = true;
+                    if !merge {
+                        r.removed_by(&at, Some(value), None, &mut stored.removed);
+                    }
                     None
                 }
                 None => None,
