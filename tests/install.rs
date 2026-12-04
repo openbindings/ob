@@ -2235,7 +2235,7 @@ fn a_delegate_that_exits_mid_call_is_not_said_to_be_unreachable() {
             )
         } else {
             format!(
-                "the request to {to} got no response: request dispatch failed (ERR_EXECUTION_FAILED)"
+                "POST /listKinds: the request to {to} got no response: request dispatch failed (ERR_EXECUTION_FAILED)"
             )
         };
         assert_eq!(
