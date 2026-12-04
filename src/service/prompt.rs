@@ -100,6 +100,28 @@ pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
     // the terminal from the question to its answer keeps every answer with
     // the question it follows, and echo hidden only for its own question.
     let mut reader = TERMINAL.lock().await;
+    // A cancelled read may already have taken a line from the terminal.
+    // Discard its result as well as any bytes split off by an earlier read.
+    if hide {
+        reader.remaining.clear();
+        if let Some(mut pending) = reader.pending.take()
+            && matches!(
+                pending.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            )
+        {
+            // The worker might have read the line before echo was disabled.
+            // If it is still waiting, let the person finish that read first.
+            let _echo = hidden(true)?;
+            writeln!(
+                crate::output::stderr(),
+                "  press Enter to finish the previous input"
+            )?;
+            pending
+                .await
+                .map_err(|_| Error::usage("terminal reader stopped"))??;
+        }
+    }
     let _echo = hidden(hide)?;
     {
         let mut err = crate::output::stderr();
@@ -759,7 +781,9 @@ async fn choose(member: Option<&str>, items: &[String]) -> Result<usize> {
             empty(&shown, &mut again)?;
             continue;
         }
-        let chosen = answer.trim().parse::<usize>()
+        let chosen = answer
+            .trim()
+            .parse::<usize>()
             .ok()
             .and_then(|n| n.checked_sub(1))
             .filter(|n| *n < items.len());
