@@ -150,7 +150,11 @@ impl Native {
             Err(failure) => unsent(failure, &cancellation),
         };
         let bound = limits.reached(&outcome, started.elapsed());
-        Exchange::record(hop(&request, origin, &outcome, bound, proxy));
+        record_request(
+            &request,
+            &url,
+            hop(&request, origin, &outcome, bound, proxy),
+        );
         outcome
     }
 }
@@ -178,6 +182,11 @@ impl Transport for Native {
 /// Where the OpenAPI kinds' context keeps credentials (OA31-126): every
 /// string under it is one, keyed by origin and scheme.
 const CREDENTIALS: &str = "/credentials";
+
+fn record_request(request: &PreparedRequest, url: &Url, hop: Hop) {
+    let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
+    Exchange::record_request(hop, request.method().as_str(), path, CREDENTIALS);
+}
 
 /// Keep the diagnostics of the response a call ends on, which the adapter
 /// gives ob alone when the call ends with its code for a status the
@@ -545,10 +554,8 @@ mod tests {
         ) -> Self::Execution<'_> {
             Box::pin(async move {
                 (self.check)(&request);
-                let origin = Url::parse(request.target())
-                    .unwrap()
-                    .origin()
-                    .ascii_serialization();
+                let url = Url::parse(request.target()).unwrap();
+                let origin = url.origin().ascii_serialization();
                 noted(&request, None);
                 let (status, body) = (self.status, self.body);
                 let outcome = request
@@ -576,7 +583,7 @@ mod tests {
                         },
                     )
                     .await;
-                Exchange::record(hop(&request, origin, &outcome, None, None));
+                record_request(&request, &url, hop(&request, origin, &outcome, None, None));
                 outcome
             })
         }
@@ -655,7 +662,7 @@ mod tests {
         assert_eq!(
             exchange.said().as_deref(),
             Some(
-                "https://api.test answered with status 503, Retry-After: 7: the final status 503 is not a 2xx, and the binding's failure lists no key for it (OA31-117)"
+                "GET /read?key=<masked>: https://api.test answered with status 503, Retry-After: 7: the final status 503 is not a 2xx, and the binding's failure lists no key for it (OA31-117)"
             )
         );
         assert_eq!(

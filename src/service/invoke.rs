@@ -1146,17 +1146,18 @@ impl Call<'_> {
     /// credentials rather than entering the same ones. A request that
     /// carried none rejected none (I09, I10). Read as the call ends.
     fn rejected(exchange: Option<&kinds::Exchange>) -> Option<Rejected> {
-        let hop = exchange?.rejected()?;
+        let exchange = exchange?;
+        let hop = exchange.rejected()?;
         let schemes: Vec<String> = (hop.credentials.iter())
             .map(|carried| text::visible(&carried.scheme).into_owned())
             .collect();
         Some(Rejected {
-            said: format!(
+            said: exchange.status_line(format!(
                 "the server at {} rejected the credentials for {}, answering {}",
                 text::visible(&hop.origin),
                 text::series(&schemes, "and"),
                 hop.status?
-            ),
+            )),
             held: (hop.credentials.iter())
                 .filter_map(|carried| carried.context.clone())
                 .collect(),

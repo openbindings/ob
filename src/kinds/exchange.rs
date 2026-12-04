@@ -53,6 +53,13 @@ impl Record {
         values.dedup();
         values
     }
+
+    fn mask_forms(&self, held: Option<&str>) -> Vec<String> {
+        self.credentials(held)
+            .iter()
+            .flat_map(|value| diagnosed::forms(value))
+            .collect()
+    }
 }
 
 /// Each string in `value`, at any depth, such as the username and the
@@ -182,6 +189,8 @@ pub struct Carried {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Exchange {
     pub hops: Vec<Hop>,
+    /// Method and masked path of the last dispatched request, for the failure line.
+    pub request: Option<String>,
     /// The diagnostics of the response the call ended on, when its kind
     /// gave them: for the OpenAPI kinds, a status the binding does not map
     /// or a response that cannot become a value (OA31-134).
@@ -262,11 +271,7 @@ impl Exchange {
     /// are kept. Nothing outside a record.
     pub fn diagnose(response: Response<'_>) {
         let _ = CURRENT.try_with(|record| {
-            let forms: Vec<String> = record
-                .credentials(response.credentials)
-                .iter()
-                .flat_map(|value| diagnosed::forms(value))
-                .collect();
+            let forms = record.mask_forms(response.credentials);
             let shown = |value: &[u8], bound| Shown::of(value, &forms, bound);
             let diagnosed = Diagnosed {
                 origin: response.origin.to_owned(),
@@ -310,6 +315,26 @@ impl Exchange {
 
     pub fn record(hop: Hop) {
         CURRENT.with(|record| record.exchange.borrow_mut().hops.push(hop));
+    }
+
+    pub fn record_request(hop: Hop, method: &str, path: &str, credentials: &str) {
+        let sent = hop.dispatched || hop.status.is_some();
+        Self::record(hop);
+        CURRENT.with(|record| {
+            let request = sent.then(|| {
+                let forms = record.mask_forms(Some(credentials));
+                let path = Shown::of(path.as_bytes(), &forms, path.len()).expect("a URL is UTF-8");
+                format!("{method} {}", path.line())
+            });
+            record.exchange.borrow_mut().request = request;
+        });
+    }
+
+    pub fn status_line(&self, message: String) -> String {
+        match &self.request {
+            Some(request) => format!("{request}: {message}"),
+            None => message,
+        }
     }
 
     /// The last request, when the call made requests and none of them was
@@ -399,7 +424,7 @@ impl Exchange {
             (None, Some(failure)) => format!("{said}: {failure}"),
             (None, None) => said,
         };
-        Some(match last.status {
+        Some(self.status_line(match last.status {
             _ if self.unsent().is_some() => {
                 with_failure(format!("nothing was sent to {}{through}", last.origin))
             }
@@ -427,7 +452,7 @@ impl Exchange {
                 ),
                 _ => with_failure(format!("the request to {} got no response", last.origin)),
             },
-        })
+        }))
     }
 }
 
