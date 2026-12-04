@@ -528,7 +528,7 @@ mod tests {
         assert!(sign_in(&annotation).is_ok());
         let server = Server::resolve(&annotation, &Client::default())
             .await
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{}", error.message));
         let url = example().authorization_url(&server);
         let serve = async {
             let (mut stream, _) = listener.accept().await.unwrap();

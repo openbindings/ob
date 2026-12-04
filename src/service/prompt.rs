@@ -253,7 +253,7 @@ pub(crate) fn held(
             choices.contains(&name.as_str())
                 && supplied
                     .get(name)
-                    .is_some_and(|v| v.to_owned().semantic_eq(&value.to_owned()) == Some(true))
+                    .is_some_and(|v| v.to_owned().semantic_eq(&(*value).to_owned()) == Some(true))
         })
         .map(|(name, value)| {
             format!(
