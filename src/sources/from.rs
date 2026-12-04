@@ -423,8 +423,18 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
                 .location()
                 .and_then(|at| bytes.get(at.start..at.end))
                 .and_then(|raw| std::str::from_utf8(raw).ok())
-                .map(|raw| serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_owned()))
-                .map(|key| format!(" {}", text::visible(&json::quoted(&key))))
+                .map(|raw| {
+                    // Keep a YAML scalar's source spelling when it already
+                    // has quotes, including any YAML-specific escapes.
+                    let key = if raw.starts_with(['\'', '"']) {
+                        serde_json::from_str::<String>(raw)
+                            .map(|s| json::quoted(&s))
+                            .unwrap_or_else(|_| raw.to_owned())
+                    } else {
+                        json::quoted(raw)
+                    };
+                    format!(" {}", text::visible(&key))
+                })
                 .unwrap_or_default();
             format!("{object} repeats a key{key}{first}")
         }

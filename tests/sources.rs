@@ -1125,6 +1125,26 @@ fn a_bad_pull_prefix_names_its_origin_and_leaves_the_document_alone() {
 }
 
 #[test]
+fn duplicate_keys_name_the_member_in_its_source_format() {
+    let s = Session::new();
+    s.put("doc", BASE);
+    for (input, expected) in [
+        (
+            r#"{"Sound":1,"\u0053ound":2}"#,
+            r#"an object repeats a key "Sound""#,
+        ),
+        ("Sound: 1\n'Sound': 2", "a mapping repeats a key 'Sound'"),
+    ] {
+        s.put("description", input);
+        let result = s
+            .ob(&["source", "add", "doc", "s", "--from", "description"])
+            .code(2);
+        assert!(result.stderr.contains(expected), "{}", result.stderr);
+        assert!(result.stderr.contains("first at line 1, column"));
+    }
+}
+
+#[test]
 fn a_partial_pull_counts_the_files_and_explains_a_missing_operation() {
     let s = Session::new();
     let description = json!({
