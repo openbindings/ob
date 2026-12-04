@@ -194,6 +194,7 @@ pub struct Response<'a> {
     /// The canonical origin of the request it answered.
     pub origin: &'a str,
     pub status: u16,
+    pub reason: Option<&'a str>,
     /// Its `Retry-After` field value, when it has one.
     pub retry_after: Option<&'a str>,
     /// Its content, when it has some the kind could give.
@@ -270,6 +271,9 @@ impl Exchange {
             let diagnosed = Diagnosed {
                 origin: response.origin.to_owned(),
                 status: response.status,
+                reason: response
+                    .reason
+                    .and_then(|s| shown(s.as_bytes(), CONTENT_SHOWN)),
                 retry_after: (response.retry_after)
                     .and_then(|value| shown(value.as_bytes(), FIELD_SHOWN)),
                 content: response.content.map(|content| {
@@ -399,11 +403,18 @@ impl Exchange {
             _ if self.unsent().is_some() => {
                 with_failure(format!("nothing was sent to {}{through}", last.origin))
             }
-            Some(status) => with_failure(format!(
-                "{} answered with status {status}{}",
-                last.origin,
-                self.retry_after()
-            )),
+            Some(status) => {
+                let mut answer = format!(
+                    "{} answered with status {status}{}",
+                    last.origin,
+                    self.retry_after()
+                );
+                if let Some(reason) = self.diagnosed.as_ref().and_then(|d| d.reason.as_ref()) {
+                    answer.push_str(": ");
+                    answer.push_str(&reason.line());
+                }
+                with_failure(answer)
+            }
             None if !last.dispatched => with_failure(format!(
                 "stopped before sending the request to {}{through}",
                 last.origin
@@ -612,6 +623,7 @@ mod tests {
         Response {
             origin,
             status,
+            reason: None,
             retry_after: None,
             content: Some(content),
             proxy: None,

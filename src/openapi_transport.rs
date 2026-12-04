@@ -197,6 +197,7 @@ pub(crate) fn diagnose(response: &ResponseDiagnostics<'_>) {
     Exchange::diagnose(Response {
         origin: response.origin(),
         status: response.status(),
+        reason: response.reason(),
         retry_after: response.retry_after(),
         content: response.content(),
         proxy,
@@ -640,7 +641,9 @@ mod tests {
         );
         assert_eq!(
             exchange.said().as_deref(),
-            Some("https://api.test answered with status 503, Retry-After: 7")
+            Some(
+                "https://api.test answered with status 503, Retry-After: 7: the final status 503 is not a 2xx, and the binding's failure lists no key for it (OA31-117)"
+            )
         );
         assert_eq!(
             exchange.content().as_deref(),

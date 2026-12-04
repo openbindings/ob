@@ -339,6 +339,7 @@ impl BindingInvoker for Fixture {
                     self.1.borrow_mut().diagnosed = Some(Box::new(Diagnosed {
                         origin: "https://api.test".into(),
                         status: 429,
+                        reason: None,
                         retry_after: Some(shown("7")),
                         content: Some(Content::Text(shown(
                             "{\"title\":\"Slow down\",\n \"token\":\"<masked>\",\"bell\":\"\u{7}\"}",

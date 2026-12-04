@@ -39,6 +39,8 @@ pub struct Diagnosed {
     pub origin: String,
     /// The final status.
     pub status: u16,
+    /// Why the kind could not use the response.
+    pub reason: Option<Shown>,
     /// The `Retry-After` field value, as given, when the response has one.
     /// ob never waits on it: it does not retry.
     pub retry_after: Option<Shown>,

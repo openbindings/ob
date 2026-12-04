@@ -205,26 +205,3 @@ fn known_failure_fastapi_login_form() {
     );
     j.finish();
 }
-
-// The adapter supplies a response-reading reason (openapi#30). Pin what the
-// caller should see separately until ob presents that reason (AL-070).
-#[test]
-#[ignore = "known failure AL-070: ob omits the adapter's malformed JSON response diagnosis"]
-fn known_failure_malformed_response() {
-    let j = Journey::new("diagnose malformed JSON", 1);
-    let host = &j.servers[0];
-    add(
-        &j,
-        &api(
-            "3.1.1",
-            &host.url,
-            json!({"/samples":{"get":output("samples",JSON,json!({}))}}),
-        ),
-    );
-    host.expect(
-        Wire::new("GET", "/samples", JSON),
-        Reply::new(200, "{").field("Content-Type", JSON),
-    );
-    call(&j, "samples", &[], 1).says(&["status 200", "not well-formed JSON"]);
-    j.finish();
-}
