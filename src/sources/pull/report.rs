@@ -496,13 +496,55 @@ fn unread(report: &PullReport) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(|uri| uri.as_str().map(|uri| text::public_url(uri).into_owned()));
-    let mut files: Vec<String> = Vec::new();
-    for uri in uris {
-        if !files.contains(&uri) {
-            files.push(uri);
+    let mut files: BTreeSet<String> = uris.collect();
+    for entry in report.added() {
+        for loss in entry.lossy().into_iter().flatten() {
+            if let Some(message) = loss.message().as_str() {
+                loss_resources(message, &mut files);
+            }
         }
     }
-    files
+    for entry in report.omitted().into_iter().flatten() {
+        if let Some(message) = entry.message().as_str() {
+            loss_resources(message, &mut files);
+        }
+    }
+    files.into_iter().collect()
+}
+
+/// The pinned adapter includes the inventory URIs in details, but gives
+/// the additional resource lists in loss messages only (Needs::sentence).
+/// Read just those lists. Relative references there are JSON strings.
+fn loss_resources(message: &str, files: &mut BTreeSet<String>) {
+    let mut add = |uri: &str| {
+        let file = text::public_url(uri);
+        if !file.is_empty() {
+            files.insert(file.into_owned());
+        }
+    };
+    const ABSOLUTE: &str = "Its references name resources this implementation was not given, and it fetches none (OA31-016, OA31-020): ";
+    if let Some((_, list)) = message.rsplit_once(ABSOLUTE) {
+        let list = list
+            .split_once(". ")
+            .map_or(list.strip_suffix('.').unwrap_or(list), |(uris, _)| uris);
+        for uri in list.split(", ") {
+            if fluent_uri::Uri::parse(uri).is_ok() {
+                add(uri);
+            }
+        }
+    }
+    const RELATIVE: &str = "Its relative references need a base the source does not give without a location, so they cannot be resolved (OA31-020): ";
+    if let Some((_, mut list)) = message.rsplit_once(RELATIVE) {
+        loop {
+            let mut values = serde_json::Deserializer::from_str(list).into_iter::<String>();
+            let Some(Ok(uri)) = values.next() else { break };
+            add(&uri);
+            let Some(rest) = list[values.byte_offset()..].strip_prefix(", ") else {
+                break;
+            };
+            list = rest;
+        }
+    }
 }
 /// The additions of the pull and of a pull run again after applying.
 fn additions(p: &Pulled) -> impl Iterator<Item = &Additions> {
