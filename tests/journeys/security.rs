@@ -1,0 +1,481 @@
+use super::{
+    http::{Reply, Wire},
+    openapi::*,
+    runner::{DOC, Journey},
+};
+use serde_json::json;
+
+const TOKEN: &str = "journey-test-bearer";
+const HEADER: &str = "journey-test-label";
+const QUERY: &str = "journey-test-query";
+const COOKIE: &str = "journey-test-cookie";
+const BASIC: &str = "journey-pass";
+const ENCODED: &str = "dXNlcjpqb3VybmV5LXBhc3M=";
+
+#[test]
+#[ignore = "requires a loopback socket for credentialed operations"]
+fn context_and_schemes() {
+    let mut j = Journey::new("store credentials and choose security per operation", 1);
+    j.protect(&[TOKEN, HEADER, QUERY, COOKIE, BASIC, ENCODED]);
+    let service = &j.servers[0];
+    let mut schemes = json!({"bear":{"type":"http","scheme":"bearer"},"basic":{"type":"http","scheme":"basic"},
+      "tag":{"type":"apiKey","in":"header","name":"X-Kiln-Key"},"ticket":{"type":"apiKey","in":"query","name":"key"},
+      "jar":{"type":"apiKey","in":"cookie","name":"jar"},"cert":{"type":"mutualTLS"}});
+    let authority = service.url.replace("http:", "https:");
+    let token_url = format!("{authority}/token");
+    schemes["machine"] =
+        json!({"type":"oauth2","flows":{"clientCredentials":{"tokenUrl":token_url,"scopes":{}}}});
+    schemes["password"] =
+        json!({"type":"oauth2","flows":{"password":{"tokenUrl":token_url,"scopes":{}}}});
+    schemes["identity"] =
+        json!({"type":"openIdConnect","openIdConnectUrl":format!("{authority}/issuer")});
+    let mut paths = json!({});
+    for scheme in [
+        "bear", "basic", "tag", "ticket", "jar", "machine", "password", "identity", "cert",
+    ] {
+        let mut op = empty(scheme);
+        op["security"] = json!([{(scheme):[]}]);
+        paths[format!("/{scheme}")] = json!({"get":op});
+    }
+    let mut public = empty("public");
+    public["security"] = json!([]);
+    public["parameters"] =
+        json!([{"name":"page","in":"query","required":true,"schema":{"type":"integer"}}]);
+    paths["/public"] = json!({"get":public});
+    let mut alt = empty("choose");
+    alt["security"] = json!([{"cert":[]},{"missing":[]},{"bear":[]},{"tag":[]}]);
+    paths["/choose"] = json!({"get":alt});
+    let mut spec = api("3.1.0", &service.url, paths);
+    spec["components"] = json!({"securitySchemes":schemes});
+    spec["security"] = json!([{"bear":[]}]);
+    add(&j, &spec).says(&["cert", "mutualTLS", "no client certificate"]);
+    assert!(j.obi()["operations"].get("cert").is_none());
+    let pre = call(&j, "machine", &["--preflight"], 3);
+    assert_eq!(pre.json()["binding"], "machine.kiln");
+    pre.says(&["machine", "CONTEXT_REQUIRED"]);
+    assert!(!pre.err.contains("open a browser"));
+    #[cfg(unix)]
+    {
+        let report = j.terminal(
+            &["invoke", DOC, "machine", "--preflight"],
+            &[("not echoed):", TOKEN), ("[Y/n] ", "n")],
+            0,
+        );
+        assert!(!report.err.contains("Sign in through your browser"));
+        let report = j.terminal(
+            &["invoke", DOC, "identity", "--preflight"],
+            &[("[y/N] ", "n"), ("not echoed):", TOKEN), ("[Y/n] ", "n")],
+            0,
+        );
+        report.says(&["Sign in through your browser"]);
+    }
+    let context = json!({"credentials":{(&service.url):{"bear":TOKEN,"basic":{"username":"user","password":BASIC},"tag":HEADER,
+      "ticket":QUERY,"jar":COOKIE,"machine":TOKEN,"password":TOKEN,"identity":TOKEN}}});
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&context.to_string()),
+        0,
+    );
+    let list = j.run(&["context", "list", DOC, "-F", "json"], 0).json();
+    assert_eq!(
+        list["contexts"][0]["context"]["credentials"][&service.url]["bear"],
+        json!({"masked":true})
+    );
+    for (scheme, header, value) in [
+        ("bear", "authorization", format!("Bearer {TOKEN}")),
+        ("basic", "authorization", format!("Basic {ENCODED}")),
+        ("tag", "x-kiln-key", HEADER.into()),
+        ("jar", "cookie", format!("jar={COOKIE}")),
+        ("ticket", "", "".into()),
+        ("machine", "authorization", format!("Bearer {TOKEN}")),
+        ("password", "authorization", format!("Bearer {TOKEN}")),
+        ("identity", "authorization", format!("Bearer {TOKEN}")),
+    ] {
+        let path = if scheme == "ticket" {
+            format!("/ticket?key={QUERY}")
+        } else {
+            format!("/{scheme}")
+        };
+        let mut wire = Wire::new("GET", path, "*/*");
+        if !header.is_empty() {
+            wire = wire.field(header, value);
+        }
+        service.expect(wire, Reply::new(204, ""));
+        assert!(call(&j, scheme, &[], 0).out.is_empty());
+    }
+    j.input(
+        &["context", "set", DOC, "kiln", "--operation", "choose", "-"],
+        Some(r#"{"security":["tag"]}"#),
+        0,
+    );
+    service.expect(
+        Wire::new("GET", "/choose", "*/*").field("x-kiln-key", HEADER),
+        Reply::new(204, ""),
+    );
+    call(&j, "choose", &[], 0);
+    let mut wrong = context.clone();
+    wrong["security"] = json!(["ticket"]);
+    j.file("wrong.json", wrong.to_string());
+    call(&j, "choose", &["--context", "@wrong.json"], 3).says(&["security", "alternative"]);
+    j.file("page.json", r#"{"page":3}"#);
+    for from in ["@page.json", "-"] {
+        service.expect(
+            Wire::new("GET", "/public?page=3", "*/*"),
+            Reply::new(204, ""),
+        );
+        let result = j.input(
+            &["invoke", DOC, "public", "--no-input", "--input", from],
+            Some(r#"{"page":3}"#),
+            0,
+        );
+        assert!(!result.err.contains("anonymous alternative replaces"));
+    }
+    service.expect(
+        Wire::new("GET", "/bear", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+        Reply::new(401, "renew"),
+    );
+    let refused = call(&j, "bear", &[], 3);
+    refused.says(&["401", "bear", "context set"]);
+    assert!(!refused.err.contains("--preflight"));
+    j.run(&["context", "remove", DOC, "kiln"], 0);
+    call(&j, "bear", &[], 3).says(&["CONTEXT_REQUIRED"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires two loopback origins for redirect chains"]
+fn redirected_operations() {
+    for version in ["3.0.4", "3.1.2"] {
+        let mut j = Journey::new(format!("redirect a local bearer call on {version}"), 2);
+        j.protect(&[TOKEN, HEADER]);
+        let start = &j.servers[0];
+        let other = &j.servers[1];
+        let mut read = empty("read");
+        read["parameters"] = json!([{"in":"header","name":"X-Label","schema":{"type":"string"}}]);
+        let mut post = empty("write");
+        body(&mut post, JSON, json!({"type":"integer"}));
+        let mut doc = api(
+            version,
+            &start.url.replace("127.0.0.1", "localhost"),
+            json!({"/items":{"get":read,"post":post}}),
+        );
+        let origin = doc["servers"][0]["url"].as_str().unwrap().to_owned();
+        doc["components"] = json!({"securitySchemes":{"bear":{"type":"http","scheme":"bearer"}}});
+        doc["security"] = json!([{"bear":[]}]);
+        add(&j, &doc);
+        j.input(
+            &["context", "set", DOC, "kiln", "-"],
+            Some(&json!({"credentials":{(&origin):{"bear":TOKEN}}}).to_string()),
+            0,
+        );
+        let bearer = |r: Wire| r.field("authorization", format!("Bearer {TOKEN}"));
+        let moved = |status, target: String| Reply::new(status, "").field("Location", target);
+        for status in [301, 302, 303, 307, 308] {
+            // Check the grant at the source, a same-origin hop, another origin
+            // and a return to the original origin in a single call.
+            let read = |target| bearer(Wire::new("GET", target, "*/*")).field("x-label", HEADER);
+            start.expect(read("/items"), moved(status, "/next".into()));
+            start.expect(read("/next"), moved(status, format!("{}/read", other.url)));
+            other.expect(
+                Wire::new("GET", "/read", "*/*"),
+                moved(status, format!("{origin}/back")),
+            );
+            start.expect(Wire::new("GET", "/back", "*/*"), Reply::new(204, ""));
+            call(
+                &j,
+                "read",
+                &["--input", &json!({"X-Label":HEADER}).to_string()],
+                0,
+            );
+            start.expect(
+                bearer(Wire::new("POST", "/items", "*/*").body(JSON, "8")),
+                moved(status, format!("{}/new", other.url)),
+            );
+            if matches!(status, 307 | 308) {
+                call(&j, "write", &["--yes", "--input", r#"{"body":8}"#], 1)
+                    .says(&["confirmation at a terminal"]);
+            } else {
+                other.expect(Wire::new("GET", "/new", "*/*"), Reply::new(204, ""));
+                call(&j, "write", &["--input", r#"{"body":8}"#], 0);
+            }
+        }
+        j.finish();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket and a Unix pseudo-terminal for credential prompts"]
+fn terminal_credential() {
+    let mut j = Journey::new("answer a real terminal credential challenge", 1);
+    j.protect(&[TOKEN]);
+    let service = &j.servers[0];
+    let mut spec = api(
+        "3.1.1",
+        &service.url,
+        json!({"/tags":{"get":empty("tags")}}),
+    );
+    spec["components"] =
+        json!({"securitySchemes":{"tag":{"type":"apiKey","in":"header","name":"X-Kiln-Key"}}});
+    spec["security"] = json!([{"tag":[]}]);
+    add(&j, &spec);
+    let args = ["invoke", DOC, "tags"];
+    j.terminal(&args, &[("not echoed):", ""), ("not echoed):", "")], 3)
+        .says(&["press Enter again to stop", "no value was given"]);
+    let wire = || Wire::new("GET", "/tags", "*/*").field("x-kiln-key", TOKEN);
+    for _ in 0..3 {
+        service.expect(wire(), Reply::new(401, "expired"));
+    }
+    j.terminal(
+        &args,
+        &[("not echoed):", TOKEN), ("[Y/n] ", "n")].repeat(3),
+        3,
+    )
+    .says(&["401", "asked 3 times"]);
+    service.expect(wire(), Reply::new(204, ""));
+    j.terminal(&args, &[("not echoed):", TOKEN), ("[Y/n] ", "y")], 0);
+    service.expect(wire(), Reply::new(204, ""));
+    call(&j, "tags", &[], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback origins for declared server choices"]
+fn elect_servers() {
+    let j = Journey::new("choose a declared server and repair a bad base URL", 2);
+    let host = &j.servers[0];
+    let second = &j.servers[1];
+    let url = format!("{}/{{batch}}", host.url);
+    let mut spec = api("3.1.2", &url, json!({"/read":{"get":empty("read")}}));
+    spec["servers"] = json!([{"url":url,"description":"Primary kiln","variables":{"batch":{"enum":["red","blue"],"default":"red"}}},{"url":second.url,"description":"Backup kiln"}]);
+    add(&j, &spec);
+    let pre = call(&j, "read", &["--preflight"], 3);
+    let challenge = pre.json()["challenge"].to_string();
+    assert!(challenge.find("Primary kiln").unwrap() < challenge.find("Backup kiln").unwrap());
+    assert!(challenge.contains("variables") && challenge.contains("blue"));
+    for (context, code, parts) in [
+        (
+            json!({"server":{"url":url,"variables":{"batch":"white"}}}),
+            3,
+            vec!["batch", "red", "blue"],
+        ),
+        (
+            json!({"server":{"url":format!("{}/absent",host.url)}}),
+            3,
+            vec!["server", "bad.json", "--preflight"],
+        ),
+    ] {
+        j.file("bad.json", context.to_string());
+        call(&j, "read", &["--context", "@bad.json"], code).says(&parts);
+    }
+    let ctx = json!({"server":{"url":url,"variables":{"batch":"blue"}}});
+    j.input(
+        &["context", "set", DOC, "kiln", "--operation", "read", "-"],
+        Some(&ctx.to_string()),
+        0,
+    );
+    host.expect(Wire::new("GET", "/blue/read", "*/*"), Reply::new(204, ""));
+    call(&j, "read", &[], 0);
+    // A bound, non-listening socket reserves an address for the refusal.
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    spec["servers"] = json!([{"url":format!("http://{}",closed.local_addr().unwrap())}]);
+    j.file("new.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "new.json",
+            "--replace",
+        ],
+        0,
+    )
+    .says(&["--keep-context"]);
+    call(&j, "read", &[], 2).says(&["server.baseUrl", "nothing was sent"]);
+    j.file(
+        "bad-base.json",
+        json!({"server":{"baseUrl":format!("http://{}",closed.local_addr().unwrap())}}).to_string(),
+    );
+    let refused = call(&j, "read", &["--context", "@bad-base.json"], 2);
+    assert!(
+        !refused.err.contains("took longer than 10 seconds")
+            && !refused.err.contains("server.baseUrl"),
+        "{}",
+        refused.err
+    );
+    j.file(
+        "override.json",
+        json!({"server":{"baseUrl":second.url}}).to_string(),
+    );
+    second.expect(Wire::new("GET", "/read", "*/*"), Reply::new(204, ""));
+    call(&j, "read", &["--context", "@override.json"], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback sockets for credential redirects"]
+fn combined_credentials() {
+    let mut j = Journey::new("follow redirects with a compound security requirement", 2);
+    j.protect(&[BASIC, ENCODED, HEADER, QUERY, COOKIE]);
+    let api_host = &j.servers[0];
+    let archive = &j.servers[1];
+    let mut spec = api(
+        "3.1.0",
+        &api_host.url,
+        json!({"/press":{"get":empty("press")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{
+        "account":{"type":"http","scheme":"basic"},
+        "seal":{"type":"apiKey","in":"header","name":"X-Seal"},
+        "serial":{"type":"apiKey","in":"query","name":"serial"},
+        "session":{"type":"apiKey","in":"cookie","name":"session"}
+    }});
+    spec["security"] = json!([{"account":[],"seal":[],"serial":[],"session":[]}]);
+    add(&j, &spec);
+    let ctx = json!({"credentials":{(&api_host.url):{"account":{"username":"user","password":BASIC},"seal":HEADER,"serial":QUERY,"session":COOKIE}}});
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&ctx.to_string()),
+        0,
+    );
+    let credentials = |path: String| {
+        Wire::new("GET", path, "*/*")
+            .field("authorization", format!("Basic {ENCODED}"))
+            .field("x-seal", HEADER)
+            .field("cookie", format!("session={COOKIE}"))
+    };
+    let start = || credentials(format!("/press?serial={QUERY}"));
+    api_host.expect(start(), Reply::new(302, "").field("Location", "/archive"));
+    api_host.expect(
+        credentials("/archive".into()),
+        Reply::new(307, "").field("Location", format!("{}/finish", archive.url)),
+    );
+    archive.expect(Wire::new("GET", "/finish", "*/*"), Reply::new(204, ""));
+    call(&j, "press", &[], 0);
+    // A query credential explicitly present in a Location still needs its grant.
+    api_host.expect(
+        start(),
+        Reply::new(302, "").field("Location", format!("{}/finish?serial={QUERY}", archive.url)),
+    );
+    call(&j, "press", &[], 1).says(&["status 302"]);
+    api_host.expect(
+        start(),
+        Reply::new(
+            403,
+            format!("denied {BASIC} {ENCODED} {COOKIE} {QUERY} {HEADER}"),
+        ),
+    );
+    call(&j, "press", &[], 1).says(&["403", "denied"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for calls with path-bound stored context"]
+fn move_and_refresh_context() {
+    let mut j = Journey::new("copy, move and refresh a catalogue with stored context", 1);
+    j.protect(&[TOKEN]);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.0", &host.url, json!({"/seal":{"get":empty("seal")}}));
+    spec["components"] = json!({"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}});
+    spec["security"] = json!([{"token":[]}]);
+    add(&j, &spec);
+    let ctx = json!({"credentials":{(&host.url):{"token":TOKEN}}});
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&ctx.to_string()),
+        0,
+    );
+    j.input(
+        &["context", "set", DOC, "kiln", "--operation", "seal", "-"],
+        Some(r#"{"security":["token"]}"#),
+        0,
+    );
+    let wire =
+        || Wire::new("GET", "/seal", "*/*").field("authorization", format!("Bearer {TOKEN}"));
+    std::fs::copy(j.path(DOC), j.path("copy.obi")).unwrap();
+    j.run(&["invoke", "copy.obi", "seal", "--no-input"], 3)
+        .says(&["CONTEXT_REQUIRED"]);
+    host.expect(wire(), Reply::new(204, ""));
+    call(&j, "seal", &[], 0);
+    #[cfg(unix)]
+    {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let records = j.path("config/contexts");
+        let record = fs::read_dir(&records)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.file_name().unwrap() != ".lock")
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&records).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&record).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
+        call(&j, "seal", &[], 2).says(&["chmod 600"]);
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::rename(j.path(DOC), j.path("moved.obi")).unwrap();
+        let stale = j.run(&["context", "list", "-F", "json"], 0).json();
+        assert_eq!(stale["contexts"][0]["stale"], true);
+        j.run(&["invoke", "moved.obi", "seal", "--no-input"], 3)
+            .says(&["CONTEXT_REQUIRED"]);
+        host.expect(wire(), Reply::new(204, ""));
+        j.terminal(
+            &["invoke", "moved.obi", "seal"],
+            &[("Move it to moved.obi? [y/N] ", "y")],
+            0,
+        );
+        fs::rename(j.path("moved.obi"), j.path(DOC)).unwrap();
+        host.expect(wire(), Reply::new(204, ""));
+        j.terminal(
+            &["invoke", DOC, "seal"],
+            &[("Move it to journey.obi.json? [y/N] ", "y")],
+            0,
+        );
+    }
+    spec["info"]["version"] = json!("2");
+    j.file("next.json", spec.to_string());
+    let replace = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "next.json",
+        "--replace",
+        "--keep-context",
+    ];
+    j.run(&replace, 0);
+    let record = &j.run(&["context", "list", DOC, "-F", "json"], 0).json()["contexts"][0];
+    assert_eq!(record["stale"], false);
+    assert!(record["choices"]["seal"]["security"].is_object());
+    host.expect(wire(), Reply::new(204, ""));
+    call(&j, "seal", &[], 0);
+    spec["openapi"] = json!("3.0.4");
+    spec["components"]["securitySchemes"]["cert"] = json!({"type":"mutualTLS"});
+    spec["security"] = json!([{"cert":[]},{"token":[]}]);
+    let mut cert = empty("certOnly");
+    cert["security"] = json!([{"cert":[]}]);
+    spec["paths"]["/cert"] = json!({"get":cert});
+    j.file("next.json", spec.to_string());
+    j.run(&replace, 0)
+        .says(&["only for a source whose kind stays the same", "removed"]);
+    call(&j, "seal", &[], 3).says(&["CONTEXT_REQUIRED"]);
+    j.run(&["source", "pull", DOC, "kiln"], 0)
+        .says(&["certOnly", "OA30-024"]);
+    assert!(j.obi()["bindings"].get("certOnly.kiln").is_none());
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&ctx.to_string()),
+        0,
+    );
+    host.expect(wire(), Reply::new(204, ""));
+    call(&j, "seal", &[], 0);
+    j.finish();
+}
