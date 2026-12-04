@@ -302,7 +302,7 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
     let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
     assert_eq!(
         listed["contexts"][0]["choices"]["call"]["server"],
-        serde_json::json!({"baseUrl": {"masked": true}})
+        serde_json::json!({"baseUrl":"https://own.test"})
     );
     assert_eq!(d.run(&["invoke", "api", "call"], "").code, 0);
 }
@@ -748,9 +748,9 @@ fn a_choice_is_stored_for_its_operation_and_offered_where_it_fits() {
     assert_eq!(call("pick"), serde_json::json!(["bearer"]));
     let listed = d.run(&["context", "list", "api", "s"], "");
     assert!(
-        listed
-            .out
-            .contains(" credentials (https://api.test (bearer)); for operation pick: security "),
+        listed.out.contains(
+            r#" credentials (https://api.test (bearer)); for operation pick: security ["bearer"]"#
+        ),
         "{}",
         listed.out
     );
@@ -923,6 +923,31 @@ fn a_copy_is_not_offered_the_context_of_its_original() {
 /// gets them; every other operation still gets the source's object whole.
 /// ob context remove --operation removes them and keeps the rest, and a
 /// record left with nothing in it goes.
+#[test]
+fn context_list_shows_server_variables_and_masks_credentials_named_after_choices() {
+    let d = Dir::new();
+    d.api(&[("read", "servers:api_key")]);
+    let server = serde_json::json!({"url":"https://{stage}.test", "variables":{"stage":"demo"}});
+    let source = serde_json::json!({"server":server, "security":["key"],
+        "credentials":{"https://demo.test":{"security":["hidden-token"],"server":{"url":"private-url"}}}});
+    d.run(&["context", "set", "api", "s", "-"], &source.to_string())
+        .exact(0, "", "stored context for api s\n");
+    let listed = d.run(&["context", "list", "api", "s", "-F", "json"], "");
+    let rows: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
+    let held = &rows["contexts"][0]["context"];
+    assert_eq!(held["security"], source["security"]);
+    assert_eq!(held["server"], server);
+    let opaque = serde_json::json!({"masked":true});
+    assert_eq!(held["credentials"]["https://demo.test"]["security"], opaque);
+    assert_eq!(
+        held["credentials"]["https://demo.test"]["server"]["url"],
+        opaque
+    );
+    let listed = d.run(&["context", "list", "api", "s"], "").out;
+    assert!(listed.contains("demo") && listed.contains(r#"security ["key"]"#));
+    assert!(!listed.contains("hidden-token") && !listed.contains("private-url"));
+}
+
 #[test]
 fn a_dry_run_names_nested_removals_and_preserves_the_record() {
     let d = Dir::new();

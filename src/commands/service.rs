@@ -335,11 +335,10 @@ object at every depth, such as origins and scheme names, and the choices
 stored for each operation. Security choices show their scheme names and
 server choices show the server and its variable values. Given a document,
 ob lists its sources; given a source too, it lists that record. A document
-under the current directory is shown by its path from there, as you would type it,
-and any other by its absolute path or URL. -F json prints contexts, each
-with document (always the absolute path, or the URL), source and context,
-and choices, when there are any. Security and server choices are shown
-as stored. Credential values are shown as {"masked":true}.
+under the current directory is shown by its path from there. Others are
+shown by absolute path or URL. -F json prints contexts, each with document
+(always the absolute path or URL), source, context and any operation
+choices. Credential values are shown as {"masked":true}.
 
 STALE is yes when the document or source is gone or the source's kind or
 data changed. It is no when the record still matches, and not checked for a

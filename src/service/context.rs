@@ -608,8 +608,15 @@ fn public_choice(name: &str, value: JsonRef<'_>) -> bool {
         "security" => value
             .elements()
             .is_some_and(|mut a| a.all(|v| v.as_str().is_some())),
-        "server" => value.members().is_some_and(|mut m| {
-            m.all(|v| matches!(v.name.as_str(), Some("url" | "baseUrl" | "variables")))
+        "server" => value.members().is_some_and(|mut members| {
+            members.all(|m| match m.name.as_str() {
+                Some("url" | "baseUrl") => m.value.as_str().is_some(),
+                Some("variables") => m
+                    .value
+                    .members()
+                    .is_some_and(|mut vars| vars.all(|v| v.value.as_str().is_some())),
+                _ => false,
+            })
         }),
         _ => false,
     }
