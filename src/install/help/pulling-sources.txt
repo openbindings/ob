@@ -104,7 +104,6 @@ record whose binding no longer belongs to the source.
 
 --check runs the pull without writing. The closing line reports what it
 found. Use -q for the exit status without the report.
-
 The check exits 1 for a stale entry without a matching keep record,
 an unmatched entry in a complete pull, or a conflict over what the
 source's bindings reach. A kept binding fails when what the source
