@@ -94,3 +94,83 @@ fn generated_shapes() {
         j.finish();
     }
 }
+
+#[test]
+#[ignore = "requires a loopback socket to validate the translated pattern before dispatch"]
+fn identity_escape() {
+    let j = Journey::new("pull a publisher's escaped underscore pattern", 1);
+    let host = &j.servers[0];
+    let mut op = empty("find");
+    op["parameters"] =
+        json!([{"in":"query","name":"code","schema":{"type":"string","pattern":r"^[A-Z\_]+$"}}]);
+    add(&j, &api("3.1.1", &host.url, json!({"/find":{"get":op}})));
+    host.expect(
+        Wire::new("GET", "/find?code=A_B", "*/*"),
+        Reply::new(204, ""),
+    );
+    call(&j, "find", &["--input", r#"{"code":"A_B"}"#], 0);
+    assert_eq!(
+        j.obi()["operations"]["find"]["input"]["properties"]["code"]["pattern"],
+        "^[A-Z_]+$"
+    );
+    call(&j, "find", &["--input", r#"{"code":"12"}"#], 3).says(&["/code", "pattern"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket to send a composed multipart form"]
+fn nullable_multipart() {
+    let j = Journey::new("send a FastAPI multipart form with a caption", 1);
+    let host = &j.servers[0];
+    let mut op = empty("upload");
+    body(
+        &mut op,
+        "multipart/form-data",
+        json!({"type":"object","required":["file"],"properties":{
+            "file":{"type":"string","format":"binary"},"caption":{"anyOf":[{"type":"string"},{"type":"null"}]}
+        }}),
+    );
+    add(&j, &api("3.1.0", &host.url, json!({"/photo":{"post":op}})));
+    assert!(
+        j.obi()["bindings"]["upload.kiln"].is_object(),
+        "upload omitted"
+    );
+    let expected = "--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\nContent-Type: text/plain\r\n\r\nclay\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"\r\nContent-Type: text/plain\r\n\r\nCLAY\r\n--{boundary}--\r\n";
+    host.expect(
+        Wire::new("POST", "/photo", "*/*").multipart(expected),
+        Reply::new(204, ""),
+    );
+    call(
+        &j,
+        "upload",
+        &["--input", r#"{"body":{"caption":"clay","file":"CLAY"}}"#],
+        0,
+    );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket to send a nullable form field as text"]
+fn fastapi_login_form() {
+    let j = Journey::new("send a nullable FastAPI grant_type as text", 1);
+    let host = &j.servers[0];
+    let mut op = empty("login");
+    let media = "application/x-www-form-urlencoded";
+    body(
+        &mut op,
+        media,
+        json!({"type":"object","properties":{"grant_type":{"anyOf":[{"type":"string","pattern":"^password$"},{"type":"null"}]}}}),
+    );
+    add(&j, &api("3.1.0", &host.url, json!({"/login":{"post":op}})));
+    host.expect(
+        Wire::new("POST", "/login", "*/*").body(media, "grant_type=password"),
+        Reply::new(204, ""),
+    );
+    call(
+        &j,
+        "login",
+        &["--input", r#"{"body":{"grant_type":"password"}}"#],
+        0,
+    );
+    j.finish();
+}
