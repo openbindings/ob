@@ -5,6 +5,8 @@ mod descriptions;
 mod frameworks;
 #[path = "journeys/http.rs"]
 mod http;
+#[path = "journeys/known_failures.rs"]
+mod known_failures;
 #[path = "journeys/lifecycle.rs"]
 mod lifecycle;
 #[path = "journeys/media.rs"]
