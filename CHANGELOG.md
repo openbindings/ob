@@ -216,6 +216,24 @@ and is not kept.
 
 ### Fixed
 
+- Invocation errors give the adapter's reason after an HTTP status and list
+  every violation the validator reports for withheld output. They point to a
+  source check after a partial pull and suggest names with a stored prefix.
+  An unbound operation gives the same binding hints as `ob compat`.
+- A missing security or server choice points to `ob context set --operation`.
+  Two empty menu answers end the call. Secret prompts discard type-ahead.
+  OAuth token prompts explain when browser sign-in needs an HTTPS endpoint.
+  Short header parameters can be read in excerpts. Credentials stay masked.
+- Context listings mark choices for operations that have left the document.
+  An unattended call names a matching record left behind when a document moved.
+- Pull text shows the first ten added operations and groups notes about
+  operation IDs. A split description gets one bundle warning naming the files
+  the loader and the pull found. Conflicting sources get a prefix hint.
+  The hint to keep a binding names the hand edit it is meant for. Trying to
+  keep an unassessed binding explains the missing proposal and exits 3.
+- Source ingestion names duplicate keys and both locations. An incomplete
+  writing pull records that fact on its source until a complete pull clears it.
+
 - A kept binding still passes `ob source pull --check` when another binding
   brings a schema it needs into the document, or that copy is removed.
   When the pull cannot identify a reached schema, the kept check gives no
