@@ -220,7 +220,7 @@ pub(super) fn run(
     // -F json changes standard output only, so the warnings and hints stay
     // on standard error (STYLE S1).
     let mut rendered = Output::default();
-    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, true)?;
+    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, None)?;
     orphan_hints(doc, &plan.doc, &rows, m, &mut notes);
     if flag(m, "check") {
         for warning in std::mem::take(&mut notes.warnings) {
@@ -495,9 +495,6 @@ pub(super) fn after_add(
         result,
     )?;
     let mut rendered = Output::default();
-    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, false)?;
-    unreferenced::warn(&doc, &plan.doc, &rows, m, &mut notes);
-    data::warn(&rows, &plan.doc, &added, m, &mut notes);
     let location = doc
         .value()
         .get("sources")
@@ -506,8 +503,23 @@ pub(super) fn after_add(
         .and_then(|d| d.get("location"))
         .and_then(JsonRef::as_str);
     let bundle = from::bundle(one(m, "obi"), key, location);
-    if notes.warnings.iter().any(|w| w.has_hint(&bundle)) {
-        result.warnings.retain(|w| !w.has_hint(&bundle));
+    let add_files = result
+        .warnings
+        .iter()
+        .find_map(|w| w.details_for_hint(&bundle))
+        .unwrap_or_default();
+    let (fields, mut notes, summary) =
+        report::render(&rows, &plan.doc, m, &mut rendered, Some(add_files))?;
+    unreferenced::warn(&doc, &plan.doc, &rows, m, &mut notes);
+    data::warn(&rows, &plan.doc, &added, m, &mut notes);
+    if notes
+        .warnings
+        .iter()
+        .any(|w| w.details_for_hint(&bundle).is_some())
+    {
+        result
+            .warnings
+            .retain(|w| w.details_for_hint(&bundle).is_none());
     }
     Ok(AfterAdd {
         plan,
@@ -1252,7 +1264,11 @@ fn incomplete(key: &str, report: &PullReport) -> Error {
         text::visible(key)
     ));
     if report.limitation().is_some() {
-        error = error.detail(report::completeness(report, ""));
+        error = error.detail(report::completeness(
+            report,
+            "",
+            report::unread(report, &[]).len(),
+        ));
     }
     for entry in report.existing().into_iter().flatten() {
         if entry.status() == ExistingStatus::Unassessed {

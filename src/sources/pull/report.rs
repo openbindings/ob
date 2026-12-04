@@ -66,16 +66,14 @@ pub(super) fn report<'a>(io: &'a mut Output, m: &ArgMatches) -> Stream<'a> {
 /// its key, its kind and how it was read (or why it was skipped), then a row
 /// for each entry; and the one line that closes it. Returns the JSON
 /// `sources`, the warnings and hints, and that closing line. `doc` is the
-/// document the run writes, or the one a check leaves. `refresh` is whether
-/// the run is ob source pull's own, whose hints say how to take the
-/// description at a source's location, which ob source add --pull has just
-/// read.
+/// document the run writes, or the one a check leaves. An add with --pull passes
+/// the files its loader could not read so one warning can name them all.
 pub(super) fn render(
     rows: &[Row],
     doc: &Document,
     m: &ArgMatches,
     io: &mut Output,
-    refresh: bool,
+    add_files: Option<&[String]>,
 ) -> Result<(Json, Notes, String)> {
     let mode = Mode::of(m);
     let bare_apply = many(m, "apply").contains(&"");
@@ -96,7 +94,7 @@ pub(super) fn render(
     let mut contests = contests(rows);
     let mut steps = Steps {
         contested: Contested::find(rows, &contests, doc),
-        refresh,
+        refresh: add_files.is_none(),
         ..Steps::default()
     };
     let mut prefix_reach = None;
@@ -145,6 +143,7 @@ pub(super) fn render(
         }
         if let (Some(p), Some(entries)) = (&row.pulled, entries) {
             fields.extend(details(p, mode));
+            let files = unread(&p.report, add_files.unwrap_or_default());
             // A delegate's pull says so on the source's line; the built-in
             // kind's line is the draft's (J11, J16).
             let through = match row.provider.as_deref() {
@@ -154,7 +153,7 @@ pub(super) fn render(
             writeln!(
                 report(io, m),
                 "{key:<width$}   {kind}   {}",
-                completeness(&p.report, &through)
+                completeness(&p.report, &through, files.len())
             )?;
             for (status, detail) in entries {
                 writeln!(
@@ -164,7 +163,7 @@ pub(super) fn render(
                 )?;
             }
             totals.add(p, mode, bare_apply);
-            warnings(&mut notes, row, p, &mut contests, m);
+            warnings(&mut notes, row, p, files, &mut contests, m);
             steps.collect(row, p, m, mode);
             if many(m, "apply").is_empty() && many(m, "add").is_empty() && !flag(m, "prune") {
                 let mut bindings = p
@@ -463,11 +462,11 @@ fn verdict_name(verdict: openbindings_schema_comparison::Verdict) -> &'static st
 /// one pulled it; and the kind's words for what may be missing, which follow
 /// ob's after a colon (STYLE S4), or ob's own for files the description
 /// refers to that the source does not hold.
-pub(super) fn completeness(report: &PullReport, through: &str) -> String {
+pub(super) fn completeness(report: &PullReport, through: &str, files: usize) -> String {
     let Some(l) = report.limitation() else {
         return format!("read in full{through}");
     };
-    let why = match unread(report).len() {
+    let why = match files {
         0 => text::visible(&word(l.message())).into_owned(),
         n => format!(
             "the description refers to {} ob was not given, so what {} is left out",
@@ -481,7 +480,7 @@ pub(super) fn completeness(report: &PullReport, through: &str) -> String {
 /// the built-in OpenAPI kinds' limitation names them (inventory-incomplete,
 /// whose requiredResources lists each URI), without the query or fragment
 /// messages hide; none for another kind's limitation.
-fn unread(report: &PullReport) -> Vec<String> {
+pub(super) fn unread(report: &PullReport, add_files: &[String]) -> Vec<String> {
     let Some(details) = report
         .limitation()
         .filter(|l| l.code().as_str() == Some("openbindings.openapi.inventory-incomplete"))
@@ -496,7 +495,7 @@ fn unread(report: &PullReport) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(|uri| uri.as_str().map(|uri| text::public_url(uri).into_owned()));
-    let mut files: BTreeSet<String> = uris.collect();
+    let mut files: BTreeSet<String> = uris.chain(add_files.iter().cloned()).collect();
     for entry in report.added() {
         for loss in entry.lossy().into_iter().flatten() {
             if let Some(message) = loss.message().as_str() {
@@ -1461,6 +1460,7 @@ fn warnings(
     notes: &mut Notes,
     row: &Row,
     p: &Pulled,
+    files: Vec<String>,
     contests: &mut BTreeMap<String, BTreeSet<String>>,
     m: &ArgMatches,
 ) {
@@ -1500,7 +1500,6 @@ fn warnings(
     }
     // The files the description refers to that ob was not given, which a
     // bundled description holds.
-    let files = unread(&p.report);
     if !files.is_empty() {
         let location = match &p.re_add {
             Some(ReAdd::From(location)) => Some(location.as_str()),

@@ -242,8 +242,11 @@ impl Warning {
     pub(crate) fn detail(&mut self, line: impl Into<String>) {
         self.details.push(line.into());
     }
-    pub(crate) fn has_hint(&self, hint: &str) -> bool {
-        self.hints.iter().any(|h| h == hint)
+    pub(crate) fn details_for_hint(&self, hint: &str) -> Option<&[String]> {
+        self.hints
+            .iter()
+            .any(|h| h == hint)
+            .then_some(&self.details)
     }
     pub(crate) fn hints(mut self, hints: Vec<String>) -> Self {
         self.hints = hints;
