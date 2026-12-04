@@ -2,7 +2,7 @@
   "method": "GET",
   "operation": "get-reading",
   "path": "/readings",
-  "accept": "application/json, application/problem+json",
+  "accept": "application/json",
   "response": [
     "application/json",
     {

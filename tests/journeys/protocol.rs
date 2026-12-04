@@ -179,7 +179,10 @@ fn exchange_failures() {
             Reply::new(302, "").field("Location", "/read"),
         );
     }
-    call(&j, "read", &[], 1).says(&["302", "ERR_EXECUTION_FAILED"]);
+    call(&j, "read", &[], 1).says(&[
+        "answered with status 302: more than 20 redirects",
+        "ERR_EXECUTION_FAILED",
+    ]);
     host.expect(
         Wire::new("GET", "/read", JSON).field("accept-encoding", "identity"),
         Reply::new(200, "example")

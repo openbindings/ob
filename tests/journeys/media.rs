@@ -47,6 +47,16 @@ fn media_on_the_wire() {
         let input = json!({"body":value}).to_string();
         assert_eq!(call(&j, id, &["--input", &input], 0).json(), value);
     }
+    host.expect(
+        Wire::new("POST", "/text", "text/plain")
+            .body("text/plain", "")
+            .field("content-length", "0"),
+        Reply::new(200, "received").field("Content-Type", "text/plain"),
+    );
+    assert_eq!(
+        call(&j, "text", &["--input", r#"{"body":""}"#], 0).json(),
+        "received"
+    );
     call(
         &j,
         "xml",
@@ -247,5 +257,92 @@ fn malformed_response() {
         Reply::new(200, "{").field("Content-Type", JSON),
     );
     call(&j, "samples", &[], 1).says(&["status 200", "not well-formed JSON"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a content-negotiated response"]
+fn selected_success_media() {
+    let j = Journey::new("select JSON and reject an NDJSON success", 1);
+    let host = &j.servers[0];
+    let ndjson = "application/x-ndjson";
+    let mut op = output("stream", JSON, json!({"type":"object"}));
+    op["responses"]["200"]["content"][ndjson] = json!({});
+    add(&j, &api("3.1.1", &host.url, json!({"/stream":{"get":op}})));
+    assert_eq!(
+        j.obi()["bindings"]["stream.kiln"]["data"]["responseMedia"],
+        JSON
+    );
+    host.expect(
+        Wire::new("GET", "/stream", JSON),
+        json_reply(&json!({"id":1})),
+    );
+    assert_eq!(call(&j, "stream", &[], 0).json(), json!({"id":1}));
+    host.expect(
+        Wire::new("GET", "/stream", JSON),
+        Reply::new(200, "{}\n").field("Content-Type", ndjson),
+    );
+    let refused = call(&j, "stream", &[], 1);
+    assert!(refused.out.is_empty());
+    refused.says(&[r#"answered with status 200: the response media type "application/x-ndjson" does not match the binding's responseMedia "application/json""#, "openbindings.openapi.response"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a binary file part"]
+fn discord_binary_part() {
+    let j = Journey::new("send a message with a binary attachment", 1);
+    let host = &j.servers[0];
+    let mut op = empty("upload");
+    body(
+        &mut op,
+        "multipart/form-data",
+        json!({"type":"object","required":["files[0]"],"properties":{
+            "files[0]":{"type":"string","contentEncoding":"binary"},"payload_json":{"type":"string"}
+        }}),
+    );
+    add(
+        &j,
+        &api("3.1.0", &host.url, json!({"/messages":{"post":op}})),
+    );
+    let expected = "--{boundary}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\n\r\n\0CLAY\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: text/plain\r\n\r\n{}\r\n--{boundary}--\r\n";
+    host.expect(
+        Wire::new("POST", "/messages", "*/*").multipart(expected),
+        Reply::new(204, ""),
+    );
+    call(
+        &j,
+        "upload",
+        &[
+            "--input",
+            r#"{"body":{"files[0]":"AENMQVk=","payload_json":"{}"}}"#,
+        ],
+        0,
+    );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a vendor JSON request"]
+fn explicit_structured_suffix_media() {
+    let j = Journey::new(
+        "send vendor JSON through a structured-suffix declaration",
+        1,
+    );
+    let host = &j.servers[0];
+    let mut op = empty("publish");
+    let schema = json!({"type":"object"});
+    body(&mut op, JSON, schema.clone());
+    op["requestBody"]["content"]["application/*+json"] = json!({"schema":schema});
+    add(&j, &api("3.1.1", &host.url, json!({"/labels":{"post":op}})));
+    let mut document = j.obi();
+    let vendor = "application/vnd.x+json";
+    document["bindings"]["publish.kiln"]["data"]["media"] = json!(vendor);
+    j.file(DOC, document.to_string());
+    host.expect(
+        Wire::new("POST", "/labels", "*/*").body(vendor, r#"{"id":3}"#),
+        Reply::new(204, ""),
+    );
+    call(&j, "publish", &["--input", r#"{"body":{"id":3}}"#], 0);
     j.finish();
 }

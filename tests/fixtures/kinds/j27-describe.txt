@@ -43,6 +43,7 @@ Binding data
   method: JSON   A lowercase Path Item method key.
   output: JSON   How a final 2xx response becomes the output value. Without it, the content's value is the output value.
   path: string   An exact key of the document's Paths Object.
+  responseMedia: string   The concrete media type for final 2xx content. It must match a success response declaration and contain no *, CR, LF or q parameter.
 
 JOB      PROVIDER   REASON
 pull     built in   the only one that supports the kind
