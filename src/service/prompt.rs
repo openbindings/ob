@@ -104,22 +104,22 @@ pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
     // Discard its result as well as any bytes split off by an earlier read.
     if hide {
         reader.remaining.clear();
-        if let Some(mut pending) = reader.pending.take()
-            && matches!(
+        if let Some(pending) = reader.pending.as_mut() {
+            if matches!(
                 pending.try_recv(),
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-            )
-        {
-            // The worker might have read the line before echo was disabled.
-            // If it is still waiting, let the person finish that read first.
-            let _echo = hidden(true)?;
-            writeln!(
-                crate::output::stderr(),
-                "  press Enter to finish the previous input"
-            )?;
-            pending
-                .await
-                .map_err(|_| Error::usage("terminal reader stopped"))??;
+            ) {
+                // The worker might have read the line before echo was disabled.
+                // Keep its receiver in the shared reader if this wait is cancelled.
+                let _echo = hidden(true)?;
+                writeln!(
+                    crate::output::stderr(),
+                    "  press Enter to finish the previous input"
+                )?;
+                reader.next().await?;
+            } else {
+                reader.pending = None;
+            }
         }
     }
     let _echo = hidden(hide)?;
