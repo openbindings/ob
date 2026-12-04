@@ -319,7 +319,7 @@ fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output
     assert!(!entry["message"].as_str().unwrap().contains("check passes"));
     assert!(
         run(&["--keep=getFacets.catalog"])
-            .code(2)
+            .code(3)
             .stderr
             .contains("unassessed")
     );

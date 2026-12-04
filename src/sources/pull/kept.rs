@@ -74,15 +74,22 @@ impl Records {
                 continue;
             }
             let Some(openbindings_source_pull::Proposal::Binding(b)) = e.proposal() else {
-                if requested {
+                if requested && e.status() == ExistingStatus::Unassessed {
                     let mut error = Error::refuse(format!(
                         "--keep cannot keep bindings/{}: the binding is {} and the pull offers no binding proposal to record",
-                        text::visible(&name), e.status().as_str()
+                        text::visible(&name),
+                        e.status().as_str()
                     ));
                     if let Some(message) = e.message() {
                         error = error.detail(text::visible(&word(message)).into_owned());
                     }
                     return Err(error);
+                }
+                if requested {
+                    return Err(Error::usage(format!(
+                        "--keep cannot keep bindings/{name}: the binding is {}",
+                        e.status().as_str()
+                    )));
                 }
                 continue;
             };
