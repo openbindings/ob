@@ -1059,12 +1059,13 @@ fn changed_observations_fail_a_kept_binding() {
         json!({}),
     );
     s.cmd(&["pull", "doc", "s", "--keep=b"]).code(0);
-    let original = s.doc();
+    let mut original = s.doc();
+    original["schemas"] = json!({"Known":{"type":"string"}});
     for (field, value) in [
         ("message", json!("other")),
         ("reasonCode", json!("gone")),
         ("details", json!({"limit":2})),
-        ("references", json!(["schemas/Missing"])),
+        ("references", json!(["schemas/Known"])),
     ] {
         let mut doc = original.clone();
         doc["sources"]["s"]["data"]["result"]["report"]["existing"][0][field] = value;

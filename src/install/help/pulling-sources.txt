@@ -85,17 +85,14 @@ own schema rejects gets a warning, not a refusal.
 
 Keeping a binding
 
-Use --keep=bindings/<key> or --keep=<key> to record the proposal under
-the source's x-ob-pull/kept setting and leave your binding and operation
-as written. The record stays with the source, as does its stored context.
-Repeat --keep for several bindings, and use --dry-run to preview the edit.
-A current binding needs no record. For an unassessed binding, ob records
-the pull's observation. The check reports "kept, not assessed" while it
-matches. A changed observation or a new proposal fails the check. A change
-the kind cannot observe stays unseen. Prune still requires a complete pull.
-An unmatched or missing binding, or a non-binding name, gives exit 2. Combining
---keep with --check also gives exit 2. In one run, name a given binding
-with only one of --keep, --apply=<entry> or --add.
+Use --keep=bindings/<key> or --keep=<key> to leave the binding and operation
+as written. ob records the proposal in the source's x-ob-pull/kept setting.
+For an unassessed binding, it records the pull's observation instead. --check
+says "kept, not assessed" while it matches. A changed observation or a new
+proposal fails. Prune still needs a complete pull. A current binding needs
+no record. Repeat --keep for several bindings or use --dry-run to preview it.
+An unmatched, missing or non-binding name, or --keep with --check, gives
+exit 2. Name a binding with only one of --keep, --apply=<entry> or --add.
 
 Plain --apply leaves a kept binding in place even when its proposal
 changes. The report says left as kept and counts it in the closing line.
@@ -117,9 +114,9 @@ that binds only part of the source can pass the check.
 
 An OpenAPI binding passes with a note when only members the kind cannot
 judge differ. The row stays unassessed with its reason
-openbindings.openapi.only-unjudged-members. Other unassessed entries without a keep record and
-unmatched entries in an incomplete pull give no verdict (exit 4).
-A failure anywhere in the run takes precedence and gives exit 1.
+openbindings.openapi.only-unjudged-members. Other unassessed entries without
+a keep record and unmatched entries in an incomplete pull give no verdict
+(exit 4). A failure anywhere in the run takes precedence and gives exit 1.
 
 --check compares operations, schemas and binding data using the source
 data the document holds. An embedded description is checked as stored.
@@ -144,10 +141,9 @@ ID), appliedProposals, appliedAdditions, pruned, affected, contested,
 compatibility, differs, reportAfterApply (the pull after --apply),
 droppedAnnotations and skipped, with its code; --check has no change or patch.
 
-For each source, kept lists compared proposals that remain in place.
-Each has entry (the binding label) and matches (true if its proposal
-matches the record). In a check, passedUnassessed lists the binding
-labels that pass with a note. The kind's report still has the original
-entries and their reasons.
+For each source, kept gives the entry and whether its proposal or observation
+matches the record. For a matching observation it adds "kept, not assessed"
+as note. passedUnassessed lists entries that pass for only-unjudged-members.
+The kind's report keeps the original entries and their reasons.
 
 See 'ob help adding-sources' for updating the embedded description.
