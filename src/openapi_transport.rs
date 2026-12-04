@@ -209,8 +209,17 @@ pub(crate) fn diagnose(response: &ResponseDiagnostics<'_>) {
 /// its credentials and the values it sends in a header, cookie or query
 /// parameter.
 fn noted(request: &PreparedRequest, route: Option<&Route>) {
-    Exchange::withhold(carried(request, route));
-    Exchange::sent(sent(request));
+    use dynamic_openapi_client::ParameterLocation;
+    let declared: Vec<_> = request
+        .operation()
+        .parameters()
+        .into_iter()
+        .flatten()
+        .filter(|p| p.location() == ParameterLocation::Header)
+        .map(|p| p.name().to_ascii_lowercase())
+        .collect();
+    Exchange::withhold(carried(request, route, &declared));
+    Exchange::sent(sent(request, &declared));
 }
 
 /// What a request carries as credentials beyond what the call's context
@@ -218,13 +227,22 @@ fn noted(request: &PreparedRequest, route: Option<&Route>) {
 /// marks as credential-bearing, whole and, after an authorization scheme,
 /// its credential alone, and the proxy's Basic authorization when the
 /// request goes through a proxy that has one.
-pub(crate) fn carried(request: &PreparedRequest, route: Option<&Route>) -> Vec<String> {
+fn carried(request: &PreparedRequest, route: Option<&Route>, declared: &[String]) -> Vec<String> {
     let proxy = match route {
         Some(Route::Proxy(endpoint)) => endpoint.auth.as_ref(),
         _ => None,
     };
     let fields = (request.headers().iter())
-        .filter(|header| header.is_sensitive())
+        // The adapter also marks declared header parameters sensitive for
+        // redirects. Their values go through the parameter floor in sent().
+        // A header API key is also masked from the call's credential context.
+        .filter(|h| {
+            h.is_sensitive()
+                && (h.name().eq_ignore_ascii_case("authorization")
+                    || !declared
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(h.name())))
+        })
         .map(|header| header.value())
         .chain(proxy.map(|auth| auth.as_bytes()));
     fields
@@ -245,12 +263,7 @@ pub(crate) fn carried(request: &PreparedRequest, route: Option<&Route>) -> Vec<S
 /// percent-encoded it, decoded. Every cookie pair and query pair is a
 /// parameter's or an API key's, since the kinds add no other (OA31-103).
 /// ob's own fields, such as `Accept` and `Content-Type`, are no parameter's.
-pub(crate) fn sent(request: &PreparedRequest) -> Vec<String> {
-    use dynamic_openapi_client::ParameterLocation;
-    let declared: Vec<String> = (request.operation().parameters().into_iter().flatten())
-        .filter(|parameter| parameter.location() == ParameterLocation::Header)
-        .map(|parameter| parameter.name().to_owned())
-        .collect();
+fn sent(request: &PreparedRequest, declared: &[String]) -> Vec<String> {
     let mut values = Vec::new();
     for header in request.headers() {
         let value = String::from_utf8_lossy(header.value());
@@ -682,6 +695,7 @@ mod tests {
                 "paths":{"/read":{"post":{
                     "parameters":[
                         {"name":"Api-Key","in":"header","schema":{"type":"string"}},
+                        {"name":"Tag","in":"header","schema":{"type":"string"}},
                         {"name":"session","in":"cookie","schema":{"type":"string"}},
                         {"name":"filter","in":"query","schema":{"type":"string"}},
                         {"name":"page","in":"query","schema":{"type":"string"}}],
@@ -694,7 +708,7 @@ mod tests {
             .conformant()
             .unwrap();
         fn none(_: &PreparedRequest) {}
-        let echo = br#"{"key":"discourse-key-0123","session":"s3ss10n-value","filter":"status:open now","raw":"status%3Aopen%20now","page":"1","body":"order A-17-long","type":"application/json"}"#;
+        let echo = br#"{"key":"discourse-key-0123","tag":"abc def","session":"s3ss10n-value","filter":"status:open now","raw":"status%3Aopen%20now","page":"1","body":"order A-17-long","type":"application/json"}"#;
         let exchange = Exchange::observe(false, async move {
             let registry = crate::kinds::registry_with_openapi(Scripted {
                 status: 422,
@@ -708,7 +722,7 @@ mod tests {
                 .unwrap();
             let (mut input, mut output) = invocation.split();
             let value = openbindings::JsonValue::parse(
-                r#"{"header":{"Api-Key":"discourse-key-0123"},"cookie":{"session":"s3ss10n-value"},
+                r#"{"header":{"Api-Key":"discourse-key-0123","Tag":"abc def"},"cookie":{"session":"s3ss10n-value"},
                     "query":{"filter":"status:open now","page":"1"},"body":{"order":"A-17-long"}}"#,
             )
             .unwrap();
@@ -721,7 +735,7 @@ mod tests {
         assert_eq!(
             exchange.content().as_deref(),
             Some(
-                r#"content: {"key":"<masked>","session":"<masked>","filter":"<masked>","raw":"<masked>","page":"1","body":"order A-17-long","type":"application/json"}"#
+                r#"content: {"key":"<masked>","tag":"abc def","session":"<masked>","filter":"<masked>","raw":"<masked>","page":"1","body":"order A-17-long","type":"application/json"}"#
             )
         );
     }
