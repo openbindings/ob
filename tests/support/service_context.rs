@@ -741,7 +741,9 @@ fn a_choice_is_stored_for_its_operation_and_offered_where_it_fits() {
     .exact(
         0,
         "",
-        "stored context for api s; replaced 1 member: credentials\n",
+        concat!("stored context for api s; replaced 1 member: credentials; removed 4 members: ",
+            "/credentials/https:~1~1api.test/api_key, /credentials/https:~1~1api.test/basic, ",
+            "/credentials/https:~1~1api.test/basic/username, /credentials/https:~1~1api.test/basic/password\n"),
     );
     assert_eq!(call("pick"), serde_json::json!(["bearer"]));
     let listed = d.run(&["context", "list", "api", "s"], "");
