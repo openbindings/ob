@@ -35,7 +35,8 @@ Call an operation, named by its key or one of its aliases, through one of
 its bindings. ob sends the --input values and prints output as one line of
 JSON per value. With --preflight, ob asks what the binding expects to need
 without calling the operation. Given no operation, or a name close to none
-of its operations, ob lists them, marking any with no binding.
+of its operations, ob lists them, marking any with no binding; past 20 it
+says how many and how to list them.
 
 Use --input for inline JSON, @FILE for a file of values, or - for
 standard input. ob checks each value against the operation's schema
