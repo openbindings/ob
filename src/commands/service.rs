@@ -134,6 +134,7 @@ a usable HTTPS or loopback HTTP authorization URL or, if none is supplied,
 a usable HTTPS or loopback HTTP metadata URL. The prompt shows the hosts ob
 knows from those endpoints. When browser sign-in is unavailable, ob explains
 why, names any token endpoint and asks for the token directly. What the kind
+says of a challenge or a value follows the kind's name; ob does not know
 where a kind sends a call, and names no host for it. It offers to store the
 answer for the source, beside what is already stored for it: the members it
 acquired are added, and only those it asked for again are replaced, as its
