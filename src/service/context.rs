@@ -362,12 +362,13 @@ pub(super) fn run(
                     value = supplied(arg(m,"value"), "<value>") => value,
                 }
             })?;
+            let dry_run = m.get_flag("dry-run");
             let stored = match chosen {
                 Some((operation, choices)) => {
                     only_choices(&value, choices, &operation, doc, source)?;
-                    store.set_choice(&key, &operation, &value)?
+                    store.set_choice(&key, &operation, &value, dry_run)?
                 }
-                None => store.set(&key, &value)?,
+                None => store.set(&key, &value, dry_run)?,
             };
             stored_message(&stored, doc, source)?;
         }

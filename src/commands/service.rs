@@ -215,6 +215,7 @@ pub(super) fn cmd_context_set() -> Command {
     .arg(positional("source", true, false))
     .arg(positional("value", true, false))
     .arg(text("operation").value_name("name"))
+    .arg(boolean("dry-run"))
 }
 const PAGE_CONTEXT_SET: &str = r####"Store the context for a source
 
@@ -226,10 +227,10 @@ or @FILE. Secrets never go on the command line, where shell history
 keeps them, so inline JSON is refused (exit 2). At a terminal, give -
 and ob reads until the input ends. Storing what is already stored is "no
 change"; storing replaces the whole object, and when it replaces one, the
-summary names the members added, replaced, kept and removed, against what
-was stored, as ob invoke's does. The choices stored for the source's
-operations stay: they are no member of the object, and ob context remove
-removes them with it.
+summary names the members added, replaced, kept and removed. It names
+removed nested members by JSON Pointer. --dry-run prints the same summary
+without storing anything, including with --operation. Choices stored for
+the source's operations stay until ob context remove removes the record.
 
 ob gives this object, whole, to a binding of <source> when it invokes,
 with any choice stored for the binding's operation in place of the
@@ -276,6 +277,7 @@ Arguments:
 Options:
       --operation <name>    Store the object for this operation alone, by
                             key or alias: its choices
+      --dry-run             Print the replacement summary without storing
   -h, --help                Print help (see a summary with '-h')
 
 Examples:

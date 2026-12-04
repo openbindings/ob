@@ -912,6 +912,36 @@ fn a_copy_is_not_offered_the_context_of_its_original() {
 /// ob context remove --operation removes them and keeps the rest, and a
 /// record left with nothing in it goes.
 #[test]
+fn a_dry_run_names_nested_removals_and_preserves_the_record() {
+    let d = Dir::new();
+    d.api(&[("report", "servers:api_key")]);
+    let before = r#"{"credentials":{"https://a.test":{"one":"private1","two":"private2"}}}"#;
+    let after = r#"{"credentials":{"https://a.test":{"one":"private1"}}}"#;
+    let set = |opts: &[&str], value| {
+        d.run(
+            &[&["context", "set", "api", "s", "-"][..], opts].concat(),
+            value,
+        )
+    };
+    set(&[], before).exact(0, "", "stored context for api s\n");
+    let preview = set(&["--dry-run"], after);
+    assert_eq!(preview.code, 0);
+    assert_eq!(
+        d.stored_json("api", "s"),
+        serde_json::from_str::<serde_json::Value>(before).unwrap()
+    );
+    assert!(preview.err.contains("/credentials/https:~1~1a.test/two"));
+    assert!(!preview.err.contains("private"));
+    assert_eq!(preview.err, set(&[], after).err);
+    let choice = r#"{"server":{"url":"https://a.test"}}"#;
+    let preview = set(&["--operation", "report", "--dry-run"], choice);
+    let listed = d.run(&["context", "list", "api", "s", "-F", "json"], "");
+    let listed: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
+    assert!(listed["contexts"][0].get("choices").is_none());
+    assert_eq!(preview.err, set(&["--operation", "report"], choice).err);
+}
+
+#[test]
 fn ob_context_set_operation_stores_one_operations_choices() {
     let d = Dir::new();
     d.api(&[("report", "servers:api_key"), ("other", "servers:api_key")]);
