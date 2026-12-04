@@ -539,6 +539,58 @@ fn sdk_roles_skipped_slots_errors_and_dominance() {
             .contains("cycle")
     );
 }
+// The interfaces' reference-cycle fixtures use a comment whose replies
+// are themselves comments. Each document may name the schema differently.
+fn comment_document(name: &str) -> Value {
+    let reference = json!({"$ref":format!("#/schemas/{name}")});
+    let mut document = doc(json!({"postComment":{"input":reference}}));
+    document["schemas"][name] = json!({
+        "type":"object", "properties":{
+            "text":{"type":"string"}, "replies":{"type":"array","items":reference}
+        }, "required":["text"]
+    });
+    document
+}
+
+#[test]
+fn compat_accepts_an_unchanged_recursive_schema_even_when_renamed() {
+    let f = Files::new();
+    for name in ["Comment", "Reply"] {
+        f.two(comment_document(name), comment_document("Comment"));
+        let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 0));
+        assert_eq!(r["operations"][0]["verdict"], "compatible");
+        assert_eq!(r["operations"][0]["issues"], json!([]));
+    }
+}
+
+#[test]
+fn compat_reports_where_a_changed_recursive_schema_closes_the_cycle() {
+    let f = Files::new();
+    let old = comment_document("Comment");
+    let mut new = old.clone();
+    new["schemas"]["Comment"]
+        .as_object_mut()
+        .unwrap()
+        .remove("required");
+    f.two(new, old);
+    let r = report(&f.run(
+        &["compat", "a", "b", "--check-as", "realized", "-F", "json"],
+        4,
+    ));
+    let op = &r["operations"][0];
+    assert_eq!(op["verdict"], "indeterminate");
+    let issue = &op["issues"][0];
+    assert_eq!(issue["slot"], "input");
+    assert_eq!(issue["pointer"], "/properties/replies/items");
+    assert!(
+        issue["detail"]
+            .as_str()
+            .unwrap()
+            .contains("reference-cycle"),
+        "{issue}"
+    );
+}
+
 /// An external schema is an error ob names (choice 33): the document and
 /// the URI, with the command that embeds it, in text, JSON and merge.
 #[test]
@@ -1226,6 +1278,27 @@ fn merge_checks_reference_targets_across_operations_and_embedded_ids() {
     );
     let out = f.run(&cmd, 3);
     assert!(stderr(&out).contains("schema:id"));
+}
+#[test]
+fn merge_checks_recursive_targets_across_operations() {
+    let f = Files::new();
+    let mut incoming = comment_document("Comment");
+    incoming["operations"]["copy"] = json!({"input":{"$ref":"#/operations/postComment/input"}});
+    let ours = comment_document("Reply");
+    f.two(ours.clone(), incoming.clone());
+    let cmd = ["merge", "a", "b", "--operation", "copy"];
+    f.run(&cmd, 0);
+    let merged: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(merged["operations"]["copy"], incoming["operations"]["copy"]);
+    assert_eq!(
+        merged["operations"]["postComment"],
+        ours["operations"]["postComment"]
+    );
+
+    let mut changed = ours;
+    changed["schemas"]["Reply"]["properties"]["text"]["type"] = json!("integer");
+    f.two(changed, incoming);
+    assert!(stderr(&f.run(&cmd, 3)).contains("#/operations/postComment/input"));
 }
 #[test]
 fn merge_preserves_external_targets_and_detects_local_capture() {

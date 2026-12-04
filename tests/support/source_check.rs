@@ -246,7 +246,7 @@ fn invalid_keeps_and_orphaned_records_are_located_and_atomic() {
 }
 
 #[test]
-fn check_distinguishes_a_bundled_output_member_from_a_whole_unprojected_output() {
+fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output() {
     let s = Session::new();
     let api = description(
         "3.1.0",
@@ -258,12 +258,12 @@ fn check_distinguishes_a_bundled_output_member_from_a_whole_unprojected_output()
     let bundled = json!({"$ref":"#/schemas/common/$defs/FacetList"});
     let mut doc = json!({"openbindings":"0.2.0",
         "sources":{"catalog":{"kind":KIND,"data":{"location":"https://example.test/openapi.json","document":api}}},
-        "schemas":{"common":{"$defs":{"FacetList":{"type":"array","items":{"type":"string"}}}}},
+        "schemas":{"common":{"$id":"https://example.test/schemas/common.json","$defs":{"FacetList":{"type":"array","items":{"type":"string"}}}}},
         "operations":{"getFacets":{"input":{"type":"object","properties":{},"additionalProperties":false},"output":bundled}},
         "bindings":{"getFacets.catalog":{"source":"catalog","operation":"getFacets","data":{"path":"/facets","method":"get","input":{}}}}
     });
     let run = |flags: &[&str]| s.ob(&[&["source", "pull", "doc", "catalog"][..], flags].concat());
-    // r2-own31's getFacets bundles the entire output. The kind cannot compare it.
+    // A local pointer does not identify the external reference in the response.
     s.put_json("doc", &doc);
     let whole = run(&["--check"]).code(4);
     assert!(
@@ -274,6 +274,21 @@ fn check_distinguishes_a_bundled_output_member_from_a_whole_unprojected_output()
         whole.stdout
     );
     assert!(!whole.stdout.contains("check passes"));
+    // getFacets keeps the resolved external URI as its entire output.
+    let external = "https://example.test/schemas/common.json#/$defs/FacetList";
+    doc["operations"]["getFacets"]["output"] = json!({"$ref":external});
+    s.put_json("doc", &doc);
+    let whole = run(&["--check"]).code(0);
+    assert!(whole.stdout.contains(external), "{}", whole.stdout);
+    assert!(
+        whole
+            .stdout
+            .contains("openbindings.openapi.only-unjudged-members); check passes for this binding"),
+        "{}",
+        whole.stdout
+    );
+    run(&["--prune"]).code(3);
+    assert_eq!(s.json("doc"), doc);
     // With a body member map, the same bundled schema affects only that member.
     doc["bindings"]["getFacets.catalog"]["data"]["output"] = json!({"body":"facets"});
     doc["operations"]["getFacets"]["output"] = json!({"type":"object","properties":{"facets":bundled},"required":["facets"],"additionalProperties":false});
@@ -310,6 +325,60 @@ fn check_distinguishes_a_bundled_output_member_from_a_whole_unprojected_output()
     );
     run(&["--prune"]).code(3);
     assert_eq!(s.text("doc"), before);
+}
+
+#[test]
+fn pull_compares_a_recursive_output_before_reusing_its_operation() {
+    let s = Session::new();
+    let mut api = description(
+        "3.1.0",
+        json!({"/walk":{"get":{"operationId":"walk",
+        "responses":{"200":{"description":"Tree","content":{"application/json":{
+            "schema":{"$ref":"#/components/schemas/Node"}
+        }}}}}}}),
+    );
+    let node = |target| {
+        json!({"type":"object","properties":{
+            "value":{"type":"string"},"next":{"$ref":target}
+        }})
+    };
+    api["components"]["schemas"]["Node"] = node("#/components/schemas/Node");
+    let tree = "#/schemas/Definitions/$defs/Tree";
+    let mut doc = json!({"openbindings":"0.2.0",
+        "operations":{"walk":{"input":{"type":"object","properties":{},"additionalProperties":false},"output":{"$ref":tree}}},
+        "schemas":{"Definitions":{"$defs":{"Tree":node(tree)}}},
+        "sources":{"api":{"kind":KIND,"data":{"document":api}}}
+    });
+    s.put_json("doc", &doc);
+    let check = || {
+        let reply = s
+            .ob(&["source", "pull", "doc", "api", "--check", "-F", "json"])
+            .code(0);
+        let result: Value = serde_json::from_str(&reply.stdout).unwrap();
+        result["sources"][0]["report"].clone()
+    };
+    assert_eq!(
+        check()["added"],
+        json!([{"binding":"walk.api","operation":"walk","reused":true}])
+    );
+    s.ob(&["source", "pull", "doc", "api", "--add=walk.api"])
+        .code(0);
+    assert_eq!(s.json("doc")["operations"], doc["operations"]);
+    assert_eq!(
+        check()["existing"],
+        json!([{"binding":"walk.api","status":"current"}])
+    );
+
+    doc["schemas"]["Definitions"]["$defs"]["Tree"]["properties"]["value"]["type"] =
+        json!("integer");
+    s.put_json("doc", &doc);
+    let omitted = &check()["omitted"][0];
+    assert_eq!(omitted["existing"], "operations/walk");
+    assert_eq!(omitted["status"], "conflict");
+    assert_eq!(
+        omitted["reasonCode"],
+        "openbindings.openapi.operation-conflict"
+    );
 }
 
 #[test]

@@ -535,8 +535,8 @@ fn rebound(
                         return Ok(Some(differing(merge, e, reference, &src)));
                     };
                     if left.to_owned().semantic_eq(&right.to_owned()) == Some(true) {
-                        // Following exact subtrees also handles cycles, for
-                        // which normalized schema identity gives no verdict.
+                        // Equal reference spellings can still reach different
+                        // targets in the two documents. Check those targets too.
                         todo.push((a.pointer.to_string(), b.pointer.to_string()));
                     } else {
                         let l = merge.from.context.schema(left.to_owned());
