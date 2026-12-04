@@ -1022,6 +1022,10 @@ impl Call<'_> {
         let how = match self.one_call() {
             Some(given) => format!("add it to {given}"),
             None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
+            None if self.provider.destination_is_choice() => format!(
+                "{} stores the choice, or --context @FILE gives it for one call",
+                self.choice_set()
+            ),
             None => {
                 let held: Vec<String> = (self.stored.get().map(context::members))
                     .unwrap_or_default()
@@ -1283,6 +1287,22 @@ impl Call<'_> {
         }
         Replaced::of(self.stored.get()?, ch)
     }
+    fn choice_set(&self) -> String {
+        format!(
+            "ob context set {} {} --operation {} -",
+            copyable(self.opts.doc),
+            text::shell(self.binding.source_key()),
+            text::shell(&self.operation)
+        )
+    }
+    fn choice_only(&self, ch: &ContextChallenge) -> bool {
+        prompt::choice_only(
+            ch,
+            self.stored.get(),
+            self.binding.document(),
+            self.provider.choices(),
+        )
+    }
     /// The ob context set command that stores what the source needs; it
     /// replaces the stored object, so it says what that object lacks and
     /// holds beside the challenge.
@@ -1492,6 +1512,10 @@ impl Call<'_> {
                 format!("the schema above describes the object to supply; correct {given}")
             }
             _ if self.opts.doc == "-" => "supply it for one call with --context @FILE".into(),
+            _ if self.choice_only(ch) => format!(
+                "supply the choice with {}, or for one call with --context @FILE",
+                self.choice_set()
+            ),
             _ => {
                 // ob context set replaces the stored object: say what it
                 // lacks and holds beside this challenge.
@@ -1539,6 +1563,9 @@ impl Call<'_> {
                 let supply = match self.one_call() {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
+                    None if rejected.is_none() && self.choice_only(ch) => {
+                        format!("{} stores the choice", self.choice_set())
+                    }
                     None => self.set_stores(replaced),
                 };
                 // Preflight answers from the context the call would get, so
@@ -1742,7 +1769,7 @@ impl Call<'_> {
                 let stored = store.merge(&key, &rest, &answer.open, choice)?;
                 context::stored_message(&stored, self.opts.doc, &key.source)?;
             } else {
-                self.unstored(&store, &key, ch)?;
+                self.unstored(&store, &key, ch, &answer)?;
             }
         }
         held.answered(answer)
@@ -1756,17 +1783,29 @@ impl Call<'_> {
         store: &store::Store,
         key: &store::Key,
         ch: &ContextChallenge,
+        answer: &prompt::Answer,
     ) -> Result<()> {
-        let replaced = match store.lookup(key)? {
-            store::Lookup::Found(found) => Replaced::of(&found.context, ch),
+        let stored = match store.lookup(key)? {
+            store::Lookup::Found(found) => Some(found.context),
             store::Lookup::OtherEntry | store::Lookup::Absent => None,
+        };
+        let (rest, choice) = context::split(&answer.value, self.provider.choices())?;
+        let merged = context::merged(stored.as_ref(), &rest, &answer.open)?;
+        let only_choice = choice.is_some()
+            && stored.as_ref().map_or_else(
+                || context::members(&rest).is_empty(),
+                |s| merged.value().value().semantic_eq(s.value().value()) == Some(true),
+            );
+        let hint = if only_choice {
+            format!("{} stores the choice", self.choice_set())
+        } else {
+            self.set_stores(stored.as_ref().and_then(|s| Replaced::of(s, ch)))
         };
         let warning = Warning::new(format!(
             "the answer for source {} was not stored, so the next call needs it again",
             text::visible(&key.source)
         ));
-        self.warnings
-            .warn(warning.hints(vec![self.set_stores(replaced)]));
+        self.warnings.warn(warning.hints(vec![hint]));
         Ok(())
     }
 }

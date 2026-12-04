@@ -822,6 +822,36 @@ pub(super) fn described(challenge: &ContextChallenge) -> HashSet<String> {
     }
     names
 }
+/// Whether a per-operation choice can complete the challenge with the
+/// context already stored for the source.
+pub(super) fn choice_only(
+    ch: &ContextChallenge,
+    stored: Option<&Context>,
+    document: &ConformantDocument,
+    choices: &[&str],
+) -> bool {
+    let names = described(ch);
+    let is_choice = |name: &String| choices.contains(&name.as_str());
+    if !names.iter().any(is_choice) {
+        return false;
+    }
+    if names.iter().all(is_choice) {
+        return true;
+    }
+    let Some(stored) = stored else { return false };
+    let schema = ch.schema();
+    let walk = Walk::new(&schema, Some(stored), document, "");
+    walk.found().iter().any(|answer| {
+        let Some(choice) = context::parse(answer.text.as_bytes())
+            .ok()
+            .and_then(|value| context::split(&value, choices).ok()?.1)
+        else {
+            return false;
+        };
+        context::merged(Some(stored), &choice, &[])
+            .is_ok_and(|ctx| walk.answers.satisfies("", ctx.value().value().text()))
+    })
+}
 /// What an object holding the members `has` lacks of what a challenge's
 /// schema requires: for each alternative the schema offers, the members
 /// `required` names in it, in what `allOf` and a `$ref` within it add, and
