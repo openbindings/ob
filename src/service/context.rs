@@ -601,36 +601,43 @@ pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'
     fields.sort_by(|a, b| a.0.cmp(&b.0));
     fields
 }
-/// Recognize the two public choice shapes at the root of a context. A
+/// Display the two public choice shapes at the root of a context. A
 /// scheme named "server" inside credentials still holds private values.
-fn public_choice(name: &str, value: JsonRef<'_>) -> bool {
+fn public_choice(name: &str, value: JsonRef<'_>) -> Option<Json> {
     match name {
         "security" => value
-            .elements()
-            .is_some_and(|mut a| a.all(|v| v.as_str().is_some())),
-        "server" => value.members().is_some_and(|mut members| {
-            members.all(|m| match m.name.as_str() {
-                Some("url" | "baseUrl") => m.value.as_str().is_some(),
-                Some("variables") => m
-                    .value
-                    .members()
-                    .is_some_and(|mut vars| vars.all(|v| v.value.as_str().is_some())),
-                _ => false,
+            .elements()?
+            .all(|v| v.as_str().is_some())
+            .then(|| Json::Laid(value.to_owned())),
+        "server" => value
+            .members()?
+            .map(|m| {
+                let shown = match m.name.as_str()? {
+                    "url" | "baseUrl" => Json::string(text::uncredentialed(m.value.as_str()?)),
+                    "variables" if m.value.members()?.all(|v| v.value.as_str().is_some()) => {
+                        Json::Laid(m.value.to_owned())
+                    }
+                    _ => return None,
+                };
+                Some((m.name.text().to_owned(), shown))
             })
-        }),
-        _ => false,
+            .collect::<Option<_>>()
+            .map(Json::Members),
+        _ => None,
     }
 }
 fn masked(object: JsonRef<'_>, root: bool) -> Json {
     Json::Members(
         (object.members().into_iter().flatten())
             .map(|m| {
-                let value = match m.value.members() {
-                    _ if root && public_choice(m.name.as_str().unwrap_or(""), m.value) => {
-                        Json::Laid(m.value.to_owned())
-                    }
-                    Some(_) => masked(m.value, false),
-                    None => Json::Line(vec![("masked", Json::Bool(true))]),
+                let value = if root
+                    && let Some(choice) = public_choice(m.name.as_str().unwrap_or(""), m.value)
+                {
+                    choice
+                } else if m.value.members().is_some() {
+                    masked(m.value, false)
+                } else {
+                    Json::Line(vec![("masked", Json::Bool(true))])
                 };
                 (m.name.text().to_owned(), value)
             })
@@ -650,8 +657,9 @@ fn named_members(object: JsonRef<'_>, root: bool) -> String {
     names.sort_by(|a, b| a.0.cmp(&b.0));
     let shown: Vec<String> = (names.into_iter())
         .map(|(name, value)| {
-            if root && public_choice(&name, value) {
-                return format!("{name} {}", text::visible(&text::compact(value.text())));
+            if root && let Some(choice) = public_choice(&name, value) {
+                let shown = text::compact(&crate::json::member_text(&choice, 0));
+                return format!("{name} {}", text::visible(&shown));
             }
             let name = text::visible(&name).into_owned();
             match value.members().map(|_| named_members(value, false)) {

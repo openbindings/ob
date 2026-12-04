@@ -991,6 +991,61 @@ fn context_list_shows_server_variables_and_masks_credentials_named_after_choices
 }
 
 #[test]
+fn context_list_hides_userinfo_in_stored_server_urls() {
+    let d = Dir::new();
+    d.api(&[("read", "servers:api_key")]);
+    let source = serde_json::json!({"server": {
+        "url": "//name:secret@api.test/{stage}?private-query#private-fragment",
+        "variables": {"stage": "demo@west"}
+    }});
+    let choice = serde_json::json!({"server": {"baseUrl": "https://user:password@other.test/v2"}});
+    d.run(&["context", "set", "api", "s", "-"], &source.to_string())
+        .exact(0, "", "stored context for api s\n");
+    d.run(
+        &["context", "set", "api", "s", "--operation", "read", "-"],
+        &choice.to_string(),
+    )
+    .exact(
+        0,
+        "",
+        "stored context for api s; for operation read: server\n",
+    );
+
+    let text = d.run(&["context", "list", "api", "s"], "");
+    assert_eq!(text.code, 0, "{}", text.err);
+    assert!(
+        text.out
+            .contains(r#"server {"url":"//api.test/{stage}","variables":{"stage":"demo@west"}}"#)
+    );
+    assert!(
+        text.out
+            .contains(r#"for operation read: server {"baseUrl":"https://other.test/v2"}"#)
+    );
+    let json = d.run(&["context", "list", "api", "s", "-F", "json"], "");
+    assert_eq!(json.code, 0, "{}", json.err);
+    let rows: serde_json::Value = serde_json::from_str(&json.out).unwrap();
+    let row = &rows["contexts"][0];
+    assert_eq!(
+        row["context"]["server"],
+        serde_json::json!({
+            "url": "//api.test/{stage}", "variables": {"stage":"demo@west"}
+        })
+    );
+    assert_eq!(
+        row["choices"]["read"]["server"],
+        serde_json::json!({"baseUrl":"https://other.test/v2"})
+    );
+    for hidden in [
+        "name:secret",
+        "user:password",
+        "private-query",
+        "private-fragment",
+    ] {
+        assert!(!text.out.contains(hidden) && !json.out.contains(hidden));
+    }
+}
+
+#[test]
 fn a_dry_run_names_nested_removals_and_preserves_the_record() {
     let d = Dir::new();
     d.api(&[("report", "servers:api_key")]);

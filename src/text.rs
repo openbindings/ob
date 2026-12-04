@@ -8,10 +8,17 @@ use std::{borrow::Cow, fmt::Write};
 /// fragment, unescaped, for a report's exact string.
 pub(crate) fn uncredentialed(url: &str) -> Cow<'_, str> {
     let url = url.split(['?', '#']).next().unwrap_or(url);
-    if let Some((scheme, rest)) = url.split_once("://") {
+    // A server reference can begin with an authority and inherit its scheme.
+    let authority_start = if url.starts_with("//") {
+        Some(2)
+    } else {
+        url.find("://").map(|index| index + 3)
+    };
+    if let Some(start) = authority_start {
+        let (prefix, rest) = url.split_at(start);
         let authority = &rest[..rest.find('/').unwrap_or(rest.len())];
         if let Some(at) = authority.rfind('@') {
-            return Cow::Owned(format!("{scheme}://{}", &rest[at + 1..]));
+            return Cow::Owned(format!("{prefix}{}", &rest[at + 1..]));
         }
     }
     Cow::Borrowed(url)
