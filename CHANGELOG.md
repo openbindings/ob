@@ -78,6 +78,10 @@ and is not kept.
 - `ob compat`, `ob merge` and OpenAPI source pulls recognize identical
   recursive schemas through guarded cycles, including renamed definitions.
   A changed recursive schema can still give no verdict where the cycle closes.
+- Comparisons reuse a recursive schema whose cycles close inside it instead
+  of normalizing it again for each path that reaches it. Documents that
+  reference such schemas from many places no longer exhaust the comparison
+  limits.
 - `ob source pull --check` passes a matching whole external OpenAPI output
   with a note naming the reference. Its contents remain unassessed, so
   `--prune` still refuses the incomplete pull.
