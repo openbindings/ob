@@ -299,13 +299,13 @@ fn elect_servers() {
         "bad-base.json",
         json!({"server":{"baseUrl":format!("http://{}",closed.local_addr().unwrap())}}).to_string(),
     );
+    // Whether the refusal arrives at once or the connect limit ends the
+    // attempt is the host's: macOS can leave the reserved port unanswered
+    // under load. The journey checks only that a base URL the caller gave
+    // is not suggested back to it; the transport's tests pin the wording.
     let refused = call(&j, "read", &["--context", "@bad-base.json"], 2);
-    assert!(
-        !refused.err.contains("took longer than 10 seconds")
-            && !refused.err.contains("server.baseUrl"),
-        "{}",
-        refused.err
-    );
+    refused.says(&["nothing was sent"]);
+    assert!(!refused.err.contains("server.baseUrl"), "{}", refused.err);
     j.file(
         "override.json",
         json!({"server":{"baseUrl":second.url}}).to_string(),
