@@ -106,10 +106,11 @@ found. Use -q for the exit status without the report.
 
 The check exits 1 for a stale entry without a matching keep record,
 an unmatched entry in a complete pull, or a conflict over what the
-source's bindings reach. A kept binding passes while its proposal
-matches the record. The row says when the source proposes something
-else. Additions alone pass, so a document that binds only part of the
-source can pass the check.
+source's bindings reach. A kept binding fails when what the source
+proposes for it changes, including when a newer ob or kind reads the
+same description differently. If an upgrade caused the change, re-read
+the proposal and run --keep again. Additions alone pass, so a document
+that binds only part of the source can pass the check.
 
 An OpenAPI binding passes with a note when only members the kind cannot
 judge differ. The row stays unassessed with its reason

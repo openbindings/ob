@@ -79,6 +79,8 @@ and is not kept.
   `pulling-sources`.
 - Correct help for compatibility, context, source pulls, and JSON reports.
   Keep help text within 80 columns.
+- Clarify that a kept binding fails its check when the source proposes
+  something different, including after an upgrade changes the proposal.
 - Keep command help under 100 lines and link to topics for detailed
   rules, limits and reports. Update the OpenAPI call and context examples
   for the built-in kinds.
