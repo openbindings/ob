@@ -972,9 +972,8 @@ fn ob_context_set_operation_stores_one_operations_choices() {
         .unwrap()
         .remove("report");
     fs::write(d.path("api"), changed.to_string()).unwrap();
-    let stale = d
-        .run(&["context", "list", "api", "s", "-F", "json"], "")
-        .value();
+    let listed = d.run(&["context", "list", "api", "s", "-F", "json"], "");
+    let stale: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
     assert_eq!(stale["contexts"][0]["stale"], false);
     assert_eq!(
         stale["contexts"][0]["staleChoices"],
