@@ -62,15 +62,21 @@ otherwise indeterminate when any comparison is indeterminate or errored;
 otherwise compatible. An operation checked on several sides combines them
 the same way, and the report keeps each side's result.
 
-A position is compatible if both schemas normalize to the same form there
-and that form contains no cycle-closing reference. If comparison reaches a
-reference that closes a cycle, that position is indeterminate, even in two
-copies of the same schema. A differing position can be indeterminate when
-it uses a keyword the profile cannot compare, such as pattern, not or
-oneOf. A definite incompatibility elsewhere can still decide the result. An
-unresolved reference, such as an external schema ob does not hold, is
-reported as error and counts as indeterminate in the overall result. For
-each slot and side that is not compatible, one difference is said in plain
+A position is compatible when both schemas normalize to the same structure
+there. Recursive schemas can match through their cycles even when their
+definitions have different names. If a recursive schema changes and the
+comparison reaches the reference that closes the cycle, that position is
+indeterminate. A cycle with no properties, additionalProperties or items
+step also stays indeterminate, as does a closing reference with a constraining
+keyword beside it or an allOf merge through a cycle. In the profile's
+identical mode, these three cases give a normalization error.
+
+A differing position can be indeterminate when it uses a keyword the profile
+cannot compare, such as pattern, not or oneOf. A definite incompatibility
+elsewhere can still decide the result. ob reports a normalization error or an
+unresolved reference, such as an external schema it does not hold, as error
+(comparison-error in JSON). Both count as indeterminate in the overall result.
+For each slot and side that is not compatible, one difference is said in plain
 words, at the JSON Pointer where it was found, with its cause where the
 documents give one: the profile names one, and fixing it may show another.
 An indeterminate pair's hint shows the two operations, or the named schemas
