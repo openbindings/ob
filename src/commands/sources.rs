@@ -216,7 +216,7 @@ Options:
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)
-      --keep=<entry>           Keep a binding as adapted (repeatable)
+      --keep=<entry>           Keep an adapted or unassessed binding (repeatable)
       --apply[=<entry>]        Apply the proposals, or the named one:
                                bindings/<key>, schemas/<key> or
                                sources/<key> (repeatable)

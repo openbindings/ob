@@ -354,6 +354,16 @@ fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output
     );
     assert!(!entry["message"].as_str().unwrap().contains("check passes"));
     assert_eq!(s.text("doc"), before);
+    // A proposal kept on an earlier pull keeps the existing row 64 verdict.
+    doc["sources"]["catalog"]["x-ob-pull"]["kept"]["getFacets.catalog"] =
+        json!("sha256:previous-proposal");
+    s.put_json("doc", &doc);
+    assert!(
+        run(&["--check"])
+            .code(0)
+            .stdout
+            .contains("check passes for this binding")
+    );
     run(&["--keep=getFacets.catalog"]).code(0);
     assert!(
         run(&["--check"])
