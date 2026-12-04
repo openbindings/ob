@@ -264,7 +264,11 @@ async fn call(
                 listing(&mut e, "it", opts.doc, &proof);
             }
             let doc = proof.document().clone();
-            if read_on_worker(move || Ok(crate::sources::partial_inventory(&doc))).await? {
+            if doc.value().get("sources").is_some()
+                && read_on_worker(move || Ok(crate::sources::partial_inventory(&doc)))
+                    .await
+                    .unwrap_or(false)
+            {
                 e.hints.push(format!(
                     "ob source pull {} --check lists what the source left out",
                     copyable(opts.doc)
