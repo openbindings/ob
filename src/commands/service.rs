@@ -130,11 +130,10 @@ defines none of them, and never writes context into a document.
 
 At a terminal, ob invoke asks for missing values by their schema titles or
 member names. For a property marked oauth2, it offers browser sign-in with
-an authorization URL or, if absent, a metadata URL. Endpoints must use
-HTTPS or loopback HTTP. The prompt names the hosts. When browser sign-in
-is unavailable, ob explains why, names the token endpoint if supplied,
-and asks for the token directly. What the kind
-says of a challenge or a value follows the kind's name; ob does not know
+a usable HTTPS or loopback HTTP authorization URL or, if none is supplied,
+a usable HTTPS or loopback HTTP metadata URL. The prompt shows the hosts ob
+knows from those endpoints. When browser sign-in is unavailable, ob explains
+why, names any token endpoint and asks for the token directly. What the kind
 where a kind sends a call, and names no host for it. It offers to store the
 answer for the source, beside what is already stored for it: the members it
 acquired are added, and only those it asked for again are replaced, as its
@@ -231,10 +230,12 @@ or @FILE. Secrets never go on the command line, where shell history
 keeps them, so inline JSON is refused (exit 2). At a terminal, give -
 and ob reads until the input ends. Storing what is already stored is "no
 change"; storing replaces the whole object, and when it replaces one, the
-summary names the members added, replaced, kept and removed. It names
-removed nested members by JSON Pointer. --dry-run prints the same summary
-without storing anything, including with --operation. Choices stored for
-the source's operations stay until ob context remove removes the record.
+summary names the members added, replaced, kept and removed, against what
+was stored, as ob invoke's does. The choices stored for the source's
+operations stay: they are no member of the object, and ob context remove
+removes them with it. The summary names removed nested members by JSON
+Pointer. --dry-run prints the same summary without storing anything,
+including with --operation.
 
 ob gives this object, whole, to a binding of <source> when it invokes,
 with any choice stored for the binding's operation in place of the
@@ -332,13 +333,17 @@ Usage: ob context list [options] [<obi> [<source>]]
 
 List each document and source that has stored context, the names in each
 object at every depth, such as origins and scheme names, and the choices
-stored for each operation. Security choices show their scheme names and
-server choices show the server and its variable values. Given a document,
-ob lists its sources; given a source too, it lists that record. A document
-under the current directory is shown by its path from there. Others are
-shown by absolute path or URL. -F json prints contexts, each with document
-(always the absolute path or URL), source, context and any operation
-choices. Credential values are shown as {"masked":true}.
+stored for each operation, with credential values masked; given a document, only
+its sources, and given a source too, that one record. Security choices show
+their scheme names and server choices show the server and its variable values.
+Server URLs omit userinfo, query and fragment. A document under the
+current directory is shown by its path from there, as you would type it,
+and any other by its absolute path or URL. -F json prints contexts, each
+with document (always the absolute path, or the URL), source and context,
+the object as stored but for credential values, shown as {"masked":true},
+and choices, when there are any, each operation's object masked the same
+way. ob never prints a credential value: the kind that asked for it is its
+only reader.
 
 STALE is yes when the document or source is gone or the source's kind or
 data changed. It is no when the record still matches, and not checked for a
