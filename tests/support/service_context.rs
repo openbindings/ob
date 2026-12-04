@@ -660,15 +660,6 @@ fn an_election_given_with_context_is_never_replaced() {
     assert!(requests(&d).is_empty());
 }
 
-/// Decision panel 2026-12-02, item 53: what a person chooses among an
-/// operation's alternatives is stored for that operation, beside the
-/// credentials stored for the source. An operation that does not offer it
-/// is not given it, so a public operation's call says nothing of it (O8);
-/// another operation that offers the same alternative is offered it where
-/// the credentials held leave the choice open (r3-own30yaml F4); one that
-/// offers none of the choices stored stops with its challenge rather than
-/// ob choosing. ob context set replaces the source's object and keeps the
-/// choices, which ob context list names.
 #[cfg(unix)]
 #[test]
 fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
@@ -706,6 +697,15 @@ fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
     }
 }
 
+/// Decision panel 2026-12-02, item 53: what a person chooses among an
+/// operation's alternatives is stored for that operation, beside the
+/// credentials stored for the source. An operation that does not offer it
+/// is not given it, so a public operation's call says nothing of it (O8);
+/// another operation that offers the same alternative is offered it where
+/// the credentials held leave the choice open (r3-own30yaml F4); one that
+/// offers none of the choices stored stops with its challenge rather than
+/// ob choosing. ob context set replaces the source's object and keeps the
+/// choices, which ob context list names.
 #[cfg(unix)]
 #[test]
 fn a_choice_is_stored_for_its_operation_and_offered_where_it_fits() {
@@ -954,12 +954,6 @@ fn a_copy_is_not_offered_the_context_of_its_original() {
     assert_eq!(documents, ["api"]);
 }
 
-/// Decision panel 2026-12-02, round 2, row 79: ob context set --operation
-/// stores the choices for one operation, named by its key or an alias, as
-/// an answer at a terminal stores them, and a call of that operation alone
-/// gets them; every other operation still gets the source's object whole.
-/// ob context remove --operation removes them and keeps the rest, and a
-/// record left with nothing in it goes.
 #[test]
 fn context_list_shows_server_variables_and_masks_credentials_named_after_choices() {
     let d = Dir::new();
@@ -1028,6 +1022,12 @@ fn a_dry_run_names_nested_removals_and_preserves_the_record() {
     assert_eq!(earlier.err, set(&[], "{}").err);
 }
 
+/// Decision panel 2026-12-02, round 2, row 79: ob context set --operation
+/// stores the choices for one operation, named by its key or an alias, as
+/// an answer at a terminal stores them, and a call of that operation alone
+/// gets them; every other operation still gets the source's object whole.
+/// ob context remove --operation removes them and keeps the rest, and a
+/// record left with nothing in it goes.
 #[test]
 fn ob_context_set_operation_stores_one_operations_choices() {
     let d = Dir::new();

@@ -745,7 +745,7 @@ pub(super) fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
     });
     relative.map_or(document.into(), Into::into)
 }
-/// The stored records, every value masked: all of them, or one document's,
+/// The stored records, with credentials masked: all of them, or one document's,
 /// or one record, `only` giving the document as typed, its store key and
 /// the source. When nothing is stored for them, the document and source
 /// are read as ob context set reads them ([named]).
