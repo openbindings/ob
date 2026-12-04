@@ -701,6 +701,9 @@ fn secret(name: &str) -> &'static str {
         "basic" => {
             r#"{"type":"object","properties":{"username":{"type":"string","writeOnly":true},"password":{"type":"string","writeOnly":true}},"required":["username","password"],"additionalProperties":false,"description":"A user name and password, sent in the Authorization header as HTTP Basic."}"#
         }
+        "loopbackOauth" => {
+            r#"{"type":"string","writeOnly":true,"oauth2":{"authorizationUrl":"http://127.0.0.1/authorize","tokenUrl":"http://127.0.0.1/token"}}"#
+        }
         "tokenOnly" => {
             r#"{"type":"string","writeOnly":true,"oauth2":{"tokenUrl":"https://auth.test/token?private-query"}}"#
         }

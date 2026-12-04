@@ -34,10 +34,13 @@ fn endpoint(value: Option<&str>) -> Result<Url> {
 /// client-credentials server gives, offers no browser sign-in.
 pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), &'static str> {
     let given = |key| annotation.get(key).and_then(Value::as_str);
-    let url = given("authorizationUrl")
-        .or_else(|| given("metadataUrl"))
-        .ok_or("the scheme gives no authorization or metadata endpoint")?;
-    for value in std::iter::once(url).chain(given("tokenUrl")) {
+    let auth = given("authorizationUrl");
+    let token = given("tokenUrl");
+    let metadata = given("metadataUrl").filter(|_| auth.is_none() || token.is_none());
+    if auth.is_none() && metadata.is_none() {
+        return Err("the scheme gives no authorization or metadata endpoint");
+    }
+    for value in auth.into_iter().chain(metadata).chain(token) {
         if endpoint(Some(value)).is_err() {
             if Url::parse(value).is_ok_and(|u| {
                 matches!(u.scheme(), "https" | "http")
@@ -504,6 +507,16 @@ mod tests {
         assert!(offers(serde_json::json!({
             "metadataUrl": "https://login.example.com/.well-known/openid-configuration"
         })));
+        // With only one endpoint, resolving the other would read metadata too.
+        assert!(!offers(serde_json::json!({
+            "authorizationUrl": "https://auth.example.com/authorize",
+            "metadataUrl": "http://login.example.com/meta"
+        })));
+        for host in ["localhost", "127.3.2.1", "[::1]"] {
+            assert!(offers(
+                serde_json::json!({"authorizationUrl": format!("http://{host}/authorize")})
+            ));
+        }
         // A client-credentials server gives a token endpoint and scopes only.
         assert!(!offers(serde_json::json!({
             "tokenUrl": "https://auth.example.com/token",

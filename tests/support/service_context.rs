@@ -667,7 +667,18 @@ fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
     d.api(&[
         ("ask", "secured:tokenOnly"),
         ("remote", "secured:remoteHttp"),
+        ("local", "secured:loopbackOauth"),
     ]);
+    let local = terminal(
+        &d,
+        &["invoke", "api", "local", "--preflight"],
+        &[
+            ("browser at 127.0.0.1 for loopbackOauth? [y/N] ", "n"),
+            ("not echoed):", "good-private"),
+            ("[Y/n] ", "n"),
+        ],
+    );
+    assert_eq!(local.code, 0, "{}", local.err);
     for (op, provider, reason) in [
         (
             "ask",
