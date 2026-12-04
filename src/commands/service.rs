@@ -44,6 +44,9 @@ when it has one. With no --input, ob sends no input value.
 If several bindings can carry the call, choose one with --binding.
 Preflight shows what the binding knows it will ask for. Use
 ob context set to store it or --context @FILE for this call.
+Browser sign-in needs an HTTPS or loopback HTTP authorization URL or, if
+none is supplied, a usable metadata URL under the same rule. When ob asks
+for a token directly, it names the token endpoint if the kind gives one.
 
 When a built-in OpenAPI kind gets an HTTP status the binding does not map,
 or when the kind cannot read a response, the error shows the status and any
