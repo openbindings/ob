@@ -1,5 +1,6 @@
 use super::qualified;
 use crate::kinds::{BindingCheck, BindingProblem, Uncallable, Unchecked};
+use dynamic_openapi_client::{Document, exact::Value};
 use openbindings::{ConformantDocument, JsonRef, JsonValue};
 use openbindings_invocation::BindingRequest;
 use openbindings_kind_description::{
@@ -30,7 +31,7 @@ struct Source {
     /// Why the source cannot be read, naming the adapter's code when it
     /// gave one, and the code; `None` when the source check passed.
     unreadable: Option<(String, Option<String>)>,
-    embedded_text: OnceCell<Option<JsonValue>>,
+    embedded_paths: OnceCell<Option<Value>>,
 }
 
 impl Source {
@@ -60,7 +61,7 @@ impl Source {
         Self {
             api,
             unreadable,
-            embedded_text: OnceCell::new(),
+            embedded_paths: OnceCell::new(),
         }
     }
 
@@ -73,20 +74,29 @@ impl Source {
             .get("method")
             .and_then(JsonRef::as_str)
             .unwrap_or_default();
-        let document = source.and_then(|data| data.get("document"));
-        let document = match document.and_then(JsonRef::as_str) {
-            Some(text) => self
-                .embedded_text
-                .get_or_init(|| JsonValue::parse(text).ok())
-                .as_ref()
-                .map(JsonValue::view),
-            None => document,
-        };
-        if document
-            .and_then(|doc| doc.get("paths"))
-            .and_then(|paths| paths.get(path))
-            .is_some()
-        {
+        let has_path = source.is_some_and(|data| {
+            let Some(document) = data.get("document") else {
+                return false;
+            };
+            match document.as_str() {
+                Some(text) => self
+                    .embedded_paths
+                    .get_or_init(|| {
+                        // The source check already applied the kind's YAML admission rules.
+                        let location = data.get("location").and_then(JsonRef::as_str);
+                        let document =
+                            Document::parse(text, location, super::options().limits).ok()?;
+                        document.root().get("paths")
+                    })
+                    .as_ref()
+                    .is_some_and(|paths| paths.get(path).is_some()),
+                None => document
+                    .get("paths")
+                    .and_then(|paths| paths.get(path))
+                    .is_some(),
+            }
+        });
+        if has_path {
             format!(
                 "the embedded OpenAPI document has no {} operation at {path}",
                 method.to_ascii_uppercase()

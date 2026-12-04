@@ -195,6 +195,8 @@ and is not kept.
 
 ### Fixed
 
+- `ob validate --kinds` names the missing method when a binding's path exists
+  in an embedded OpenAPI YAML description.
 - The built-in OpenAPI kinds can again send bearer tokens over plain HTTP
   to localhost, 127.0.0.0/8 and ::1. Requests to these hosts always go
   directly, including document reads and redirect hops.
