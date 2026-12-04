@@ -601,15 +601,28 @@ pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'
     fields.sort_by(|a, b| a.0.cmp(&b.0));
     fields
 }
-/// The object with every name, at every depth, as spelled, and each value
-/// that is not an object shown as {"masked": true}: names such as origins
-/// and scheme names say what is stored, and values are the kind's alone.
-fn masked(object: JsonRef<'_>) -> Json {
+/// Recognize the two public choice shapes at the root of a context. A
+/// scheme named "server" inside credentials still holds private values.
+fn public_choice(name: &str, value: JsonRef<'_>) -> bool {
+    match name {
+        "security" => value
+            .elements()
+            .is_some_and(|mut a| a.all(|v| v.as_str().is_some())),
+        "server" => value.members().is_some_and(|mut m| {
+            m.all(|v| matches!(v.name.as_str(), Some("url" | "baseUrl" | "variables")))
+        }),
+        _ => false,
+    }
+}
+fn masked(object: JsonRef<'_>, root: bool) -> Json {
     Json::Members(
         (object.members().into_iter().flatten())
             .map(|m| {
                 let value = match m.value.members() {
-                    Some(_) => masked(m.value),
+                    _ if root && public_choice(m.name.as_str().unwrap_or(""), m.value) => {
+                        Json::Laid(m.value.to_owned())
+                    }
+                    Some(_) => masked(m.value, false),
                     None => Json::Line(vec![("masked", Json::Bool(true))]),
                 };
                 (m.name.text().to_owned(), value)
@@ -620,7 +633,7 @@ fn masked(object: JsonRef<'_>) -> Json {
 /// The names in an object, at every depth, as a listing shows them: each
 /// member's name, followed by its object's own in parentheses, such as
 /// `credentials (https://api.test (api_key)), security`.
-fn named_members(object: JsonRef<'_>) -> String {
+fn named_members(object: JsonRef<'_>, root: bool) -> String {
     let mut names: Vec<(String, JsonRef<'_>)> = (object.members().into_iter().flatten())
         .map(|m| {
             let name = (m.name.as_str().map(str::to_owned)).unwrap_or_else(|| m.name.text().into());
@@ -630,8 +643,11 @@ fn named_members(object: JsonRef<'_>) -> String {
     names.sort_by(|a, b| a.0.cmp(&b.0));
     let shown: Vec<String> = (names.into_iter())
         .map(|(name, value)| {
+            if root && public_choice(&name, value) {
+                return format!("{name} {}", text::visible(&text::compact(value.text())));
+            }
             let name = text::visible(&name).into_owned();
-            match value.members().map(|_| named_members(value)) {
+            match value.members().map(|_| named_members(value, false)) {
                 Some(within) if !within.is_empty() => format!("{name} ({within})"),
                 _ => name,
             }
@@ -734,7 +750,7 @@ fn list(
 ) -> Result<u8> {
     let mut documents = HashMap::new();
     let row = |record: Key, c: &Context, choices: &Choices| {
-        let mut names = named_members(c.value().value().view());
+        let mut names = named_members(c.value().value().view(), true);
         for (operation, choice) in choices {
             if !names.is_empty() {
                 names.push_str("; ");
@@ -742,13 +758,23 @@ fn list(
             names.push_str(&format!(
                 "for operation {}: {}",
                 text::visible(operation),
-                named_members(choice.value().value().view())
+                named_members(choice.value().value().view(), true)
             ));
         }
         let choices: Vec<_> = (choices.iter())
-            .map(|(operation, choice)| (operation.clone(), masked(choice.value().value().view())))
+            .map(|(operation, choice)| {
+                (
+                    operation.clone(),
+                    masked(choice.value().value().view(), true),
+                )
+            })
             .collect();
-        (record, names, masked(c.value().value().view()), choices)
+        (
+            record,
+            names,
+            masked(c.value().value().view(), true),
+            choices,
+        )
     };
     let one = match &only {
         Some((_, document, Some(source))) => Some((document.as_str(), *source)),

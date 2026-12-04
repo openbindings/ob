@@ -328,15 +328,14 @@ Usage: ob context list [options] [<obi> [<source>]]
 
 List each document and source that has stored context, the names in each
 object at every depth, such as origins and scheme names, and the choices
-stored for each operation, with every value masked; given a document, only
-its sources, and given a source too, that one record. A document under the
-current directory is shown by its path from there, as you would type it,
+stored for each operation. Security choices show their scheme names and
+server choices show the server and its variable values. Given a document,
+ob lists its sources; given a source too, it lists that record. A document
+under the current directory is shown by its path from there, as you would type it,
 and any other by its absolute path or URL. -F json prints contexts, each
 with document (always the absolute path, or the URL), source and context,
-the object as stored but for each value that is not an object, shown as
-{"masked":true}, and choices, when there are any, each operation's object
-masked the same way. ob never prints a stored value: the kind that asked
-for it is its only reader.
+and choices, when there are any. Security and server choices are shown
+as stored. Credential values are shown as {"masked":true}.
 
 STALE is yes when the document or source is gone or the source's kind or
 data changed. It is no when the record still matches, and not checked for a
@@ -360,7 +359,7 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
-  # Every stored context, its values masked
+  # Every stored context, with credentials masked
   ob context list
 
   # Which members are stored for one source
