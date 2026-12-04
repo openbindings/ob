@@ -1,0 +1,231 @@
+use super::{
+    http::{Reply, Wire},
+    openapi::*,
+    runner::{DOC, Journey},
+};
+use serde_json::{Value, json};
+
+#[test]
+#[ignore = "requires four loopback origins for overlapping source names"]
+fn combine_catalogues() {
+    let j = Journey::new(
+        "combine four catalogues whose operation and schema names collide",
+        4,
+    );
+    for (index, (version, prefix)) in [
+        ("3.0.0", "blue_"),
+        ("3.1.1", "red_"),
+        ("3.0.4", "green_"),
+        ("3.1.2", "grey_"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let host = &j.servers[index];
+        let mut doc = api(
+            version,
+            &host.url,
+            json!({"/clay":{"get":output("read",JSON,json!({"$ref":"#/components/schemas/Clay"}))}}),
+        );
+        doc["components"] = json!({"schemas":{"Clay":{"type":"object","required":[prefix],"properties":{(prefix):{"type":"integer"}}}}});
+        j.file("service.json", doc.to_string());
+        let source = format!("s{index}");
+        j.run(
+            &["source", "add", DOC, &source, "--from", "service.json"],
+            0,
+        );
+        if index == 1 {
+            // Both schemas have the same reference before prefixing. Preview the reuse and its incompatible proposal.
+            let dry = j.run(
+                &[
+                    "source",
+                    "pull",
+                    DOC,
+                    &source,
+                    "--prefix",
+                    "blue_",
+                    "--dry-run",
+                ],
+                0,
+            );
+            dry.says(&[
+                "reused operations/blue_read",
+                "schemas/blue_Clay",
+                "incompatible",
+            ]);
+        }
+        j.run(&["source", "pull", DOC, &source, "--prefix", prefix], 0);
+        let saved = j.obi();
+        assert_eq!(saved["sources"][&source]["x-ob-pull"]["prefix"], prefix);
+        assert_eq!(
+            saved["operations"][format!("{prefix}read")]["output"]["$ref"],
+            format!("#/schemas/{prefix}Clay")
+        );
+    }
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    validate(&j);
+    for (i, prefix) in ["blue_", "red_", "green_", "grey_"].into_iter().enumerate() {
+        let value = json!({(prefix):i});
+        j.servers[i].expect(Wire::new("GET", "/clay", JSON), json_reply(&value));
+        assert_eq!(call(&j, &format!("{prefix}read"), &[], 0).json(), value);
+    }
+    j.finish();
+}
+
+fn replace(j: &Journey, spec: &Value, extra: &[&str]) -> super::runner::Report {
+    j.file("next.json", spec.to_string());
+    let mut args = vec![
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "next.json",
+        "--replace",
+    ];
+    args.extend(extra);
+    j.run(&args, 0)
+}
+
+#[test]
+#[ignore = "requires two loopback origins for a service replacement"]
+fn keep_apply_prune_and_replace() {
+    let j = Journey::new(
+        "keep an author's narrower binding across two kiln releases",
+        2,
+    );
+    let old = &j.servers[0];
+    let new = &j.servers[1];
+    let mut list = empty("list");
+    list["parameters"] = json!([{"in":"query","name":"clay","schema":{"type":"string"}}]);
+    let mut spec = api(
+        "3.1.1",
+        &old.url,
+        json!({"/list":{"get":list},"/old":{"get":empty("retire")}}),
+    );
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["operations"]["list"]["input"]["required"] = json!(["clay"]);
+    doc["operations"]["list"]["description"] = json!("Clay chosen by the potter");
+    let curated = doc["operations"]["list"].clone();
+    j.file(DOC, doc.to_string());
+    j.file(
+        "contract.obi",
+        json!({"openbindings":"0.2.0","operations":{"list":curated}}).to_string(),
+    );
+    let pull =
+        |args: &[&str], code| j.run(&[&["source", "pull", DOC, "kiln"][..], args].concat(), code);
+    pull(&["--check"], 1).says(&["--keep=bindings/list.kiln"]);
+    pull(&["--keep=list.kiln"], 0);
+    let check = pull(&["--check", "-F", "json"], 0).json();
+    assert_eq!(check["sources"][0]["kept"][0]["matches"], true);
+    old.expect(
+        Wire::new("GET", "/list?clay=ochre", "*/*"),
+        Reply::new(204, ""),
+    );
+    call(&j, "list", &["--input", r#"{"clay":"ochre"}"#], 0);
+    spec["servers"][0]["url"] = json!(&new.url);
+    spec["paths"]["/list"]["get"]["parameters"][0]["schema"]["minLength"] = json!(2);
+    spec["paths"].as_object_mut().unwrap().remove("/old");
+    spec["paths"]["/new"] = json!({"get":empty("newest")});
+    let before = j.obi();
+    replace(&j, &spec, &["--dry-run"]).says(&["retire.kiln", "/old"]);
+    assert_eq!(j.obi(), before);
+    replace(&j, &spec, &[]);
+    let report = pull(&["--check", "-F", "json"], 1).json();
+    assert_eq!(report["sources"][0]["kept"][0]["matches"], false);
+    pull(&["--prune"], 0).says(&["retire.kiln"]);
+    assert!(j.obi()["bindings"].get("retire.kiln").is_none());
+    assert!(j.obi()["operations"].get("newest").is_none());
+    assert!(j.obi()["operations"].get("retire").is_some());
+    pull(&["--apply"], 0).says(&["left as kept"]);
+    assert_eq!(j.obi()["operations"]["list"], curated);
+    pull(&["--apply=bindings/list.kiln"], 0);
+    pull(&["--check"], 0);
+    let saved = j.obi();
+    assert_eq!(
+        saved["operations"]["list"]["description"],
+        curated["description"]
+    );
+    assert_eq!(
+        saved["operations"]["list"]["input"]["properties"]["clay"]["minLength"],
+        2
+    );
+    let compat = j
+        .run(
+            &[
+                "compat",
+                DOC,
+                "contract.obi",
+                "--operation",
+                "list",
+                "-F",
+                "json",
+            ],
+            1,
+        )
+        .json();
+    assert_eq!(compat["verdict"], "incompatible");
+    validate(&j);
+    new.expect(
+        Wire::new("GET", "/list?clay=ochre", "*/*"),
+        Reply::new(204, ""),
+    );
+    call(&j, "list", &["--input", r#"{"clay":"ochre"}"#], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket to use a renamed component through an updated binding"]
+fn rename_a_shared_schema() {
+    let j = Journey::new(
+        "retain an author's component name when the service changes",
+        1,
+    );
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.1",
+        &host.url,
+        json!({"/tiles":{"get":output("tiles",JSON,json!({"$ref":"#/components/schemas/Tile"}))}}),
+    );
+    spec["components"] = json!({"schemas":{"Tile":{"type":"integer"}}});
+    add(&j, &spec);
+    let mut doc = j.obi();
+    let tile = doc["schemas"]
+        .as_object_mut()
+        .unwrap()
+        .remove("Tile")
+        .unwrap();
+    doc["schemas"]["Earthenware"] = tile;
+    doc["operations"]["tiles"]["output"]["$ref"] = json!("#/schemas/Earthenware");
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    spec["components"]["schemas"]["Tile"]["minimum"] = json!(2);
+    replace(&j, &spec, &[]);
+    j.run(&["source", "pull", DOC, "--check"], 1)
+        .says(&["Earthenware"]);
+    j.run(&["source", "pull", DOC, "--apply=schemas/Earthenware"], 0);
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    let doc = j.obi();
+    assert_eq!(doc["schemas"]["Earthenware"]["minimum"], 2);
+    assert!(doc["schemas"].get("Tile").is_none());
+    assert_eq!(
+        doc["operations"]["tiles"]["output"]["$ref"],
+        "#/schemas/Earthenware"
+    );
+    host.expect(Wire::new("GET", "/tiles", JSON), json_reply(&json!(2)));
+    assert_eq!(call(&j, "tiles", &[], 0).json(), 2);
+    // A new upstream operationId leaves the published OBI key usable. Give the
+    // new spelling to callers explicitly, as the document's own alias.
+    spec["paths"]["/tiles"]["get"]["operationId"] = json!("inventory");
+    replace(&j, &spec, &[]);
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    let mut doc = j.obi();
+    doc["operations"]["tiles"]["aliases"] = json!(["inventory"]);
+    j.file(DOC, doc.to_string());
+    for name in ["tiles", "inventory"] {
+        host.expect(Wire::new("GET", "/tiles", JSON), json_reply(&json!(3)));
+        assert_eq!(call(&j, name, &[], 0).json(), 3);
+    }
+    j.finish();
+}

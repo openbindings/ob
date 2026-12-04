@@ -5,12 +5,16 @@ mod descriptions;
 mod frameworks;
 #[path = "journeys/http.rs"]
 mod http;
+#[path = "journeys/lifecycle.rs"]
+mod lifecycle;
 #[path = "journeys/media.rs"]
 mod media;
 #[path = "journeys/openapi.rs"]
 mod openapi;
 #[path = "journeys/protocol.rs"]
 mod protocol;
+#[path = "journeys/pull.rs"]
+mod pull;
 #[path = "journeys/runner.rs"]
 mod runner;
 #[path = "journeys/security.rs"]
