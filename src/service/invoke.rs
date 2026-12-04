@@ -941,7 +941,7 @@ struct Call<'a> {
     stored: std::cell::OnceCell<Context>,
     /// The choices stored for the source's other operations, which ob
     /// offers where this operation offers the same ([prompt::held]).
-    candidates: std::cell::OnceCell<Vec<Context>>,
+    candidates: std::cell::OnceCell<Vec<(String, Context)>>,
     /// ob has said that an answer it gave from what it holds replaced a
     /// choice the context made.
     replaced: Cell<bool>,
@@ -1214,7 +1214,7 @@ impl Call<'_> {
         } = found;
         let _ = self.stored.set(context.clone());
         let chosen = choices.remove(&self.operation);
-        let _ = self.candidates.set(choices.into_values().collect());
+        let _ = self.candidates.set(choices.into_iter().collect());
         match chosen {
             Some(chosen) => context::merged(Some(&context), &chosen, &[]),
             None => Ok(context),
@@ -1626,7 +1626,7 @@ impl Call<'_> {
         let candidates = self.candidates.get().map_or(&[][..], Vec::as_slice);
         let choices = self.provider.choices();
         let found = prompt::held(ch, held.values.as_ref(), document, choices, candidates);
-        let Some(answer) = found else {
+        let Some((answer, lent)) = found else {
             return Ok(Unasked::Lacking);
         };
         if held.carried(&answer.value) {
@@ -1655,6 +1655,9 @@ impl Call<'_> {
             {
                 return Ok(Unasked::Changes(place));
             }
+        }
+        if let Some(note) = lent {
+            self.warnings.warn(note);
         }
         Ok(Unasked::Next(answer))
     }

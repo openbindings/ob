@@ -705,7 +705,12 @@ fn a_choice_is_stored_for_its_operation_and_offered_where_it_fits() {
     assert!(d.stored_json("api", "s").get("security").is_none());
     let call = |operation: &str| {
         let r = d.run(&["invoke", "api", operation], "");
-        assert_eq!(r.err, format!("using binding {operation}\n"));
+        let note = if operation == "other" {
+            "warning: using security [\"bearer\"] stored for operation pick\n"
+        } else {
+            ""
+        };
+        assert_eq!(r.err, format!("using binding {operation}\n{note}"));
         r.value()["security"].clone()
     };
     // The anonymous alternative needs nothing, and nothing is said.
@@ -717,6 +722,11 @@ fn a_choice_is_stored_for_its_operation_and_offered_where_it_fits() {
         );
     assert_eq!(call("pick"), serde_json::json!(["bearer"]));
     assert_eq!(call("other"), serde_json::json!(["bearer"]));
+    let forecast = d.run(&["invoke", "api", "other", "--preflight"], "");
+    assert_eq!(
+        forecast.err,
+        "warning: using security [\"bearer\"] stored for operation pick\n"
+    );
     let r = d.run(&["invoke", "api", "third"], "");
     assert_eq!(r.code, 3, "{}", r.err);
     assert!(
@@ -786,7 +796,7 @@ fn a_server_chosen_for_one_operation_stays_with_it() {
     assert_eq!(
         (r.err.as_str(), &r.value()["origin"]),
         (
-            "using binding other\n",
+            "using binding other\nwarning: using server {\"url\":\"https://b.test\"} stored for operation report\n",
             &serde_json::json!("https://b.test")
         )
     );

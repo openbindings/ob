@@ -210,8 +210,8 @@ pub(crate) fn held(
     held: Option<&Context>,
     document: &ConformantDocument,
     choices: &[&str],
-    candidates: &[Context],
-) -> Option<Answer> {
+    candidates: &[(String, Context)],
+) -> Option<(Answer, Option<String>)> {
     let schema = challenge.schema();
     let answer = |found: &[Asked]| match found {
         [one] => Some(Answer {
@@ -223,26 +223,54 @@ pub(crate) fn held(
     };
     let found = Walk::new(&schema, held, document, "").found();
     if found.len() < FOUND || choices.is_empty() {
-        return answer(&found);
+        return Some((answer(&found)?, None));
     }
     let selected = Walk::new(&schema, held, document, "")
         .selecting(choices)
         .found();
     if let [_] = &selected[..] {
-        return answer(&selected);
+        return Some((answer(&selected)?, None));
     }
     let mut offered: Vec<Asked> = Vec::new();
-    for candidate in candidates {
+    let mut lender = None;
+    for (operation, candidate) in candidates {
         let with = context::merged(held, candidate, &[]).ok()?;
         let walk = Walk::new(&schema, Some(&with), document, "").selecting(choices);
         for asked in walk.found() {
+            lender.get_or_insert((operation, candidate));
             distinct(&mut offered, asked);
         }
         if offered.len() >= FOUND {
             return None;
         }
     }
-    answer(&offered)
+    let answer = answer(&offered)?;
+    let (operation, candidate) = lender?;
+    let supplied = answer.value.value().value();
+    let chosen: Vec<_> = context::members(candidate)
+        .into_iter()
+        .filter(|(name, value)| {
+            choices.contains(&name.as_str())
+                && supplied
+                    .get(name)
+                    .is_some_and(|v| v.to_owned().semantic_eq(&value.to_owned()) == Some(true))
+        })
+        .map(|(name, value)| {
+            format!(
+                "{} {}",
+                text::visible(&name),
+                text::visible(&text::compact(value.text()))
+            )
+        })
+        .collect();
+    let note = (!chosen.is_empty()).then(|| {
+        format!(
+            "using {} stored for operation {}",
+            text::series(&chosen, "and"),
+            text::visible(operation)
+        )
+    });
+    Some((answer, note))
 }
 /// The code of the error [acquire] ends with when a person gives no value
 /// for one the challenge requires: the challenge's own, since it is still
