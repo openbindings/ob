@@ -822,9 +822,9 @@ fn a_moved_document_is_offered_the_context_it_left() {
     );
     fs::create_dir(d.path("moved")).unwrap();
     fs::rename(d.path("api"), d.path("moved/api")).unwrap();
-    let r = d.run(&["invoke", "moved/api", "pick"], "");
+    let r = d.run(&["invoke", "moved/api", "pick", "--no-input"], "");
     assert_eq!(r.code, 3, "{}", r.err);
-    assert!(!r.err.contains("Move it"), "{}", r.err);
+    assert!(r.err.contains("context is stored for source s of api, which no longer has this entry. Run at a terminal without --no-input for the option to move it to moved/api"), "{}", r.err);
     let r = terminal(&d, &["invoke", "moved/api", "pick"], &[("[y/N] ", "y")]);
     assert_eq!(
         r.value()["security"],
@@ -962,6 +962,30 @@ fn ob_context_set_operation_stores_one_operations_choices() {
         "{}",
         listed.out
     );
+    let mut changed = document.clone();
+    changed["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("report");
+    changed["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("report");
+    fs::write(d.path("api"), changed.to_string()).unwrap();
+    let stale = d
+        .run(&["context", "list", "api", "s", "-F", "json"], "")
+        .value();
+    assert_eq!(stale["contexts"][0]["stale"], false);
+    assert_eq!(
+        stale["contexts"][0]["staleChoices"],
+        serde_json::json!(["report"])
+    );
+    assert!(
+        d.run(&["context", "list", "api", "s"], "")
+            .out
+            .contains("choices for report")
+    );
+    fs::write(d.path("api"), document.to_string()).unwrap();
     d.run(
         &["context", "remove", "api", "s", "--operation", "getReport"],
         "",
