@@ -1,0 +1,95 @@
+{
+  "method": "GET",
+  "operation": "readings_list",
+  "path": "/api/readings/",
+  "accept": "application/json",
+  "response": [
+    "application/json",
+    {
+      "count": 1,
+      "next": null,
+      "results": [
+        {
+          "name": "ash"
+        }
+      ]
+    }
+  ],
+  "document": {
+    "openapi": "3.0.3",
+    "info": {
+      "title": "drf-spectacular kiln",
+      "version": "1"
+    },
+    "paths": {
+      "/api/readings/": {
+        "get": {
+          "operationId": "readings_list",
+          "responses": {
+            "200": {
+              "description": "Reading",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Reading"
+                  }
+                }
+              }
+            }
+          },
+          "security": [
+            {
+              "cookieAuth": []
+            },
+            {
+              "basicAuth": []
+            }
+          ]
+        }
+      }
+    },
+    "components": {
+      "schemas": {
+        "Reading": {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer"
+            },
+            "next": {
+              "type": "string",
+              "format": "uri",
+              "nullable": true
+            },
+            "results": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/Pot"
+              }
+            }
+          }
+        },
+        "Pot": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "securitySchemes": {
+        "cookieAuth": {
+          "type": "apiKey",
+          "in": "cookie",
+          "name": "session"
+        },
+        "basicAuth": {
+          "type": "http",
+          "scheme": "basic"
+        }
+      }
+    }
+  },
+  "security": "cookieAuth"
+}

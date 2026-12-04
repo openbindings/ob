@@ -1,0 +1,389 @@
+use super::{
+    http::{Reply, Wire},
+    openapi::*,
+    runner::{DOC, Journey},
+};
+use serde_json::json;
+
+#[test]
+#[ignore = "requires a loopback socket for the OpenAPI description and calls"]
+fn patch_editions_and_yaml() {
+    for (index, version) in [
+        "3.0.0", "3.0.1", "3.0.2", "3.0.3", "3.0.4", "3.1.0", "3.1.1", "3.1.2",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let j = Journey::new(format!("read samples with OpenAPI {version}"), 1);
+        let origin = &j.servers[0];
+        let text = include_str!("samples.yaml").replace("EDITION", version);
+        let yaml = format!(
+            "\u{feff}{}\r\n",
+            text.lines().collect::<Vec<_>>().join("\r\n")
+        );
+        let location = format!("{}/specs/kiln.yaml", origin.url);
+        match index % 3 {
+            0 => {
+                origin.expect(
+                    description_request("/specs/kiln.yaml"),
+                    Reply::new(200, yaml).field("Content-Type", "application/yaml"),
+                );
+                j.run(&["source", "add", DOC, "kiln", "--from", &location], 0);
+            }
+            1 => {
+                j.file("kiln.yaml", yaml);
+                j.run(
+                    &[
+                        "source",
+                        "add",
+                        DOC,
+                        "kiln",
+                        "--from",
+                        "kiln.yaml",
+                        "--location",
+                        &location,
+                    ],
+                    0,
+                );
+            }
+            _ => {
+                j.input(
+                    &[
+                        "source",
+                        "add",
+                        DOC,
+                        "kiln",
+                        "--from",
+                        "-",
+                        "--location",
+                        &location,
+                    ],
+                    Some(&yaml),
+                    0,
+                );
+            }
+        }
+        let source = &j.obi()["sources"]["kiln"];
+        assert_eq!(
+            source["kind"],
+            if version.starts_with("3.0.") {
+                "local.openapi-3.0.r3"
+            } else {
+                KIND31
+            }
+        );
+        let desc = &source["data"]["document"];
+        assert_eq!(desc["x-country"], "NO");
+        assert_eq!(desc["x-day"], "2026-01-02");
+        assert_eq!(desc["x-alias"], json!({"label":"probe"}));
+        assert_eq!(
+            desc["paths"]["/samples/{jar}"]["get"]["responses"]["200"]["description"],
+            "Sample count\n"
+        );
+        assert!(desc["paths"]["/samples/{jar}"]["get"]["responses"]["4XX"].is_object());
+        j.run(&["source", "pull", DOC, "kiln"], 0)
+            .says(&["bindings/sample.kiln"]);
+        validate(&j);
+        j.run(&["source", "pull", DOC, "--check"], 0)
+            .says(&["--replace --dry-run", &location]);
+        origin.expect(
+            Wire::new("GET", "/v1/samples/caf%C3%A9?limit=2", JSON).field("x-batch", "a/b+c="),
+            json_reply(&json!(9007199254740993u64)),
+        );
+        assert_eq!(
+            call(
+                &j,
+                "sample",
+                &["--input", r#"{"jar":"café","limit":2,"X-Batch":"a/b+c="}"#],
+                0
+            )
+            .out,
+            "9007199254740993\n"
+        );
+        j.finish();
+    }
+}
+
+#[test]
+#[ignore = "requires loopback sockets for redirected description retrieval"]
+fn acquire_and_repair() {
+    let j = Journey::new(
+        "redirect a split description and replace it with a complete one",
+        2,
+    );
+    let entry = &j.servers[0];
+    let host = &j.servers[1];
+    let path = "/specs/kiln.json";
+    let url = format!("{}{path}", host.url);
+    let args = ["source", "add", DOC, "kiln", "--from", &url];
+    let before = j.obi();
+    let only = json!({"location":url}).to_string();
+    j.run(
+        &[
+            "source", "add", DOC, "kiln", "--kind", KIND31, "--data", &only,
+        ],
+        2,
+    )
+    .says(&["--from", &url]);
+    host.expect(description_request(path), Reply::new(401, "sign in"));
+    j.run(&args, 2).says(&["401", "sign-in", "--from -"]);
+    let mut doc = api(
+        "3.1.1",
+        "/v1",
+        json!({"/pots":{"$ref":"parts/pots.yaml"},"/status":{"get":empty("status")}}),
+    );
+    j.file(
+        "parts/pots.yaml",
+        "get: {operationId: pots, responses: {'204': {description: OK}}}",
+    );
+    entry.expect(
+        description_request("/start"),
+        Reply::new(301, "").field("Location", &url),
+    );
+    host.expect(description_request(path), json_reply(&doc));
+    let moved = j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            &format!("{}/start", entry.url),
+            "--pull",
+        ],
+        0,
+    );
+    moved.says(&[
+        "parts/pots.yaml",
+        "redocly bundle",
+        "--location",
+        "their credentials",
+        &host.url,
+    ]);
+    assert_eq!(j.obi()["sources"]["kiln"]["data"]["location"], url);
+    j.run(&["source", "pull", DOC, "kiln", "--prune"], 3)
+        .says(&["pull is not complete", "1 file"]);
+    doc["paths"]["/pots"] = json!({"get":empty("pots")});
+    host.expect(description_request(path), json_reply(&doc));
+    j.run(&[&args[..], &["--replace", "--pull"]].concat(), 0);
+    validate(&j);
+    host.expect(Wire::new("GET", "/v1/pots", "*/*"), Reply::new(204, ""));
+    assert!(call(&j, "pots", &[], 0).out.is_empty());
+    let saved = j.obi();
+    for (bad, reason) in [
+        ("swagger: '2.0'", "2.0"),
+        ("openapi: 3.1.1\nx-stamp:\n  <<: {name: pot}", "/x-stamp/<<"),
+    ] {
+        let text = format!("{bad}\ninfo: {{title: Pots, version: '2'}}\npaths: {{}}");
+        let said = j.input(
+            &["source", "add", DOC, "kiln", "--from", "-", "--replace"],
+            Some(&text),
+            if bad.contains("<<") { 2 } else { 3 },
+        );
+        said.says(&[reason]);
+        if bad.contains("<<") {
+            said.says(&["line 3", "Expand", "quote"]);
+        }
+        assert_eq!(j.obi(), saved);
+    }
+    assert_ne!(before, saved);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for calls through a large description"]
+fn large_description() {
+    let j = Journey::new("import a description over eight MiB", 1);
+    let service = &j.servers[0];
+    let mut spec = api(
+        "3.0.4",
+        &service.url,
+        json!({"/kilns":{"get":empty("kilns")}}),
+    );
+    spec["info"]["description"] = json!("fired clay ".repeat(810_000));
+    let result = add(&j, &spec);
+    result.says(&["bindings/kilns.kiln"]);
+    service.expect(Wire::new("GET", "/kilns", "*/*"), Reply::new(204, ""));
+    assert!(call(&j, "kilns", &[], 0).out.is_empty());
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a call through a high-node-count YAML description"]
+fn many_yaml_nodes() {
+    let j = Journey::new("import YAML with over half a million nodes", 1);
+    let host = &j.servers[0];
+    let mut doc = format!(
+        "openapi: 3.1.2\ninfo: {{title: Glaze, version: '1'}}\nservers: [{{url: '{}'}}]\npaths:\n  /mix: {{get: {{operationId: mix, responses: {{204: {{description: Mixed}}}}}}}}\nx-samples:\n",
+        host.url
+    );
+    let row = format!("  - [{}1]\n", "1,".repeat(999));
+    for _ in 0..501 {
+        doc.push_str(&row);
+    }
+    j.file("mix.yaml", doc);
+    j.run(
+        &["source", "add", DOC, "kiln", "--from", "mix.yaml", "--pull"],
+        0,
+    )
+    .says(&["bindings/mix.kiln"]);
+    host.expect(Wire::new("GET", "/mix", "*/*"), Reply::new(204, ""));
+    assert!(call(&j, "mix", &[], 0).out.is_empty());
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a located YAML source"]
+fn signed_location_hint() {
+    let j = Journey::new("refresh a YAML source with a query in its location", 1);
+    let host = &j.servers[0];
+    // This is an ordinary query value. ob records the retrieval URL in the OBI.
+    let path = "/kilns.yaml?edition=sample-query";
+    let url = format!("{}{path}", host.url);
+    let text = "openapi: 3.0.4\ninfo: {title: Kilns, version: '1'}\npaths:\n  /ware: {get: {operationId: list, responses: {204: {description: OK}}}}\nx-names:\n  '<<': quoted\n";
+    host.expect(
+        description_request(path),
+        Reply::new(200, text).field("Content-Type", "text/yaml"),
+    );
+    let added = j.run(&["source", "add", DOC, "kiln", "--from", &url, "--pull"], 0);
+    added.says(&["kilns.yaml?...", "holds a query"]);
+    assert!(!added.err.contains("sample-query"));
+    let source = &j.obi()["sources"]["kiln"]["data"];
+    assert_eq!(source["location"], url);
+    assert_eq!(source["document"]["x-names"]["<<"], "quoted");
+    let hint = j.run(&["source", "pull", DOC, "--check"], 0);
+    hint.says(&["--from", "--replace --dry-run"]);
+    assert!(!hint.err.contains("sample-query"));
+    let validate = j.run(&["validate", DOC, "-F", "json"], 0).json();
+    assert_eq!(validate["documents"][0]["conclusion"], "conformant");
+    host.expect(Wire::new("GET", "/ware", "*/*"), Reply::new(204, ""));
+    call(&j, "list", &[], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket when the binary registers an OpenAPI 3.2 kind"]
+fn edition_registry() {
+    let j = Journey::new("check the installed OpenAPI editions", 1);
+    let host = &j.servers[0];
+    let kinds = j.run(&["kind", "-F", "json"], 0).json();
+    let installed: Vec<_> = kinds["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["kind"].as_str().unwrap())
+        .collect();
+    assert!(installed.contains(&KIND31) && installed.contains(&"local.openapi-3.0.r3"));
+    assert!(!installed.contains(&"example.openapi@1"));
+    for version in ["3.2.0", "3.2.1"] {
+        let spec = api(version, &host.url, json!({"/load":{"get":empty("load")}}));
+        j.file("edition.json", spec.to_string());
+        let args = [
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "edition.json",
+            "--pull",
+            "--replace",
+        ];
+        if let Some(kind) = installed
+            .iter()
+            .find(|k| k.starts_with("local.openapi-3.2."))
+        {
+            j.run(&args, 0);
+            assert_eq!(j.obi()["sources"]["kiln"]["kind"], **kind);
+            validate(&j);
+            host.expect(Wire::new("GET", "/load", "*/*"), Reply::new(204, ""));
+            call(&j, "load", &[], 0);
+        } else {
+            let before = j.obi();
+            j.run(&args, 3).says(&["OpenAPI 3.2", "no kind", "ob kind"]);
+            assert_eq!(j.obi(), before);
+        }
+    }
+    // Explicit embedded source data is another public entry point.
+    let spec = api("3.1.1", &host.url, json!({"/wash":{"get":empty("wash")}}));
+    j.file("source.json", json!({"document":spec}).to_string());
+    let added = j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "embedded",
+            "--kind",
+            KIND31,
+            "--data",
+            "@source.json",
+        ],
+        0,
+    );
+    added.says(&["source pull", "embedded"]);
+    j.run(&["source", "pull", DOC, "embedded"], 0);
+    host.expect(Wire::new("GET", "/wash", "*/*"), Reply::new(204, ""));
+    call(&j, "wash", &[], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a reference resolved against a source location"]
+fn locate_relative_schema() {
+    let j = Journey::new("give an embedded schema identifier its retrieval base", 1);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.1",
+        &host.url,
+        json!({"/tile":{"get":output("tile",JSON,json!({"$ref":"#/components/schemas/Tile"}))}}),
+    );
+    spec["components"] = json!({"schemas":{"Tile":{"type":"object","properties":{"grade":{"$ref":"#/components/schemas/Grade"}}},"Grade":{"$id":"grade.json","type":"integer"}}});
+    let added = add(&j, &spec);
+    // A host with the private-base fix can already project the schema here.
+    if added.err.contains("schema-not-projected") {
+        added.says(&["relative $id", "grade.json"]);
+        assert!(!added.err.contains("OA31-020"));
+    }
+    let url = format!("{}/glaze.json", host.url);
+    host.expect(description_request("/glaze.json"), json_reply(&spec));
+    j.run(
+        &["source", "add", DOC, "kiln", "--from", &url, "--replace"],
+        0,
+    );
+    j.run(&["source", "pull", DOC, "--apply"], 0);
+    host.expect(
+        Wire::new("GET", "/tile", JSON),
+        json_reply(&json!({"grade":"soft"})),
+    );
+    let failure = call(&j, "tile", &[], 1);
+    assert!(failure.out.is_empty());
+    failure.says(&["/grade", "integer"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for the repaired description"]
+fn nested_reference() {
+    let j = Journey::new("repair an external schema used by a request body", 1);
+    let host = &j.servers[0];
+    let mut put = empty("grade");
+    body(&mut put, JSON, json!({"$ref":"parts/grade.json"}));
+    let mut spec = api("3.1.2", &host.url, json!({"/grades":{"post":put}}));
+    let url = format!("{}/spec.json", host.url);
+    let args = ["source", "add", DOC, "kiln", "--from", &url, "--pull"];
+    host.expect(description_request("/spec.json"), json_reply(&spec));
+    let imported = j.run(&args, 0);
+    imported.says(&["parts/grade.json"]);
+    // The publisher provides a one-document version of the same schema.
+    spec["paths"]["/grades"]["post"]["requestBody"]["content"][JSON]["schema"] =
+        json!({"type":"integer"});
+    host.expect(description_request("/spec.json"), json_reply(&spec));
+    j.run(&[&args[..], &["--replace"]].concat(), 0);
+    j.run(&["source", "pull", DOC, "--apply"], 0);
+    call(&j, "grade", &["--input", r#"{"body":"soft"}"#], 3).says(&["/body", "integer"]);
+    host.expect(
+        Wire::new("POST", "/grades", "*/*").body(JSON, "8"),
+        Reply::new(204, ""),
+    );
+    call(&j, "grade", &["--input", r#"{"body":8}"#], 0);
+    j.finish();
+}

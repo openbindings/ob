@@ -1,0 +1,22 @@
+openapi: EDITION
+info: {title: Samples, version: '1'}
+servers: [{url: /v1}]
+x-country: NO
+x-day: 2026-01-02
+x-copy: &tag {label: probe}
+x-alias: *tag
+paths:
+  /samples/{jar}:
+    get:
+      operationId: sample
+      parameters:
+        - {in: path, name: jar, required: true, schema: {type: string}}
+        - {in: query, name: limit, schema: {type: integer}}
+        - {in: header, name: X-Batch, schema: {type: string}}
+      responses:
+        200:
+          description: |
+            Sample count
+          content: {application/json: {schema: {type: integer}}}
+        2XX: {description: Other success}
+        4XX: {description: Client error}

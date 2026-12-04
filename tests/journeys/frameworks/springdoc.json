@@ -1,0 +1,71 @@
+{
+  "method": "GET",
+  "operation": "getReading",
+  "path": "/kilns/7",
+  "accept": "*/*",
+  "response": [
+    "application/json",
+    {
+      "heat": 40
+    }
+  ],
+  "document": {
+    "openapi": "3.0.1",
+    "info": {
+      "title": "springdoc kiln",
+      "version": "1"
+    },
+    "paths": {
+      "/kilns/{id}": {
+        "get": {
+          "operationId": "getReading",
+          "responses": {
+            "200": {
+              "description": "Reading",
+              "content": {
+                "*/*": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Reading"
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "name": "id",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "components": {
+      "schemas": {
+        "Reading": {
+          "type": "object",
+          "properties": {
+            "heat": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        }
+      }
+    },
+    "servers": [
+      {
+        "url": "http://127.0.0.1",
+        "description": "Generated server url"
+      }
+    ]
+  },
+  "input": {
+    "id": 7
+  }
+}

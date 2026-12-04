@@ -1,0 +1,103 @@
+{
+  "method": "POST",
+  "operation": "save_reading_readings_post",
+  "path": "/readings",
+  "accept": "application/json",
+  "response": [
+    "application/json",
+    {
+      "name": null
+    }
+  ],
+  "document": {
+    "openapi": "3.1.0",
+    "info": {
+      "title": "fastapi kiln",
+      "version": "1"
+    },
+    "paths": {
+      "/readings": {
+        "post": {
+          "operationId": "save_reading_readings_post",
+          "responses": {
+            "200": {
+              "description": "Reading",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Reading"
+                  }
+                }
+              }
+            },
+            "422": {
+              "description": "Reading",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              }
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reading"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "components": {
+      "schemas": {
+        "Reading": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "title": "Name",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "HTTPValidationError": {
+          "type": "object",
+          "properties": {
+            "detail": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "msg": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "input": {
+    "body": {
+      "name": null
+    }
+  },
+  "body": [
+    "application/json",
+    "{\"name\":null}"
+  ]
+}

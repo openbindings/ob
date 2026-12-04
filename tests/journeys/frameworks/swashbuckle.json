@@ -1,0 +1,80 @@
+{
+  "method": "GET",
+  "operation": "GetReading",
+  "path": "/api/reading",
+  "accept": "application/json, application/problem+json, text/json, text/plain",
+  "response": [
+    "text/json",
+    {
+      "id": 7
+    }
+  ],
+  "document": {
+    "openapi": "3.0.1",
+    "info": {
+      "title": "swashbuckle kiln",
+      "version": "1"
+    },
+    "paths": {
+      "/api/reading": {
+        "get": {
+          "operationId": "GetReading",
+          "responses": {
+            "200": {
+              "description": "Reading",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Reading"
+                  }
+                },
+                "text/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Reading"
+                  }
+                },
+                "text/plain": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Reading"
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "Reading",
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ProblemDetails"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "components": {
+      "schemas": {
+        "Reading": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        },
+        "ProblemDetails": {
+          "type": "object",
+          "properties": {
+            "detail": {
+              "type": "string",
+              "nullable": true
+            }
+          }
+        }
+      }
+    }
+  }
+}
