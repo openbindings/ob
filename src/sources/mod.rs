@@ -6,7 +6,7 @@ mod edit;
 mod from;
 mod prompt;
 mod pull;
-pub(crate) use from::unfetched;
+pub(crate) use from::{partial_inventory, unfetched};
 
 use crate::{
     command_id::CommandId,

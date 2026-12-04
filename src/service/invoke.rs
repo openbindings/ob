@@ -255,14 +255,24 @@ async fn call(
         }
         return Err(e);
     }
-    let op = validate::resolved(&proof, opts.operation, opts.doc).map_err(|p| {
-        let mut e = Error::from(p);
-        // With no close match, the error lists what there is to call.
-        if e.hints.is_empty() {
-            listing(&mut e, "it", opts.doc, &proof);
+    let op = match validate::resolved(&proof, opts.operation, opts.doc) {
+        Ok(operation) => operation,
+        Err(problem) => {
+            let mut e = Error::from(problem);
+            // With no close match, the error lists what there is to call.
+            if e.hints.is_empty() {
+                listing(&mut e, "it", opts.doc, &proof);
+            }
+            let doc = proof.document().clone();
+            if read_on_worker(move || Ok(crate::sources::partial_inventory(&doc))).await? {
+                e.hints.push(format!(
+                    "ob source pull {} --check lists what the source left out",
+                    copyable(opts.doc)
+                ));
+            }
+            return Err(e);
         }
-        e
-    })?;
+    };
     references::check(&op, opts.doc)?;
     // Asked once the document is read, only the delegates that could decide
     // which provider serves one of the operation's bindings are asked at all.
