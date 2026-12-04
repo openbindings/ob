@@ -170,22 +170,43 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
 
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let doc = dir.path().join("tasks.obi.json");
-    std::fs::write(
-        &doc,
-        serde_json::to_string_pretty(&bound(&[("/tasks", "get"), ("/nope", "get")])).unwrap(),
-    )
-    .unwrap();
-    let result = ob_at(dir.path(), &["validate", "tasks.obi.json", "--kinds"]);
-    assert_eq!(result.status.code(), Some(1), "{result:?}");
-    let report = String::from_utf8(result.stdout).unwrap();
-    let finding = report.lines().next().unwrap();
-    assert!(
-        finding.starts_with("tasks.obi.json:")
-            && finding.ends_with(
-                ": local.openapi-3.1.r3: binding data: the embedded OpenAPI document has no path /nope (at /bindings/op1.httpApi/data/path)"
-            ),
-        "{report}"
-    );
+    let yaml = "openapi: 3.1.0
+info: { title: Tasks, version: '1.0' }
+paths:
+  /tasks/{id}:
+    delete:
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        200: { description: Removed }
+";
+    for (format, source) in [
+        ("JSON object", data()),
+        ("JSON string", json!({"document": DESCRIPTION})),
+        ("YAML string", json!({"document": yaml})),
+    ] {
+        let mut v = bound(&[("/nope", "get"), ("/tasks/{id}", "get")]);
+        v["sources"]["httpApi"]["data"] = source;
+        std::fs::write(&doc, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        let result = ob_at(dir.path(), &["validate", "tasks.obi.json", "--kinds"]);
+        assert_eq!(result.status.code(), Some(1), "{format}: {result:?}");
+        let report = String::from_utf8(result.stdout).unwrap();
+        for (binding, message) in [
+            ("op0.httpApi", "no path /nope"),
+            ("op1.httpApi", "no GET operation at /tasks/{id}"),
+        ] {
+            let expected = format!(
+                ": local.openapi-3.1.r3: binding data: the embedded OpenAPI document has {message} (at /bindings/{binding}/data/path)"
+            );
+            assert!(
+                report
+                    .lines()
+                    .any(|finding| finding.starts_with("tasks.obi.json:")
+                        && finding.ends_with(&expected)),
+                "{format}: {report}"
+            );
+        }
+    }
 }
 
 #[test]
