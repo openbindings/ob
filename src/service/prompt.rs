@@ -100,6 +100,28 @@ pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
     // the terminal from the question to its answer keeps every answer with
     // the question it follows, and echo hidden only for its own question.
     let mut reader = TERMINAL.lock().await;
+    // A cancelled read may already have taken a line from the terminal.
+    // Discard its result as well as any bytes split off by an earlier read.
+    if hide {
+        reader.remaining.clear();
+        if let Some(pending) = reader.pending.as_mut() {
+            if matches!(
+                pending.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ) {
+                // The worker might have read the line before echo was disabled.
+                // Keep its receiver in the shared reader if this wait is cancelled.
+                let _echo = hidden(true)?;
+                writeln!(
+                    crate::output::stderr(),
+                    "  press Enter to finish the previous input"
+                )?;
+                reader.next().await?;
+            } else {
+                reader.pending = None;
+            }
+        }
+    }
     let _echo = hidden(hide)?;
     {
         let mut err = crate::output::stderr();
@@ -188,8 +210,8 @@ pub(crate) fn held(
     held: Option<&Context>,
     document: &ConformantDocument,
     choices: &[&str],
-    candidates: &[Context],
-) -> Option<Answer> {
+    candidates: &[(String, Context)],
+) -> Option<(Answer, Option<String>)> {
     let schema = challenge.schema();
     let answer = |found: &[Asked]| match found {
         [one] => Some(Answer {
@@ -201,26 +223,54 @@ pub(crate) fn held(
     };
     let found = Walk::new(&schema, held, document, "").found();
     if found.len() < FOUND || choices.is_empty() {
-        return answer(&found);
+        return Some((answer(&found)?, None));
     }
     let selected = Walk::new(&schema, held, document, "")
         .selecting(choices)
         .found();
     if let [_] = &selected[..] {
-        return answer(&selected);
+        return Some((answer(&selected)?, None));
     }
     let mut offered: Vec<Asked> = Vec::new();
-    for candidate in candidates {
+    let mut lender = None;
+    for (operation, candidate) in candidates {
         let with = context::merged(held, candidate, &[]).ok()?;
         let walk = Walk::new(&schema, Some(&with), document, "").selecting(choices);
         for asked in walk.found() {
+            lender.get_or_insert((operation, candidate));
             distinct(&mut offered, asked);
         }
         if offered.len() >= FOUND {
             return None;
         }
     }
-    answer(&offered)
+    let answer = answer(&offered)?;
+    let (operation, candidate) = lender?;
+    let supplied = answer.value.value().value();
+    let chosen: Vec<_> = context::members(candidate)
+        .into_iter()
+        .filter(|(name, value)| {
+            choices.contains(&name.as_str())
+                && supplied
+                    .get(name)
+                    .is_some_and(|v| v.to_owned().semantic_eq(&(*value).to_owned()) == Some(true))
+        })
+        .map(|(name, value)| {
+            format!(
+                "{} {}",
+                text::visible(&name),
+                text::visible(&text::compact(value.text()))
+            )
+        })
+        .collect();
+    let note = (!chosen.is_empty()).then(|| {
+        format!(
+            "using {} stored for operation {}",
+            text::series(&chosen, "and"),
+            text::visible(operation)
+        )
+    });
+    Some((answer, note))
 }
 /// The code of the error [acquire] ends with when a person gives no value
 /// for one the challenge requires: the challenge's own, since it is still
@@ -751,9 +801,15 @@ async fn choose(member: Option<&str>, items: &[String]) -> Result<usize> {
         .collect::<Vec<_>>();
     let named = member.map_or(String::new(), |m| format!("{}: ", text::visible(m)));
     writeln!(crate::output::stderr(), "  {named}{}", choices.join("   "))?;
+    let mut again = false;
+    let shown = text::visible(member.unwrap_or("the choice"));
     loop {
-        let chosen = line("> ", false)
-            .await?
+        let answer = line("> ", false).await?;
+        if answer.trim().is_empty() {
+            empty(&shown, &mut again)?;
+            continue;
+        }
+        let chosen = answer
             .trim()
             .parse::<usize>()
             .ok()
@@ -793,6 +849,36 @@ pub(super) fn described(challenge: &ContextChallenge) -> HashSet<String> {
         }
     }
     names
+}
+/// Whether a per-operation choice can complete the challenge with the
+/// context already stored for the source.
+pub(super) fn choice_only(
+    ch: &ContextChallenge,
+    stored: Option<&Context>,
+    document: &ConformantDocument,
+    choices: &[&str],
+) -> bool {
+    let names = described(ch);
+    let is_choice = |name: &String| choices.contains(&name.as_str());
+    if !names.iter().any(is_choice) {
+        return false;
+    }
+    if names.iter().all(is_choice) {
+        return true;
+    }
+    let Some(stored) = stored else { return false };
+    let schema = ch.schema();
+    let walk = Walk::new(&schema, Some(stored), document, "");
+    walk.found().iter().any(|answer| {
+        let Some(choice) = context::parse(answer.text.as_bytes())
+            .ok()
+            .and_then(|value| context::split(&value, choices).ok()?.1)
+        else {
+            return false;
+        };
+        context::merged(Some(stored), &choice, &[])
+            .is_ok_and(|ctx| walk.answers.satisfies("", ctx.value().value().text()))
+    })
 }
 /// What an object holding the members `has` lacks of what a challenge's
 /// schema requires: for each alternative the schema offers, the members
@@ -1000,9 +1086,21 @@ async fn property(
         // knows where the sign-in goes before saying yes (choice 79). It is
         // asked only where the annotation gives what a browser sign-in
         // needs: a client-credentials server, say, takes no browser.
-        let read: Option<serde_json::Value> = serde_json::from_str(ann.text()).ok();
-        if let Some(annotation) = read.filter(oauth::offers_sign_in) {
-            let hosts = oauth::hosts(&annotation);
+        let annotation: serde_json::Value = serde_json::from_str(ann.text()).unwrap_or_default();
+        let annotation = &annotation;
+        if let Err(why) = oauth::sign_in(annotation) {
+            let provider = annotation
+                .get("tokenUrl")
+                .and_then(|v| v.as_str())
+                .map(text::public_url)
+                .unwrap_or_else(|| "the service's authorization provider".into());
+            writeln!(crate::output::stderr(), "  a token comes from {provider}")?;
+            writeln!(
+                crate::output::stderr(),
+                "  browser sign-in is unavailable: {why}"
+            )?;
+        } else {
+            let hosts = oauth::hosts(annotation);
             let at = match hosts.as_slice() {
                 [] => String::new(),
                 hosts => format!(" at {}", text::visible(&text::series(hosts, "and"))),
@@ -1012,7 +1110,7 @@ async fn property(
                 false,
             )
             .await?
-                && let Some(token) = oauth::acquire(&annotation).await?
+                && let Some(token) = oauth::acquire(annotation).await?
             {
                 return Ok(Some(quoted(&token)));
             }

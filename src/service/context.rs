@@ -362,12 +362,13 @@ pub(super) fn run(
                     value = supplied(arg(m,"value"), "<value>") => value,
                 }
             })?;
+            let dry_run = m.get_flag("dry-run");
             let stored = match chosen {
                 Some((operation, choices)) => {
                     only_choices(&value, choices, &operation, doc, source)?;
-                    store.set_choice(&key, &operation, &value)?
+                    store.set_choice(&key, &operation, &value, dry_run)?
                 }
-                None => store.set(&key, &value)?,
+                None => store.set(&key, &value, dry_run)?,
             };
             stored_message(&stored, doc, source)?;
         }
@@ -600,16 +601,43 @@ pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'
     fields.sort_by(|a, b| a.0.cmp(&b.0));
     fields
 }
-/// The object with every name, at every depth, as spelled, and each value
-/// that is not an object shown as {"masked": true}: names such as origins
-/// and scheme names say what is stored, and values are the kind's alone.
-fn masked(object: JsonRef<'_>) -> Json {
+/// Display the two public choice shapes at the root of a context. A
+/// scheme named "server" inside credentials still holds private values.
+fn public_choice(name: &str, value: JsonRef<'_>) -> Option<Json> {
+    match name {
+        "security" => value
+            .elements()?
+            .all(|v| v.as_str().is_some())
+            .then(|| Json::Laid(value.to_owned())),
+        "server" => value
+            .members()?
+            .map(|m| {
+                let shown = match m.name.as_str()? {
+                    "url" | "baseUrl" => Json::string(text::uncredentialed(m.value.as_str()?)),
+                    "variables" if m.value.members()?.all(|v| v.value.as_str().is_some()) => {
+                        Json::Laid(m.value.to_owned())
+                    }
+                    _ => return None,
+                };
+                Some((m.name.text().to_owned(), shown))
+            })
+            .collect::<Option<_>>()
+            .map(Json::Members),
+        _ => None,
+    }
+}
+fn masked(object: JsonRef<'_>, root: bool) -> Json {
     Json::Members(
         (object.members().into_iter().flatten())
             .map(|m| {
-                let value = match m.value.members() {
-                    Some(_) => masked(m.value),
-                    None => Json::Line(vec![("masked", Json::Bool(true))]),
+                let value = if root
+                    && let Some(choice) = public_choice(m.name.as_str().unwrap_or(""), m.value)
+                {
+                    choice
+                } else if m.value.members().is_some() {
+                    masked(m.value, false)
+                } else {
+                    Json::Line(vec![("masked", Json::Bool(true))])
                 };
                 (m.name.text().to_owned(), value)
             })
@@ -619,7 +647,7 @@ fn masked(object: JsonRef<'_>) -> Json {
 /// The names in an object, at every depth, as a listing shows them: each
 /// member's name, followed by its object's own in parentheses, such as
 /// `credentials (https://api.test (api_key)), security`.
-fn named_members(object: JsonRef<'_>) -> String {
+fn named_members(object: JsonRef<'_>, root: bool) -> String {
     let mut names: Vec<(String, JsonRef<'_>)> = (object.members().into_iter().flatten())
         .map(|m| {
             let name = (m.name.as_str().map(str::to_owned)).unwrap_or_else(|| m.name.text().into());
@@ -629,8 +657,12 @@ fn named_members(object: JsonRef<'_>) -> String {
     names.sort_by(|a, b| a.0.cmp(&b.0));
     let shown: Vec<String> = (names.into_iter())
         .map(|(name, value)| {
+            if root && let Some(choice) = public_choice(&name, value) {
+                let shown = text::compact(&crate::json::member_text(&choice, 0));
+                return format!("{name} {}", text::visible(&shown));
+            }
             let name = text::visible(&name).into_owned();
-            match value.members().map(|_| named_members(value)) {
+            match value.members().map(|_| named_members(value, false)) {
                 Some(within) if !within.is_empty() => format!("{name} ({within})"),
                 _ => name,
             }
@@ -651,8 +683,8 @@ fn full_widths<const N: usize>(rows: &[[String; N]]) -> Vec<usize> {
         .collect()
 }
 /// Whether stored context still matches its source's entry, so a call uses it.
-pub(super) enum Freshness {
-    Current,
+pub(super) enum Freshness<'a> {
+    Current(&'a openbindings::Document),
     /// No call uses it: the document is gone, or no longer has the source,
     /// or the source has another kind or data.
     Stale,
@@ -660,19 +692,19 @@ pub(super) enum Freshness {
     /// read tells nothing.
     Unknown,
 }
-impl Freshness {
+impl Freshness<'_> {
     fn stale(&self) -> Option<bool> {
         match self {
-            Self::Current => Some(false),
+            Self::Current(_) => Some(false),
             Self::Stale => Some(true),
             Self::Unknown => None,
         }
     }
 }
-pub(super) fn freshness(
+pub(super) fn freshness<'a>(
     record: &Key,
-    documents: &mut HashMap<String, Option<Loaded>>,
-) -> Freshness {
+    documents: &'a mut HashMap<String, Option<Loaded>>,
+) -> Freshness<'a> {
     if obi::is_url(&record.document) {
         return Freshness::Unknown;
     }
@@ -702,7 +734,7 @@ pub(super) fn freshness(
         return Freshness::Stale;
     };
     match Key::new(&record.document, &record.source, kind, entry.get("data")) {
-        Ok(current) if current.same_entry(record) => Freshness::Current,
+        Ok(current) if current.same_entry(record) => Freshness::Current(root),
         Ok(_) => Freshness::Stale,
         Err(_) => Freshness::Unknown,
     }
@@ -721,7 +753,7 @@ pub(super) fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
     });
     relative.map_or(document.into(), Into::into)
 }
-/// The stored records, every value masked: all of them, or one document's,
+/// The stored records, with credentials masked: all of them, or one document's,
 /// or one record, `only` giving the document as typed, its store key and
 /// the source. When nothing is stored for them, the document and source
 /// are read as ob context set reads them ([named]).
@@ -733,7 +765,7 @@ fn list(
 ) -> Result<u8> {
     let mut documents = HashMap::new();
     let row = |record: Key, c: &Context, choices: &Choices| {
-        let mut names = named_members(c.value().value().view());
+        let mut names = named_members(c.value().value().view(), true);
         for (operation, choice) in choices {
             if !names.is_empty() {
                 names.push_str("; ");
@@ -741,13 +773,23 @@ fn list(
             names.push_str(&format!(
                 "for operation {}: {}",
                 text::visible(operation),
-                named_members(choice.value().value().view())
+                named_members(choice.value().value().view(), true)
             ));
         }
         let choices: Vec<_> = (choices.iter())
-            .map(|(operation, choice)| (quoted(operation), masked(choice.value().value().view())))
+            .map(|(operation, choice)| {
+                (
+                    operation.clone(),
+                    masked(choice.value().value().view(), true),
+                )
+            })
             .collect();
-        (record, names, masked(c.value().value().view()), choices)
+        (
+            record,
+            names,
+            masked(c.value().value().view(), true),
+            choices,
+        )
     };
     let one = match &only {
         Some((_, document, Some(source))) => Some((document.as_str(), *source)),
@@ -772,24 +814,50 @@ fn list(
     let rows: Vec<_> = rows
         .into_iter()
         .map(|(record, names, masked, choices)| {
-            let stale = freshness(&record, &mut documents).stale();
-            (record, names, masked, choices, stale)
+            let freshness = freshness(&record, &mut documents);
+            let mut gone = Vec::new();
+            if let Freshness::Current(doc) = freshness {
+                let ops = doc.value().get("operations");
+                gone.extend(
+                    choices
+                        .iter()
+                        .filter(|(op, _)| ops.and_then(|m| m.get(op)).is_none())
+                        .map(|(op, _)| op.clone()),
+                );
+            }
+            (record, names, masked, choices, freshness.stale(), gone)
         })
         .collect();
     let mut out = crate::output::stdout();
     if json {
-        let entries = rows.iter().map(|(record, _, masked, choices, stale)| {
-            let mut fields = vec![
-                ("document", Json::string(record.document.as_str())),
-                ("source", Json::string(record.source.as_str())),
-                ("context", masked.clone()),
-            ];
-            if !choices.is_empty() {
-                fields.push(("choices", Json::Members(choices.clone())));
-            }
-            fields.extend(stale.map(|s| ("stale", Json::Bool(s))));
-            Json::Object(fields)
-        });
+        let entries = rows
+            .iter()
+            .map(|(record, _, masked, choices, stale, gone)| {
+                let mut fields = vec![
+                    ("document", Json::string(record.document.as_str())),
+                    ("source", Json::string(record.source.as_str())),
+                    ("context", masked.clone()),
+                ];
+                if !choices.is_empty() {
+                    fields.push((
+                        "choices",
+                        Json::Members(
+                            choices
+                                .iter()
+                                .map(|(op, value)| (quoted(op), value.clone()))
+                                .collect(),
+                        ),
+                    ));
+                }
+                if !gone.is_empty() {
+                    fields.push((
+                        "staleChoices",
+                        Json::Array(gone.iter().map(Json::string).collect()),
+                    ));
+                }
+                fields.extend(stale.map(|s| ("stale", Json::Bool(s))));
+                Json::Object(fields)
+            });
         crate::json::write_list(&mut out, "contexts", entries, warnings).map_err(Error::output)?;
     } else {
         let mut table = vec![[
@@ -798,14 +866,24 @@ fn list(
             "MEMBERS".into(),
             "STALE".into(),
         ]];
-        for (record, members, _, _, stale) in &rows {
+        for (record, members, _, _, stale, gone) in &rows {
             let members = members.clone();
             // Every record says whether it still applies, and one ob cannot
             // judge says so rather than passing for current.
             let stale = match stale {
-                Some(true) => "yes",
-                Some(false) => "no",
-                None => "not checked",
+                Some(false) if !gone.is_empty() => format!(
+                    "choices for {}",
+                    text::series(
+                        &gone
+                            .iter()
+                            .map(|op| text::visible(op).into_owned())
+                            .collect::<Vec<_>>(),
+                        "and"
+                    )
+                ),
+                Some(true) => "yes".into(),
+                Some(false) => "no".into(),
+                None => "not checked".into(),
             };
             table.push([
                 text::visible(&as_typed(&record.document)).into_owned(),
@@ -815,7 +893,7 @@ fn list(
                 } else {
                     members
                 },
-                stale.into(),
+                stale,
             ]);
         }
         let widths = full_widths(&table);

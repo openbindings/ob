@@ -339,6 +339,7 @@ impl BindingInvoker for Fixture {
                     self.1.borrow_mut().diagnosed = Some(Box::new(Diagnosed {
                         origin: "https://api.test".into(),
                         status: 429,
+                        reason: None,
                         retry_after: Some(shown("7")),
                         content: Some(Content::Text(shown(
                             "{\"title\":\"Slow down\",\n \"token\":\"<masked>\",\"bell\":\"\u{7}\"}",
@@ -699,6 +700,15 @@ fn secret(name: &str) -> &'static str {
     match name {
         "basic" => {
             r#"{"type":"object","properties":{"username":{"type":"string","writeOnly":true},"password":{"type":"string","writeOnly":true}},"required":["username","password"],"additionalProperties":false,"description":"A user name and password, sent in the Authorization header as HTTP Basic."}"#
+        }
+        "loopbackOauth" => {
+            r#"{"type":"string","writeOnly":true,"oauth2":{"authorizationUrl":"http://127.0.0.1/authorize","tokenUrl":"http://127.0.0.1/token"}}"#
+        }
+        "tokenOnly" => {
+            r#"{"type":"string","writeOnly":true,"oauth2":{"tokenUrl":"https://auth.test/token?private-query"}}"#
+        }
+        "remoteHttp" => {
+            r#"{"type":"string","writeOnly":true,"oauth2":{"authorizationUrl":"http://auth.test/authorize"}}"#
         }
         "oauth" => {
             r#"{"type":"string","writeOnly":true,"description":"A bearer token, sent in the Authorization header.","oauth2":{"authorizationUrl":"https://auth.test/authorize","tokenUrl":"https://auth.test/token","scopes":{}}}"#

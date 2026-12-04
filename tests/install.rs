@@ -2235,7 +2235,7 @@ fn a_delegate_that_exits_mid_call_is_not_said_to_be_unreachable() {
             )
         } else {
             format!(
-                "the request to {to} got no response: request dispatch failed (ERR_EXECUTION_FAILED)"
+                "POST /listKinds: the request to {to} got no response: request dispatch failed (ERR_EXECUTION_FAILED)"
             )
         };
         assert_eq!(
@@ -2264,7 +2264,7 @@ fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
     assert!(stderr.starts_with(cause), "{stderr}");
     assert!(
         stderr.ends_with(
-            " answered with status 500 (openbindings.openapi.status)\n\
+            " answered with status 500: the final status 500 is not a 2xx, and the binding's failure lists no key for it (OA31-117) (openbindings.openapi.status)\n\
              hint: ob delegate list shows registration d_0001\n"
         ),
         "{stderr}"
@@ -2305,7 +2305,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
         let head = format!("error: {sentence} through delegate d_0001: its {op} call failed: ");
         assert!(stderr.starts_with(&head), "{stderr}");
         assert!(
-            stderr.ends_with(" answered with status 500 (openbindings.openapi.status)\n"),
+            stderr.ends_with(" answered with status 500: the final status 500 is not a 2xx, and the binding's failure lists no key for it (OA31-117) (openbindings.openapi.status)\n"),
             "{stderr}"
         );
     };

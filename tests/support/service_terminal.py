@@ -44,13 +44,9 @@ def read_some():
 
 try:
     for end, answer in steps:
-        if end == "<paste until EOF>":
-            while termios.tcgetattr(master)[3] & termios.ECHO:
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("terminal echo was not disabled")
-                time.sleep(0.01)
-            os.write(master, answer.encode() + b"\n\x04")
-            continue
+        paste = end == "<paste until EOF>"
+        if paste:
+            end = "reading the context object from the terminal, not echoed; end with Ctrl-D"
         while transcript.find(end.encode(), cursor) < 0:
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"prompt {end!r} did not arrive: {transcript.decode(errors='replace')}")
@@ -61,7 +57,9 @@ try:
             transcript.extend(data)
         cursor = transcript.index(end.encode(), cursor) + len(end.encode())
         time.sleep(pause)
-        os.write(master, answer.encode() + b"\n")
+        if paste and termios.tcgetattr(slave)[3] & termios.ECHO:
+            raise RuntimeError("terminal echo was not disabled")
+        os.write(master, answer.encode() + (b"\n\x04" if paste else b"\n"))
     while True:
         if time.monotonic() >= deadline:
             raise RuntimeError("terminal did not close")

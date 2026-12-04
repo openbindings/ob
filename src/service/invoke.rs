@@ -255,14 +255,29 @@ async fn call(
         }
         return Err(e);
     }
-    let op = validate::resolved(&proof, opts.operation, opts.doc).map_err(|p| {
-        let mut e = Error::from(p);
-        // With no close match, the error lists what there is to call.
-        if e.hints.is_empty() {
-            listing(&mut e, "it", opts.doc, &proof);
+    let op = match validate::resolved(&proof, opts.operation, opts.doc) {
+        Ok(operation) => operation,
+        Err(problem) => {
+            let mut e = Error::from(problem);
+            // With no close match, the error lists what there is to call.
+            if e.hints.is_empty() {
+                listing(&mut e, "it", opts.doc, &proof);
+                if proof
+                    .document()
+                    .value()
+                    .get("sources")
+                    .and_then(|s| s.members())
+                    .is_some_and(|mut sources| sources.next().is_some())
+                {
+                    e.hints.push(format!(
+                        "ob source pull {} --check lists anything the sources leave out",
+                        copyable(opts.doc)
+                    ));
+                }
+            }
+            return Err(e);
         }
-        e
-    })?;
+    };
     references::check(&op, opts.doc)?;
     // Asked once the document is read, only the delegates that could decide
     // which provider serves one of the operation's bindings are asked at all.
@@ -495,7 +510,7 @@ async fn execute(
             e.code.as_str(),
             "ERR_OPERATION_VALIDATION_FAILED" | "ERR_SCHEMA_UNRESOLVED"
         ) {
-            e.details = listed(opts, &op, "input", e.details);
+            e.details = listed_input(opts, &op, e.details);
         }
         e
     })?;
@@ -572,7 +587,15 @@ async fn execute(
         })
         .await?;
         match outcome {
-            None => return Ok(0),
+            None => {
+                if let Some(line) = exchange
+                    .as_ref()
+                    .and_then(kinds::Exchange::redirected_content)
+                {
+                    writeln!(crate::output::stderr(), "{line}")?;
+                }
+                return Ok(0);
+            }
             Some(error) => {
                 // A challenge is the binding's, unless the kind carrying the
                 // call to a delegate raised it, which no answer reaches.
@@ -747,6 +770,7 @@ fn selection_error(
             // bindings, as a choice among several gives it.
             if all.is_empty() {
                 err.message.push_str(&format!("; {key} has no bindings"));
+                err.hints = crate::compare::bind(opts.doc, &[op.key()]);
             } else {
                 err.hints = next_calls(registry, op, &all, opts, named);
             }
@@ -770,6 +794,7 @@ fn selection_error(
                 .push(format!("did you mean {}?", text::visible(key)));
         } else if all.is_empty() {
             err.message.push_str(&format!("; {key} has no bindings"));
+            err.hints = crate::compare::bind(opts.doc, &[op.key()]);
         } else {
             // With no close match, the error lists what there is to name.
             err.details = binding_rows(registry, &all);
@@ -825,9 +850,11 @@ fn selection_error(
         };
         let mut err = Error::new(NO_BINDING, code, message);
         err.details = details;
-        if !all.is_empty() {
-            err.hints = next_calls(registry, op, &all, opts, named);
-        }
+        err.hints = if all.is_empty() {
+            crate::compare::bind(opts.doc, &[op.key()])
+        } else {
+            next_calls(registry, op, &all, opts, named)
+        };
         return err;
     }
     let candidates: Vec<_> = all
@@ -923,7 +950,7 @@ struct Call<'a> {
     stored: std::cell::OnceCell<Context>,
     /// The choices stored for the source's other operations, which ob
     /// offers where this operation offers the same ([prompt::held]).
-    candidates: std::cell::OnceCell<Vec<Context>>,
+    candidates: std::cell::OnceCell<Vec<(String, Context)>>,
     /// ob has said that an answer it gave from what it holds replaced a
     /// choice the context made.
     replaced: Cell<bool>,
@@ -1022,6 +1049,10 @@ impl Call<'_> {
         let how = match self.one_call() {
             Some(given) => format!("add it to {given}"),
             None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
+            None if self.provider.destination_is_choice() => format!(
+                "{} stores the choice, or --context @FILE gives it for one call",
+                self.choice_set()
+            ),
             None => {
                 let held: Vec<String> = (self.stored.get().map(context::members))
                     .unwrap_or_default()
@@ -1124,17 +1155,18 @@ impl Call<'_> {
     /// credentials rather than entering the same ones. A request that
     /// carried none rejected none (I09, I10). Read as the call ends.
     fn rejected(exchange: Option<&kinds::Exchange>) -> Option<Rejected> {
-        let hop = exchange?.rejected()?;
+        let exchange = exchange?;
+        let hop = exchange.rejected()?;
         let schemes: Vec<String> = (hop.credentials.iter())
             .map(|carried| text::visible(&carried.scheme).into_owned())
             .collect();
         Some(Rejected {
-            said: format!(
+            said: exchange.status_line(format!(
                 "the server at {} rejected the credentials for {}, answering {}",
                 text::visible(&hop.origin),
                 text::series(&schemes, "and"),
                 hop.status?
-            ),
+            )),
             held: (hop.credentials.iter())
                 .filter_map(|carried| carried.context.clone())
                 .collect(),
@@ -1192,7 +1224,7 @@ impl Call<'_> {
         } = found;
         let _ = self.stored.set(context.clone());
         let chosen = choices.remove(&self.operation);
-        let _ = self.candidates.set(choices.into_values().collect());
+        let _ = self.candidates.set(choices.into_iter().collect());
         match chosen {
             Some(chosen) => context::merged(Some(&context), &chosen, &[]),
             None => Ok(context),
@@ -1213,7 +1245,6 @@ impl Call<'_> {
             || self.opts.context.is_some()
             || self.stored.get().is_some()
             || self.other_entry.get()
-            || !self.opts.may_ask()
         {
             return Ok(None);
         }
@@ -1239,6 +1270,13 @@ impl Call<'_> {
         let source = text::visible(&key.source);
         let before = context::as_typed(&from.document);
         let before = text::visible(&before);
+        if !self.opts.may_ask() {
+            self.warnings.warn(format!(
+                "context is stored for source {source} of {before}, which no longer has this entry. Run at a terminal without --no-input for the option to move it to {}",
+                obi::label(self.opts.doc)
+            ));
+            return Ok(None);
+        }
         let question = format!(
             "Context is stored for source {source} of {before}, which no longer has this entry. Move it to {}? [y/N] ",
             obi::label(self.opts.doc)
@@ -1282,6 +1320,22 @@ impl Call<'_> {
             return None;
         }
         Replaced::of(self.stored.get()?, ch)
+    }
+    fn choice_set(&self) -> String {
+        format!(
+            "ob context set {} {} --operation {} -",
+            copyable(self.opts.doc),
+            text::shell(self.binding.source_key()),
+            text::shell(&self.operation)
+        )
+    }
+    fn choice_only(&self, ch: &ContextChallenge) -> bool {
+        prompt::choice_only(
+            ch,
+            self.stored.get(),
+            self.binding.document(),
+            self.provider.choices(),
+        )
     }
     /// The ob context set command that stores what the source needs; it
     /// replaces the stored object, so it says what that object lacks and
@@ -1492,6 +1546,10 @@ impl Call<'_> {
                 format!("the schema above describes the object to supply; correct {given}")
             }
             _ if self.opts.doc == "-" => "supply it for one call with --context @FILE".into(),
+            _ if self.choice_only(ch) => format!(
+                "supply the choice with {}, or for one call with --context @FILE",
+                self.choice_set()
+            ),
             _ => {
                 // ob context set replaces the stored object: say what it
                 // lacks and holds beside this challenge.
@@ -1539,6 +1597,9 @@ impl Call<'_> {
                 let supply = match self.one_call() {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
+                    None if rejected.is_none() && self.choice_only(ch) => {
+                        format!("{} stores the choice", self.choice_set())
+                    }
                     None => self.set_stores(replaced),
                 };
                 // Preflight answers from the context the call would get, so
@@ -1575,7 +1636,7 @@ impl Call<'_> {
         let candidates = self.candidates.get().map_or(&[][..], Vec::as_slice);
         let choices = self.provider.choices();
         let found = prompt::held(ch, held.values.as_ref(), document, choices, candidates);
-        let Some(answer) = found else {
+        let Some((answer, lent)) = found else {
             return Ok(Unasked::Lacking);
         };
         if held.carried(&answer.value) {
@@ -1604,6 +1665,9 @@ impl Call<'_> {
             {
                 return Ok(Unasked::Changes(place));
             }
+        }
+        if let Some(note) = lent {
+            self.warnings.warn(note);
         }
         Ok(Unasked::Next(answer))
     }
@@ -1742,7 +1806,7 @@ impl Call<'_> {
                 let stored = store.merge(&key, &rest, &answer.open, choice)?;
                 context::stored_message(&stored, self.opts.doc, &key.source)?;
             } else {
-                self.unstored(&store, &key, ch)?;
+                self.unstored(&store, &key, ch, &answer)?;
             }
         }
         held.answered(answer)
@@ -1756,17 +1820,29 @@ impl Call<'_> {
         store: &store::Store,
         key: &store::Key,
         ch: &ContextChallenge,
+        answer: &prompt::Answer,
     ) -> Result<()> {
-        let replaced = match store.lookup(key)? {
-            store::Lookup::Found(found) => Replaced::of(&found.context, ch),
+        let stored = match store.lookup(key)? {
+            store::Lookup::Found(found) => Some(found.context),
             store::Lookup::OtherEntry | store::Lookup::Absent => None,
+        };
+        let (rest, choice) = context::split(&answer.value, self.provider.choices())?;
+        let merged = context::merged(stored.as_ref(), &rest, &answer.open)?;
+        let only_choice = choice.is_some()
+            && stored.as_ref().map_or_else(
+                || context::members(&rest).is_empty(),
+                |s| merged.value().value().semantic_eq(s.value().value()) == Some(true),
+            );
+        let hint = if only_choice {
+            format!("{} stores the choice", self.choice_set())
+        } else {
+            self.set_stores(stored.as_ref().and_then(|s| Replaced::of(s, ch)))
         };
         let warning = Warning::new(format!(
             "the answer for source {} was not stored, so the next call needs it again",
             text::visible(&key.source)
         ));
-        self.warnings
-            .warn(warning.hints(vec![self.set_stores(replaced)]));
+        self.warnings.warn(warning.hints(vec![hint]));
         Ok(())
     }
 }
@@ -1914,7 +1990,7 @@ fn terminal(
         .then(|| explanation?.unmapped_answer(e))
         .flatten();
     let (status, sentence) = match e.code() {
-        _ if let Some(answered) = &answered => (1, answered.clone()),
+        _ if let Some(answered) = &answered => (1, text::visible(answered).into_owned()),
         _ if unreached(e, explanation) => (2, format!("{b} could not reach its service")),
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
@@ -2102,17 +2178,25 @@ fn invalid_value(
         }
         ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
     });
-    error.details = listed(opts, op, side, details);
+    match failure.direction() {
+        Direction::Input => error.details = listed_input(opts, op, details),
+        Direction::Output => {
+            error.details = details;
+            error.hints.push(format!(
+                "if the description has changed, ob source pull {} --check lists differences from the document",
+                copyable(opts.doc)
+            ));
+        }
+    }
     error
 }
 /// The lines under a value's error, at most ten in text, as warnings are
 /// capped (STYLE S5), then how many more and the ob validate command that
-/// lists every one, for the value given it in a file. `side`: input or
-/// output, its option.
-fn listed(opts: &Options<'_>, op: &Operation, side: &str, details: Vec<String>) -> Vec<String> {
+/// lists every one for the input given it in a file.
+fn listed_input(opts: &Options<'_>, op: &Operation, details: Vec<String>) -> Vec<String> {
     crate::output::capped(&details, |n| {
         format!(
-            "and {n} more; ob validate {} --operation {} --{side} @FILE lists them all",
+            "and {n} more; ob validate {} --operation {} --input @FILE lists them all",
             copyable(opts.doc),
             text::shell(op.key())
         )

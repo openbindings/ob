@@ -228,3 +228,24 @@ fn multipart_editions() {
         j.finish();
     }
 }
+
+#[test]
+#[ignore = "loopback journey"]
+fn malformed_response() {
+    let j = Journey::new("diagnose malformed JSON", 1);
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api(
+            "3.1.1",
+            &host.url,
+            json!({"/samples":{"get":output("samples",JSON,json!({}))}}),
+        ),
+    );
+    host.expect(
+        Wire::new("GET", "/samples", JSON),
+        Reply::new(200, "{").field("Content-Type", JSON),
+    );
+    call(&j, "samples", &[], 1).says(&["status 200", "not well-formed JSON"]);
+    j.finish();
+}

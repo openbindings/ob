@@ -53,6 +53,13 @@ impl Record {
         values.dedup();
         values
     }
+
+    fn mask_forms(&self, held: Option<&str>) -> Vec<String> {
+        self.credentials(held)
+            .iter()
+            .flat_map(|value| diagnosed::forms(value))
+            .collect()
+    }
 }
 
 /// Each string in `value`, at any depth, such as the username and the
@@ -182,6 +189,8 @@ pub struct Carried {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Exchange {
     pub hops: Vec<Hop>,
+    /// Method and masked path of the last dispatched request, for the failure line.
+    pub request: Option<String>,
     /// The diagnostics of the response the call ended on, when its kind
     /// gave them: for the OpenAPI kinds, a status the binding does not map
     /// or a response that cannot become a value (OA31-134).
@@ -194,6 +203,7 @@ pub struct Response<'a> {
     /// The canonical origin of the request it answered.
     pub origin: &'a str,
     pub status: u16,
+    pub reason: Option<&'a str>,
     /// Its `Retry-After` field value, when it has one.
     pub retry_after: Option<&'a str>,
     /// Its content, when it has some the kind could give.
@@ -261,15 +271,14 @@ impl Exchange {
     /// are kept. Nothing outside a record.
     pub fn diagnose(response: Response<'_>) {
         let _ = CURRENT.try_with(|record| {
-            let forms: Vec<String> = record
-                .credentials(response.credentials)
-                .iter()
-                .flat_map(|value| diagnosed::forms(value))
-                .collect();
+            let forms = record.mask_forms(response.credentials);
             let shown = |value: &[u8], bound| Shown::of(value, &forms, bound);
             let diagnosed = Diagnosed {
                 origin: response.origin.to_owned(),
                 status: response.status,
+                reason: response
+                    .reason
+                    .and_then(|s| shown(s.as_bytes(), CONTENT_SHOWN)),
                 retry_after: (response.retry_after)
                     .and_then(|value| shown(value.as_bytes(), FIELD_SHOWN)),
                 content: response.content.map(|content| {
@@ -306,6 +315,26 @@ impl Exchange {
 
     pub fn record(hop: Hop) {
         CURRENT.with(|record| record.exchange.borrow_mut().hops.push(hop));
+    }
+
+    pub fn record_request(hop: Hop, method: &str, path: &str, credentials: &str) {
+        let sent = hop.dispatched || hop.status.is_some();
+        Self::record(hop);
+        CURRENT.with(|record| {
+            let request = sent.then(|| {
+                let forms = record.mask_forms(Some(credentials));
+                let path = Shown::of(path.as_bytes(), &forms, path.len()).expect("a URL is UTF-8");
+                format!("{method} {}", path.line())
+            });
+            record.exchange.borrow_mut().request = request;
+        });
+    }
+
+    pub fn status_line(&self, message: String) -> String {
+        match &self.request {
+            Some(request) => format!("{request}: {message}"),
+            None => message,
+        }
     }
 
     /// The last request, when the call made requests and none of them was
@@ -347,6 +376,17 @@ impl Exchange {
         })
     }
 
+    fn redirect_source(&self, final_origin: &str) -> Option<String> {
+        let first = &self.hops.first()?.origin;
+        (first != final_origin)
+            .then(|| format!(" from {final_origin}, where a redirect from {first} led"))
+    }
+
+    pub fn redirected_content(&self) -> Option<String> {
+        let source = self.redirect_source(&self.hops.last()?.origin)?;
+        Some(format!("content{source}"))
+    }
+
     /// The line below ob's sentence about the call that shows the content
     /// of the response it ended on, as ob keeps it ([Exchange::diagnose]),
     /// saying whose it is when it is not that of the origin the call was
@@ -354,13 +394,9 @@ impl Exchange {
     /// without content.
     pub fn content(&self) -> Option<String> {
         let diagnosed = self.diagnosed.as_ref()?;
-        let whose = match (&diagnosed.proxy, self.hops.first()) {
-            (Some(proxy), _) => format!(" from the proxy at {proxy}"),
-            (None, Some(first)) if first.origin != diagnosed.origin => format!(
-                " from {}, where a redirect from {} led",
-                diagnosed.origin, first.origin
-            ),
-            _ => String::new(),
+        let whose = match &diagnosed.proxy {
+            Some(proxy) => format!(" from the proxy at {proxy}"),
+            None => self.redirect_source(&diagnosed.origin).unwrap_or_default(),
         };
         Some(match diagnosed.content.as_ref()? {
             Content::Octets(1) => format!("content{whose}: 1 byte that is not UTF-8 text"),
@@ -395,15 +431,22 @@ impl Exchange {
             (None, Some(failure)) => format!("{said}: {failure}"),
             (None, None) => said,
         };
-        Some(match last.status {
+        Some(self.status_line(match last.status {
             _ if self.unsent().is_some() => {
                 with_failure(format!("nothing was sent to {}{through}", last.origin))
             }
-            Some(status) => with_failure(format!(
-                "{} answered with status {status}{}",
-                last.origin,
-                self.retry_after()
-            )),
+            Some(status) => {
+                let mut answer = format!(
+                    "{} answered with status {status}{}",
+                    last.origin,
+                    self.retry_after()
+                );
+                if let Some(reason) = self.diagnosed.as_ref().and_then(|d| d.reason.as_ref()) {
+                    answer.push_str(": ");
+                    answer.push_str(&reason.line());
+                }
+                with_failure(answer)
+            }
             None if !last.dispatched => with_failure(format!(
                 "stopped before sending the request to {}{through}",
                 last.origin
@@ -416,7 +459,7 @@ impl Exchange {
                 ),
                 _ => with_failure(format!("the request to {} got no response", last.origin)),
             },
-        })
+        }))
     }
 }
 
@@ -612,6 +655,7 @@ mod tests {
         Response {
             origin,
             status,
+            reason: None,
             retry_after: None,
             content: Some(content),
             proxy: None,

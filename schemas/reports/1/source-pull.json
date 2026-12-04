@@ -41,6 +41,7 @@
                         "entry": {
                           "type": "string"
                         },
+                        "note": {"const": "kept, not assessed"},
                         "matches": {
                           "type": "boolean"
                         },

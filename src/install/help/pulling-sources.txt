@@ -89,10 +89,11 @@ Use --keep=bindings/<key> or --keep=<key> to record the proposal under
 the source's x-ob-pull/kept setting and leave your binding and operation
 as written. The record stays with the source, as does its stored context.
 Repeat --keep for several bindings, and use --dry-run to preview the edit.
-A current binding needs no record. An unmatched, unassessed or missing
-binding, or a name that is not a binding key, gives exit 2. Combining
---keep with --check also gives exit 2. In one run, name a given binding
-with only one of --keep, --apply=<entry> or --add.
+A current binding needs no record. For an unassessed binding, ob records the
+pull's observation. --check says "kept, not assessed" on a match. A change or
+proposal fails. An unmatched or missing binding, or a name that is not a binding
+key, gives exit 2. Combining --keep with --check also gives exit 2. In one run,
+name a given binding with only one of --keep, --apply=<entry> or --add.
 
 Plain --apply leaves a kept binding in place even when its proposal
 changes. The report says left as kept and counts it in the closing line.
@@ -103,7 +104,6 @@ record whose binding no longer belongs to the source.
 
 --check runs the pull without writing. The closing line reports what it
 found. Use -q for the exit status without the report.
-
 The check exits 1 for a stale entry without a matching keep record,
 an unmatched entry in a complete pull, or a conflict over what the
 source's bindings reach. A kept binding fails when what the source
@@ -114,9 +114,9 @@ that binds only part of the source can pass the check.
 
 An OpenAPI binding passes with a note when only members the kind cannot
 judge differ. The row stays unassessed with its reason
-openbindings.openapi.only-unjudged-members. Other unassessed entries and
-unmatched entries in an incomplete pull give no verdict (exit 4).
-A failure anywhere in the run takes precedence and gives exit 1.
+openbindings.openapi.only-unjudged-members. Other unassessed entries without
+a keep record and unmatched entries in an incomplete pull give no verdict
+(exit 4). A failure anywhere in the run takes precedence and gives exit 1.
 
 --check compares operations, schemas and binding data using the source
 data the document holds. An embedded description is checked as stored.
@@ -141,10 +141,10 @@ ID), appliedProposals, appliedAdditions, pruned, affected, contested,
 compatibility, differs, reportAfterApply (the pull after --apply),
 droppedAnnotations and skipped, with its code; --check has no change or patch.
 
-For each source, kept lists compared proposals that remain in place.
+For each source, kept lists compared proposals or observations still in place.
 Each has entry (the binding label) and matches (true if its proposal
-matches the record). In a check, passedUnassessed lists the binding
-labels that pass with a note. The kind's report still has the original
-entries and their reasons.
+matches the record). A matching observation adds note ("kept, not assessed").
+In a check, passedUnassessed lists the binding labels that pass with a note.
+The kind's report still has the original entries and their reasons.
 
 See 'ob help adding-sources' for updating the embedded description.

@@ -838,6 +838,22 @@ fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
             std::iter::once((key, None)).chain(aliases.map(move |a| (a, Some(key))))
         })
         .collect();
+    let sources = document.document().value().get("sources");
+    let prefixed: std::collections::BTreeSet<_> = sources
+        .and_then(|s| s.members())
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.value.get("x-ob-pull")?.get("prefix")?.as_str())
+        .filter(|prefix| openbindings::is_valid_name(prefix))
+        .filter_map(|prefix| document.operation(&format!("{prefix}{name}")))
+        .map(|op| text::visible(op.key()).into_owned())
+        .collect();
+    if !prefixed.is_empty() {
+        return Some(text::series(
+            &prefixed.into_iter().collect::<Vec<_>>(),
+            "or",
+        ));
+    }
     let ids = || identifiers.iter().map(|(id, _)| *id);
     // A name in a part's or a reference's shape means the operation it names
     // (`health` for `operations/health`), before any typo's match (R4).

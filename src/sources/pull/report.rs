@@ -66,16 +66,14 @@ pub(super) fn report<'a>(io: &'a mut Output, m: &ArgMatches) -> Stream<'a> {
 /// its key, its kind and how it was read (or why it was skipped), then a row
 /// for each entry; and the one line that closes it. Returns the JSON
 /// `sources`, the warnings and hints, and that closing line. `doc` is the
-/// document the run writes, or the one a check leaves. `refresh` is whether
-/// the run is ob source pull's own, whose hints say how to take the
-/// description at a source's location, which ob source add --pull has just
-/// read.
+/// document the run writes, or the one a check leaves. An add with --pull passes
+/// the files its loader could not read so one warning can name them all.
 pub(super) fn render(
     rows: &[Row],
     doc: &Document,
     m: &ArgMatches,
     io: &mut Output,
-    refresh: bool,
+    add_files: Option<&[String]>,
 ) -> Result<(Json, Notes, String)> {
     let mode = Mode::of(m);
     let bare_apply = many(m, "apply").contains(&"");
@@ -96,7 +94,7 @@ pub(super) fn render(
     let mut contests = contests(rows);
     let mut steps = Steps {
         contested: Contested::find(rows, &contests, doc),
-        refresh,
+        refresh: add_files.is_none(),
         ..Steps::default()
     };
     let mut prefix_reach = None;
@@ -145,6 +143,7 @@ pub(super) fn render(
         }
         if let (Some(p), Some(entries)) = (&row.pulled, entries) {
             fields.extend(details(p, mode));
+            let files = unread(&row.kind, &p.report, add_files.unwrap_or_default());
             // A delegate's pull says so on the source's line; the built-in
             // kind's line is the draft's (J11, J16).
             let through = match row.provider.as_deref() {
@@ -154,7 +153,7 @@ pub(super) fn render(
             writeln!(
                 report(io, m),
                 "{key:<width$}   {kind}   {}",
-                completeness(&p.report, &through)
+                completeness(&p.report, &through, files.len())
             )?;
             for (status, detail) in entries {
                 writeln!(
@@ -164,7 +163,7 @@ pub(super) fn render(
                 )?;
             }
             totals.add(p, mode, bare_apply);
-            warnings(&mut notes, row, p, &mut contests, m);
+            warnings(&mut notes, row, p, files, &mut contests, m);
             steps.collect(row, p, m, mode);
             if many(m, "apply").is_empty() && many(m, "add").is_empty() && !flag(m, "prune") {
                 let mut bindings = p
@@ -179,11 +178,27 @@ pub(super) fn render(
                         first
                     };
                     notes.hint(format!(
-                        "ob source pull {} {} --keep={entry} keeps a binding adapted by hand as it is",
+                        "if you adapted the binding by hand, ob source pull {} {} --keep={entry} keeps it as it is",
                         hint_document(one(m, "obi")),
                         text::shell(&row.key),
                     ));
                 }
+            }
+            let shared: BTreeSet<_> = p
+                .proposals
+                .iter()
+                .filter(|q| q.label.starts_with("schemas/"))
+                .flat_map(|q| &q.affected)
+                .filter(|a| a.through.iter().any(|s| s != &row.key))
+                .map(|a| a.operation.as_str())
+                .collect();
+            if !shared.is_empty()
+                && added(p).iter().any(|(a, _)| {
+                    a.reused() && a.operation().as_str().is_some_and(|op| shared.contains(op))
+                })
+            {
+                notes.hint(format!("use --prefix when first pulling source {} to give its operations and schemas their own names",
+                    text::shell(&row.key)));
             }
             shared_prefix_hints(doc, row, p, &mut prefix_reach, &mut notes)?;
         }
@@ -208,6 +223,8 @@ pub(super) fn render(
         );
         if summary == "no change" || summary.is_empty() {
             summary = saved;
+        } else if let Some(rest) = summary.strip_prefix("no change; ") {
+            summary = format!("{saved}; {rest}");
         } else {
             summary.push_str("; ");
             summary.push_str(&saved);
@@ -282,7 +299,7 @@ fn shared_prefix_hints(
             {
                 let mut keys = [row.key.as_str(), owner];
                 keys.sort_unstable();
-                notes.hint(format!("sources {} and {} both pull with the prefix {prefix}; give one of them another prefix",text::visible(keys[0]),text::visible(keys[1])));
+                notes.hint(format!("sources {} and {} both pull with the prefix {prefix}; use --prefix to give one of them another prefix",text::visible(keys[0]),text::visible(keys[1])));
             }
         }
     }
@@ -381,7 +398,7 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
             .existing()
             .into_iter()
             .flatten()
-            .filter(only_unjudged_members)
+            .filter(|e| only_unjudged_members(e) && kept_match(p, e).is_none())
             .map(|entry| format!("bindings/{}", proposal::target(&entry).1))
             .collect();
         if !passed.is_empty() {
@@ -390,13 +407,17 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
     }
     let kept: Vec<_> = kept_proposals(p)
         .map(|(label, matches)| {
-            Json::Object(vec![
-                ("entry", Json::string(label)),
-                match matches {
-                    Comparison::Known(value) => ("matches", Json::Bool(*value)),
-                    Comparison::Unknown(reason) => ("reason", Json::string(reason)),
-                },
-            ])
+            let mut fields = vec![("entry", Json::string(label))];
+            fields.push(match matches {
+                Comparison::Known(value) | Comparison::Observation(value) => {
+                    ("matches", Json::Bool(*value))
+                }
+                Comparison::Unknown(reason) => ("reason", Json::string(reason)),
+            });
+            if let Comparison::Observation(true) = matches {
+                fields.push(("note", Json::string("kept, not assessed")));
+            }
+            Json::Object(fields)
         })
         .collect();
     if !kept.is_empty() {
@@ -428,11 +449,11 @@ fn verdict_name(verdict: openbindings_schema_comparison::Verdict) -> &'static st
 /// one pulled it; and the kind's words for what may be missing, which follow
 /// ob's after a colon (STYLE S4), or ob's own for files the description
 /// refers to that the source does not hold.
-pub(super) fn completeness(report: &PullReport, through: &str) -> String {
+pub(super) fn completeness(report: &PullReport, through: &str, files: usize) -> String {
     let Some(l) = report.limitation() else {
         return format!("read in full{through}");
     };
-    let why = match unread(report).len() {
+    let why = match files {
         0 => text::visible(&word(l.message())).into_owned(),
         n => format!(
             "the description refers to {} ob was not given, so what {} is left out",
@@ -442,32 +463,37 @@ pub(super) fn completeness(report: &PullReport, through: &str) -> String {
     };
     format!("read in part{through}: {why}")
 }
-/// The files the description refers to that the pull could not read, as
-/// the built-in OpenAPI kinds' limitation names them (inventory-incomplete,
-/// whose requiredResources lists each URI), without the query or fragment
-/// messages hide; none for another kind's limitation.
-fn unread(report: &PullReport) -> Vec<String> {
-    let Some(details) = report
+/// The files identified by the OpenAPI inventory, loss and omission details
+/// and the files the loader reported at add, shown once by their public URLs.
+pub(super) fn unread(kind: &str, report: &PullReport, add_files: &[String]) -> Vec<String> {
+    let inventory = report
         .limitation()
-        .filter(|l| l.code().as_str() == Some("openbindings.openapi.inventory-incomplete"))
-        .and_then(|l| l.details())
-    else {
+        .filter(|l| l.code().as_str() == Some("openbindings.openapi.inventory-incomplete"));
+    if inventory.is_none() && !from::KINDS.contains(&kind) {
         return vec![];
+    }
+
+    let mut files: BTreeSet<_> = add_files.iter().cloned().collect();
+    let mut collect = |details: Option<JsonValue>| {
+        let Some(details) = details else { return };
+        let resources = details
+            .get("inventory")
+            .and_then(|inventory| inventory.get("requiredResources"))
+            .and_then(|resources| resources.elements());
+        for uri in resources.into_iter().flatten().filter_map(|v| v.as_str()) {
+            files.insert(text::public_url(uri).into_owned());
+        }
     };
-    let uris = details
-        .get("inventory")
-        .and_then(|inventory| inventory.get("requiredResources"))
-        .and_then(|resources| resources.elements())
-        .into_iter()
-        .flatten()
-        .filter_map(|uri| uri.as_str().map(|uri| text::public_url(uri).into_owned()));
-    let mut files: Vec<String> = Vec::new();
-    for uri in uris {
-        if !files.contains(&uri) {
-            files.push(uri);
+    collect(inventory.and_then(|l| l.details()));
+    for entry in report.added() {
+        for loss in entry.lossy().into_iter().flatten() {
+            collect(loss.details());
         }
     }
-    files
+    for entry in report.omitted().into_iter().flatten() {
+        collect(entry.details());
+    }
+    files.into_iter().collect()
 }
 /// The additions of the pull and of a pull run again after applying.
 fn additions(p: &Pulled) -> impl Iterator<Item = &Additions> {
@@ -570,7 +596,9 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
         }
     }
     let makes = if mode.written() { "added" } else { "would add" };
-    for (a, chosen) in added(p) {
+    let additions_to_list = added(p);
+    let more = additions_to_list.len().saturating_sub(crate::output::SHOWN);
+    for (a, chosen) in additions_to_list.into_iter().take(crate::output::SHOWN) {
         let b = word(a.binding());
         let op = word(a.operation());
         let value = if a.reused() {
@@ -581,6 +609,9 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
         // What --add leaves out is for a pull without it (choice 58, STYLE
         // S10).
         rows.push((if chosen { makes } else { "a pull would add" }, value));
+    }
+    if more > 0 {
+        rows.push(("", format!("and {more} more; -F json lists them all")));
     }
     // Every schema the pull writes is named, so nothing is applied unsaid:
     // in text the first of them on the row, which a description with
@@ -655,13 +686,18 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
     {
         detail.push_str(&format!(" ({})", word(code)));
     }
-    if mode == Mode::Check && only_unjudged_members(e) {
+    if mode == Mode::Check && only_unjudged_members(e) && !p.kept.contains_key(&label) {
         detail.push_str("; check passes for this binding");
     }
     let Some(matches) = p.kept.get(&label) else {
         return Some((e.status().as_str(), detail));
     };
     let status = match matches {
+        Comparison::Observation(true) => return Some(("kept, not assessed", detail)),
+        Comparison::Observation(false) => {
+            detail.push_str("; the pull's observation differs from the one kept");
+            return Some(("stale", detail));
+        }
         Comparison::Known(true) => {
             detail.push_str("; the proposal matches the one kept");
             "kept"
@@ -763,7 +799,10 @@ impl Totals {
         }
         self.pruned += p.pruned.len();
         let kept = kept_proposals(p)
-            .filter(|(_, matches)| bare_apply || matches!(matches, Comparison::Known(true)))
+            .filter(|(_, matches)| {
+                !matches!(matches, Comparison::Observation(_))
+                    && (bare_apply || matches!(matches, Comparison::Known(true)))
+            })
             .count();
         self.kept += kept;
         self.left += p.proposals.len() - p.applied.len() - kept;
@@ -779,7 +818,11 @@ impl Totals {
                     self.unmatched += 1;
                     self.unmatched_other |= map != "bindings";
                 }
-                ExistingStatus::Unassessed => self.unassessed += 1,
+                ExistingStatus::Unassessed => match super::kept_match(p, &e) {
+                    Some(Comparison::Observation(true)) => self.kept += 1,
+                    Some(Comparison::Observation(false)) => self.stale += 1,
+                    _ => self.unassessed += 1,
+                },
                 _ => {}
             }
         }
@@ -1061,7 +1104,10 @@ impl Contested {
             } else {
                 "several sources"
             };
-            split = format!(", and split {}, which {bind} bind", few(&operations));
+            split = format!(
+                ", and split {}, which {bind} bind. Use --prefix when first pulling a source to keep its names separate",
+                few(&operations)
+            );
         }
         Some(format!(
             "to settle {}, give each source's schema a name of its own in your editor{split}",
@@ -1376,6 +1422,7 @@ fn warnings(
     notes: &mut Notes,
     row: &Row,
     p: &Pulled,
+    files: Vec<String>,
     contests: &mut BTreeMap<String, BTreeSet<String>>,
     m: &ArgMatches,
 ) {
@@ -1415,7 +1462,6 @@ fn warnings(
     }
     // The files the description refers to that ob was not given, which a
     // bundled description holds.
-    let files = unread(&p.report);
     if !files.is_empty() {
         let location = match &p.re_add {
             Some(ReAdd::From(location)) => Some(location.as_str()),
@@ -1432,17 +1478,31 @@ fn warnings(
     let mut lost = Alike::default();
     for (a, _) in added(p) {
         for loss in a.lossy().into_iter().flatten() {
-            let said = (
-                text::visible(&word(loss.message())).into_owned(),
-                text::visible(&word(loss.reason_code())).into_owned(),
-            );
-            lost.add(
-                said,
-                format!("bindings/{}", text::visible(&word(a.binding()))),
-            );
+            let reason = word(loss.reason_code());
+            let message = text::visible(&word(loss.message())).into_owned();
+            let binding = format!("bindings/{}", text::visible(&word(a.binding())));
+            if reason == "openbindings.openapi.operation-id-not-used" {
+                lost.add((None, reason), format!("{binding}: {message}"));
+            } else {
+                lost.add((Some(message), reason), binding);
+            }
         }
     }
     for ((message, reason), bindings) in lost.0 {
+        let reason = text::visible(&reason);
+        let Some(message) = message else {
+            notes.warn(match bindings.as_slice() {
+                [one] => Warning::new(format!("{key}: {one} ({reason})")),
+                _ => alike(
+                    format!(
+                        "{key}: {} bindings use a key other than the operationId ({reason})",
+                        bindings.len()
+                    ),
+                    bindings,
+                ),
+            });
+            continue;
+        };
         notes.warn(match bindings.as_slice() {
             [binding] => Warning::new(format!("{key}: {binding}: {message} ({reason})")),
             _ => alike(

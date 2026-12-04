@@ -55,7 +55,6 @@ cargo test --locked --test journeys known_failure_ -- --ignored --nocapture
 | AL-056 | `known_failure_fastapi_login_form` | The nullable string `grant_type=password` is decoded as Base64. The server receives `grant_type=%A5%AB%2C%C2%8A%DD`. |
 | AL-057 | `known_failure_nullable_multipart` | Pull omits an upload with a nullable string caption. The separate passing edition test checks the 3.1 meaning of `format: binary`. |
 | AL-058 | `known_failure_renamed_path_variable` | Renaming only the placeholder leaves its binding unmatched. Pull should update the path and preserve the caller's input name. |
-| AL-070 | `known_failure_malformed_response` | A malformed JSON response gives the caller HTTP 200 and an excerpt. The adapter's JSON reading diagnosis never reaches the caller. |
 | AL-076 | `known_failure_nonobject_form` | Pull offers a required array-valued URL-encoded form although only an object can be sent. |
 
 ## Adoption findings

@@ -215,7 +215,7 @@ pub(super) fn answered(
 #[derive(Clone)]
 pub(crate) enum Fault {
     Call(InvocationError),
-    Explained(Explained),
+    Explained(Box<Explained>),
     Unsupplied(Unsupplied),
     Answer(Unfit),
 }
@@ -244,7 +244,7 @@ impl ProviderError for Fault {
     fn into_io(self) -> std::io::Error {
         match self {
             Self::Call(error) => std::io::Error::other(error),
-            Self::Explained(explained) => std::io::Error::other(explained),
+            Self::Explained(explained) => std::io::Error::other(*explained),
             Self::Unsupplied(unsupplied) => std::io::Error::other(unsupplied),
             Self::Answer(unfit) => std::io::Error::other(unfit),
         }
@@ -867,7 +867,7 @@ impl Delegate {
         let told = explanation.refusal.is_some()
             || (explanation.exchange.as_ref()).is_some_and(|exchange| !exchange.hops.is_empty());
         if told {
-            Fault::Explained(Explained { error, explanation })
+            Fault::Explained(Box::new(Explained { error, explanation }))
         } else {
             Fault::Call(error)
         }

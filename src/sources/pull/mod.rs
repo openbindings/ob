@@ -219,7 +219,7 @@ pub(super) fn run(
     // -F json changes standard output only, so the warnings and hints stay
     // on standard error (STYLE S1).
     let mut rendered = Output::default();
-    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, true)?;
+    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, None)?;
     orphan_hints(doc, &plan.doc, &rows, m, &mut notes);
     if flag(m, "check") {
         for warning in std::mem::take(&mut notes.warnings) {
@@ -346,15 +346,7 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
         }
         match command.observe(kind, key, &proof, Run::First(explicit)) {
             Ok(observed) => {
-                let mut pulled = stage(
-                    key,
-                    observed,
-                    m,
-                    &rows,
-                    &mut remaining,
-                    &mut row.records,
-                    &mut pending,
-                )?;
+                let mut pulled = stage(&mut row, observed, m, &rows, &mut remaining, &mut pending)?;
                 if flag(m, "check") {
                     pulled.meets = meets(&pulled.report, &doc, key, &mut reach)?;
                     status = status.and(verdict(&pulled));
@@ -489,9 +481,32 @@ pub(super) fn after_add(
         result,
     )?;
     let mut rendered = Output::default();
-    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, false)?;
+    let location = doc
+        .value()
+        .get("sources")
+        .and_then(|s| s.get(key))
+        .and_then(|s| s.get("data"))
+        .and_then(|d| d.get("location"))
+        .and_then(JsonRef::as_str);
+    let bundle = from::bundle(one(m, "obi"), key, location);
+    let add_files = result
+        .warnings
+        .iter()
+        .find_map(|w| w.details_for_hint(&bundle))
+        .unwrap_or_default();
+    let (fields, mut notes, summary) =
+        report::render(&rows, &plan.doc, m, &mut rendered, Some(add_files))?;
     unreferenced::warn(&doc, &plan.doc, &rows, m, &mut notes);
     data::warn(&rows, &plan.doc, &added, m, &mut notes);
+    if notes
+        .warnings
+        .iter()
+        .any(|w| w.details_for_hint(&bundle).is_some())
+    {
+        result
+            .warnings
+            .retain(|w| w.details_for_hint(&bundle).is_none());
+    }
     Ok(AfterAdd {
         plan,
         rendered,
@@ -575,12 +590,11 @@ fn offers(m: &ArgMatches) -> String {
 }
 /// What the run keeps of one pull.
 fn stage(
-    key: &str,
+    row: &mut Row,
     observed: Observed,
     m: &ArgMatches,
     prior: &[Row],
     remaining: &mut usize,
-    records: &mut kept::Records,
     pending: &mut BTreeSet<String>,
 ) -> Result<Pulled> {
     let Observed {
@@ -596,7 +610,7 @@ fn stage(
     reserve(remaining, schemas.bytes())?;
     let report = result.report();
     if flag(m, "prune") && !report.is_complete() {
-        let error = incomplete(key, &report);
+        let error = incomplete(row, &report);
         // The hint describes the command with --prune omitted. Only a pull
         // without --add can name several sources.
         let mut without_prune = m.clone();
@@ -619,7 +633,9 @@ fn stage(
     let mut additions = Additions::select(&result, full.document(), m)?;
     let proposals = proposal::offered(&report, full.document());
     additions.find_unneeded(&report, full.document(), &proposals);
-    let kept = records.compare(pending, &report, &proposals, full.document())?;
+    let kept = row
+        .records
+        .compare(pending, &report, &proposals, full.document())?;
     let selective_snapshot =
         if !proposals.is_empty() && !many(m, "apply").is_empty() && additions.has_unselected() {
             reserve(remaining, full.document().as_bytes().len())?;
@@ -1195,13 +1211,17 @@ fn form(schema: Option<JsonValue>, data: Option<JsonRef<'_>>) -> Option<Form> {
 /// --prune needs a complete pull: the refusal of one that is not, naming
 /// each thing missing from it (the Source Puller's complete pull), as the
 /// report's rows and warnings name them.
-fn incomplete(key: &str, report: &PullReport) -> Error {
+fn incomplete(row: &Row, report: &PullReport) -> Error {
     let mut error = Error::refuse(format!(
         "cannot prune {}: the pull is not complete; nothing was written",
-        text::visible(key)
+        text::visible(&row.key)
     ));
     if report.limitation().is_some() {
-        error = error.detail(report::completeness(report, ""));
+        error = error.detail(report::completeness(
+            report,
+            "",
+            report::unread(&row.kind, report, &[]).len(),
+        ));
     }
     for entry in report.existing().into_iter().flatten() {
         if entry.status() == ExistingStatus::Unassessed {
@@ -1261,8 +1281,13 @@ fn verdict(pull: &Pulled) -> Status {
                     _ => Status::No,
                 },
                 ExistingStatus::Unmatched if complete => Status::No,
-                ExistingStatus::Unassessed if only_unjudged_members(&row) => Status::Done,
-                ExistingStatus::Unmatched | ExistingStatus::Unassessed => Status::NoVerdict,
+                ExistingStatus::Unassessed => match kept_match(pull, &row) {
+                    Some(Comparison::Observation(true)) => Status::Done,
+                    Some(Comparison::Observation(false)) => Status::No,
+                    _ if only_unjudged_members(&row) => Status::Done,
+                    _ => Status::NoVerdict,
+                },
+                ExistingStatus::Unmatched => Status::NoVerdict,
                 ExistingStatus::Current => Status::Done,
             })
         },

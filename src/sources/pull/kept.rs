@@ -3,8 +3,11 @@ mod schemas;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+const OBSERVATION: &str = "observation:";
+
 pub(super) enum Comparison {
     Known(bool),
+    Observation(bool),
     Unknown(String),
 }
 
@@ -73,7 +76,29 @@ impl Records {
             if e.status() == ExistingStatus::Current {
                 continue;
             }
+            let label = format!("bindings/{name}");
+            let observed = self
+                .saved
+                .get(&name)
+                .is_some_and(|s| s.starts_with(OBSERVATION));
             let Some(openbindings_source_pull::Proposal::Binding(b)) = e.proposal() else {
+                if e.status() == ExistingStatus::Unassessed && (requested || observed) {
+                    let raw = e.value().value();
+                    let fields = ["status", "reasonCode", "message", "details", "references"]
+                        .into_iter()
+                        .filter_map(|field| Some((field.to_owned(), raw.get(field)?.to_owned())))
+                        .collect();
+                    let digest =
+                        format!("{OBSERVATION}{}", crate::service::proposal_digest(&fields));
+                    if requested {
+                        self.saved.insert(name.clone(), digest.clone());
+                    }
+                    kept.insert(
+                        label,
+                        Comparison::Observation(self.saved.get(&name) == Some(&digest)),
+                    );
+                    continue;
+                }
                 if requested {
                     return Err(Error::usage(format!(
                         "--keep cannot keep bindings/{name}: the binding is {}",
@@ -82,7 +107,11 @@ impl Records {
                 }
                 continue;
             };
-            let label = format!("bindings/{name}");
+            if observed && !requested {
+                // Even an incomplete proposal is different from a kept observation.
+                kept.insert(label, Comparison::Known(false));
+                continue;
+            }
             let edit = by_label
                 .get(label.as_str())
                 .ok_or_else(|| Error::refuse(format!("cannot read the proposal for {label}")))?;

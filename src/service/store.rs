@@ -44,6 +44,39 @@ impl Record {
             })
             .collect()
     }
+    /// Names a whole replacement drops from a record left by an earlier entry.
+    fn removed_by(
+        &self,
+        at: &Place,
+        source: Option<&Context>,
+        choice: Option<(&str, &Context)>,
+        removed: &mut Vec<String>,
+    ) {
+        if let Ok(old) = self.context(at) {
+            removed_members(
+                old.value().value().view(),
+                source.map(|s| s.value().value().view()),
+                "",
+                removed,
+            );
+        }
+        for (operation, stored) in &self.choices {
+            let path = format!("/choices/{}", super::challenge::token(operation));
+            let next = choice.filter(|(name, _)| *name == operation);
+            if next.is_none() {
+                removed.push(path.clone());
+            }
+            if let Ok(old) = context::parse(stored.as_bytes()) {
+                removed_members(
+                    old.value().value().view(),
+                    next.map(|(_, c)| c.value().value().view()),
+                    &path,
+                    removed,
+                );
+            }
+        }
+    }
+
     /// The entry the record was stored for.
     fn key(self) -> Key {
         Key {
@@ -582,9 +615,9 @@ impl Store {
     /// Store `value` as the whole object for the entry (ob context set). The
     /// choices stored for its operations are kept: they are no member of
     /// the object, and ob context remove removes them.
-    pub fn set(&self, key: &Key, value: &Context) -> Result<Stored> {
-        let _lock = self.lock(true)?;
-        self.store_locked(key, value, None, None)
+    pub fn set(&self, key: &Key, value: &Context, dry_run: bool) -> Result<Stored> {
+        let _lock = self.lock(!dry_run)?;
+        self.store_locked(key, value, None, None, dry_run)
     }
     /// Store `value` as the whole choice object for `operation`, in place
     /// of what is stored for it (ob context set --operation), keeping the
@@ -592,8 +625,14 @@ impl Store {
     /// (Decision panel 2026-12-02, round 2, row 79). A record for an
     /// earlier entry of the source, or one ob cannot read, is replaced, as
     /// [Store::set] replaces it.
-    pub fn set_choice(&self, key: &Key, operation: &str, value: &Context) -> Result<Stored> {
-        let _lock = self.lock(true)?;
+    pub fn set_choice(
+        &self,
+        key: &Key,
+        operation: &str,
+        value: &Context,
+        dry_run: bool,
+    ) -> Result<Stored> {
+        let _lock = self.lock(!dry_run)?;
         let mut stored = Stored::default();
         let mut found = || -> Read<Option<Found>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
@@ -601,8 +640,9 @@ impl Store {
                     context: r.context(&at)?,
                     choices: r.choices(&at)?,
                 }),
-                Some(_) => {
+                Some((r, at)) => {
                     stored.earlier = true;
+                    r.removed_by(&at, None, Some((operation, value)), &mut stored.removed);
                     None
                 }
                 None => None,
@@ -631,9 +671,12 @@ impl Store {
                 chosen.changed = true;
             }
         }
+        stored.changed = chosen.changed;
         stored.choice = Some((operation.to_owned(), Box::new(chosen)));
-        choices.insert(operation.to_owned(), value.clone());
-        stored.changed = self.set_locked(key, &context, Some(&choices))?;
+        if !dry_run {
+            choices.insert(operation.to_owned(), value.clone());
+            stored.changed = self.set_locked(key, &context, Some(&choices))?;
+        }
         Ok(stored)
     }
     /// Remove the choices stored for `operation` from the record stored for
@@ -676,7 +719,7 @@ impl Store {
         choice: Option<(&str, &Context)>,
     ) -> Result<Stored> {
         let _lock = self.lock(true)?;
-        self.store_locked(key, value, Some(open), choice)
+        self.store_locked(key, value, Some(open), choice, false)
     }
     /// `open`: whether `value` is merged, and where.
     fn store_locked(
@@ -685,6 +728,7 @@ impl Store {
         value: &Context,
         open: Option<&[String]>,
         choice: Option<(&str, &Context)>,
+        dry_run: bool,
     ) -> Result<Stored> {
         let merge = open.is_some();
         let mut stored = Stored::default();
@@ -694,8 +738,11 @@ impl Store {
                     context: r.context(&at)?,
                     choices: r.choices(&at)?,
                 }),
-                Some(_) => {
+                Some((r, at)) => {
                     stored.earlier = true;
+                    if !merge {
+                        r.removed_by(&at, Some(value), None, &mut stored.removed);
+                    }
                     None
                 }
                 None => None,
@@ -717,6 +764,12 @@ impl Store {
         };
         if let Some(base) = &base {
             compared(&mut stored, base, value, &next, open);
+        }
+        if dry_run {
+            stored.changed = base.as_ref().is_none_or(|old| {
+                old.value().value().semantic_eq(next.value().value()) != Some(true)
+            });
+            return Ok(stored);
         }
         // A choice the source's context makes already needs no copy for
         // the operation, unless the operation's own differs.
@@ -1065,6 +1118,14 @@ fn compared(
         let now = after.iter().find(|(n, _)| n == name).map(|(_, v)| *v);
         let same = now
             .is_some_and(|now| (*old_value).to_owned().semantic_eq(&now.to_owned()) == Some(true));
+        if !merge && !same {
+            removed_members(
+                *old_value,
+                now,
+                &format!("/{}", super::challenge::token(name)),
+                &mut stored.removed,
+            );
+        }
         let open = open.unwrap_or_default();
         match given.iter().find(|(n, _)| n == name) {
             Some(_) if same => stored.kept.push(name.clone()),
@@ -1079,6 +1140,31 @@ fn compared(
             None if merge => stored.kept.push(name.clone()),
             None => stored.removed.push(name.clone()),
         }
+    }
+}
+/// Report lost member names by JSON Pointer, including in arrays of objects.
+fn removed_members(
+    old: openbindings::JsonRef<'_>,
+    next: Option<openbindings::JsonRef<'_>>,
+    path: &str,
+    removed: &mut Vec<String>,
+) {
+    for member in old.members().into_iter().flatten() {
+        let name = member.name.as_str().unwrap_or(member.name.text());
+        let child = format!("{path}/{}", super::challenge::token(name));
+        let value = next.and_then(|n| n.get(name));
+        if value.is_none() {
+            removed.push(child.clone());
+        }
+        removed_members(member.value, value, &child, removed);
+    }
+    for (i, element) in old.elements().into_iter().flatten().enumerate() {
+        removed_members(
+            element,
+            next.and_then(|n| n.element(i)),
+            &format!("{path}/{i}"),
+            removed,
+        );
     }
 }
 /// Whether the choices a record holds, `stored`, are `written`, as JSON
@@ -1279,7 +1365,10 @@ mod records {
         let key = Key::new("/a.obi.json", "s", "k", Some(data.view()))
             .ok()
             .unwrap();
-        store.set(&key, &context(r#"{"token":"t"}"#)).ok().unwrap();
+        store
+            .set(&key, &context(r#"{"token":"t"}"#), false)
+            .ok()
+            .unwrap();
         let record = fs::read(store.dir.join(record_id(&key.document, &key.source))).unwrap();
         assert!(record.len() < 512, "a record of {} bytes", record.len());
         assert!(!String::from_utf8_lossy(&record).contains("marker"));

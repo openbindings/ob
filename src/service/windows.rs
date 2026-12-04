@@ -85,7 +85,11 @@ pub(crate) fn hidden(hide: bool) -> Result<Echo> {
         if GetConsoleMode(h, &mut mode) == 0 || SetConsoleMode(h, mode & !ENABLE_ECHO_INPUT) == 0 {
             return Err(Error::usage("cannot disable console echo"));
         }
-        Ok(Echo(Some((h, mode))))
+        let echo = Echo(Some((h, mode)));
+        if FlushConsoleInputBuffer(h) == 0 {
+            return Err(Error::usage("cannot discard pending console input"));
+        }
+        Ok(echo)
     }
 }
 impl Drop for Echo {

@@ -202,7 +202,7 @@ pub(crate) fn error_line(message: &str, code: &str) -> String {
 }
 
 /// The most detail lines a capped warning shows in text.
-const SHOWN: usize = 10;
+pub(crate) const SHOWN: usize = 10;
 
 /// The first [SHOWN] of `lines`, then a line counting the rest, worded by
 /// `rest` from how many there are, such as `and 5 more; -F json lists them
@@ -241,6 +241,12 @@ impl Warning {
     }
     pub(crate) fn detail(&mut self, line: impl Into<String>) {
         self.details.push(line.into());
+    }
+    pub(crate) fn details_for_hint(&self, hint: &str) -> Option<&[String]> {
+        self.hints
+            .iter()
+            .any(|h| h == hint)
+            .then_some(&self.details)
     }
     pub(crate) fn hints(mut self, hints: Vec<String>) -> Self {
         self.hints = hints;

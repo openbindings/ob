@@ -1,10 +1,69 @@
 use super::{
     http::{Reply, Wire},
     openapi::*,
-    runner::Journey,
+    runner::{DOC, Journey},
 };
 use serde_json::json;
 use std::time::Duration;
+
+#[test]
+#[ignore = "requires a loopback socket for a relative server URL"]
+fn a_failure_shows_the_resolved_request_path_and_masks_sent_values() {
+    let mut j = Journey::new("read the doubled path of a scheme-less server URL", 1);
+    const LABEL: &str = "ledger-filter-sample";
+    j.protect(&[LABEL]);
+    let host = &j.servers[0];
+    let mut read = empty("items");
+    read["parameters"] = json!([
+        {"in":"query","name":"page","schema":{"type":"string"}},
+        {"in":"query","name":"label","schema":{"type":"string"}}
+    ]);
+    let spec = api(
+        "3.1.2",
+        "api.artic.edu/api/v1",
+        json!({"/items":{"get":read}}),
+    );
+    j.file("art.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "art.json",
+            "--location",
+            &format!("{}/api/v1/openapi.json", host.url),
+            "--pull",
+        ],
+        0,
+    );
+    let path = "/api/v1/api.artic.edu/api/v1/items";
+    host.expect(
+        Wire::new("GET", format!("{path}?page=7&label={LABEL}"), "*/*"),
+        Reply::new(404, "unknown path"),
+    );
+    let report = call(
+        &j,
+        "items",
+        &[
+            "--frames",
+            "--input",
+            &json!({"page":"7", "label":LABEL}).to_string(),
+        ],
+        1,
+    );
+    assert!(
+        report.err.contains(&format!(
+            "GET {path}?page=7&label=<masked>: {} answered with status 404",
+            host.url
+        )),
+        "{}",
+        report.err
+    );
+    assert!(!report.out.contains(path));
+    j.finish();
+}
 
 #[test]
 #[ignore = "requires a loopback socket for HTTP responses"]

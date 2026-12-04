@@ -39,7 +39,7 @@ impl Hidden {
             old,
             _caught: Caught::new(&SIGNALS, show_and_end),
         };
-        tcsetattr(io::stdin(), OptionalActions::Now, &new)?;
+        tcsetattr(io::stdin(), OptionalActions::Flush, &new)?;
         Ok(hidden)
     }
 }

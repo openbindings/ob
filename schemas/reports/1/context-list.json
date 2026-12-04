@@ -14,13 +14,20 @@
           "document": { "type": "string" },
           "source": { "type": "string" },
           "context": {
-            "description": "The object stored for the source: every name, at every depth, as spelled, and each value that is not an object masked.",
-            "$ref": "#/$defs/masked"
+            "description": "The source context with its security and server choices visible and credential values masked.",
+            "$ref": "#/$defs/context"
           },
           "choices": {
-            "description": "The choices stored for each operation of the source, by its key, among the alternatives its kind elects between per call, such as the OpenAPI kinds' security and server, masked as context is. Absent when none is stored.",
+            "description": "The choices stored for each operation of the source, by its key, among the alternatives its kind elects between per call, such as the OpenAPI kinds' security and server, shown as in the source context. Absent when none is stored.",
             "type": "object",
-            "additionalProperties": { "$ref": "#/$defs/masked" }
+            "additionalProperties": { "$ref": "#/$defs/context" }
+          },
+          "staleChoices": {
+            "description": "Operation keys with stored choices that have left the document. Reported when the source entry is current and at least one such choice exists.",
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 1,
+            "uniqueItems": true
           },
           "stale": {
             "description": "True when the context no longer matches its source's entry (the document is gone, has no such source, or the source has another kind or data), so no call uses it; false when it matches. Absent when ob cannot tell: for a URL, which ob does not fetch to list, or a document it cannot read.",
@@ -32,6 +39,15 @@
     "warnings": { "$ref": "common.json#/$defs/warnings" }
   },
   "$defs": {
+    "context": {
+      "type": "object",
+      "properties": {
+        "security": {"anyOf": [{"type":"array","items":{"type":"string"}},{"$ref":"#/$defs/maskedValue"}]},
+        "server": {"type": "object"}
+      },
+      "additionalProperties": {"$ref": "#/$defs/maskedValue"}
+    },
+    "maskedValue": {"anyOf": [{"const":{"masked":true}}, {"$ref":"#/$defs/masked"}]},
     "masked": {
       "type": "object",
       "additionalProperties": {

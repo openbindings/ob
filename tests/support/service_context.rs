@@ -63,11 +63,16 @@ const DECLINED: &str = "Store this for s in config/contexts? [Y/n] n\nwarning: t
 fn a_nested_challenge_is_asked_for_value_by_value() {
     let d = Dir::new();
     d.api(&[("call", "secured:api_key|basic")]);
+    let empty = terminal(&d, &["invoke", "api", "call"], &[("> ", ""), ("> ", "")]);
+    assert_eq!(empty.code, 3);
+    assert!(empty.err.contains("no value was given for the choice"));
+    assert!(empty.err.contains("(CONTEXT_REQUIRED)"));
+    assert!(d.stored("api", "s").is_none());
     let r = terminal(
         &d,
         &["invoke", "api", "call"],
         &[
-            ("> ", "2"),
+            ("> ", "2\ntyped-before-the-prompt"),
             ("username (not echoed):", "private-user"),
             ("password (not echoed):", "good-private"),
             ("[Y/n] ", "n"),
@@ -85,7 +90,7 @@ fn a_nested_challenge_is_asked_for_value_by_value() {
     assert_eq!(
         r.err,
         format!(
-            "using binding call\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://api.test.\n  1) api_key   2) basic\n> 2\n  fixture.echo says of basic: A user name and password, sent in the Authorization header as HTTP Basic\n  username (not echoed):\n  password (not echoed):\n{DECLINED}"
+            "using binding call\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://api.test.\n  1) api_key   2) basic\n> 2\ntyped-before-the-prompt\n  fixture.echo says of basic: A user name and password, sent in the Authorization header as HTTP Basic\n  username (not echoed):\n  password (not echoed):\n{DECLINED}"
         )
     );
     // The context interface's oauth2 annotation, two members down, still
@@ -297,7 +302,7 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
     let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
     assert_eq!(
         listed["contexts"][0]["choices"]["call"]["server"],
-        serde_json::json!({"baseUrl": {"masked": true}})
+        serde_json::json!({"baseUrl":"https://own.test"})
     );
     assert_eq!(d.run(&["invoke", "api", "call"], "").code, 0);
 }
@@ -655,6 +660,54 @@ fn an_election_given_with_context_is_never_replaced() {
     assert!(requests(&d).is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
+    let d = Dir::new();
+    d.api(&[
+        ("ask", "secured:tokenOnly"),
+        ("remote", "secured:remoteHttp"),
+        ("local", "secured:loopbackOauth"),
+    ]);
+    let local = terminal(
+        &d,
+        &["invoke", "api", "local", "--preflight"],
+        &[
+            ("browser at 127.0.0.1 for loopbackOauth? [y/N] ", "n"),
+            ("not echoed):", "good-private"),
+            ("[Y/n] ", "n"),
+        ],
+    );
+    assert_eq!(local.code, 0, "{}", local.err);
+    for (op, provider, reason) in [
+        (
+            "ask",
+            "https://auth.test/token",
+            "the scheme gives no authorization or metadata endpoint",
+        ),
+        (
+            "remote",
+            "the service's authorization provider",
+            "the endpoint is neither HTTPS nor loopback HTTP",
+        ),
+    ] {
+        let report = terminal(
+            &d,
+            &["invoke", "api", op, "--preflight"],
+            &[("not echoed):", "good-private"), ("[Y/n] ", "n")],
+        );
+        assert_eq!(report.code, 0, "{}", report.err);
+        assert!(
+            report.err.contains(&format!(
+                "  a token comes from {provider}\n  browser sign-in is unavailable: {reason}\n"
+            )),
+            "{}",
+            report.err
+        );
+        assert!(!report.err.contains("private-query") && !report.err.contains("open a browser"));
+    }
+}
+
 /// Decision panel 2026-12-02, item 53: what a person chooses among an
 /// operation's alternatives is stored for that operation, beside the
 /// credentials stored for the source. An operation that does not offer it
@@ -700,7 +753,12 @@ fn a_choice_is_stored_for_its_operation_and_offered_where_it_fits() {
     assert!(d.stored_json("api", "s").get("security").is_none());
     let call = |operation: &str| {
         let r = d.run(&["invoke", "api", operation], "");
-        assert_eq!(r.err, format!("using binding {operation}\n"));
+        let note = if operation == "other" {
+            "warning: using security [\"bearer\"] stored for operation pick\n"
+        } else {
+            ""
+        };
+        assert_eq!(r.err, format!("using binding {operation}\n{note}"));
         r.value()["security"].clone()
     };
     // The anonymous alternative needs nothing, and nothing is said.
@@ -712,6 +770,11 @@ fn a_choice_is_stored_for_its_operation_and_offered_where_it_fits() {
         );
     assert_eq!(call("pick"), serde_json::json!(["bearer"]));
     assert_eq!(call("other"), serde_json::json!(["bearer"]));
+    let forecast = d.run(&["invoke", "api", "other", "--preflight"], "");
+    assert_eq!(
+        forecast.err,
+        "warning: using security [\"bearer\"] stored for operation pick\n"
+    );
     let r = d.run(&["invoke", "api", "third"], "");
     assert_eq!(r.code, 3, "{}", r.err);
     assert!(
@@ -726,14 +789,16 @@ fn a_choice_is_stored_for_its_operation_and_offered_where_it_fits() {
     .exact(
         0,
         "",
-        "stored context for api s; replaced 1 member: credentials\n",
+        concat!("stored context for api s; replaced 1 member: credentials; removed 4 members: ",
+            "/credentials/https:~1~1api.test/api_key, /credentials/https:~1~1api.test/basic, ",
+            "/credentials/https:~1~1api.test/basic/username, /credentials/https:~1~1api.test/basic/password\n"),
     );
     assert_eq!(call("pick"), serde_json::json!(["bearer"]));
     let listed = d.run(&["context", "list", "api", "s"], "");
     assert!(
-        listed
-            .out
-            .contains(" credentials (https://api.test (bearer)); for operation pick: security "),
+        listed.out.contains(
+            r#" credentials (https://api.test (bearer)); for operation pick: security ["bearer"]"#
+        ),
         "{}",
         listed.out
     );
@@ -781,7 +846,7 @@ fn a_server_chosen_for_one_operation_stays_with_it() {
     assert_eq!(
         (r.err.as_str(), &r.value()["origin"]),
         (
-            "using binding other\n",
+            "using binding other\nwarning: using server {\"url\":\"https://b.test\"} stored for operation report\n",
             &serde_json::json!("https://b.test")
         )
     );
@@ -817,9 +882,9 @@ fn a_moved_document_is_offered_the_context_it_left() {
     );
     fs::create_dir(d.path("moved")).unwrap();
     fs::rename(d.path("api"), d.path("moved/api")).unwrap();
-    let r = d.run(&["invoke", "moved/api", "pick"], "");
+    let r = d.run(&["invoke", "moved/api", "pick", "--no-input"], "");
     assert_eq!(r.code, 3, "{}", r.err);
-    assert!(!r.err.contains("Move it"), "{}", r.err);
+    assert!(r.err.contains("context is stored for source s of api, which no longer has this entry. Run at a terminal without --no-input for the option to move it to moved/api"), "{}", r.err);
     let r = terminal(&d, &["invoke", "moved/api", "pick"], &[("[y/N] ", "y")]);
     assert_eq!(
         r.value()["security"],
@@ -900,6 +965,129 @@ fn a_copy_is_not_offered_the_context_of_its_original() {
     assert_eq!(documents, ["api"]);
 }
 
+#[test]
+fn context_list_shows_server_variables_and_masks_credentials_named_after_choices() {
+    let d = Dir::new();
+    d.api(&[("read", "servers:api_key")]);
+    let server = serde_json::json!({"url":"https://{stage}.test", "variables":{"stage":"demo"}});
+    let source = serde_json::json!({"server":server, "security":["key"],
+        "credentials":{"https://demo.test":{"security":["hidden-token"],"server":{"url":"private-url"}}}});
+    d.run(&["context", "set", "api", "s", "-"], &source.to_string())
+        .exact(0, "", "stored context for api s\n");
+    let listed = d.run(&["context", "list", "api", "s", "-F", "json"], "");
+    let rows: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
+    let held = &rows["contexts"][0]["context"];
+    assert_eq!(held["security"], source["security"]);
+    assert_eq!(held["server"], server);
+    let opaque = serde_json::json!({"masked":true});
+    assert_eq!(held["credentials"]["https://demo.test"]["security"], opaque);
+    assert_eq!(
+        held["credentials"]["https://demo.test"]["server"]["url"],
+        opaque
+    );
+    let listed = d.run(&["context", "list", "api", "s"], "").out;
+    assert!(listed.contains("demo") && listed.contains(r#"security ["key"]"#));
+    assert!(!listed.contains("hidden-token") && !listed.contains("private-url"));
+}
+
+#[test]
+fn context_list_hides_userinfo_in_stored_server_urls() {
+    let d = Dir::new();
+    d.api(&[("read", "servers:api_key")]);
+    let source = serde_json::json!({"server": {
+        "url": "//name:secret@api.test/{stage}?private-query#private-fragment",
+        "variables": {"stage": "demo@west"}
+    }});
+    let choice = serde_json::json!({"server": {"baseUrl": "https://user:password@other.test/v2"}});
+    d.run(&["context", "set", "api", "s", "-"], &source.to_string())
+        .exact(0, "", "stored context for api s\n");
+    d.run(
+        &["context", "set", "api", "s", "--operation", "read", "-"],
+        &choice.to_string(),
+    )
+    .exact(
+        0,
+        "",
+        "stored context for api s; for operation read: server\n",
+    );
+
+    let text = d.run(&["context", "list", "api", "s"], "");
+    assert_eq!(text.code, 0, "{}", text.err);
+    assert!(
+        text.out
+            .contains(r#"server {"url":"//api.test/{stage}","variables":{"stage":"demo@west"}}"#)
+    );
+    assert!(
+        text.out
+            .contains(r#"for operation read: server {"baseUrl":"https://other.test/v2"}"#)
+    );
+    let json = d.run(&["context", "list", "api", "s", "-F", "json"], "");
+    assert_eq!(json.code, 0, "{}", json.err);
+    let rows: serde_json::Value = serde_json::from_str(&json.out).unwrap();
+    let row = &rows["contexts"][0];
+    assert_eq!(
+        row["context"]["server"],
+        serde_json::json!({
+            "url": "//api.test/{stage}", "variables": {"stage":"demo@west"}
+        })
+    );
+    assert_eq!(
+        row["choices"]["read"]["server"],
+        serde_json::json!({"baseUrl":"https://other.test/v2"})
+    );
+    for hidden in [
+        "name:secret",
+        "user:password",
+        "private-query",
+        "private-fragment",
+    ] {
+        assert!(!text.out.contains(hidden) && !json.out.contains(hidden));
+    }
+}
+
+#[test]
+fn a_dry_run_names_nested_removals_and_preserves_the_record() {
+    let d = Dir::new();
+    d.api(&[("report", "servers:api_key")]);
+    let before = r#"{"credentials":{"https://a.test":{"one":"private1","two":"private2"}}}"#;
+    let after = r#"{"credentials":{"https://a.test":{"one":"private1"}}}"#;
+    let set = |opts: &[&str], value| {
+        d.run(
+            &[&["context", "set", "api", "s", "-"][..], opts].concat(),
+            value,
+        )
+    };
+    set(&[], before).exact(0, "", "stored context for api s\n");
+    let preview = set(&["--dry-run"], after);
+    assert_eq!(preview.code, 0);
+    assert_eq!(
+        d.stored_json("api", "s"),
+        serde_json::from_str::<serde_json::Value>(before).unwrap()
+    );
+    assert!(preview.err.contains("/credentials/https:~1~1a.test/two"));
+    assert!(!preview.err.contains("private"));
+    assert_eq!(preview.err, set(&[], after).err);
+    let choice = r#"{"server":{"url":"https://a.test"}}"#;
+    let preview = set(&["--operation", "report", "--dry-run"], choice);
+    let listed = d.run(&["context", "list", "api", "s", "-F", "json"], "");
+    let listed: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
+    assert!(listed["contexts"][0].get("choices").is_none());
+    assert_eq!(preview.err, set(&["--operation", "report"], choice).err);
+    // A changed source entry replaces the old record, including the operation's choices.
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&fs::read(d.path("api")).unwrap()).unwrap();
+    document["sources"]["s"]["data"] = serde_json::json!({"version":2});
+    fs::write(d.path("api"), document.to_string()).unwrap();
+    let earlier = set(&["--dry-run"], "{}");
+    assert!(
+        earlier.err.contains("/credentials/https:~1~1a.test/one")
+            && earlier.err.contains("/choices/report/server/url"),
+        "{}",
+        earlier.err
+    );
+    assert_eq!(earlier.err, set(&[], "{}").err);
+}
+
 /// Decision panel 2026-12-02, round 2, row 79: ob context set --operation
 /// stores the choices for one operation, named by its key or an alias, as
 /// an answer at a terminal stores them, and a call of that operation alone
@@ -957,6 +1145,29 @@ fn ob_context_set_operation_stores_one_operations_choices() {
         "{}",
         listed.out
     );
+    let mut changed = document.clone();
+    changed["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("report");
+    changed["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("report");
+    fs::write(d.path("api"), changed.to_string()).unwrap();
+    let listed = d.run(&["context", "list", "api", "s", "-F", "json"], "");
+    let stale: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
+    assert_eq!(stale["contexts"][0]["stale"], false);
+    assert_eq!(
+        stale["contexts"][0]["staleChoices"],
+        serde_json::json!(["report"])
+    );
+    assert!(
+        d.run(&["context", "list", "api", "s"], "")
+            .out
+            .contains("choices for report")
+    );
+    fs::write(d.path("api"), document.to_string()).unwrap();
     d.run(
         &["context", "remove", "api", "s", "--operation", "getReport"],
         "",

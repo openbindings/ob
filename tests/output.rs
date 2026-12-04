@@ -523,7 +523,10 @@ fn a_message_on_standard_error_is_written_at_once() {
     // An error's details, as many lines as it has, and its hints.
     let no_binding = ["invoke", "s.obi.json", "list", "--binding", "wat"];
     starts(&no_binding, &[&["error: ", "  list.api "]]);
-    starts(&["invoke", "one.obi.json", "one"], &[&["error: "]]);
+    starts(
+        &["invoke", "one.obi.json", "one"],
+        &[&["error: ", "hint: ", "hint: "]],
+    );
     starts(
         &["invoke", "s.obi.json", "secret"],
         &[&["using binding secret.api"], &["error: ", "hint: "]],

@@ -17,14 +17,14 @@ fn refused(message: &str) -> Error {
 }
 fn endpoint(value: Option<&str>) -> Result<Url> {
     let url = value.and_then(|v| Url::parse(v).ok()).filter(|u| {
-        u.scheme() == "https"
+        (u.scheme() == "https" || (u.scheme() == "http" && crate::network::proxy::loopback(u)))
             && u.has_host()
             && u.username().is_empty()
             && u.password().is_none()
             && u.fragment().is_none()
     });
     url.ok_or_else(|| {
-        refused("the challenge needs an HTTPS OAuth endpoint without credentials or a fragment")
+        refused("the challenge needs an HTTPS or loopback HTTP OAuth endpoint without credentials or a fragment")
     })
 }
 /// Whether `annotation` gives what ob's browser sign-in needs: an
@@ -32,12 +32,26 @@ fn endpoint(value: Option<&str>) -> Result<Url> {
 /// metadata that names one. The annotation states facts, not a grant
 /// (context README), so one with only a token endpoint or scopes, as a
 /// client-credentials server gives, offers no browser sign-in.
-pub(super) fn offers_sign_in(annotation: &Value) -> bool {
+pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), &'static str> {
     let given = |key| annotation.get(key).and_then(Value::as_str);
-    match given("authorizationUrl") {
-        Some(url) => endpoint(Some(url)).is_ok(),
-        None => endpoint(given("metadataUrl")).is_ok(),
+    let auth = given("authorizationUrl");
+    let token = given("tokenUrl");
+    let metadata = given("metadataUrl").filter(|_| auth.is_none() || token.is_none());
+    if auth.is_none() && metadata.is_none() {
+        return Err("the scheme gives no authorization or metadata endpoint");
     }
+    for value in auth.into_iter().chain(metadata).chain(token) {
+        if endpoint(Some(value)).is_err() {
+            if Url::parse(value).is_ok_and(|u| {
+                matches!(u.scheme(), "https" | "http")
+                    && (u.scheme() == "https" || crate::network::proxy::loopback(&u))
+            }) {
+                return Err("an endpoint has credentials or a fragment");
+            }
+            return Err("the endpoint is neither HTTPS nor loopback HTTP");
+        }
+    }
+    Ok(())
 }
 /// The hosts a sign-in under `annotation` reaches first, each once, in the
 /// order ob reaches them: the authorization and token endpoints it gives, and
@@ -484,7 +498,7 @@ mod tests {
     }
     #[test]
     fn a_browser_sign_in_is_offered_only_with_an_authorization_endpoint_to_reach() {
-        let offers = |v: Value| super::offers_sign_in(&v);
+        let offers = |v: Value| super::sign_in(&v).is_ok();
         assert!(offers(serde_json::json!({
             "authorizationUrl": "https://auth.example.com/authorize",
             "tokenUrl": "https://auth.example.com/token"
@@ -493,6 +507,16 @@ mod tests {
         assert!(offers(serde_json::json!({
             "metadataUrl": "https://login.example.com/.well-known/openid-configuration"
         })));
+        // With only one endpoint, resolving the other would read metadata too.
+        assert!(!offers(serde_json::json!({
+            "authorizationUrl": "https://auth.example.com/authorize",
+            "metadataUrl": "http://login.example.com/meta"
+        })));
+        for host in ["localhost", "127.3.2.1", "[::1]"] {
+            assert!(offers(
+                serde_json::json!({"authorizationUrl": format!("http://{host}/authorize")})
+            ));
+        }
         // A client-credentials server gives a token endpoint and scopes only.
         assert!(!offers(serde_json::json!({
             "tokenUrl": "https://auth.example.com/token",
@@ -507,6 +531,42 @@ mod tests {
         })));
     }
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires a loopback listener"]
+    async fn browser_sign_in_reaches_a_loopback_http_authorization_endpoint() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let annotation = serde_json::json!({"authorizationUrl": format!("{origin}/authorize"), "tokenUrl":format!("{origin}/token")});
+        assert!(sign_in(&annotation).is_ok());
+        let server = Server::resolve(&annotation, &Client::default())
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        let url = example().authorization_url(&server);
+        let serve = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("GET /authorize?"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        };
+        let request = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(url)
+            .send();
+        let (_, response) = tokio::join!(serve, request);
+        assert_eq!(response.unwrap().status(), 200);
+        assert_eq!(
+            sign_in(&serde_json::json!({"authorizationUrl":"http://remote.test/auth"})),
+            Err("the endpoint is neither HTTPS nor loopback HTTP")
+        );
+    }
 
     fn example() -> Grant {
         Grant {

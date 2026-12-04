@@ -1001,7 +1001,7 @@ fn the_contested_hint_settles_the_contest() {
     let check = ["source", "pull", "c.json", "--check"];
     let r = s.ob(&check).code(1);
     assert!(
-        r.stderr.contains("\nhint: to settle schemas/Order, give each source's schema a name of its own in your editor, and split listOrders, which both bind\n"),
+        r.stderr.contains("\nhint: to settle schemas/Order, give each source's schema a name of its own in your editor, and split listOrders, which both bind. Use --prefix when first pulling a source to keep its names separate\n"),
         "{}",
         r.stderr
     );
@@ -1082,7 +1082,7 @@ fn a_source_prefix_survives_replacement_and_applies_to_new_operations() {
         &api("integer"),
         &["--pull", "--prefix", "billing_"],
     );
-    assert!(third.stderr.contains("sources billing and subscriptions both pull with the prefix billing_; give one of them another prefix"),"{}",third.stderr);
+    assert!(third.stderr.contains("sources billing and subscriptions both pull with the prefix billing_; use --prefix to give one of them another prefix"),"{}",third.stderr);
 }
 
 #[test]
@@ -1121,6 +1121,83 @@ fn a_bad_pull_prefix_names_its_origin_and_leaves_the_document_alone() {
         let r = s.ob(&["source", "pull", "doc", "--check"]).code(2);
         assert!(r.stderr.contains(at), "{}", r.stderr);
         assert_eq!(s.text("doc"), before);
+    }
+}
+
+#[test]
+fn duplicate_keys_name_the_member_in_its_source_format() {
+    let s = Session::new();
+    s.put("doc", BASE);
+    for (input, expected) in [
+        (
+            r#"{"Sound":1,"\u0053ound":2}"#,
+            r#"an object repeats a key "Sound""#,
+        ),
+        ("Sound: 1\n'Sound': 2", "a mapping repeats a key 'Sound'"),
+    ] {
+        s.put("description", input);
+        let result = s
+            .ob(&["source", "add", "doc", "s", "--from", "description"])
+            .code(2);
+        assert!(result.stderr.contains(expected), "{}", result.stderr);
+        assert!(result.stderr.contains("first at line 1, column"));
+    }
+}
+
+#[test]
+fn a_partial_pull_counts_the_files_and_gives_one_bundle_hint() {
+    let s = Session::new();
+    let description = json!({
+        "openapi": "3.1.0", "info": {"title":"Split", "version":"1"},
+        "paths": {
+            "/health": {"$ref":"paths.json#/health"},
+            "/docs": {"$ref":"paths/docs.json#/docs"},
+            "/ready": {"get":{"operationId":"ready","responses":{"204":{"description":"ready"}}}}
+        }
+    });
+    s.put_json("split.json", &description);
+    for location in [
+        &[][..],
+        &["--location", "https://example.test/openapi.json"],
+    ] {
+        s.put("doc", BASE);
+        let result = s
+            .ob(&[
+                &[
+                    "source",
+                    "add",
+                    "doc",
+                    "s",
+                    "--from",
+                    "split.json",
+                    "--pull",
+                ],
+                location,
+            ]
+            .concat())
+            .code(0);
+        assert!(
+            result
+                .stderr
+                .contains("the description refers to 2 files ob was not given"),
+            "{}",
+            result.stderr
+        );
+        assert_eq!(
+            result
+                .stderr
+                .matches("hint: bundle the description")
+                .count(),
+            1
+        );
+        for file in ["paths.json", "paths/docs.json"] {
+            assert!(
+                result
+                    .stderr
+                    .lines()
+                    .any(|line| line.starts_with("  ") && line.ends_with(file))
+            );
+        }
     }
 }
 

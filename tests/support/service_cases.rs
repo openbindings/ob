@@ -2447,7 +2447,7 @@ fn copyable_commands_name_standard_input_by_its_placeholder() {
 /// AL-047: a value's problems are capped as warnings are, ten in text
 /// and then how many more, with the ob validate command that lists them
 /// all for the value in a file; eleven show whole, as a line counting one
-/// would take its place. Inputs and outputs alike.
+/// would take its place. A withheld output lists every violation.
 #[test]
 fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
     let d = Dir::new();
@@ -2480,8 +2480,8 @@ fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
         1,
         "",
         &format!(
-            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}  and 3 more; ob validate echo --operation echo --output @FILE lists them all\n",
-            lines(10, "value")
+            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}hint: if the description has changed, ob source pull echo --check lists differences from the document\n",
+            lines(13, "value")
         ),
     );
 }
@@ -2498,7 +2498,7 @@ fn a_withheld_output_is_named_at_its_deepest_failing_location() {
         r#""output":{"anyOf":[{"type":"object","properties":{"satellites":{"type":"array","items":{"properties":{"orbit":{"properties":{"planet":{"type":"object"}}}}}}}},{"type":"string"}]}"#,
     );
     let galaxy = r#"{"satellites":[{"orbit":{"planet":null}}]}"#;
-    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: the value is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\n";
+    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: the value is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: if the description has changed, ob source pull echo --check lists differences from the document\n";
     d.run(&["invoke", "echo", "echo", "--input", galaxy], "")
         .exact(1, "", failed);
     d.run(
@@ -2568,7 +2568,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&[], "").exact(
         1,
         "1\n",
-        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
+        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\nhint: if the description has changed, ob source pull echo --check lists differences from the document\n",
     );
 }
 /// The first value from -, a pipe or a device is read and checked before the
@@ -2995,12 +2995,12 @@ fn every_binding_not_found_exits_2_and_a_consumed_operation_says_so() {
     d.invoke(&["notifications.send"]).exact(
         2,
         "",
-        "error: notifications.send has no bindings; the document only consumes it, through dependency assigneeNotifier (ERR_BINDING_NOT_FOUND)\n",
+        "error: notifications.send has no bindings; the document only consumes it, through dependency assigneeNotifier (ERR_BINDING_NOT_FOUND)\nhint: ob source pull tasks.obi.json binds it when a source offers it under one of its names\nhint: or write a binding for notifications.send in your editor; ob help obi shows the smallest binding\n",
     );
     d.invoke(&["notifications.send", "--frames"]).exact(
         2,
         "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_BINDING_NOT_FOUND\"}}\n",
-        "error: notifications.send has no bindings; the document only consumes it, through dependency assigneeNotifier (ERR_BINDING_NOT_FOUND)\n",
+        "error: notifications.send has no bindings; the document only consumes it, through dependency assigneeNotifier (ERR_BINDING_NOT_FOUND)\nhint: ob source pull tasks.obi.json binds it when a source offers it under one of its names\nhint: or write a binding for notifications.send in your editor; ob help obi shows the smallest binding\n",
     );
     fs::write(
         d.path("unbound.obi.json"),
@@ -3010,7 +3010,7 @@ fn every_binding_not_found_exits_2_and_a_consumed_operation_says_so() {
     d.run(&["invoke", "unbound.obi.json", "ping"], "").exact(
         2,
         "",
-        "error: ping has no bindings (ERR_BINDING_NOT_FOUND)\n",
+        "error: ping has no bindings (ERR_BINDING_NOT_FOUND)\nhint: ob source pull unbound.obi.json binds it when a source offers it under one of its names\nhint: or write a binding for ping in your editor; ob help obi shows the smallest binding\n",
     );
     for args in [
         &["createTask", "--binding", "listTasks.http"][..],
@@ -3333,13 +3333,24 @@ fn an_unknown_operation_lists_the_operations_there_are() {
     d.invoke(&["addNote"]).exact(
         2,
         "",
-        "error: no operation named \"addNote\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send (no binding)\n",
+        "error: no operation named \"addNote\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send (no binding)\nhint: ob source pull tasks.obi.json --check lists anything the sources leave out\n",
     );
     d.invoke(&["listTask"]).exact(
         2,
         "",
         "error: no operation named \"listTask\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean listTasks?\n",
     );
+    for sources in ["", r#","sources":{}"#] {
+        fs::write(
+            d.path("bare.obi.json"),
+            format!(r#"{{"openbindings":"0.2.0","operations":{{"read":{{}}}}{sources}}}"#),
+        )
+        .unwrap();
+        let missing = d.run(&["invoke", "bare.obi.json", "addNote"], "");
+        assert_eq!(missing.code, 2, "{}", missing.err);
+        assert!(missing.err.contains("ERR_OPERATION_NOT_FOUND"));
+        assert!(!missing.err.contains("ob source pull"));
+    }
 }
 /// When no operation has a binding, no call can reach one: ob invoke's
 /// list says so and gives compat's two ways to bind them, a pull and the

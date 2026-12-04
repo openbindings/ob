@@ -200,8 +200,9 @@ named proposal.
   unmatched    the source no longer offers a match for the entry
   unassessed   the source could not judge the entry
 
-Use --keep=bindings/<key> to record the source's proposal and keep
-the binding you adapted.
+Use --keep=bindings/<key> to keep an adapted binding. For a binding the
+source cannot assess, ob records the pull's observation. The check passes
+with "kept, not assessed" while that observation matches.
 
 --check writes nothing. A check can pass when you bind only part of
 a source. See 'ob help pulling-sources' for check results and proposals.
@@ -215,7 +216,8 @@ Options:
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)
-      --keep=<entry>           Keep a binding as adapted (repeatable)
+      --keep=<entry>           Keep an adapted or unassessed binding
+                               (repeatable)
       --apply[=<entry>]        Apply the proposals, or the named one:
                                bindings/<key>, schemas/<key> or
                                sources/<key> (repeatable)
