@@ -2878,7 +2878,9 @@ fn keep_hints_group_unrecorded_bindings_by_source_and_apply_takes_the_rest() {
     s.put("doc", &stored.to_string());
     assert_eq!(
         hint_lines(&["pull", "doc", "one", "--check"]),
-        ["hint: if you adapted the binding by hand, ob source pull doc one --keep=bindings/b keeps it as it is",]
+        [
+            "hint: if you adapted the binding by hand, ob source pull doc one --keep=bindings/b keeps it as it is",
+        ]
     );
 }
 
@@ -3114,9 +3116,17 @@ fn add_and_apply_take_the_labels_the_report_shows() {
         r.stderr
     );
     let listed = s.cmd(&["pull", "doc", "s", "--check"]).code(1).stdout;
-    for key in &keys {
+    for (i, key) in keys.iter().enumerate() {
         assert!(listed.contains(&format!("bindings/{key}: ")));
-        assert!(listed.contains(&format!("bindings/n{key}\n")));
+        assert_eq!(listed.contains(&format!("bindings/n{key}\n")), i < 10);
+    }
+    assert!(listed.contains("and 11 more; -F json lists them all"));
+    let full = s
+        .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+        .code(1)
+        .stdout;
+    for key in &keys {
+        assert!(full.contains(&format!("\"n{key}\"")));
     }
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
@@ -4637,12 +4647,12 @@ fn a_delegates_words_for_a_partial_read_follow_obs_after_a_colon() {
     s.put("doc", &doc("delegate@1").to_string());
     assert_eq!(
         s.cmd(&["pull", "doc", "d"]).code(0).stderr,
-        "d   delegate@1   read in part, through delegate d_test: only first page\nno change\n"
+        "d   delegate@1   read in part, through delegate d_test: only first page\nrecorded the partial pull for source d\n"
     );
     s.put("doc", &doc("test@1").to_string());
     assert_eq!(
         s.cmd(&["pull", "doc", "d"]).code(0).stderr,
-        "d   test@1   read in part: only first page\nno change\n"
+        "d   test@1   read in part: only first page\nrecorded the partial pull for source d\n"
     );
 }
 
