@@ -96,8 +96,9 @@ the source's kind matches operations by name. For a built-in OpenAPI
 kind, pull can follow a renamed schema through the references that
 already point to it. See 'ob help pulling-sources'.
 
-Removing a part works the same way. A source renamed or changed by hand
-starts with no stored context (ob context --help). To claim a shared
+Removing a part works the same way. Changing a source's key, kind or data
+detaches its stored context. Editing its description or pull settings
+keeps that context available (ob context --help). To claim a shared
 contract's operation for one of yours, add the contract's name to your
 operation's aliases; ob compat checks the claim.
 

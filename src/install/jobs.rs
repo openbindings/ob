@@ -206,7 +206,7 @@ pub(super) fn admit(
         };
         let missing = format!("missing {noun} {}", and(&missing));
         return Err(cannot_register(job, missing).hint(
-            "ob delegate --help lists each job's operation keys and the commands that copy them in"
+            "ob help delegation lists each job's operation keys and the commands that copy them in"
                 .into(),
         ));
     }

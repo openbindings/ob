@@ -85,9 +85,10 @@ warning. A refusal's finding at a value the change left as it was gives
 the file's line and column; one inside what the change wrote reads <doc>
 after the change, with its pointer. They refuse a file that declares no
 OpenBindings version, such as a package.json (exit 3): ob changes OBIs
-only, and ob init writes a new one. ob fmt can format a readable draft
-that declares a supported version. ob merge and ob source pull require
-conformant documents, including a pull requested by ob source add --pull.
+only, and ob init writes a new one. A readable draft that declares a
+supported version may break any other rule and still be changed. ob merge
+and ob source pull require conformant documents, including the pull that
+ob source add --pull runs.
 They warn, without refusing, when they make an example fail that passed
 before, or add one that fails. They refuse a file that changed after ob
 read it (exit 3, ERR_DOCUMENT_CHANGED), which is the last thing they

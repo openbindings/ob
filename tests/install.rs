@@ -680,7 +680,7 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     // No code outside R7's classes, and the hint that lists each job's keys
     // and the commands that copy them in, for a file as for standard input.
     let missing = "error: cannot register for pull: missing operation openbindings.kind-descriptor.describeKind; nothing was registered (ERR_DELEGATE)\n\
-         hint: ob delegate --help lists each job's operation keys and the commands that copy them in\n";
+         hint: ob help delegation lists each job's operation keys and the commands that copy them in\n";
     assert_eq!(text(&no.stderr), missing);
     s.file("-bridge.json", doc.to_string());
     let named = s.call(
@@ -994,7 +994,7 @@ fn an_admission_refusal_names_every_missing_operation() {
              openbindings.binding-invoker.preflightBinding, \
              openbindings.kind-descriptor.describeKind and \
              openbindings.kind-descriptor.listKinds; nothing was registered (ERR_DELEGATE)\n\
-             hint: ob delegate --help lists each job's operation keys"
+             hint: ob help delegation lists each job's operation keys"
         ),
         "{}",
         text(&refused.stderr)
