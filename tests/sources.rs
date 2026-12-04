@@ -1151,11 +1151,8 @@ fn a_partial_pull_counts_the_files_and_gives_one_bundle_hint() {
         "openapi": "3.1.0", "info": {"title":"Split", "version":"1"},
         "paths": {
             "/health": {"$ref":"paths.json#/health"},
-            "/docs": {"get": {"operationId":"listDocuments","responses":{
-                "200":{"description":"ok", "content":{"application/json":{
-                    "schema":{"$ref":"schemas/common.json#/Doc"}
-                }}}
-            }}}
+            "/docs": {"$ref":"paths/docs.json#/docs"},
+            "/ready": {"get":{"operationId":"ready","responses":{"204":{"description":"ready"}}}}
         }
     });
     s.put_json("split.json", &description);
@@ -1193,7 +1190,7 @@ fn a_partial_pull_counts_the_files_and_gives_one_bundle_hint() {
                 .count(),
             1
         );
-        for file in ["paths.json", "schemas/common.json"] {
+        for file in ["paths.json", "paths/docs.json"] {
             assert!(
                 result
                     .stderr

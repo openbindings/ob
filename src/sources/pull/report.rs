@@ -143,7 +143,7 @@ pub(super) fn render(
         }
         if let (Some(p), Some(entries)) = (&row.pulled, entries) {
             fields.extend(details(p, mode));
-            let files = unread(&p.report, add_files.unwrap_or_default());
+            let files = unread(&row.kind, &p.report, add_files.unwrap_or_default());
             // A delegate's pull says so on the source's line; the built-in
             // kind's line is the draft's (J11, J16).
             let through = match row.provider.as_deref() {
@@ -463,74 +463,37 @@ pub(super) fn completeness(report: &PullReport, through: &str, files: usize) -> 
     };
     format!("read in part{through}: {why}")
 }
-/// The files the description refers to that the pull could not read, as
-/// the built-in OpenAPI kinds' limitation names them (inventory-incomplete,
-/// whose requiredResources lists each URI), without the query or fragment
-/// messages hide; none for another kind's limitation.
-pub(super) fn unread(report: &PullReport, add_files: &[String]) -> Vec<String> {
-    let Some(details) = report
+/// The files identified by the OpenAPI inventory, loss and omission details
+/// and the files the loader reported at add, shown once by their public URLs.
+pub(super) fn unread(kind: &str, report: &PullReport, add_files: &[String]) -> Vec<String> {
+    let inventory = report
         .limitation()
-        .filter(|l| l.code().as_str() == Some("openbindings.openapi.inventory-incomplete"))
-        .and_then(|l| l.details())
-    else {
+        .filter(|l| l.code().as_str() == Some("openbindings.openapi.inventory-incomplete"));
+    if inventory.is_none() && !from::KINDS.contains(&kind) {
         return vec![];
+    }
+
+    let mut files: BTreeSet<_> = add_files.iter().cloned().collect();
+    let mut collect = |details: Option<JsonValue>| {
+        let Some(details) = details else { return };
+        let resources = details
+            .get("inventory")
+            .and_then(|inventory| inventory.get("requiredResources"))
+            .and_then(|resources| resources.elements());
+        for uri in resources.into_iter().flatten().filter_map(|v| v.as_str()) {
+            files.insert(text::public_url(uri).into_owned());
+        }
     };
-    let uris = details
-        .get("inventory")
-        .and_then(|inventory| inventory.get("requiredResources"))
-        .and_then(|resources| resources.elements())
-        .into_iter()
-        .flatten()
-        .filter_map(|uri| uri.as_str().map(|uri| text::public_url(uri).into_owned()));
-    let mut files: BTreeSet<String> = uris.chain(add_files.iter().cloned()).collect();
+    collect(inventory.and_then(|l| l.details()));
     for entry in report.added() {
         for loss in entry.lossy().into_iter().flatten() {
-            if let Some(message) = loss.message().as_str() {
-                loss_resources(message, &mut files);
-            }
+            collect(loss.details());
         }
     }
     for entry in report.omitted().into_iter().flatten() {
-        if let Some(message) = entry.message().as_str() {
-            loss_resources(message, &mut files);
-        }
+        collect(entry.details());
     }
     files.into_iter().collect()
-}
-
-/// The pinned adapter includes the inventory URIs in details, but gives
-/// the additional resource lists in loss messages only (Needs::sentence).
-/// Read just those lists. Relative references there are JSON strings.
-fn loss_resources(message: &str, files: &mut BTreeSet<String>) {
-    let mut add = |uri: &str| {
-        let file = text::public_url(uri);
-        if !file.is_empty() {
-            files.insert(file.into_owned());
-        }
-    };
-    const ABSOLUTE: &str = "Its references name resources this implementation was not given, and it fetches none (OA31-016, OA31-020): ";
-    if let Some((_, list)) = message.rsplit_once(ABSOLUTE) {
-        let list = list
-            .split_once(". ")
-            .map_or(list.strip_suffix('.').unwrap_or(list), |(uris, _)| uris);
-        for uri in list.split(", ") {
-            if fluent_uri::Uri::parse(uri).is_ok() {
-                add(uri);
-            }
-        }
-    }
-    const RELATIVE: &str = "Its relative references need a base the source does not give without a location, so they cannot be resolved (OA31-020): ";
-    if let Some((_, mut list)) = message.rsplit_once(RELATIVE) {
-        loop {
-            let mut values = serde_json::Deserializer::from_str(list).into_iter::<String>();
-            let Some(Ok(uri)) = values.next() else { break };
-            add(&uri);
-            let Some(rest) = list[values.byte_offset()..].strip_prefix(", ") else {
-                break;
-            };
-            list = rest;
-        }
-    }
 }
 /// The additions of the pull and of a pull run again after applying.
 fn additions(p: &Pulled) -> impl Iterator<Item = &Additions> {

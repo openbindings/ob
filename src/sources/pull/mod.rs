@@ -346,15 +346,7 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
         }
         match command.observe(kind, key, &proof, Run::First(explicit)) {
             Ok(observed) => {
-                let mut pulled = stage(
-                    key,
-                    observed,
-                    m,
-                    &rows,
-                    &mut remaining,
-                    &mut row.records,
-                    &mut pending,
-                )?;
+                let mut pulled = stage(&mut row, observed, m, &rows, &mut remaining, &mut pending)?;
                 if flag(m, "check") {
                     pulled.meets = meets(&pulled.report, &doc, key, &mut reach)?;
                     status = status.and(verdict(&pulled));
@@ -598,12 +590,11 @@ fn offers(m: &ArgMatches) -> String {
 }
 /// What the run keeps of one pull.
 fn stage(
-    key: &str,
+    row: &mut Row,
     observed: Observed,
     m: &ArgMatches,
     prior: &[Row],
     remaining: &mut usize,
-    records: &mut kept::Records,
     pending: &mut BTreeSet<String>,
 ) -> Result<Pulled> {
     let Observed {
@@ -619,7 +610,7 @@ fn stage(
     reserve(remaining, schemas.bytes())?;
     let report = result.report();
     if flag(m, "prune") && !report.is_complete() {
-        let error = incomplete(key, &report);
+        let error = incomplete(row, &report);
         // The hint describes the command with --prune omitted. Only a pull
         // without --add can name several sources.
         let mut without_prune = m.clone();
@@ -642,7 +633,9 @@ fn stage(
     let mut additions = Additions::select(&result, full.document(), m)?;
     let proposals = proposal::offered(&report, full.document());
     additions.find_unneeded(&report, full.document(), &proposals);
-    let kept = records.compare(pending, &report, &proposals, full.document())?;
+    let kept = row
+        .records
+        .compare(pending, &report, &proposals, full.document())?;
     let selective_snapshot =
         if !proposals.is_empty() && !many(m, "apply").is_empty() && additions.has_unselected() {
             reserve(remaining, full.document().as_bytes().len())?;
@@ -1218,16 +1211,16 @@ fn form(schema: Option<JsonValue>, data: Option<JsonRef<'_>>) -> Option<Form> {
 /// --prune needs a complete pull: the refusal of one that is not, naming
 /// each thing missing from it (the Source Puller's complete pull), as the
 /// report's rows and warnings name them.
-fn incomplete(key: &str, report: &PullReport) -> Error {
+fn incomplete(row: &Row, report: &PullReport) -> Error {
     let mut error = Error::refuse(format!(
         "cannot prune {}: the pull is not complete; nothing was written",
-        text::visible(key)
+        text::visible(&row.key)
     ));
     if report.limitation().is_some() {
         error = error.detail(report::completeness(
             report,
             "",
-            report::unread(report, &[]).len(),
+            report::unread(&row.kind, report, &[]).len(),
         ));
     }
     for entry in report.existing().into_iter().flatten() {

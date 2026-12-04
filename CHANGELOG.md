@@ -240,8 +240,9 @@ and is not kept.
   It masks values under the same rules as response excerpts. A successful
   cross-origin redirect names both origins on standard error.
 - Pull text shows the first ten added operations and groups notes about
-  operation IDs. A split description gets one bundle warning naming the files
-  the loader and the pull found. Conflicting sources get a prefix hint.
+  operation IDs. A split description gets one bundle warning for the files
+  named by the loader and in the pull's inventory, loss and omission details.
+  Conflicting sources get a prefix hint.
   The hint to keep a binding names the hand edit it is meant for.
 - Source ingestion names duplicate keys and both locations.
 

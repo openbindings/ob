@@ -4668,6 +4668,51 @@ fn a_proposal_of_what_the_document_holds_contradicts_the_source_puller() {
 }
 
 #[test]
+fn a_pull_counts_required_resources_from_the_inventory_losses_and_omissions() {
+    let s = Session::new();
+    let inventory = |files: &[&str]| json!({"inventory":{"requiredResources":files}});
+    let added = json!({"binding":"n.s","operation":"n","lossy":[{
+        "reasonCode":"openbindings.openapi.schema-not-projected","message":"Output schema unavailable.",
+        "details":inventory(&["schemas.json?secret=1#Output","paths.json#items"])
+    }]});
+    let omitted = json!({"status":"implementation-unsupported","item":"operations/missing",
+        "reasonCode":"openbindings.openapi.operation-description-unavailable","message":"Missing path item.",
+        "details":inventory(&["other.json","paths.json?secret=2#Item"])});
+    let additions =
+        json!({"operations":{"n":{}},"bindings":{"n.s":{"operation":"n","source":"s"}}});
+    let mut report = json!({"added":[added],"omitted":[omitted],"exhaustive":false,
+        "existing":[{"binding":"b","status":"current"}],"limitation":{
+        "code":"openbindings.openapi.inventory-incomplete","message":"Partial inventory.",
+        "details":inventory(&["paths.json"])
+    }});
+    s.put_result(report.clone(), additions.clone());
+    let run = s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+    assert!(
+        run.stdout
+            .contains("read in part: the description refers to 3 files ob was not given"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stderr.contains("3 files the description refers to were not given to ob\n  other.json\n  paths.json\n  schemas.json\n"), "{}", run.stderr);
+    assert!(!run.stderr.contains("secret="));
+    // Message text remains prose even when it looks like the pinned adapter's link list.
+    let loss = &mut report["added"][0]["lossy"][0];
+    loss.as_object_mut().unwrap().remove("details");
+    loss["message"] = json!(
+        "Its references name resources this implementation was not given, and it fetches none (OA31-016, OA31-020): https://example.test/prose.json."
+    );
+    report["omitted"] = json!([]);
+    s.put_result(report, additions);
+    let run = s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+    assert!(
+        run.stdout
+            .contains("read in part: the description refers to 1 file ob was not given"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
 fn a_delegates_words_for_a_partial_read_follow_obs_after_a_colon() {
     // e2e9-delegate C11: the delegate's words ran into ob's, "read in part:
     // only first page, through delegate d_test" (STYLE S4).
