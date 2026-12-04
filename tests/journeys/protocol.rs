@@ -40,7 +40,7 @@ fn a_failure_shows_the_resolved_request_path_and_masks_sent_values() {
     );
     let path = "/api/v1/api.artic.edu/api/v1/items";
     host.expect(
-        Wire::new("GET", &format!("{path}?page=7&label={LABEL}"), "*/*"),
+        Wire::new("GET", format!("{path}?page=7&label={LABEL}"), "*/*"),
         Reply::new(404, "unknown path"),
     );
     let report = call(
