@@ -185,6 +185,22 @@ pub(super) fn render(
                     ));
                 }
             }
+            let shared: BTreeSet<_> = p
+                .proposals
+                .iter()
+                .filter(|q| q.label.starts_with("schemas/"))
+                .flat_map(|q| &q.affected)
+                .filter(|a| a.through.iter().any(|s| s != &row.key))
+                .map(|a| a.operation.as_str())
+                .collect();
+            if !shared.is_empty()
+                && added(p).iter().any(|(a, _)| {
+                    a.reused() && a.operation().as_str().is_some_and(|op| shared.contains(op))
+                })
+            {
+                notes.hint(format!("use --prefix when first pulling source {} to give its operations and schemas their own names",
+                    text::shell(&row.key)));
+            }
             shared_prefix_hints(doc, row, p, &mut prefix_reach, &mut notes)?;
         }
         sources.push(Json::Object(fields));
@@ -282,7 +298,7 @@ fn shared_prefix_hints(
             {
                 let mut keys = [row.key.as_str(), owner];
                 keys.sort_unstable();
-                notes.hint(format!("sources {} and {} both pull with the prefix {prefix}; give one of them another prefix",text::visible(keys[0]),text::visible(keys[1])));
+                notes.hint(format!("sources {} and {} both pull with the prefix {prefix}; use --prefix to give one of them another prefix",text::visible(keys[0]),text::visible(keys[1])));
             }
         }
     }
@@ -1066,7 +1082,10 @@ impl Contested {
             } else {
                 "several sources"
             };
-            split = format!(", and split {}, which {bind} bind", few(&operations));
+            split = format!(
+                ", and split {}, which {bind} bind. Use --prefix when first pulling a source to keep its names separate",
+                few(&operations)
+            );
         }
         Some(format!(
             "to settle {}, give each source's schema a name of its own in your editor{split}",

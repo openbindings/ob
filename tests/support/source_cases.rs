@@ -4889,7 +4889,10 @@ fn the_contested_hint_names_the_operations_to_split() {
         "schemas":{"Item":{"type":"integer"},"Order":{"type":"integer"},"Page":{"items":to("Order")},"User":{}},
         "sources":{"a":source(&["Order"], "string", &["la", "ga", "ua"], &[]),"b":source(&["Order"], "boolean", &["lb", "ub"], &[])},
         "bindings":{"la":{"source":"a","operation":"listOrders"},"lb":{"source":"b","operation":"listOrders"},"ga":{"source":"a","operation":"getOrder"},"ua":{"source":"a","operation":"getUser"},"ub":{"source":"b","operation":"getUser"}}});
-    let both = hint("schemas/Order", ", and split listOrders, which both bind");
+    let both = hint(
+        "schemas/Order",
+        ", and split listOrders, which both bind. Use --prefix when first pulling a source to keep its names separate",
+    );
     for (args, code) in [
         (&["--check"][..], 1),
         (&[], 0),
@@ -4905,7 +4908,7 @@ fn the_contested_hint_names_the_operations_to_split() {
         json!({"source":"b","operation":"getOrder"});
     let split = hint(
         "schemas/Order",
-        ", and split getOrder and listOrders, which both bind",
+        ", and split getOrder and listOrders, which both bind. Use --prefix when first pulling a source to keep its names separate",
     );
     for (args, code) in [(&["--check"][..], 1), (&[], 0)] {
         let stderr = said(&reused, args, code);
@@ -4937,7 +4940,7 @@ fn the_contested_hint_names_the_operations_to_split() {
     let stderr = said(&doc, &["--check"], 1);
     let several = hint(
         "schemas/Order and schemas/Item",
-        ", and split item1, item2, item3 and 1 more, which several sources bind",
+        ", and split item1, item2, item3 and 1 more, which several sources bind. Use --prefix when first pulling a source to keep its names separate",
     );
     assert!(stderr.contains(&several), "{stderr}");
     assert_eq!(stderr.matches("to settle").count(), 1, "{stderr}");

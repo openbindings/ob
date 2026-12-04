@@ -1001,7 +1001,7 @@ fn the_contested_hint_settles_the_contest() {
     let check = ["source", "pull", "c.json", "--check"];
     let r = s.ob(&check).code(1);
     assert!(
-        r.stderr.contains("\nhint: to settle schemas/Order, give each source's schema a name of its own in your editor, and split listOrders, which both bind\n"),
+        r.stderr.contains("\nhint: to settle schemas/Order, give each source's schema a name of its own in your editor, and split listOrders, which both bind. Use --prefix when first pulling a source to keep its names separate\n"),
         "{}",
         r.stderr
     );
@@ -1082,7 +1082,7 @@ fn a_source_prefix_survives_replacement_and_applies_to_new_operations() {
         &api("integer"),
         &["--pull", "--prefix", "billing_"],
     );
-    assert!(third.stderr.contains("sources billing and subscriptions both pull with the prefix billing_; give one of them another prefix"),"{}",third.stderr);
+    assert!(third.stderr.contains("sources billing and subscriptions both pull with the prefix billing_; use --prefix to give one of them another prefix"),"{}",third.stderr);
 }
 
 #[test]
