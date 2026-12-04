@@ -651,8 +651,8 @@ fn full_widths<const N: usize>(rows: &[[String; N]]) -> Vec<usize> {
         .collect()
 }
 /// Whether stored context still matches its source's entry, so a call uses it.
-pub(super) enum Freshness {
-    Current,
+pub(super) enum Freshness<'a> {
+    Current(&'a openbindings::Document),
     /// No call uses it: the document is gone, or no longer has the source,
     /// or the source has another kind or data.
     Stale,
@@ -660,19 +660,19 @@ pub(super) enum Freshness {
     /// read tells nothing.
     Unknown,
 }
-impl Freshness {
+impl Freshness<'_> {
     fn stale(&self) -> Option<bool> {
         match self {
-            Self::Current => Some(false),
+            Self::Current(_) => Some(false),
             Self::Stale => Some(true),
             Self::Unknown => None,
         }
     }
 }
-pub(super) fn freshness(
+pub(super) fn freshness<'a>(
     record: &Key,
-    documents: &mut HashMap<String, Option<Loaded>>,
-) -> Freshness {
+    documents: &'a mut HashMap<String, Option<Loaded>>,
+) -> Freshness<'a> {
     if obi::is_url(&record.document) {
         return Freshness::Unknown;
     }
@@ -702,7 +702,7 @@ pub(super) fn freshness(
         return Freshness::Stale;
     };
     match Key::new(&record.document, &record.source, kind, entry.get("data")) {
-        Ok(current) if current.same_entry(record) => Freshness::Current,
+        Ok(current) if current.same_entry(record) => Freshness::Current(root),
         Ok(_) => Freshness::Stale,
         Err(_) => Freshness::Unknown,
     }
@@ -745,7 +745,7 @@ fn list(
             ));
         }
         let choices: Vec<_> = (choices.iter())
-            .map(|(operation, choice)| (quoted(operation), masked(choice.value().value().view())))
+            .map(|(operation, choice)| (operation.clone(), masked(choice.value().value().view())))
             .collect();
         (record, names, masked(c.value().value().view()), choices)
     };
@@ -772,24 +772,50 @@ fn list(
     let rows: Vec<_> = rows
         .into_iter()
         .map(|(record, names, masked, choices)| {
-            let stale = freshness(&record, &mut documents).stale();
-            (record, names, masked, choices, stale)
+            let freshness = freshness(&record, &mut documents);
+            let mut gone = Vec::new();
+            if let Freshness::Current(doc) = freshness {
+                let ops = doc.value().get("operations");
+                gone.extend(
+                    choices
+                        .iter()
+                        .filter(|(op, _)| ops.and_then(|m| m.get(op)).is_none())
+                        .map(|(op, _)| op.clone()),
+                );
+            }
+            (record, names, masked, choices, freshness.stale(), gone)
         })
         .collect();
     let mut out = crate::output::stdout();
     if json {
-        let entries = rows.iter().map(|(record, _, masked, choices, stale)| {
-            let mut fields = vec![
-                ("document", Json::string(record.document.as_str())),
-                ("source", Json::string(record.source.as_str())),
-                ("context", masked.clone()),
-            ];
-            if !choices.is_empty() {
-                fields.push(("choices", Json::Members(choices.clone())));
-            }
-            fields.extend(stale.map(|s| ("stale", Json::Bool(s))));
-            Json::Object(fields)
-        });
+        let entries = rows
+            .iter()
+            .map(|(record, _, masked, choices, stale, gone)| {
+                let mut fields = vec![
+                    ("document", Json::string(record.document.as_str())),
+                    ("source", Json::string(record.source.as_str())),
+                    ("context", masked.clone()),
+                ];
+                if !choices.is_empty() {
+                    fields.push((
+                        "choices",
+                        Json::Members(
+                            choices
+                                .iter()
+                                .map(|(op, value)| (quoted(op), value.clone()))
+                                .collect(),
+                        ),
+                    ));
+                }
+                if !gone.is_empty() {
+                    fields.push((
+                        "staleChoices",
+                        Json::Array(gone.iter().map(Json::string).collect()),
+                    ));
+                }
+                fields.extend(stale.map(|s| ("stale", Json::Bool(s))));
+                Json::Object(fields)
+            });
         crate::json::write_list(&mut out, "contexts", entries, warnings).map_err(Error::output)?;
     } else {
         let mut table = vec![[
@@ -798,14 +824,24 @@ fn list(
             "MEMBERS".into(),
             "STALE".into(),
         ]];
-        for (record, members, _, _, stale) in &rows {
+        for (record, members, _, _, stale, gone) in &rows {
             let members = members.clone();
             // Every record says whether it still applies, and one ob cannot
             // judge says so rather than passing for current.
             let stale = match stale {
-                Some(true) => "yes",
-                Some(false) => "no",
-                None => "not checked",
+                Some(false) if !gone.is_empty() => format!(
+                    "choices for {}",
+                    text::series(
+                        &gone
+                            .iter()
+                            .map(|op| text::visible(op).into_owned())
+                            .collect::<Vec<_>>(),
+                        "and"
+                    )
+                ),
+                Some(true) => "yes".into(),
+                Some(false) => "no".into(),
+                None => "not checked".into(),
             };
             table.push([
                 text::visible(&as_typed(&record.document)).into_owned(),
@@ -815,7 +851,7 @@ fn list(
                 } else {
                     members
                 },
-                stale.into(),
+                stale,
             ]);
         }
         let widths = full_widths(&table);
