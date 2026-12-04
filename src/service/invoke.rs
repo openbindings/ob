@@ -747,6 +747,7 @@ fn selection_error(
             // bindings, as a choice among several gives it.
             if all.is_empty() {
                 err.message.push_str(&format!("; {key} has no bindings"));
+                err.hints = crate::compare::bind(opts.doc, &[op.key()]);
             } else {
                 err.hints = next_calls(registry, op, &all, opts, named);
             }
@@ -770,6 +771,7 @@ fn selection_error(
                 .push(format!("did you mean {}?", text::visible(key)));
         } else if all.is_empty() {
             err.message.push_str(&format!("; {key} has no bindings"));
+            err.hints = crate::compare::bind(opts.doc, &[op.key()]);
         } else {
             // With no close match, the error lists what there is to name.
             err.details = binding_rows(registry, &all);
@@ -825,9 +827,11 @@ fn selection_error(
         };
         let mut err = Error::new(NO_BINDING, code, message);
         err.details = details;
-        if !all.is_empty() {
-            err.hints = next_calls(registry, op, &all, opts, named);
-        }
+        err.hints = if all.is_empty() {
+            crate::compare::bind(opts.doc, &[op.key()])
+        } else {
+            next_calls(registry, op, &all, opts, named)
+        };
         return err;
     }
     let candidates: Vec<_> = all
