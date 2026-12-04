@@ -4,6 +4,42 @@ fn description(version: &str, paths: Value) -> Value {
     json!({"openapi":version,"info":{"title":"Test","version":"1"},"paths":paths})
 }
 
+#[test]
+fn keep_an_unassessed_failure_output_until_a_judged_member_changes() {
+    let s = Session::new();
+    let responses = json!({"200":{"description":"ok","content":{"application/json":{"schema":{"type":"array"}}}},
+                           "404":{"description":"absent","content":{"application/json":{"schema":{"type":"object"}}}}});
+    let api = description(
+        "3.1.0",
+        json!({"/list":{"get":{"operationId":"listThings","responses":responses}}}),
+    );
+    let doc = json!({"openbindings":"0.2.0","sources":{"api":{"kind":KIND,"data":{"document":api}}},
+        "bindings":{"listThings.api":{"operation":"listThings","source":"api","data":{"path":"/list","method":"get","input":{},"failure":["404"]}}},
+        "operations":{"listThings":{"input":{"type":"object","properties":{},"additionalProperties":false},
+                                   "output":{"anyOf":[{"type":"array"},{"type":"object"}]}}}});
+    s.put_json("doc", &doc);
+    let pull = |args: &[&str]| s.ob(&[&["source", "pull", "doc", "api"][..], args].concat());
+    pull(&["--keep=listThings.api"]).code(0);
+    let checked = pull(&["--check", "-F", "json"]).code(0);
+    let report: Value = serde_json::from_str(&checked.stdout).unwrap();
+    assert_eq!(
+        report["sources"][0]["kept"][0],
+        json!({"entry":"bindings/listThings.api","matches":true,"note":"kept, not assessed"})
+    );
+    assert!(
+        pull(&["--check"])
+            .code(0)
+            .stdout
+            .contains("kept, not assessed")
+    );
+    pull(&["--prune"]).code(3);
+    let mut changed = s.json("doc");
+    changed["sources"]["api"]["data"]["document"]["paths"]["/list"]["get"]["parameters"] =
+        json!([{"name":"page","in":"query","required":true,"schema":{"type":"integer"}}]);
+    s.put_json("doc", &changed);
+    pull(&["--check"]).code(1);
+}
+
 fn browse_location() -> Value {
     let service = description(
         "3.0.3",
@@ -317,14 +353,15 @@ fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output
         "openbindings.openapi.only-unjudged-members"
     );
     assert!(!entry["message"].as_str().unwrap().contains("check passes"));
+    assert_eq!(s.text("doc"), before);
+    run(&["--keep=getFacets.catalog"]).code(0);
     assert!(
-        run(&["--keep=getFacets.catalog"])
-            .code(3)
-            .stderr
-            .contains("unassessed")
+        run(&["--check"])
+            .code(0)
+            .stdout
+            .contains("kept, not assessed")
     );
     run(&["--prune"]).code(3);
-    assert_eq!(s.text("doc"), before);
 }
 
 #[test]

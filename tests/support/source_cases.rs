@@ -1050,6 +1050,35 @@ fn a_check_that_reads_no_source_says_it_checked_nothing() {
     );
 }
 #[test]
+fn changed_observations_fail_a_kept_binding() {
+    let s = Session::new();
+    let entry =
+        json!({"binding":"b","status":"unassessed","reasonCode":"limit","message":"not read"});
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[entry]}),
+        json!({}),
+    );
+    s.cmd(&["pull", "doc", "s", "--keep=b"]).code(0);
+    let original = s.doc();
+    for (field, value) in [
+        ("message", json!("other")),
+        ("reasonCode", json!("gone")),
+        ("details", json!({"limit":2})),
+        ("references", json!(["schemas/Missing"])),
+    ] {
+        let mut doc = original.clone();
+        doc["sources"]["s"]["data"]["result"]["report"]["existing"][0][field] = value;
+        s.put("doc", &doc.to_string());
+        assert!(
+            s.cmd(&["pull", "doc", "s", "--check"])
+                .code(1)
+                .stdout
+                .contains("the pull's observation differs")
+        );
+    }
+}
+
+#[test]
 fn prune_and_check_use_the_role_completeness_test() {
     let s = Session::new();
     let removed =

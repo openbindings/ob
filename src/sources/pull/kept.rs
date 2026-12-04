@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) enum Comparison {
     Known(bool),
+    Observation(bool),
     Unknown(String),
 }
 
@@ -74,16 +75,22 @@ impl Records {
                 continue;
             }
             let Some(openbindings_source_pull::Proposal::Binding(b)) = e.proposal() else {
-                if requested && e.status() == ExistingStatus::Unassessed {
-                    let mut error = Error::refuse(format!(
-                        "--keep cannot keep bindings/{}: the binding is {} and the pull offers no binding proposal to record",
-                        text::visible(&name),
-                        e.status().as_str()
-                    ));
-                    if let Some(message) = e.message() {
-                        error = error.detail(text::visible(&word(message)).into_owned());
+                if e.status() == ExistingStatus::Unassessed {
+                    let raw = e.value().value();
+                    let fields = ["status", "reasonCode", "message", "details", "references"]
+                        .into_iter()
+                        .filter_map(|field| Some((field.to_owned(), raw.get(field)?.to_owned())))
+                        .collect();
+                    let digest =
+                        format!("observation:{}", crate::service::proposal_digest(&fields));
+                    if requested {
+                        self.saved.insert(name.clone(), digest.clone());
                     }
-                    return Err(error);
+                    kept.insert(
+                        format!("bindings/{name}"),
+                        Comparison::Observation(self.saved.get(&name) == Some(&digest)),
+                    );
+                    continue;
                 }
                 if requested {
                     return Err(Error::usage(format!(

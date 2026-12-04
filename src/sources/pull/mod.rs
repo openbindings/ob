@@ -1328,8 +1328,13 @@ fn verdict(pull: &Pulled) -> Status {
                     _ => Status::No,
                 },
                 ExistingStatus::Unmatched if complete => Status::No,
-                ExistingStatus::Unassessed if only_unjudged_members(&row) => Status::Done,
-                ExistingStatus::Unmatched | ExistingStatus::Unassessed => Status::NoVerdict,
+                ExistingStatus::Unassessed => match kept_match(pull, &row) {
+                    Some(Comparison::Observation(true)) => Status::Done,
+                    Some(Comparison::Observation(false)) => Status::No,
+                    _ if only_unjudged_members(&row) => Status::Done,
+                    _ => Status::NoVerdict,
+                },
+                ExistingStatus::Unmatched => Status::NoVerdict,
                 ExistingStatus::Current => Status::Done,
             })
         },

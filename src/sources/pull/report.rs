@@ -415,7 +415,7 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
             .existing()
             .into_iter()
             .flatten()
-            .filter(only_unjudged_members)
+            .filter(|e| only_unjudged_members(e) && kept_match(p, e).is_none())
             .map(|entry| format!("bindings/{}", proposal::target(&entry).1))
             .collect();
         if !passed.is_empty() {
@@ -424,13 +424,17 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
     }
     let kept: Vec<_> = kept_proposals(p)
         .map(|(label, matches)| {
-            Json::Object(vec![
-                ("entry", Json::string(label)),
-                match matches {
-                    Comparison::Known(value) => ("matches", Json::Bool(*value)),
-                    Comparison::Unknown(reason) => ("reason", Json::string(reason)),
-                },
-            ])
+            let mut fields = vec![("entry", Json::string(label))];
+            fields.push(match matches {
+                Comparison::Known(value) | Comparison::Observation(value) => {
+                    ("matches", Json::Bool(*value))
+                }
+                Comparison::Unknown(reason) => ("reason", Json::string(reason)),
+            });
+            if let Comparison::Observation(true) = matches {
+                fields.push(("note", Json::string("kept, not assessed")));
+            }
+            Json::Object(fields)
         })
         .collect();
     if !kept.is_empty() {
@@ -736,13 +740,18 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
     {
         detail.push_str(&format!(" ({})", word(code)));
     }
-    if mode == Mode::Check && only_unjudged_members(e) {
+    if mode == Mode::Check && only_unjudged_members(e) && !p.kept.contains_key(&label) {
         detail.push_str("; check passes for this binding");
     }
     let Some(matches) = p.kept.get(&label) else {
         return Some((e.status().as_str(), detail));
     };
     let status = match matches {
+        Comparison::Observation(true) => return Some(("kept, not assessed", detail)),
+        Comparison::Observation(false) => {
+            detail.push_str("; the pull's observation differs from the one kept");
+            return Some(("stale", detail));
+        }
         Comparison::Known(true) => {
             detail.push_str("; the proposal matches the one kept");
             "kept"
@@ -844,7 +853,10 @@ impl Totals {
         }
         self.pruned += p.pruned.len();
         let kept = kept_proposals(p)
-            .filter(|(_, matches)| bare_apply || matches!(matches, Comparison::Known(true)))
+            .filter(|(_, matches)| {
+                !matches!(matches, Comparison::Observation(_))
+                    && (bare_apply || matches!(matches, Comparison::Known(true)))
+            })
             .count();
         self.kept += kept;
         self.left += p.proposals.len() - p.applied.len() - kept;
@@ -860,7 +872,11 @@ impl Totals {
                     self.unmatched += 1;
                     self.unmatched_other |= map != "bindings";
                 }
-                ExistingStatus::Unassessed => self.unassessed += 1,
+                ExistingStatus::Unassessed => match super::kept_match(p, &e) {
+                    Some(Comparison::Observation(true)) => self.kept += 1,
+                    Some(Comparison::Observation(false)) => self.stale += 1,
+                    _ => self.unassessed += 1,
+                },
                 _ => {}
             }
         }
