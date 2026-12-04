@@ -16,6 +16,9 @@ and is not kept.
 
 ### Added
 
+- CI replays OpenAPI journeys against local recording services on Linux,
+  macOS and Windows. The suite checks the CLI reports, requests and stored
+  credential isolation. Set `OB_JOURNEYS_BIN` to replay a pinned binary.
 - `ob source pull --keep=<entry>` records the source's proposal for a binding
   adapted by hand. Later checks pass that binding while its proposal matches.
   Plain `--apply` leaves a kept binding in place even when its proposal changes.
