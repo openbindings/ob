@@ -36,7 +36,7 @@ pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), &'static st
     let given = |key| annotation.get(key).and_then(Value::as_str);
     let url = given("authorizationUrl")
         .or_else(|| given("metadataUrl"))
-        .ok_or("the challenge gives no authorization or metadata endpoint")?;
+        .ok_or("the scheme gives no authorization or metadata endpoint")?;
     for value in std::iter::once(url).chain(given("tokenUrl")) {
         if endpoint(Some(value)).is_err() {
             if Url::parse(value).is_ok_and(|u| {
@@ -45,7 +45,7 @@ pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), &'static st
             }) {
                 return Err("an endpoint has credentials or a fragment");
             }
-            return Err("the endpoint needs HTTPS or loopback HTTP");
+            return Err("the endpoint is neither HTTPS nor loopback HTTP");
         }
     }
     Ok(())
@@ -551,7 +551,7 @@ mod tests {
         assert_eq!(response.unwrap().status(), 200);
         assert_eq!(
             sign_in(&serde_json::json!({"authorizationUrl":"http://remote.test/auth"})),
-            Err("the endpoint needs HTTPS or loopback HTTP")
+            Err("the endpoint is neither HTTPS nor loopback HTTP")
         );
     }
 

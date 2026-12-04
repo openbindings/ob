@@ -1089,13 +1089,12 @@ async fn property(
         let annotation: serde_json::Value = serde_json::from_str(ann.text()).unwrap_or_default();
         let annotation = &annotation;
         if let Err(why) = oauth::sign_in(annotation) {
-            if let Some(url) = annotation.get("tokenUrl").and_then(|v| v.as_str()) {
-                writeln!(
-                    crate::output::stderr(),
-                    "  a token comes from {}",
-                    text::public_url(url)
-                )?;
-            }
+            let provider = annotation
+                .get("tokenUrl")
+                .and_then(|v| v.as_str())
+                .map(text::public_url)
+                .unwrap_or_else(|| "the service's authorization provider".into());
+            writeln!(crate::output::stderr(), "  a token comes from {provider}")?;
             writeln!(
                 crate::output::stderr(),
                 "  browser sign-in is unavailable: {why}"

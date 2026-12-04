@@ -671,6 +671,43 @@ fn an_election_given_with_context_is_never_replaced() {
 /// choices, which ob context list names.
 #[cfg(unix)]
 #[test]
+fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
+    let d = Dir::new();
+    d.api(&[
+        ("ask", "secured:tokenOnly"),
+        ("remote", "secured:remoteHttp"),
+    ]);
+    for (op, provider, reason) in [
+        (
+            "ask",
+            "https://auth.test/token",
+            "the scheme gives no authorization or metadata endpoint",
+        ),
+        (
+            "remote",
+            "the service's authorization provider",
+            "the endpoint is neither HTTPS nor loopback HTTP",
+        ),
+    ] {
+        let report = terminal(
+            &d,
+            &["invoke", "api", op, "--preflight"],
+            &[("not echoed):", "good-private"), ("[Y/n] ", "n")],
+        );
+        assert_eq!(report.code, 0, "{}", report.err);
+        assert!(
+            report.err.contains(&format!(
+                "  a token comes from {provider}\n  browser sign-in is unavailable: {reason}\n"
+            )),
+            "{}",
+            report.err
+        );
+        assert!(!report.err.contains("private-query") && !report.err.contains("open a browser"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_choice_is_stored_for_its_operation_and_offered_where_it_fits() {
     let d = Dir::new();
     d.api(&[
