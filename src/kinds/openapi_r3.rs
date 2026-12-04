@@ -139,8 +139,14 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                     what: "the native HTTP request: path, query, header, cookie and body".into(),
                 })
             }))
-            .with_refusal_reason(Rc::new(move |request, input| {
-                match explain.pre_request(request, input) {
+            .with_refusal_reason(Rc::new(move |request, check| {
+                let result = match check {
+                    super::RefusalCheck::Preflight(control) => {
+                        explain.preflight_details(request, control)
+                    }
+                    super::RefusalCheck::Invocation(input) => explain.pre_request(request, input),
+                };
+                match result {
                     Ok(PreRequest::Refused(reason)) => Some(KindRefusal {
                         code: qualified(reason.code()),
                         words: reason.to_string(),

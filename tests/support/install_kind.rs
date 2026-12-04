@@ -93,7 +93,10 @@ fn hop(status: Option<u16>) -> Hop {
 /// Why the built-in kind refused a call through a delegate's binding whose
 /// data is `refused`, which its error carries nothing of: what a kind says
 /// through ob's hook, given the one value the call sent, or none.
-fn refusal(request: &BindingRequest, sent: Option<&JsonValue>) -> Option<KindRefusal> {
+fn refusal(request: &BindingRequest, check: crate::kinds::RefusalCheck<'_>) -> Option<KindRefusal> {
+    let crate::kinds::RefusalCheck::Invocation(sent) = check else {
+        return None;
+    };
     let binding = request.interface.binding(&request.binding)?;
     (binding.data()?.view().as_str()? == "refused").then(|| KindRefusal {
         code: "test.refused".into(),

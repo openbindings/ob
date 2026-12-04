@@ -47,7 +47,8 @@ pub use input::{InputMismatch, Takes};
 pub use openapi_r3::options as openapi_options;
 pub use provider::{
     BindingCheck, BindingProblem, Carrier, Explained, Explanation, KindFailure, KindRefusal,
-    Provider, ProviderError, Uncallable, Unchecked, explanation, invocation_error, kind_code,
+    Provider, ProviderError, RefusalCheck, Uncallable, Unchecked, explanation, invocation_error,
+    kind_code,
 };
 
 #[derive(Clone, Default)]

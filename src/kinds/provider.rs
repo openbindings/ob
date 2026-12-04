@@ -24,7 +24,13 @@ type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
-type RefusalReason = Rc<dyn Fn(&BindingRequest, Option<&JsonValue>) -> Option<KindRefusal>>;
+/// Preflight checks the binding and context alone. An invocation also checks
+/// its input, including the case where the caller sent no value.
+pub enum RefusalCheck<'a> {
+    Preflight(&'a CancellationToken),
+    Invocation(Option<&'a JsonValue>),
+}
+type RefusalReason = Rc<dyn Fn(&BindingRequest, RefusalCheck<'_>) -> Option<KindRefusal>>;
 type ExchangeOf = Rc<dyn Fn() -> Option<Exchange>>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
@@ -481,18 +487,13 @@ impl Provider {
         self
     }
 
-    /// The kind's reason for refusing a call of `request`'s binding with
-    /// `input` as the call's one input value, or with none; None where it
-    /// gives none, as a provider without the hook does. A reason is about
-    /// one value at most, so ob asks after a call that sent no more than
-    /// one and ended with an ERR_REFUSED that carries nothing of the kind's
-    /// own.
+    /// The reason a built-in kind refused this check, when it supplies one.
     pub fn refusal_reason(
         &self,
         request: &BindingRequest,
-        input: Option<&JsonValue>,
+        check: RefusalCheck<'_>,
     ) -> Option<KindRefusal> {
-        self.refusal_reason.as_ref()?(request, input)
+        self.refusal_reason.as_ref()?(request, check)
     }
 
     /// Attach what reads a built-in kind's record of the requests of the

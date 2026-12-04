@@ -68,7 +68,10 @@ fn reelected(_: Option<&JsonValue>, carried: &JsonValue, answer: &JsonValue) -> 
 /// The fixture's reason for refusing a call of `req`'s binding with `input`
 /// as its one value, which a refusal whose error carries nothing says
 /// instead of ob's bare sentence, as a built-in kind gives one.
-fn refusal(req: &BindingRequest, input: Option<&JsonValue>) -> Option<KindRefusal> {
+fn refusal(req: &BindingRequest, check: crate::kinds::RefusalCheck<'_>) -> Option<KindRefusal> {
+    let crate::kinds::RefusalCheck::Invocation(input) = check else {
+        return None;
+    };
     match behavior(req).as_str() {
         "refused-quietly" | "refused-before-sending" | "late-refusal" | "preflight-refused" => {
             Some(KindRefusal {
