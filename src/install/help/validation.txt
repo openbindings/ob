@@ -69,9 +69,10 @@ its own openbindings member, its references resolved within it, its bytes
 as the file holds them. Findings give the file's line and column and
 pointers from the file's root. The result line names the selected
 pointer (fixture.json at /left: conformant). --at repeats, each pointer
-checked in each file. A pointer
-that reaches no value, or passes through a repeated member, is that
-entry's error (exit 2). It combines with --kinds and --examples only.
+checked in each file. A pointer that reaches no value, or passes through a
+repeated member, is that entry's error (exit 2). With --at you can also
+use --kinds, --examples or both. With --examples and one document, add
+--operation <name> to check only that operation's examples.
 
 Checking values. --operation names the operation by key or alias. Each
 --input is checked against its input schema and each --output against

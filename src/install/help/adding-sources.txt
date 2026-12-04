@@ -1,13 +1,13 @@
 Source descriptions and replacement
 
-ob asks the kind for its source-data schema (what ob kind <kind> shows)
-and fills it: from --data, or at a terminal from what you enter for the
-schema's titled branches and members. It then has the kind check the
+ob source add asks the kind for its source-data schema (what ob kind <kind>
+shows) and fills it: from --data, or at a terminal from what you enter for
+the schema's titled branches and members. It then has the kind check the
 entry and return the one the kind stands behind, completed as the kind
 defines (a description fetched and embedded, a server's name read, a
 default filled), and writes that. What the data means is the kind's; ob
-records what the kind returns, and warns when its data fails the kind's
-own schema.
+records what the kind returns, and warns when its data fails the kind's own
+schema.
 
 --kind names the kind, and a name close to a supported kind, such as
 openapi, gets a did-you-mean; without it, at a terminal, ob lists the
@@ -31,8 +31,12 @@ after redirects, or --location for a file or standard input. ob warns of
 a location with a query, which the document stores; of an operation whose
 servers are all relative in a source with no location, where calls ask
 for a base URL; and of files its Path Items come from, whose operations
-cannot be called. A description --from reads, JSON or YAML, is held to the
-limits of a document (ob help documents): 32 MiB and 1,000,000 values.
+cannot be called. A pull can also report schemas it could not carry over
+because they refer to files the description does not hold. To supply the
+files in either case, bundle the OpenAPI description with its references
+and re-add it with --replace. A description --from reads, JSON or YAML,
+is held to the limits of a document (ob help documents): 32 MiB and
+1,000,000 values.
 
 A kind's check may need context, such as a token to read a description
 behind sign-in. Stored context belongs to one exact source entry, its
@@ -43,7 +47,7 @@ Otherwise --context gives it for this attempt, or ob asks at a terminal
 and offers to store the answer against the exact entry it writes;
 without a terminal it stops (exit 3) with a hint to give it with
 --context @FILE. A check through a delegate gets neither: the delegate
-acquires its own context (ob delegate --help). Before a check that runs
+acquires its own context (ob help delegation). Before a check that runs
 something, such as starting a server to read it, ob says what the kind's
 check does and asks; --yes answers for a script.
 
@@ -61,7 +65,8 @@ it offers. Context stored for the source belongs to its exact entry, so a
 newer API description, which is new data, removes it, and the summary says
 so; whoever calls through the source acquires it again. For a built-in
 OpenAPI kind, which sends a credential only to its origin, ob asks at a
-terminal whether to keep it instead; --keep-context says yes in a script when the built-in kind stays the same.
+terminal whether to keep it instead; --keep-context says yes in a script when
+the built-in kind stays the same.
 
 The form of the data decides what ob source pull --check compares the
 bindings with. The built-in OpenAPI kinds hold the description in the
@@ -92,16 +97,16 @@ refuses --pull before anything runs. --dry-run shows both changes in one
 diff, --context and --yes serve both steps, and -F json adds the pull's
 report as pull.
 
-Like every command that changes a document, it changes <obi> in place, or
-filters - to standard output, keeps the bytes it does not change, refuses
-a result that breaks a rule the document met, and warns about an example
-it makes fail (see 'ob help documents'). --dry-run runs the check and
-prints the change instead of writing it, with its summary (would replace
-source httpApi), and removes no stored context: it warns about the context
-the change would remove. With -F json, the report adds the array added
-(the source's key), or replaced when a source was replaced, and locations
-(where the entry is); contextRemoved is true when stored context went with
-the replaced entry, or, with --dry-run, would go, and contextKept when it
-was kept for the new entry, or would be.
+Like every command that changes a document, ob source add changes <obi> in
+place, or filters - to standard output, keeps the bytes it does not change,
+refuses a result that breaks a rule the document met, and warns about an
+example it makes fail (see 'ob help documents'). --dry-run runs the check
+and prints the change instead of writing it, with its summary (would
+replace source httpApi), and removes no stored context: it warns about the
+context the change would remove. With -F json, the report adds the array
+added (the source's key), or replaced when a source was replaced, and
+locations (where the entry is); contextRemoved is true when stored context
+went with the replaced entry, or, with --dry-run, would go, and contextKept
+when it was kept for the new entry, or would be.
 
 See 'ob help pulling-sources' for pull reports.

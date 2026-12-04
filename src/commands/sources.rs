@@ -36,8 +36,9 @@ directly, with proposals for what it would change and a report of what it
 left out. ob show <obi> sources/<key> shows one source. To rename or
 remove a source, edit the document, with the bindings that name it, and
 run ob validate, which finds a binding left naming a source that is gone.
-Context is stored for a source's exact entry, so a source renamed or
-changed by hand starts with none (ob context --help).
+Changing a source's key, kind or data detaches its stored context.
+Editing its description or pull settings keeps that context available
+(ob context --help).
 
 What a source's data means, and what the kind consults to read it, is the
 kind's definition. ob never interprets it: it shows the kind's schemas,
@@ -47,7 +48,7 @@ check (ob source add), pull (ob source pull) and invoke (ob invoke);
 ob help interfaces says where those names come from. The
 descriptor ob consults for a kind, for its schemas and its check, is the
 one of the provider ob would pull the kind with, or, where nothing pulls
-it, invoke it with (ob kind --help).
+it, invoke it with (ob help kind-support).
 
 Commands:
   add       Add a source, as its kind describes it
@@ -90,8 +91,10 @@ ob has the kind check the entry and writes the entry the kind returns.
 ob source pull then brings in what the source offers.
 
 Use --from for an OpenAPI 3.0 or 3.1 description. ob selects the matching
-built-in kind and embeds the description. Use --location with a file or
-standard input to tell ob where the description is served.
+built-in kind and embeds the description you supply. If you need
+definitions from other files, bundle them into the OpenAPI description
+first. Use --location with a file or standard input to tell ob where
+the description is served.
 
 Use --kind and --data for other kinds, or answer the prompts at a terminal.
 Use --replace to refresh a source and --dry-run to preview the change.
@@ -189,8 +192,9 @@ A plain pull adds the new operations each named source offers, the schemas
 they need and the bindings naming the source. Changes wait as proposals for
 --apply, and bindings the source no longer offers for --prune.
 
-With no source key, pull checks every source it can use. Use --add to
-take a named addition or --apply=<entry> to take a named proposal.
+With no source key, a plain pull writes additions from every source it can
+pull. Use --add to take a named addition or --apply=<entry> to take a
+named proposal.
 
   stale        the source still offers the entry but would change it
   unmatched    the source no longer offers a match for the entry

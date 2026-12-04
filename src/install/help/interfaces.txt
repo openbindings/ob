@@ -67,5 +67,6 @@ The specification's sections, for the words the pages use:
   the media type application/vnd.openbindings+json        11
   extensions (x-)                                         12
 
-Discovery at /.well-known/openbindings, which every URL argument uses for
-a bare origin, is the HTTP Discovery document's.
+When reading an OBI from a bare origin, ob uses HTTP Discovery at
+/.well-known/openbindings. ob fetches OpenAPI descriptions and external
+schemas at the URLs supplied for them.

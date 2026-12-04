@@ -45,7 +45,8 @@ try the next one. A binding of another operation, a list with none ob can
 invoke, and an operation with no binding ob can invoke are all
 ERR_BINDING_NOT_FOUND (exit 2); for an operation the document only
 uses as a dependency, the message names that dependency; any other key
-gets the close one or the list. ob never uses a binding you did not name.
+gets the close one or the list. Given --binding, ob uses only a binding
+you name.
 Without --binding, ob uses the operation's only binding it can invoke; if
 there are several, it lists them (ERR_BINDING_SELECTION_REQUIRED, exit 3).
 Preference and deprecation are shown, never used to choose; ob warns
@@ -66,10 +67,11 @@ ob context set command or --context for one call.
 Since set replaces what is stored, the hint names the members the stored
 object lacks and those it holds that the challenge does not ask for.
 
-Before a call that runs something the source's or the binding's data
-names, such as a command, ob says what a call under the kind does, as ob
-kind <kind> shows it, and asks; --yes answers for a script, and --no-input
-refuses the call.
+If a kind would run something named by the source or binding, such as
+a command, ob describes it and asks for approval. --yes grants that
+approval even with --no-input. With --no-input alone, ob refuses a call
+that needs approval. An OpenAPI redirect that would resend a request body
+to another origin needs separate confirmation at a terminal.
 
 --timeout gives the call a deadline, which ob keeps itself. It covers
 everything the call does, reading the document and asking delegates

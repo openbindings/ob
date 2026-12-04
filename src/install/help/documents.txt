@@ -85,14 +85,15 @@ warning. A refusal's finding at a value the change left as it was gives
 the file's line and column; one inside what the change wrote reads <doc>
 after the change, with its pointer. They refuse a file that declares no
 OpenBindings version, such as a package.json (exit 3): ob changes OBIs
-only, and ob init writes a new one. A draft that declares a version may
-break any other rule and still be changed. They warn, without refusing,
-when they make an example fail that passed before, or add one that
-fails. They refuse a file that changed after ob read it (exit 3,
-ERR_DOCUMENT_CHANGED), which is the last thing they check before they
-replace it; the same command run again starts from the file as it is
-now. They never replace a read-only file in place (exit 2); --force on
-ob init does. All but ob init take --dry-run and -F json: --dry-run
+only, and ob init writes a new one. ob fmt can format a readable draft
+that declares a supported version. ob merge and ob source pull require
+conformant documents, including a pull requested by ob source add --pull.
+They warn, without refusing, when they make an example fail that passed
+before, or add one that fails. They refuse a file that changed after ob
+read it (exit 3, ERR_DOCUMENT_CHANGED), which is the last thing they
+check before they replace it; the same command run again starts from the
+file as it is now. They never replace a read-only file in place (exit 2);
+--force on ob init does. All but ob init take --dry-run and -F json: --dry-run
 prints the change instead of writing it, a unified diff, or with -F json
 a report holding the RFC 6902 patch. An applied change prints nothing on
 standard output in text; with -F json it prints that report after
@@ -116,9 +117,9 @@ schemas/Token for Token or #/schemas/Token; the one binding of an
 operation, such as createTask.httpApi for createTask where a binding is
 named; or, where a command takes an operation's name, the operation that
 a part's or a reference's spelling names, such as health for
-operations/health. ob suggests these and never takes them as given. Otherwise the
-error says how many of that part the document has and lists their keys,
-up to 20, or points to ob show.
+operations/health. ob suggests these and never takes them as given.
+Otherwise the error says how many of that part the document has and lists
+their keys, up to 20, or points to ob show.
 
 Conformance: commands that display a document answer from any document they
 can read and warn when it does not conform. Commands that rely on what a

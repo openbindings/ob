@@ -77,7 +77,8 @@ and is not kept.
 
 - Rename the bundling and source pull help topics to `bundling` and
   `pulling-sources`.
-
+- Correct help for compatibility, context, source pulls, and JSON reports.
+  Keep help text within 80 columns.
 - Keep command help under 100 lines and link to topics for detailed
   rules, limits and reports. Update the OpenAPI call and context examples
   for the built-in kinds.
