@@ -461,7 +461,8 @@ fn move_and_refresh_context() {
     j.run(&replace, 0);
     let record = &j.run(&["context", "list", DOC, "-F", "json"], 0).json()["contexts"][0];
     assert_eq!(record["stale"], false);
-    assert!(record["choices"]["seal"]["security"].is_object());
+    assert_eq!(record["choices"]["seal"]["security"], json!(["token"]));
+    assert_eq!(record["context"]["credentials"][&host.url]["token"], json!({"masked":true}));
     host.expect(wire(), Reply::new(204, ""));
     call(&j, "seal", &[], 0);
     spec["openapi"] = json!("3.0.4");
