@@ -2995,12 +2995,12 @@ fn every_binding_not_found_exits_2_and_a_consumed_operation_says_so() {
     d.invoke(&["notifications.send"]).exact(
         2,
         "",
-        "error: notifications.send has no bindings; the document only consumes it, through dependency assigneeNotifier (ERR_BINDING_NOT_FOUND)\n",
+        "error: notifications.send has no bindings; the document only consumes it, through dependency assigneeNotifier (ERR_BINDING_NOT_FOUND)\nhint: ob source pull tasks.obi.json binds it when a source offers it under one of its names\nhint: or write a binding for notifications.send in your editor; ob help obi shows the smallest binding\n",
     );
     d.invoke(&["notifications.send", "--frames"]).exact(
         2,
         "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_BINDING_NOT_FOUND\"}}\n",
-        "error: notifications.send has no bindings; the document only consumes it, through dependency assigneeNotifier (ERR_BINDING_NOT_FOUND)\n",
+        "error: notifications.send has no bindings; the document only consumes it, through dependency assigneeNotifier (ERR_BINDING_NOT_FOUND)\nhint: ob source pull tasks.obi.json binds it when a source offers it under one of its names\nhint: or write a binding for notifications.send in your editor; ob help obi shows the smallest binding\n",
     );
     fs::write(
         d.path("unbound.obi.json"),
@@ -3010,7 +3010,7 @@ fn every_binding_not_found_exits_2_and_a_consumed_operation_says_so() {
     d.run(&["invoke", "unbound.obi.json", "ping"], "").exact(
         2,
         "",
-        "error: ping has no bindings (ERR_BINDING_NOT_FOUND)\n",
+        "error: ping has no bindings (ERR_BINDING_NOT_FOUND)\nhint: ob source pull unbound.obi.json binds it when a source offers it under one of its names\nhint: or write a binding for ping in your editor; ob help obi shows the smallest binding\n",
     );
     for args in [
         &["createTask", "--binding", "listTasks.http"][..],
