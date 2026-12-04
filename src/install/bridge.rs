@@ -215,7 +215,7 @@ pub(super) fn answered(
 #[derive(Clone)]
 pub(crate) enum Fault {
     Call(InvocationError),
-    Explained(Explained),
+    Explained(Box<Explained>),
     Unsupplied(Unsupplied),
     Answer(Unfit),
 }
@@ -867,7 +867,7 @@ impl Delegate {
         let told = explanation.refusal.is_some()
             || (explanation.exchange.as_ref()).is_some_and(|exchange| !exchange.hops.is_empty());
         if told {
-            Fault::Explained(Explained { error, explanation })
+            Fault::Explained(Box::new(Explained { error, explanation }))
         } else {
             Fault::Call(error)
         }
