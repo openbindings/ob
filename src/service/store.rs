@@ -33,6 +33,12 @@ struct Record {
     choices: BTreeMap<String, String>,
 }
 impl Record {
+    fn found(&self, at: &Place) -> Read<Found> {
+        Ok(Found {
+            context: self.context(at)?,
+            choices: self.choices(at)?,
+        })
+    }
     fn context(&self, at: &Place) -> Read<Context> {
         context::parse(self.context.as_bytes()).map_err(|_| at.damaged().into())
     }
@@ -307,9 +313,19 @@ impl Key {
 pub(crate) type Choices = BTreeMap<String, Context>;
 /// What a record holds for a source: the context every binding of the
 /// source gets, and the choices stored for each operation.
+#[derive(Clone)]
 pub(crate) struct Found {
     pub context: Context,
     pub choices: Choices,
+}
+impl Found {
+    /// The source context with any choice stored specifically for this operation.
+    pub fn for_operation(&self, operation: &str) -> Result<Context> {
+        match self.choices.get(operation) {
+            Some(choice) => super::context::merged(Some(&self.context), choice, &[]),
+            None => Ok(self.context.clone()),
+        }
+    }
 }
 /// What storing changed, by member name, never by value.
 #[derive(Default)]
@@ -592,10 +608,22 @@ impl Store {
     }
     /// The record and where it is kept.
     fn read(&self, id: &str) -> Read<Option<(Record, Place)>> {
+        self.read_with(id, Backend::read)
+    }
+    fn read_with(
+        &self,
+        id: &str,
+        native: impl FnOnce(Backend, &str) -> Result<Option<Vec<u8>>>,
+    ) -> Read<Option<(Record, Place)>> {
         let Some((backend, bytes)) = self.record_file(id)? else {
             return Ok(None);
         };
-        let Some(bytes) = self.contents(id, backend, bytes)? else {
+        let bytes = if backend == Backend::Files {
+            Some(bytes)
+        } else {
+            native(backend, id)?
+        };
+        let Some(bytes) = bytes else {
             return Ok(None);
         };
         let place = self.place(id, backend);
@@ -717,13 +745,34 @@ impl Store {
         })
     }
 
+    /// An advisory comparison must not wait for a writer or ask the user
+    /// to unlock a credential. An unavailable record leaves the prediction unknown.
+    pub fn lookup_for_refresh(
+        &self,
+        before: &Key,
+        after: &Key,
+    ) -> Option<(Option<Found>, Option<Found>)> {
+        let Some(lock) = self.lock_file(false).ok()? else {
+            return Some((None, None));
+        };
+        lock.try_lock().ok()?;
+        let id = record_id(&before.document, &before.source);
+        let Some((record, at)) = self.read_with(&id, Backend::read_without_prompt).ok()? else {
+            return Some((None, None));
+        };
+        let old = before.matches(&record);
+        let new = after.matches(&record);
+        if !old && !new {
+            return Some((None, None));
+        }
+        let found = record.found(&at).ok()?;
+        Some((old.then(|| found.clone()), new.then_some(found)))
+    }
+
     fn lookup_locked(&self, key: &Key) -> Result<Lookup> {
         let found = || -> Read<Lookup> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
-                Some((r, at)) if key.matches(&r) => Lookup::Found(Found {
-                    context: r.context(&at)?,
-                    choices: r.choices(&at)?,
-                }),
+                Some((r, at)) if key.matches(&r) => Lookup::Found(r.found(&at)?),
                 Some(_) => Lookup::OtherEntry,
                 None => Lookup::Absent,
             })

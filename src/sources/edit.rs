@@ -89,6 +89,8 @@ pub(super) struct Finish {
     /// --dry-run what it would do (R5, STYLE S7 and S10).
     pub summary: String,
     pub forgotten: Vec<String>,
+    /// Binding proposals taken in this edit, for comparing advisory preflight.
+    pub applied_bindings: HashSet<String>,
     pub stored: Vec<(String, openbindings_context::Context)>,
     /// The sources whose stored record the new entry keeps whole, its
     /// context and the choices stored for its operations.
@@ -107,6 +109,7 @@ impl Finish {
             fields,
             summary,
             forgotten: vec![],
+            applied_bindings: HashSet::new(),
             stored: vec![],
             kept: vec![],
             warnings: vec![],
@@ -133,8 +136,10 @@ pub(super) fn finish(
     // the change makes fail, a dry run's, about context it would remove, and
     // the command's own.
     let mut found = Vec::new();
+    let mut advisory = Output::default();
     if changed {
         found = crate::documents::Guard::named(command).check(loaded, &plan.doc)?;
+        super::refresh::report(loaded, &plan.doc, m, &mut result, &mut advisory)?;
     }
     if dry && path != "-" {
         // A dry run removes nothing, but says what the edit would remove.
@@ -194,6 +199,7 @@ pub(super) fn finish(
         let name = text::visible(obi::name(path));
         crate::storage::diff_to(&mut io.out(), &name, old, new, warnings)?;
     }
+    io.append(advisory);
     if !result.summary.is_empty() {
         crate::output::summary(&mut io.err(), result.summary)?;
     }

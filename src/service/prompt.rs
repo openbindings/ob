@@ -205,12 +205,12 @@ pub(crate) fn disclosure(provider: &Provider, job: &str, source: &str, sentence:
 /// if one does; otherwise each of `candidates`, the choices stored for the
 /// source's other operations, is offered in its place, and the one answer
 /// those the operation also offers make, if they make one, is the answer.
-pub(crate) fn held(
+pub(crate) fn held<'a>(
     challenge: &ContextChallenge,
     held: Option<&Context>,
     document: &ConformantDocument,
     choices: &[&str],
-    candidates: &[(String, Context)],
+    candidates: impl Iterator<Item = (&'a String, &'a Context)>,
 ) -> Option<(Answer, Option<String>)> {
     let schema = challenge.schema();
     let answer = |found: &[Asked]| match found {

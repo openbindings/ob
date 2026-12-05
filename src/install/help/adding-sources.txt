@@ -68,6 +68,14 @@ OpenAPI kind, which sends a credential only to its origin, ob asks at a
 terminal whether to keep it instead; --keep-context says yes in a script when
 the built-in kind stays the same.
 
+When a refresh changes source or binding data, the report names bindings
+whose preflight newly asks for context and gives the ob context set command.
+This includes a dry run. ob compares what each entry would receive, including
+stored choices for its operations. The comparison makes no requests and asks
+no questions. When ob cannot compare the answers locally, it reports unknown.
+In JSON, contextChanges lists the source, operation, binding and status, plus
+the command when context is newly required.
+
 The form of the data decides what ob source pull --check compares the
 bindings with. The built-in OpenAPI kinds hold the description in the
 source, with the URL it came from as its location when ob knows it, so

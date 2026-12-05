@@ -147,4 +147,4 @@ matches the record). A matching observation adds note ("kept, not assessed").
 In a check, passedUnassessed lists the binding labels that pass with a note.
 The kind's report still has the original entries and their reasons.
 
-See 'ob help adding-sources' for updating the embedded description.
+See 'ob help adding-sources' for refreshes and their contextChanges report.

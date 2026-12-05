@@ -9,7 +9,7 @@ mod fetch;
 pub(crate) use fetch::{openapi_r3_route, openapi_route};
 mod input;
 mod invoke;
-pub(crate) use invoke::{confirm_redirect, has_deadline};
+pub(crate) use invoke::{ContextNeed, confirm_redirect, has_deadline, refresh_preflight};
 mod oauth;
 pub(crate) mod prompt;
 mod references;

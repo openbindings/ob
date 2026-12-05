@@ -78,6 +78,9 @@ and is not kept.
 
 ### Changed
 
+- Source replacement and applied pull proposals report which bindings newly
+  need context according to preflight, with the operation and context command.
+  Dry runs include the comparison, and `contextChanges` carries it in JSON.
 - `ob help documents` describes certificate trust on Linux, macOS and Windows.
 - When a redirect would resend a request body to another origin, the refusal
   and `ob help invoking` explain how a script can address the new origin.

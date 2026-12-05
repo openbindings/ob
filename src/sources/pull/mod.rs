@@ -1449,6 +1449,9 @@ fn apply(
             let (writes, dropped) = proposal.carry(original)?;
             plan.batch(writes)?;
             p.dropped.extend(dropped);
+            if let Some(key) = proposal.label.strip_prefix("bindings/") {
+                result.applied_bindings.insert(key.to_owned());
+            }
             p.applied.push(proposal.label.clone());
         }
         if flag(m, "prune") {
