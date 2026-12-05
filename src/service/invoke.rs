@@ -167,7 +167,7 @@ async fn conformant(
 pub(super) fn run(
     m: &ArgMatches,
     warnings: &Warnings,
-    kinds: impl AsyncFnOnce(Vec<String>) -> Result<Registry>,
+    kinds: impl AsyncFn(Vec<String>) -> Result<Registry>,
 ) -> Result<u8> {
     let opts = Options::new(m);
     let duration = opts
@@ -237,7 +237,7 @@ async fn cancellation_signal() -> io::Result<u8> {
 async fn call(
     opts: &Options<'_>,
     deadline: &Deadline,
-    kinds: impl AsyncFnOnce(Vec<String>) -> Result<Registry>,
+    kinds: impl AsyncFn(Vec<String>) -> Result<Registry>,
     control: &CancellationToken,
     warnings: &Warnings,
 ) -> Result<u8> {
@@ -245,13 +245,101 @@ async fn call(
     deadline.reading.set(true);
     let proof = conformant(opts.doc, deadline, warnings).await;
     deadline.reading.set(false);
-    let proof = proof?;
+    let mut proof = proof?;
+    // A source replacement can win between reading the document and
+    // looking up its context. Reselect and check the inputs against the
+    // document read with the kept record before opening the call.
+    let mut inputs = Vec::new();
+    let mut announced: Option<String> = None;
+    let mut kept: Option<(store::Key, store::Found)> = None;
+    loop {
+        let op = resolve(opts, &proof)?;
+        references::check(&op, opts.doc)?;
+        let mut wanted: Vec<_> = ordered_bindings(&op)
+            .iter()
+            .map(|b| b.source().kind().to_owned())
+            .collect();
+        wanted.sort();
+        wanted.dedup();
+        let registry = kinds(wanted).await?;
+        let invoker = DefaultOperationInvoker::new(
+            &registry,
+            DefaultEvaluator::new(),
+            ExternalSchemas::default(),
+        )
+        .with_validation_detail(Detail::Explain);
+        let call = select(opts, &op, &registry, &invoker, deadline, warnings)?;
+        inputs = input::prepare(&opts.inputs, &op, inputs)
+            .await
+            .map_err(|mut e| {
+                // A hint that says how to write the value is the next step already.
+                if e.code == "ERR_OPERATION_VALIDATION_FAILED" && e.hints.is_empty() {
+                    e.hints.extend(input_hint(opts, &op));
+                }
+                if matches!(
+                    e.code.as_str(),
+                    "ERR_OPERATION_VALIDATION_FAILED" | "ERR_SCHEMA_UNRESOLVED"
+                ) {
+                    e.details = listed_input(opts, &op, e.details);
+                }
+                e
+            })?;
+        if !opts.preflight {
+            // A deprecated operation or binding is warned of before the call
+            // (choice 79): the document says it may go away.
+            if op.deprecated() == Some(true) {
+                let key = text::visible(op.key());
+                warnings.warn(format!("operation {key} is deprecated"));
+            }
+            if call.binding.deprecated() == Some(true) {
+                let key = text::visible(call.binding.key());
+                warnings.warn(format!("binding {key} is deprecated"));
+            }
+            // Every call names the binding that carries it, so a script knows
+            // where to store what it acquires; preflight names it in its value.
+            if announced.as_deref() != Some(call.binding.key()) {
+                writeln!(
+                    crate::output::stderr(),
+                    "using binding {}",
+                    text::visible(call.binding.key())
+                )?;
+                announced = Some(call.binding.key().to_owned());
+            }
+            call.confirm(control).await?;
+        }
+        let stored = if opts.context.is_none()
+            && let Some(key) = call.key()?
+        {
+            if let Some((cached, found)) = kept.take()
+                && cached.same_entry(&key)
+            {
+                store::Lookup::Found(found)
+            } else {
+                match store::Store::lookup_for_call(key, &deadline.waiting_for_lock).await? {
+                    store::CallLookup::Replaced(new) => {
+                        proof = new.document;
+                        kept = Some((new.key, new.found));
+                        opts.first_binding.take();
+                        continue;
+                    }
+                    store::CallLookup::Current(found) => found,
+                }
+            }
+        } else {
+            store::Lookup::Absent
+        };
+        let context = call.context(stored).await?;
+        return execute(&call, &op, &registry, &invoker, inputs, context, control).await;
+    }
+}
+
+fn resolve(opts: &Options<'_>, proof: &ConformantDocument) -> Result<Operation> {
     if opts.operation.is_empty() {
         let mut e = Error::usage("ob invoke needs <operation>");
         // What there is to call, then the command that calls one.
-        listing(&mut e, &obi::shown_name(opts.doc), opts.doc, &proof);
-        let keys = operation_keys(&proof);
-        if keys.iter().all(|key| unbound(&proof, key)) {
+        listing(&mut e, &obi::shown_name(opts.doc), opts.doc, proof);
+        let keys = operation_keys(proof);
+        if keys.iter().all(|key| unbound(proof, key)) {
             // No call can reach one yet: the hints bind them, as compat's
             // do, the first saying why (choice 74; STYLE S6).
             let mut bind = crate::compare::bind(opts.doc, &keys).into_iter();
@@ -273,13 +361,13 @@ async fn call(
         }
         return Err(e);
     }
-    let op = match validate::resolved(&proof, opts.operation, opts.doc) {
+    let op = match validate::resolved(proof, opts.operation, opts.doc) {
         Ok(operation) => operation,
         Err(problem) => {
             let mut e = Error::from(problem);
             // With no close match, the error lists what there is to call.
             if e.hints.is_empty() {
-                listing(&mut e, "it", opts.doc, &proof);
+                listing(&mut e, "it", opts.doc, proof);
                 if proof
                     .document()
                     .value()
@@ -296,16 +384,7 @@ async fn call(
             return Err(e);
         }
     };
-    references::check(&op, opts.doc)?;
-    // Asked once the document is read, only the delegates that could decide
-    // which provider serves one of the operation's bindings are asked at all.
-    let mut wanted: Vec<_> = (ordered_bindings(&op).iter())
-        .map(|b| b.source().kind().to_owned())
-        .collect();
-    wanted.sort();
-    wanted.dedup();
-    let registry = kinds(wanted).await?;
-    execute(opts, op, &registry, control, deadline, warnings).await
+    Ok(op)
 }
 /// The keys of the dependencies that consume the operation, in document order.
 fn consumers(op: &Operation) -> Vec<String> {
@@ -488,21 +567,15 @@ impl Drop for Hold<'_> {
     }
 }
 type Invoker<'a> = DefaultOperationInvoker<&'a Registry, DefaultEvaluator>;
-async fn execute(
-    opts: &Options<'_>,
-    op: Operation,
-    registry: &Registry,
-    control: &CancellationToken,
-    deadline: &Deadline,
-    warnings: &Warnings,
-) -> Result<u8> {
-    let invoker = DefaultOperationInvoker::new(
-        registry,
-        DefaultEvaluator::new(),
-        ExternalSchemas::default(),
-    )
-    .with_validation_detail(Detail::Explain);
-    let named = named_bindings(registry, &op, opts)?;
+fn select<'a>(
+    opts: &'a Options<'a>,
+    op: &Operation,
+    registry: &'a Registry,
+    invoker: &Invoker<'_>,
+    deadline: &'a Deadline,
+    warnings: &'a Warnings,
+) -> Result<Call<'a>> {
+    let named = named_bindings(registry, op, opts)?;
     let binding = invoker
         .select(
             op.document(),
@@ -512,7 +585,7 @@ async fn execute(
             },
         )
         .map_err(|e| {
-            let mut error = selection_error(registry, &op, opts, &named, e.code());
+            let mut error = selection_error(registry, op, opts, &named, e.code());
             if opts.frames {
                 error.frame.data = e.data().cloned();
             }
@@ -530,20 +603,7 @@ async fn execute(
                 "the selected kind cannot invoke",
             )
         })?;
-    let mut inputs = input::prepare(&opts.inputs, &op).await.map_err(|mut e| {
-        // A hint that says how to write the value is the next step already.
-        if e.code == "ERR_OPERATION_VALIDATION_FAILED" && e.hints.is_empty() {
-            e.hints.extend(input_hint(opts, &op));
-        }
-        if matches!(
-            e.code.as_str(),
-            "ERR_OPERATION_VALIDATION_FAILED" | "ERR_SCHEMA_UNRESOLVED"
-        ) {
-            e.details = listed_input(opts, &op, e.details);
-        }
-        e
-    })?;
-    let call = Call {
+    Ok(Call {
         opts,
         operation: op.key().to_owned(),
         binding,
@@ -556,28 +616,20 @@ async fn execute(
         replaced: Default::default(),
         asked: Default::default(),
         looked_elsewhere: Default::default(),
-    };
-    if !opts.preflight {
-        // A deprecated operation or binding is warned of before the call
-        // (choice 79): the document says it may go away.
-        if op.deprecated() == Some(true) {
-            let key = text::visible(op.key());
-            warnings.warn(format!("operation {key} is deprecated"));
-        }
-        if call.binding.deprecated() == Some(true) {
-            let key = text::visible(call.binding.key());
-            warnings.warn(format!("binding {key} is deprecated"));
-        }
-        // Every call names the binding that carries it, so a script knows
-        // where to store what it acquires; preflight names it in its value.
-        writeln!(
-            crate::output::stderr(),
-            "using binding {}",
-            text::visible(call.binding.key())
-        )?;
-        call.confirm(control).await?;
-    }
-    let mut context = call.context().await?;
+    })
+}
+
+async fn execute(
+    call: &Call<'_>,
+    op: &Operation,
+    registry: &Registry,
+    invoker: &Invoker<'_>,
+    mut inputs: Vec<input::Input>,
+    mut context: Option<Context>,
+    control: &CancellationToken,
+) -> Result<u8> {
+    let opts = call.opts;
+    let warnings = call.warnings;
     let mut held = call.held(context.as_ref());
     // Preflight is advisory: the live call's challenge decides. Ask it first
     // only for --preflight, or at a terminal before streamed input is sent,
@@ -585,7 +637,7 @@ async fn execute(
     let streamed = inputs.iter().any(|i| matches!(i, input::Input::Stream(_)));
     if opts.preflight || streamed && opts.may_ask() {
         let predicted = call
-            .preflight(&invoker, control, &mut context, &mut held)
+            .preflight(invoker, control, &mut context, &mut held)
             .await;
         if let Some(status) = predicted? {
             return Ok(status);
@@ -609,7 +661,7 @@ async fn execute(
         let (outcome, exchange) = kinds::Exchange::observe(opts.may_ask(), async {
             let outcome = crate::install::answer::run(
                 answer,
-                drive(invocation, &mut inputs, opts, &op, warnings, &sent),
+                drive(invocation, &mut inputs, opts, op, warnings, &sent),
             )
             .await?;
             Ok::<_, Error>((outcome, call.provider.exchange()))
@@ -642,7 +694,7 @@ async fn execute(
                         &error,
                         false,
                         true,
-                        &call,
+                        call,
                         carrier.as_ref(),
                         explanation.as_ref(),
                         call.provider.unmapped_status(&error),
@@ -655,9 +707,9 @@ async fn execute(
                         && opts.inputs.is_empty()
                         && err.hints.is_empty()
                         && carrier.is_none()
-                        && needs_input(&op)
+                        && needs_input(op)
                     {
-                        err.hints.extend(input_hint(opts, &op));
+                        err.hints.extend(input_hint(opts, op));
                     }
                     // ob's limit on a request ended the call, which a
                     // deadline of the call's own replaces.
@@ -671,7 +723,7 @@ async fn execute(
                         .extend(call.elsewhere(explanation.as_ref(), context.as_ref()));
                     err.hints.extend(call.fetched(explanation.as_ref()));
                     if unsent {
-                        err.hints.extend(call.other_bindings(&op, registry));
+                        err.hints.extend(call.other_bindings(op, registry));
                     }
                     return Err(err);
                 }
@@ -1225,7 +1277,7 @@ impl Call<'_> {
         }
         store::Key::from_source(self.opts.doc, &self.binding.source()).map(Some)
     }
-    async fn context(&self) -> Result<Option<Context>> {
+    async fn context(&self, stored: store::Lookup) -> Result<Option<Context>> {
         if self.provider.origin() != "built-in" {
             if self.opts.context.is_some() {
                 self.warnings.warn(crate::install::bridge::context_unsent(
@@ -1238,10 +1290,7 @@ impl Call<'_> {
             let _pasting = (arg == "-" && prompt::interactive()).then(|| self.deadline.hold());
             return context::supplied(arg, "--context").await.map(Some);
         }
-        let Some(k) = self.key()? else {
-            return Ok(None);
-        };
-        match store::Store::lookup_for_call(k, &self.deadline.waiting_for_lock).await? {
+        match stored {
             store::Lookup::Found(found) => self.using(found).map(Some),
             store::Lookup::OtherEntry => {
                 self.other_entry.set(true);

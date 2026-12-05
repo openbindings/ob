@@ -64,7 +64,7 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Option<
 pub(crate) fn run_using(
     id: CommandId,
     m: &ArgMatches,
-    registry: impl FnOnce() -> crate::kinds::Registry,
+    registry: impl Fn() -> crate::kinds::Registry,
     warnings: &Warnings,
 ) -> Option<io::Result<u8>> {
     use CommandId::*;

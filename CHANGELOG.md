@@ -219,6 +219,9 @@ and is not kept.
 
 ### Fixed
 
+- Invoke reads a replaced file and its kept context together if a source
+  replacement wins the race with context lookup.
+
 - On Unix, SIGTERM ends an invocation with a final cancellation frame and
   exit 143. SIGINT and SIGTERM say whether the call may have taken effect.
 

@@ -2009,6 +2009,83 @@ fn pull_with_add_writes_once_and_reports_both() {
     assert_eq!(work.read("draft.obi.json"), draft);
 }
 
+/// Hold a call between reading its document and consuming its first input.
+#[cfg(unix)]
+#[test]
+fn a_call_racing_a_replacement_uses_its_kept_context() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let work = Work::new();
+    write_bearer_call(&work, KIND_31, "3.1.0", "https://api.example.test");
+    work.run(
+        &["context", "set", "call.obi.json", "api", "@context.json"],
+        0,
+    );
+    let mut doc: Value = serde_json::from_str(&work.read("call.obi.json")).unwrap();
+    let spec = &mut doc["sources"]["api"]["data"]["document"];
+    spec["info"]["version"] = json!("2");
+    work.file("new.json", spec.to_string());
+    let pipe = work.0.path().join("input");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let child = work
+        .ob(&[
+            "invoke",
+            "call.obi.json",
+            "read",
+            "--input",
+            "@input",
+            "--preflight",
+            "--no-input",
+            "--timeout",
+            "15s",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let mut writer = loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+        {
+            Ok(file) => break file,
+            Err(e)
+                if e.raw_os_error() == Some(libc::ENXIO)
+                    && start.elapsed() < Duration::from_secs(10) =>
+            {
+                thread::sleep(Duration::from_millis(5))
+            }
+            Err(e) => panic!("waiting for the call to open its input: {e}"),
+        }
+    };
+    work.run(
+        &[
+            "source",
+            "add",
+            "call.obi.json",
+            "api",
+            "--from",
+            "new.json",
+            "--replace",
+            "--keep-context",
+        ],
+        0,
+    );
+    writer.write_all(b"{} ").unwrap();
+    drop(writer);
+    let output = child.wait_with_output().unwrap();
+    expect(&output, 0);
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(answer["challenge"], Value::Null, "{answer}");
+}
+
 #[test]
 fn keep_context_carries_the_stored_record_and_without_it_the_record_goes() {
     let work = Work::new();
