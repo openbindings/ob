@@ -14,11 +14,11 @@
           "document": { "type": "string" },
           "source": { "type": "string" },
           "context": {
-            "description": "The source context with its security and server choices visible and credential values masked.",
+            "description": "The stored source context. Only choices declared by the matching source entry's kind can show values.",
             "$ref": "#/$defs/context"
           },
           "choices": {
-            "description": "The choices stored for each operation of the source, by its key, among the alternatives its kind elects between per call, such as the OpenAPI kinds' security and server, shown as in the source context. Absent when none is stored.",
+            "description": "Choices stored for each operation, by its key, with the same masking as the source context. Absent when none is stored.",
             "type": "object",
             "additionalProperties": { "$ref": "#/$defs/context" }
           },
@@ -40,12 +40,14 @@
   },
   "$defs": {
     "context": {
+      "description": "Each member is masked unless its kind provides a public choice value. If the record cannot be matched to a source entry, every member is masked.",
       "type": "object",
-      "properties": {
-        "security": {"anyOf": [{"type":"array","items":{"type":"string"}},{"$ref":"#/$defs/maskedValue"}]},
-        "server": {"type": "object"}
-      },
-      "additionalProperties": {"$ref": "#/$defs/maskedValue"}
+      "additionalProperties": {
+        "anyOf": [
+          { "$ref": "#/$defs/maskedValue" },
+          { "description": "A declared choice in the public form supplied by its kind." }
+        ]
+      }
     },
     "maskedValue": {"anyOf": [{"const":{"masked":true}}, {"$ref":"#/$defs/masked"}]},
     "masked": {

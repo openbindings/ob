@@ -3,26 +3,7 @@
 use openbindings::{Pointer, SourceLocation};
 use std::{borrow::Cow, fmt::Write};
 
-/// A URL without the parts that can hold a secret, as the fetcher gives a
-/// URL it refuses: its userinfo (`user:password@`), its query and its
-/// fragment, unescaped, for a report's exact string.
-pub(crate) fn uncredentialed(url: &str) -> Cow<'_, str> {
-    let url = url.split(['?', '#']).next().unwrap_or(url);
-    // A server reference can begin with an authority and inherit its scheme.
-    let authority_start = if url.starts_with("//") {
-        Some(2)
-    } else {
-        url.find("://").map(|index| index + 3)
-    };
-    if let Some(start) = authority_start {
-        let (prefix, rest) = url.split_at(start);
-        let authority = &rest[..rest.find('/').unwrap_or(rest.len())];
-        if let Some(at) = authority.rfind('@') {
-            return Cow::Owned(format!("{prefix}{}", &rest[at + 1..]));
-        }
-    }
-    Cow::Borrowed(url)
-}
+pub(crate) use openbindings_cli::text::{escape, needs_escape, uncredentialed};
 
 /// Display a URL as every message and hint ob prints gives it:
 /// [uncredentialed], with control characters escaped.
@@ -181,13 +162,6 @@ pub(crate) fn visible(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// `c` as a JSON string escapes it: `\u202e`, or two surrogates.
-pub(crate) fn escape(out: &mut String, c: char) {
-    for unit in c.encode_utf16(&mut [0; 2]) {
-        let _ = write!(out, "\\u{unit:04x}");
-    }
-}
-
 /// JSON text, or a diff of it, as a terminal shows it: what [needs_escape]
 /// names is escaped, but for the tabs and line ends that lay it out. With it,
 /// how many characters are.
@@ -249,16 +223,6 @@ pub(crate) fn compact(json: &str) -> String {
             keep
         })
         .collect()
-}
-
-/// Unicode Bidi_Control, line/paragraph separators, C0/C1 controls, tag
-/// characters and the zero width space. The joiners (U+200C, U+200D) are
-/// text, which Persian, Hindi and emoji use (choice 77).
-pub(crate) fn needs_escape(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' |
-        '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' |
-        '\u{e0000}'..='\u{e007f}')
 }
 
 /// A pointer in a line of text; the root, the empty pointer, shows as `/`,
