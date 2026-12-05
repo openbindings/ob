@@ -1,9 +1,5 @@
 //! Cases with an agreed outcome that can be run independently of the green gate.
-use super::{
-    http::Wire,
-    openapi::*,
-    runner::{DOC, Journey},
-};
+use super::{http::Wire, openapi::*, runner::Journey};
 use serde_json::json;
 
 #[test]
