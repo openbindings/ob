@@ -219,6 +219,9 @@ and is not kept.
 
 ### Fixed
 
+- A security re-election names schemes declared by an embedded YAML
+  description as it does for JSON.
+
 - A passing OpenAPI pull check gives the file-based refresh command for an
   embedded description with no stored location.
 

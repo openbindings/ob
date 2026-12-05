@@ -95,18 +95,29 @@ fn names(schemes: &BTreeSet<String>) -> String {
     }
 }
 
-/// The security scheme names an embedded description declares, read from
-/// its JSON; none when it is YAML text or not embedded.
+/// The security scheme names declared in the embedded object or text.
 fn declared_schemes(source: Option<&JsonValue>) -> BTreeSet<String> {
-    let document = source.and_then(|data| data.get("document"));
-    let parsed = document
-        .and_then(JsonRef::as_str)
-        .and_then(|text| JsonValue::parse(text).ok());
-    let document = match &parsed {
-        Some(parsed) => Some(parsed.view()),
-        None => document,
+    let Some(data) = source else {
+        return BTreeSet::new();
     };
-    (document.and_then(|d| d.get("components")?.get("securitySchemes")?.members()))
+    let Some(document) = data.get("document") else {
+        return BTreeSet::new();
+    };
+    if let Some(text) = document.as_str() {
+        let location = data.get("location").and_then(JsonRef::as_str);
+        let schemes = dynamic_openapi_client::Document::parse(text, location, options().limits)
+            .ok()
+            .and_then(|doc| doc.root().get("components")?.get("securitySchemes"));
+        return schemes
+            .iter()
+            .filter_map(|schemes| schemes.members())
+            .flatten()
+            .map(|(name, _)| name.to_owned())
+            .collect();
+    }
+    document
+        .get("components")
+        .and_then(|c| c.get("securitySchemes")?.members())
         .into_iter()
         .flatten()
         .filter_map(|member| member.name.as_str().map(str::to_owned))
