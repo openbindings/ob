@@ -81,9 +81,8 @@ Options:
   -h, --help                  Print help (see a summary with '-h')
 
 Examples:
-  # Call an operation through its binding to one source, with one input
-  ob invoke tasks.obi.json createTask --binding httpApi \
-      --input '{"body":{"title":"Plan the release"}}'
+  # Get a task by its ID through the binding to one source
+  ob invoke tasks.obi.json getTask --binding httpApi --input '{"id":"t_1"}'
 
   # Call the operation a service publishes, by an alias, with a deadline
   ob invoke https://api.example.com acme.tasks.listTasks --timeout 30s

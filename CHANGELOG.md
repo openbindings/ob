@@ -85,6 +85,7 @@ and is not kept.
 
 - The credentials topic is now `ob help openapi`. It also covers server
   choices, redirects, request limits and diagnostics for the built-in kinds.
+- The root, invoke and validate help show how to give getTask a task ID.
 - `ob source add --from`, `ob show`, `ob validate` and `--data` use the
   built-in kinds to recognise a source description. When no kind recognises
   a document, `--from` says so.

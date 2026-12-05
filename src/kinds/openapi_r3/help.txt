@@ -51,6 +51,12 @@ These kinds take at most one input value and return at most one output
 value. The binding can take path, query, header, cookie and body from
 the input or map other input members to those parts.
 
+When ob pulls an operation that declares a request body, the body becomes
+the input member named body. Here createTask takes a task with a title.
+
+  ob invoke tasks.obi.json createTask \
+    --input '{"body":{"title":"Plan the release"}}'
+
 The built-in kinds use the loopback, proxy and TLS rules in
 'ob help documents'. A redirect that resends a body to another origin
 needs separate confirmation at a terminal, even with --yes. The earlier
