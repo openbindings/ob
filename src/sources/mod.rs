@@ -33,6 +33,24 @@ const SHOWS_KINDS: &str = "ob kind shows the kinds this ob supports, and for wha
 /// The hint for support ob could not establish (STYLE S4).
 const SHOWS_REGISTRATIONS: &str = "ob delegate list shows the registrations";
 
+/// A pull check can show what the source offers for the missing target
+/// before a writing pull takes any additions. Pull reads a path or stdin.
+pub(crate) fn absent_target_hint(code: &str, document: &str, source: &str) -> Option<String> {
+    if code != "openbindings.openapi.target-absent" {
+        return None;
+    }
+    let (local, document) = if obi::is_url(document) {
+        ("with a local copy, ", "-")
+    } else {
+        ("", document)
+    };
+    Some(format!(
+        "{local}ob source pull {} {} --check shows proposals and unmatched bindings",
+        hint_document(document),
+        text::shell(source)
+    ))
+}
+
 #[derive(Debug)]
 struct Error {
     status: Status,

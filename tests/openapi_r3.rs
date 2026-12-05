@@ -436,7 +436,18 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     ] {
         assert!(report.contains(text), "missing {text}: {report}");
     }
-    assert!(!notes(&output).contains("pull"), "{}", notes(&output));
+    let notes = notes(&output);
+    let pulls: Vec<_> = notes
+        .lines()
+        .filter(|line| line.starts_with("hint: ob source pull"))
+        .collect();
+    assert_eq!(
+        pulls,
+        [
+            "hint: ob source pull check.obi.json api --check shows proposals and unmatched bindings",
+            "hint: ob source pull check.obi.json yaml --check shows proposals and unmatched bindings",
+        ]
+    );
     assert!(
         !report.contains("server-scheme-excluded") && !report.contains("/bindings/ftpOnly"),
         "{report}"

@@ -45,24 +45,24 @@ What pull writes, and what it leaves to you:
     and source entries in place whatever their class. It also leaves proposals
     on an operation others rely on if they are breaking or dangerous, remove
     its input or output, or are incompatible under ob compat's profile.
-    Others rely on it, as its row says (affected, in JSON), when other
-    bindings carry its calls, a dependency or alias names it, or no binding
-    through this source carries its calls. Only --apply=<entry> applies
-    these, alone or beside --apply, and warns of a shared operation's.
-    An applied schema keeps your annotations (title, description, examples and
-    the rest ob compat ignores) wherever it has a place for them, and warns of
-    each it has no place for unless it carries the same itself, and of each
-    schema left with no references. A proposal another source of the same run
-    disputes is contested and not applied; a pull of one source with
-    --apply=<entry> chooses, leaving the other stale. For OpenAPI sources,
-    pull follows a renamed schema when the document's references identify it.
-    An <entry> that is current is no change.
+    Others rely on it, as its row says (affected, in JSON), when other bindings
+    carry its calls, a dependency or alias names it, or no binding through
+    this source carries its calls. Only --apply=<entry> applies these, alone
+    or beside --apply, and warns of a shared operation's. An applied schema
+    keeps your annotations (title, description, examples and the rest ob compat
+    ignores) wherever it has a place for them, and warns of each it has no
+    place for unless it carries the same itself, and of each schema left with no
+    references. A proposal another source of the same run disputes is contested
+    and not applied; a pull of one source with --apply=<entry> chooses, leaving
+    the other stale. For OpenAPI sources, pull follows a renamed schema when the
+    document's references identify it. It follows renamed path parameters and
+    moves identified by operationId. An <entry> that is current is no change.
   - Removals: a binding that nothing the source offers corresponds to any
     more (unmatched) is listed and left; --prune removes it. ob never removes
     an operation; when one has no bindings left, the hint says so, for you to
-    remove in your editor if it is gone. An entry the kind could not judge
-    (unassessed) is listed with its reason and left as it is, with no
-    proposal and no second binding beside it.
+    remove in your editor if it is gone. A hint gives the alias for a possible
+    rename. An entry the kind could not judge (unassessed) is listed with its
+    reason and left as it is, with no proposal and no second binding beside it.
 
 --prune needs a complete pull: the kind read the whole source (exhaustive),
 left nothing out as unsupported and judged every existing entry; otherwise

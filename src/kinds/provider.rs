@@ -173,6 +173,8 @@ pub fn explanation(error: &io::Error) -> Option<&Explanation> {
 /// cannot state, such as a target its source's document does not hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingProblem {
+    /// The qualified kind code for the failed rule.
+    pub code: String,
     /// A JSON Pointer into the binding's data.
     pub at: &'static str,
     /// What is wrong, in ob's words: lowercase, no final period.

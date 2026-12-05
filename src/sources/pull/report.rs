@@ -164,6 +164,7 @@ pub(super) fn render(
             }
             totals.add(p, mode, bare_apply);
             warnings(&mut notes, row, p, files, &mut contests, m);
+            rename_hints(doc, row, p, m, mode, &mut notes);
             steps.collect(row, p, m, mode);
             if many(m, "apply").is_empty() && many(m, "add").is_empty() && !flag(m, "prune") {
                 let mut bindings = p
@@ -232,6 +233,117 @@ pub(super) fn render(
     }
     Ok((Json::Array(sources), notes, summary))
 }
+/// Each candidate names an added binding. Its addition supplies the published
+/// operation key, which need not be the key of the unmatched operation.
+fn rename_hints(
+    doc: &Document,
+    row: &Row,
+    p: &Pulled,
+    m: &ArgMatches,
+    mode: Mode,
+    notes: &mut Notes,
+) {
+    let mut pull = format!(
+        "ob source pull {} {}",
+        hint_document(one(m, "obi")),
+        text::shell(&row.key)
+    );
+    if !mode.written()
+        && let Some(prefix) = arg(m, "prefix")
+    {
+        pull.push_str(&format!(" --prefix {}", text::shell(prefix)));
+    }
+    let complete = std::cell::LazyCell::new(|| latest(p).is_complete());
+    let offers = std::cell::LazyCell::new(|| {
+        added(p)
+            .into_iter()
+            .filter(|(a, _)| !a.reused())
+            .map(|(a, _)| (word(a.binding()), word(a.operation())))
+            .collect::<BTreeMap<_, _>>()
+    });
+    // After a second pull, only additions taken on the first pull still
+    // use its evidence. The new report judges the outstanding offers.
+    let first = (&p.report, p.after.as_ref().map(|_| &p.additions.chosen));
+    let reports = std::iter::once(first).chain(p.after.iter().map(|a| (&a.report, None)));
+    for (report, selected) in reports {
+        for e in report
+            .existing()
+            .into_iter()
+            .flatten()
+            .filter(|e| e.status() == ExistingStatus::Unmatched)
+        {
+            let openbindings_source_pull::ExistingTarget::Binding(key) = e.target() else {
+                continue;
+            };
+            let Some(details) = e.details() else { continue };
+            let Some(candidates) = details.get("renameCandidates").and_then(JsonRef::elements)
+            else {
+                continue;
+            };
+            let Some(old) = doc
+                .value()
+                .at(&format!("/bindings/{}/operation", word(key)))
+                .and_then(JsonRef::as_str)
+            else {
+                continue;
+            };
+            for label in candidates
+                .filter_map(|v| v.as_str())
+                .filter(|l| selected.is_none_or(|s| s.contains(*l)))
+            {
+                if let Some(binding) = label.strip_prefix("bindings/")
+                    && let Some(new) = offers.get(binding)
+                {
+                    notes.hint(rename_hint(
+                        &pull,
+                        mode.written().then_some(doc),
+                        *complete,
+                        old,
+                        new,
+                        binding,
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Give the edit and command that work on the document the reader now has.
+/// A writing pull may already have claimed the proposed alias as a key.
+fn rename_hint(
+    pull: &str,
+    written: Option<&Document>,
+    complete: bool,
+    old: &str,
+    new: &str,
+    binding: &str,
+) -> String {
+    let has = |map, key: &str| {
+        written.is_some_and(|doc| doc.value().get(map).is_some_and(|m| m.get(key).is_some()))
+    };
+    let claimed = has("operations", new);
+    let bound = has("bindings", binding);
+    let (old, new) = (json::quoted(old), json::quoted(new));
+    let edit = if claimed {
+        format!("point its bindings at {old}, remove operation {new} and ")
+    } else {
+        String::new()
+    };
+    let add = if bound {
+        String::new()
+    } else {
+        format!(" --add {}", text::shell(binding))
+    };
+    let finish = match (complete, bound) {
+        (true, _) => format!("{pull}{add} --prune"),
+        (false, true) => format!("{pull} --prune once the pull is complete"),
+        (false, false) => format!("{pull}{add} and, once the pull is complete, {pull} --prune"),
+    };
+    format!(
+        "the source may have renamed {old} to {new}. If so, in your editor {edit}add {new} to the aliases of {old}, then run {finish}"
+    )
+}
+
 /// Attribute a conflicting entry to the sources whose bindings reach it.
 fn shared_prefix_hints(
     doc: &Document,

@@ -229,3 +229,161 @@ fn rename_a_shared_schema() {
     }
     j.finish();
 }
+
+#[test]
+#[ignore = "requires a loopback socket to call with the original path input"]
+fn renamed_path_variable() {
+    let j = Journey::new(
+        "follow an unchanged wire path through a parameter rename",
+        1,
+    );
+    let host = &j.servers[0];
+    let description = |name: &str| {
+        let mut op = empty("read");
+        op["parameters"] =
+            json!([{"name":name,"in":"path","required":true,"schema":{"type":"string"}}]);
+        api(
+            "3.1.1",
+            &host.url,
+            json!({(format!("/pots/{{{name}}}")):{"get":op}}),
+        )
+    };
+    add(&j, &description("pot"));
+    host.expect(Wire::new("GET", "/pots/ochre", "*/*"), Reply::new(204, ""));
+    call(&j, "read", &["--input", r#"{"pot":"ochre"}"#], 0);
+    replace(&j, &description("id"), &[]);
+    j.run(&["source", "pull", DOC, "--check"], 1).says(&[
+        "GET /pots/{pot} is now GET /pots/{id}",
+        r#"keeps the input member "pot""#,
+    ]);
+    j.run(&["source", "pull", DOC, "--apply"], 0);
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    assert_eq!(
+        j.obi()["bindings"]["read.kiln"]["data"]["path"],
+        "/pots/{id}"
+    );
+    host.expect(Wire::new("GET", "/pots/ochre", "*/*"), Reply::new(204, ""));
+    call(&j, "read", &["--input", r#"{"pot":"ochre"}"#], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket to call an operation at its new path"]
+fn moved_operation() {
+    let j = Journey::new("follow the same published operation to a different path", 1);
+    let host = &j.servers[0];
+    let description = |path: &str| api("3.1.0", &host.url, json!({(path):{"get":empty("count")}}));
+    add(&j, &description("/pots"));
+    host.expect(Wire::new("GET", "/pots", "*/*"), Reply::new(204, ""));
+    call(&j, "count", &[], 0);
+    replace(&j, &description("/inventory/count"), &[]);
+    let hint =
+        format!("hint: ob source pull {DOC} kiln --check shows proposals and unmatched bindings");
+    for result in [
+        call(&j, "count", &[], 3),
+        call(&j, "count", &["--preflight"], 3),
+        j.run(&["validate", DOC, "--kinds"], 1),
+    ] {
+        assert_eq!(
+            result
+                .err
+                .lines()
+                .filter(|line| line.starts_with("hint:"))
+                .collect::<Vec<_>>(),
+            [hint.as_str()]
+        );
+    }
+    j.run(&["source", "pull", DOC, "--check"], 1)
+        .says(&["The source operation moved from GET /pots to GET /inventory/count."]);
+    j.run(&["source", "pull", DOC, "--apply=bindings/count.kiln"], 0);
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    host.expect(
+        Wire::new("GET", "/inventory/count", "*/*"),
+        Reply::new(204, ""),
+    );
+    call(&j, "count", &[], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket to call a renamed operation by either name"]
+fn renamed_operation_alias() {
+    let j = Journey::new("claim the new name of an operation with an alias", 1);
+    let host = &j.servers[0];
+    let count = |id| output(id, JSON, json!({"type":"integer"}));
+    let mut spec = api("3.1.1", &host.url, json!({"/pots":{"get":count("count")}}));
+    add(&j, &spec);
+    // The binding's generated key no longer names the OBI's operation.
+    let mut doc = j.obi();
+    let old = doc["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("count")
+        .unwrap();
+    doc["operations"]["stock"] = old;
+    doc["bindings"]["count.kiln"]["operation"] = json!("stock");
+    j.file(DOC, doc.to_string());
+    spec["paths"] = json!({
+        "/inventory/count":{"get":count("inventoryCount")},
+        "/reserved/count":{"get":count("reservedCount")}
+    });
+    replace(&j, &spec, &[]);
+    let pull =
+        |args: &[&str], code| j.run(&[&["source", "pull", DOC, "kiln"][..], args].concat(), code);
+    let report = pull(&["--check", "-F", "json"], 1);
+    for name in ["inventoryCount", "reservedCount"] {
+        let command = format!("ob source pull {DOC} kiln --add {name}.kiln --prune");
+        assert!(report.err.lines().any(|line| line == format!(
+            "hint: the source may have renamed \"stock\" to \"{name}\". If so, in your editor add \"{name}\" to the aliases of \"stock\", then run {command}"
+        )), "{}", report.err);
+    }
+    let data = &report.json()["sources"][0]["report"];
+    assert_eq!(
+        data["existing"][0]["details"]["renameCandidates"],
+        json!([
+            "bindings/inventoryCount.kiln",
+            "bindings/reservedCount.kiln"
+        ])
+    );
+
+    // When a plain pull has already written the additions,
+    // the new key must be freed before it can be claimed as an alias.
+    let mut doc = j.obi();
+    pull(&[], 0).says(&[
+        &format!(r#"point its bindings at "stock", remove operation "inventoryCount" and add "inventoryCount" to the aliases of "stock", then run ob source pull {DOC} kiln --prune"#),
+    ]);
+    let mut written = j.obi();
+    written["bindings"]["inventoryCount.kiln"]["operation"] = json!("stock");
+    written["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("inventoryCount");
+    written["operations"]["stock"]["aliases"] = json!(["inventoryCount"]);
+    j.file(DOC, written.to_string());
+    pull(&["--prune"], 0).says(&["pruned", "bindings/count.kiln"]);
+    pull(&["--check"], 0);
+
+    doc["operations"]["stock"]["aliases"] = json!(["inventoryCount"]);
+    j.file(DOC, doc.to_string());
+    pull(&["--add", "inventoryCount.kiln", "--prune"], 0).says(&[
+        "bindings/inventoryCount.kiln (reused operations/stock)",
+        "pruned",
+        "bindings/count.kiln",
+    ]);
+    let saved = j.obi();
+    assert_eq!(saved["bindings"].as_object().unwrap().len(), 1);
+    assert_eq!(
+        saved["bindings"]["inventoryCount.kiln"]["operation"],
+        "stock"
+    );
+    assert_eq!(saved["operations"].as_object().unwrap().len(), 1);
+    pull(&["--check"], 0);
+    for name in ["stock", "inventoryCount"] {
+        host.expect(
+            Wire::new("GET", "/inventory/count", JSON),
+            json_reply(&json!(6)),
+        );
+        assert_eq!(call(&j, name, &[], 0).json(), 6);
+    }
+    j.finish();
+}
