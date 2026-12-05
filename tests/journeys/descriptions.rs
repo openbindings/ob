@@ -162,7 +162,7 @@ fn acquire_and_repair() {
     ]);
     assert_eq!(j.obi()["sources"]["kiln"]["data"]["location"], url);
     j.run(&["source", "pull", DOC, "kiln", "--prune"], 3)
-        .says(&["pull is not complete", "1 file"]);
+        .says(&["pruning needs an exhaustive pull", "1 file"]);
     doc["paths"]["/pots"] = json!({"get":empty("pots")});
     host.expect(description_request(path), json_reply(&doc));
     j.run(&[&args[..], &["--replace", "--pull"]].concat(), 0);

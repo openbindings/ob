@@ -334,7 +334,7 @@ fn renamed_operation_alias() {
     for name in ["inventoryCount", "reservedCount"] {
         let command = format!("ob source pull {DOC} kiln --add {name}.kiln --prune");
         assert!(report.err.lines().any(|line| line == format!(
-            "hint: the source may have renamed \"stock\" to \"{name}\". If so, in your editor add \"{name}\" to the aliases of \"stock\", then run {command}"
+            "hint: the source may have renamed \"stock\" to \"{name}\". If so, in your editor add \"{name}\" to the aliases of \"stock\", then run {command}. An alias means others may rely on the operation, so pull holds breaking and dangerous proposals for it unless you take one with --apply=<entry>."
         )), "{}", report.err);
     }
     let data = &report.json()["sources"][0]["report"];

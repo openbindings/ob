@@ -80,6 +80,23 @@
         ]
       }
     },
+    "contextChanges": {
+      "description": "Advisory preflight comparisons for refreshed bindings.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": {"type": "string"},
+          "operation": {"type": "string"},
+          "binding": {"type": "string"},
+          "status": {"enum": ["newly-required", "unknown"]},
+          "command": {"type": "string"}
+        },
+        "required": ["source", "operation", "binding", "status"],
+        "if": {"properties": {"status": {"const": "newly-required"}}},
+        "then": {"required": ["command"]}
+      }
+    },
     "contextRemoved": {
       "const": true
     },

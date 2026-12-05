@@ -1033,7 +1033,7 @@ struct Call<'a> {
     stored: std::cell::OnceCell<Context>,
     /// The choices stored for the source's other operations, which ob
     /// offers where this operation offers the same ([prompt::held]).
-    candidates: std::cell::OnceCell<Vec<(String, Context)>>,
+    candidates: std::cell::OnceCell<store::Choices>,
     /// ob has said that an answer it gave from what it holds replaced a
     /// choice the context made.
     replaced: Cell<bool>,
@@ -1063,6 +1063,64 @@ struct Held {
     carried: Vec<Context>,
 }
 impl Held {
+    /// What the call holds makes of the challenge unasked
+    /// (panel-ob ruling 3): the one complete answer it and the schema make
+    /// ([prompt::held]), unless an attempt carried exactly that already,
+    /// which would only meet the same challenge again.
+    fn unasked(
+        &self,
+        ch: &ContextChallenge,
+        binding: &Binding,
+        provider: &Provider,
+        choices: Option<&store::Choices>,
+        explicit: bool,
+        note: impl FnOnce(String),
+    ) -> Unasked {
+        let found = prompt::held(
+            ch,
+            self.values.as_ref(),
+            binding.document(),
+            provider.choices(),
+            choices
+                .into_iter()
+                .flatten()
+                .filter(|(op, _)| op.as_str() != binding.operation_key()),
+        );
+        let Some((answer, lent)) = found else {
+            return Unasked::Lacking;
+        };
+        if self.carried(&answer.value) {
+            return Unasked::Given;
+        }
+        // An answer that gives another value where the caller gave one
+        // changes the caller's choice. ob never changes what --context
+        // gives, a security alternative it elects included: the binding's
+        // challenge says what it accepts instead (OA31-100 step 4). Of what
+        // is stored, ob gives another value only where the kind can say
+        // what it replaced, as it can of a security alternative, and so
+        // answers nothing in place of a server.url that names none.
+        if let Some(held) = &self.values
+            && let Some(place) = changed(
+                held.value().value().view(),
+                answer.value.value().value().view(),
+            )
+        {
+            let source = binding.source().data();
+            let carried = held.value().value();
+            let answer_value = answer.value.value().value();
+            if explicit
+                || provider
+                    .replaced(source.as_ref(), carried, answer_value)
+                    .is_none()
+            {
+                return Unasked::Changes(place);
+            }
+        }
+        if let Some(lent) = lent {
+            note(lent);
+        }
+        Unasked::Next(answer)
+    }
     /// An attempt is about to carry `context`.
     fn carry(&mut self, context: Option<&Context>) {
         self.carried.extend(context.cloned());
@@ -1305,17 +1363,10 @@ impl Call<'_> {
     /// source's. The other operations' choices are offered where this one
     /// offers the same ([prompt::held]).
     fn using(&self, found: store::Found) -> Result<Context> {
-        let store::Found {
-            context,
-            mut choices,
-        } = found;
-        let _ = self.stored.set(context.clone());
-        let chosen = choices.remove(&self.operation);
-        let _ = self.candidates.set(choices.into_iter().collect());
-        match chosen {
-            Some(chosen) => context::merged(Some(&context), &chosen, &[]),
-            None => Ok(context),
-        }
+        let context = found.for_operation(&self.operation)?;
+        let _ = self.stored.set(found.context);
+        let _ = self.candidates.set(found.choices);
+        Ok(context)
     }
     /// The context stored for this source's entry under another document
     /// that no longer has it, as a moved document leaves it, which ob offers
@@ -1554,7 +1605,7 @@ impl Call<'_> {
                 // person answers it.
                 let next = match self.moved(held).await? {
                     Some(moved) => Some(moved),
-                    None => match self.unasked(ch, held)? {
+                    None => match self.unasked(ch, held) {
                         Unasked::Next(answer) => Some(held.answered(answer)?),
                         Unasked::Changes(place) => {
                             unchosen = Some(changes(&place));
@@ -1725,49 +1776,15 @@ impl Call<'_> {
         err.frame.data = Some(ch.value().value().clone());
         err
     }
-    /// What the call holds, `held`, makes of the challenge unasked
-    /// (panel-ob ruling 3): the one complete answer it and the schema make
-    /// ([prompt::held]), unless an attempt carried exactly that already,
-    /// which would only meet the same challenge again.
-    fn unasked(&self, ch: &ContextChallenge, held: &Held) -> Result<Unasked> {
-        let document = self.binding.document();
-        let candidates = self.candidates.get().map_or(&[][..], Vec::as_slice);
-        let choices = self.provider.choices();
-        let found = prompt::held(ch, held.values.as_ref(), document, choices, candidates);
-        let Some((answer, lent)) = found else {
-            return Ok(Unasked::Lacking);
-        };
-        if held.carried(&answer.value) {
-            return Ok(Unasked::Given);
-        }
-        // An answer that gives another value where the caller gave one
-        // changes the caller's choice. ob never changes what --context
-        // gives, a security alternative it elects included: the binding's
-        // challenge says what it accepts instead (OA31-100 step 4). Of what
-        // is stored, ob gives another value only where the kind can say
-        // what it replaced, as it can of a security alternative, and so
-        // answers nothing in place of a server.url that names none.
-        if let Some(held) = &held.values
-            && let Some(place) = changed(
-                held.value().value().view(),
-                answer.value.value().value().view(),
-            )
-        {
-            let source = self.binding.source().data();
-            let carried = held.value().value();
-            let answer_value = answer.value.value().value();
-            if self.opts.context.is_some()
-                || (self.provider)
-                    .replaced(source.as_ref(), carried, answer_value)
-                    .is_none()
-            {
-                return Ok(Unasked::Changes(place));
-            }
-        }
-        if let Some(note) = lent {
-            self.warnings.warn(note);
-        }
-        Ok(Unasked::Next(answer))
+    fn unasked(&self, ch: &ContextChallenge, held: &Held) -> Unasked {
+        held.unasked(
+            ch,
+            &self.binding,
+            self.provider,
+            self.candidates.get(),
+            self.opts.context.is_some(),
+            |note| self.warnings.warn(note),
+        )
     }
     /// Say, once a call, when an answer ob gives from what it holds,
     /// unasked, after a server rejected the credentials a request carried
@@ -1825,7 +1842,7 @@ impl Call<'_> {
         if let Some(moved) = self.moved(held).await? {
             return Ok(moved);
         }
-        let given = match self.unasked(ch, held)? {
+        let given = match self.unasked(ch, held) {
             Unasked::Next(answer) => {
                 if rejected.is_some() {
                     self.say_replaced(context, &answer);
@@ -1944,6 +1961,73 @@ impl Call<'_> {
         Ok(())
     }
 }
+/// The unresolved challenge after using every answer a call can give unasked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContextNeed {
+    NoChallenge,
+    OperationChoice,
+    Source,
+}
+
+/// Used only with the built-in OpenAPI binding invoker, whose preflight never
+/// enters the transport. A refresh does not acquire context or issue a call.
+pub(crate) async fn refresh_preflight(
+    provider: &Provider,
+    binding: &Binding,
+    record: Option<&store::Found>,
+) -> Option<ContextNeed> {
+    use openbindings_invocation::BindingInvoker;
+    let invoker = provider.invoker()?;
+    let mut context = record
+        .map(|r| r.for_operation(binding.operation_key()))
+        .transpose()
+        .ok()?;
+    let mut held = Held {
+        values: context.clone(),
+        keeps: true,
+        carried: Vec::new(),
+    };
+    let control = CancellationToken::new();
+    loop {
+        held.carry(context.as_ref());
+        let request = BindingRequest {
+            interface: binding.document().clone(),
+            binding: binding.key().into(),
+            context,
+        };
+        let Some(challenge) = invoker
+            .handle_preflight(request, control.clone())
+            .await
+            .ok()?
+        else {
+            return Some(ContextNeed::NoChallenge);
+        };
+        match held.unasked(
+            &challenge,
+            binding,
+            provider,
+            record.map(|r| &r.choices),
+            false,
+            |_| {},
+        ) {
+            Unasked::Next(answer) => context = Some(held.answered(answer).ok()?),
+            _ => {
+                let choice = prompt::choice_only(
+                    &challenge,
+                    record.map(|r| &r.context),
+                    binding.document(),
+                    provider.choices(),
+                );
+                return Some(if choice {
+                    ContextNeed::OperationChoice
+                } else {
+                    ContextNeed::Source
+                });
+            }
+        }
+    }
+}
+
 /// Credentials a server rejected ([Call::rejected]).
 struct Rejected {
     /// ob's words for it.

@@ -59,14 +59,14 @@ What pull writes, and what it leaves to you:
     moves identified by operationId. An <entry> that is current is no change.
   - Removals: a binding that nothing the source offers corresponds to any
     more (unmatched) is listed and left; --prune removes it. ob never removes
-    an operation; when one has no bindings left, the hint says so, for you to
-    remove in your editor if it is gone. A hint gives the alias for a possible
+    an operation. The report names each operation left without a binding
+    (unboundOperations in JSON). A hint gives the alias for a possible
     rename. An entry the kind could not judge (unassessed) is listed with its
     reason and left as it is, with no proposal and no second binding beside it.
 
---prune needs a complete pull: the kind read the whole source (exhaustive),
-left nothing out as unsupported and judged every existing entry; otherwise
-the pull is refused (exit 3), naming what was missing.
+Pruning requires an exhaustive pull with no implementation-unsupported
+omissions. Otherwise ob refuses (exit 3) and reports the limitation or
+omissions. Unassessed entries stay in place and allow pruning to proceed.
 
 The report goes to standard error, or with --check, whose result it is, to
 standard output: a line per source (its kind, whether it was read in full,
@@ -102,11 +102,11 @@ A writing pull also clears records for current or pruned bindings and
 for keys that no longer belong to the source. A check warns about a
 record whose binding no longer belongs to the source.
 
---check runs the pull without writing. The closing line reports what it
-found. Use -q for the exit status without the report.
-The check exits 1 for a stale entry without a matching keep record,
-an unmatched entry in a complete pull, or a conflict over what the
-source's bindings reach. A kept binding fails when what the source
+--check reports its findings without writing. Use -q for the exit status alone.
+The check exits 1 for a stale entry without a matching keep record, an
+unmatched entry in a complete pull, or a conflict over what the source's
+bindings reach. A complete pull meets the prune requirements and has no
+unassessed entries. A kept binding fails when what the source
 proposes for it changes, including when a newer ob or kind reads the
 same description differently. If an upgrade caused the change, re-read
 the proposal and run --keep again. Additions alone pass, so a document
@@ -147,4 +147,4 @@ matches the record). A matching observation adds note ("kept, not assessed").
 In a check, passedUnassessed lists the binding labels that pass with a note.
 The kind's report still has the original entries and their reasons.
 
-See 'ob help adding-sources' for updating the embedded description.
+See 'ob help adding-sources' for refreshes and their contextChanges report.

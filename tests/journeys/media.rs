@@ -97,8 +97,8 @@ fn authored_media() {
     j.run(&["source", "pull", DOC, "--apply"], 0);
     assert_eq!(j.obi()["bindings"]["mark.form"]["data"]["media"], form);
     assert_eq!(j.obi()["bindings"]["mark.kiln"]["data"]["media"], JSON);
-    j.run(&["source", "pull", DOC, "--prune"], 3)
-        .says(&["mark.form", "not complete"]);
+    j.run(&["source", "pull", DOC, "--prune"], 0)
+        .says(&["unassessed", "mark.form"]);
     for (binding, media, bytes) in [
         ("mark.form", form, "label=stone+ware"),
         ("mark.kiln", JSON, r#"{"label":"stone ware"}"#),

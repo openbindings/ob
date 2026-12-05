@@ -221,8 +221,8 @@ Options:
       --apply[=<entry>]        Apply the proposals, or the named one:
                                bindings/<key>, schemas/<key> or
                                sources/<key> (repeatable)
-      --prune                  Remove unmatched bindings; needs a complete
-                               pull
+      --prune                  Remove unmatched bindings after a full read
+                               with no unsupported omissions
       --check                  Write nothing; exit 1 when the check fails
   -q, --quiet                  With --check, print nothing; answer
                                through the exit status
@@ -262,7 +262,8 @@ Exit status:
        bindings reach
   2    bad arguments, an unknown source or entry, or unreadable input
   3    refused, nothing written: the document cannot be changed, a named
-       source cannot be pulled, or --prune needs a complete pull
+       source cannot be pulled, or pruning needs an exhaustive pull with
+       no implementation-unsupported omissions
   4    no failure, but a source was skipped, or --check found an
        unassessed entry without a passing note or an unmatched entry
        in an incomplete pull

@@ -5,6 +5,161 @@ fn description(version: &str, paths: Value) -> Value {
 }
 
 #[test]
+fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
+    let s = Session::new();
+    let first = json!({"url":"https://one.example.test"});
+    let second = json!({"url":"https://two.example.test"});
+    let get = |id| json!({"operationId":id,"responses":{"204":{"description":"done"}}});
+    let mut api = description(
+        "3.1.0",
+        json!({
+            "/read":{"get":get("read")}, "/choose":{"get":get("choose")}, "/old":{"get":get("moved")}
+        }),
+    );
+    api["servers"] = json!([first]);
+    api["paths"]["/choose"]["get"]["servers"] = json!([first, second]);
+    s.put("doc", BASE);
+    s.put_json("api.json", &api);
+    let add = |extra: &[&str]| {
+        let args = [
+            &[
+                "source", "add", "doc", "api", "--from", "api.json", "-F", "json",
+            ][..],
+            extra,
+        ]
+        .concat();
+        s.ob(&args).code(0)
+    };
+    add(&["--pull"]);
+    let before = s.text("doc");
+    api["servers"] = json!([first, second]);
+    let moved = api["paths"]
+        .as_object_mut()
+        .unwrap()
+        .remove("/old")
+        .unwrap();
+    api["paths"]["/new"] = moved;
+    s.put_json("api.json", &api);
+    let expected = json!([
+        {"source":"api","operation":"moved","binding":"moved.api","status":"unknown"},
+        {"source":"api","operation":"read","binding":"read.api","status":"newly-required","command":"ob context set doc api --operation read -"}
+    ]);
+    for flags in [
+        vec!["--replace", "--dry-run"],
+        vec!["--replace", "--pull", "--dry-run"],
+        vec!["--replace", "--pull"],
+    ] {
+        let report = add(&flags);
+        let data: Value = serde_json::from_str(&report.stdout).unwrap();
+        assert_eq!(data["contextChanges"], expected);
+        assert!(
+            report.stderr.contains(
+                "context according to preflight. Supply it with ob context set doc api --operation read -"
+            )
+        );
+        if flags.contains(&"--dry-run") {
+            assert_eq!(s.text("doc"), before);
+        }
+    }
+    // Taking the move repairs a binding whose old target cannot answer.
+    let moved = s
+        .ob(&[
+            "source",
+            "pull",
+            "doc",
+            "api",
+            "--apply=bindings/moved.api",
+            "-F",
+            "json",
+        ])
+        .code(0);
+    let moved: Value = serde_json::from_str(&moved.stdout).unwrap();
+    assert_eq!(
+        moved["contextChanges"],
+        json!([{"source":"api","operation":"moved","binding":"moved.api","status":"unknown"}])
+    );
+
+    // A call to choose or moved can borrow read's unique applicable choice.
+    // Dropping the record makes all three newly need it.
+    s.ob_in(
+        &["context", "set", "doc", "api", "--operation", "read", "-"],
+        &json!({"server":first}).to_string(),
+    )
+    .code(0);
+    api["info"]["version"] = json!("2");
+    s.put_json("api.json", &api);
+    for flags in [
+        vec!["--replace", "--dry-run"],
+        vec!["--replace", "--dry-run", "--keep-context"],
+        vec!["--replace", "--keep-context"],
+    ] {
+        let report = add(&flags);
+        let data: Value = serde_json::from_str(&report.stdout).unwrap();
+        if flags.contains(&"--keep-context") {
+            assert!(data.get("contextChanges").is_none(), "{data}");
+        } else {
+            let changes = data["contextChanges"].as_array().unwrap();
+            let operations: Vec<_> = changes
+                .iter()
+                .map(|c| {
+                    assert_eq!(c["status"], "newly-required");
+                    c["operation"].as_str().unwrap()
+                })
+                .collect();
+            assert_eq!(operations, ["choose", "moved", "read"]);
+        }
+    }
+    s.ob(&["invoke", "doc", "read", "--preflight"]).code(0);
+    s.ob(&["invoke", "doc", "choose", "--preflight"]).code(0);
+}
+
+#[test]
+fn context_given_to_replace_does_not_supply_a_future_call() {
+    let s = Session::new();
+    let mut api = description(
+        "3.1.0",
+        json!({"/read":{"get":{"operationId":"read","responses":{"204":{"description":"done"}}}}}),
+    );
+    api["servers"] = json!([{"url":"https://api.example.test"}]);
+    s.put("doc", BASE);
+    s.put_json("api.json", &api);
+    s.ob(&[
+        "source", "add", "doc", "api", "--from", "api.json", "--pull",
+    ])
+    .code(0);
+    api["components"] = json!({"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}});
+    api["security"] = json!([{"token":[]}]);
+    s.put_json("api.json", &api);
+    s.put_json(
+        "one-call",
+        &json!({"credentials":{"https://api.example.test":{"token":"private-refresh-value"}}}),
+    );
+    let report = s
+        .ob(&[
+            "source",
+            "add",
+            "doc",
+            "api",
+            "--from",
+            "api.json",
+            "--replace",
+            "--context",
+            "@one-call",
+            "-F",
+            "json",
+        ])
+        .code(0);
+    let data: Value = serde_json::from_str(&report.stdout).unwrap();
+    assert_eq!(
+        data["contextChanges"],
+        json!([{"source":"api","binding":"read.api","operation":"read","status":"newly-required","command":"ob context set doc api -"}])
+    );
+    assert!(!report.stdout.contains("private-refresh-value"));
+    assert!(!report.stderr.contains("private-refresh-value"));
+    s.ob(&["invoke", "doc", "read", "--preflight"]).code(3);
+}
+
+#[test]
 fn keep_an_unassessed_failure_output_until_a_judged_member_changes() {
     let s = Session::new();
     let responses = json!({"200":{"description":"ok","content":{"application/json":{"schema":{"type":"array"}}}},
@@ -32,7 +187,7 @@ fn keep_an_unassessed_failure_output_until_a_judged_member_changes() {
             .stdout
             .contains("kept, not assessed")
     );
-    pull(&["--prune"]).code(3);
+    pull(&["--prune"]).code(0);
     let mut changed = s.json("doc");
     changed["sources"]["api"]["data"]["document"]["paths"]["/list"]["get"]["parameters"] =
         json!([{"name":"page","in":"query","required":true,"schema":{"type":"integer"}}]);
@@ -323,7 +478,7 @@ fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output
         "{}",
         whole.stdout
     );
-    run(&["--prune"]).code(3);
+    run(&["--prune"]).code(0);
     assert_eq!(s.json("doc"), doc);
     // With a body member map, the same bundled schema affects only that member.
     doc["bindings"]["getFacets.catalog"]["data"]["output"] = json!({"body":"facets"});
@@ -371,7 +526,7 @@ fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output
             .stdout
             .contains("kept, not assessed")
     );
-    run(&["--prune"]).code(3);
+    run(&["--prune"]).code(0);
 }
 
 #[test]

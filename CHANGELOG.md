@@ -25,7 +25,7 @@ and is not kept.
   Applying the named binding takes the proposal and clears the record.
   For an unassessed binding, ob records what pull observed. An unchanged
   observation passes with `kept, not assessed`. A changed observation or a
-  later proposal fails the check. Prune still requires a complete pull.
+  later proposal fails the check.
 - `ob source pull <key> --prefix` and `ob source add --pull --prefix` store a
   per-source key prefix for later pulls and checks. A pull that sets one
   names exactly one source. A conflict between two sources with the same
@@ -78,6 +78,19 @@ and is not kept.
 
 ### Changed
 
+- Source replacement and applied pull proposals report which bindings newly
+  need context according to preflight, with the operation and context command.
+  Dry runs include the comparison, and `contextChanges` carries it in JSON.
+- `ob help documents` describes certificate trust on Linux, macOS and Windows.
+- When a redirect would resend a request body to another origin, the refusal
+  and `ob help invoking` explain how a script can address the new origin.
+- The rename hint and `ob help obi` explain how keeping an alias affects pull.
+- `--prune` requires an exhaustive pull with no implementation-unsupported
+  omissions. An unassessed entry stays in place while unmatched bindings can
+  be removed.
+- A prune report names each operation that lost its last binding, in text and
+  in JSON. `ob help obi` shows how to remove one and check its references.
+
 - `ob compat`, `ob merge` and OpenAPI source pulls recognize identical
   recursive schemas through guarded cycles, including renamed definitions.
   A changed recursive schema can still give no verdict where the cycle closes.
@@ -86,8 +99,7 @@ and is not kept.
   reference such schemas from many places no longer exhaust the comparison
   limits.
 - `ob source pull --check` passes a matching whole external OpenAPI output
-  with a note naming the reference. Its contents remain unassessed, so
-  `--prune` still refuses the incomplete pull.
+  with a note naming the reference. Its contents remain unassessed.
 - Rename the bundling and source pull help topics to `bundling` and
   `pulling-sources`.
 - Correct help for compatibility, context, source pulls, and JSON reports.

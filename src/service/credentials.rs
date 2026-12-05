@@ -79,6 +79,24 @@ impl Backend {
             Self::Windows => windows::read(id),
         }
     }
+    pub fn read_without_prompt(self, id: &str) -> Result<Option<Vec<u8>>> {
+        #[cfg(target_os = "linux")]
+        if self == Self::SecretService {
+            // secret-tool lookup may prompt to unlock the collection.
+            return Err(Error::usage("credential lookup may require interaction"));
+        }
+        #[cfg(target_os = "macos")]
+        let _guard = {
+            use security_framework::os::macos::keychain::SecKeychain;
+            let failure = |_| Error::usage("cannot disable Keychain interaction");
+            if SecKeychain::user_interaction_allowed().map_err(failure)? {
+                Some(SecKeychain::disable_user_interaction().map_err(failure)?)
+            } else {
+                None
+            }
+        };
+        self.read(id)
+    }
     pub fn write(self, id: &str, bytes: &[u8]) -> Result<()> {
         match self {
             Self::Files => unreachable!("plain records use atomic replacement"),

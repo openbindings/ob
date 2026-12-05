@@ -804,9 +804,7 @@ fn write_checked(
                 // The record, the choices stored for its operations
                 // included, is stored again under the new entry's digest;
                 // a dry run moves nothing.
-                if !dry {
-                    result.kept.push(key.into());
-                }
+                result.kept.push(key.into());
                 kept_context = Some(context);
             }
             None => result.forgotten.push(key.into()),

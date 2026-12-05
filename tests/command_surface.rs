@@ -1209,8 +1209,8 @@ fn a_completion_script_describes_an_option_as_its_page_does() {
         (
             "source; and __fish_seen_subcommand_from pull",
             "prune",
-            "--prune[Remove unmatched bindings; needs a complete pull]",
-            "Remove unmatched bindings; needs a complete pull",
+            "--prune[Remove unmatched bindings after a full read with no unsupported omissions]",
+            "Remove unmatched bindings after a full read with no unsupported omissions",
         ),
         (
             "compat",

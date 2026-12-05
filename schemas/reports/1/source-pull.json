@@ -8,6 +8,12 @@
     {
       "type": "object",
       "properties": {
+        "unboundOperations": {
+          "description": "Operation keys left without a binding by this prune, including a dry run.",
+          "type": "array",
+          "items": {"type": "string"},
+          "uniqueItems": true
+        },
         "sources": {
           "type": "array",
           "items": {

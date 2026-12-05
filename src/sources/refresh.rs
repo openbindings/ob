@@ -1,0 +1,184 @@
+//! Advisory preflight for the bindings of a refreshed source. The built-in
+//! invoker can answer from the embedded description without sending a request.
+use super::*;
+use crate::service::store::{Found, Key, Store};
+use crate::service::{ContextNeed, refresh_preflight};
+use openbindings::ConformantDocument;
+use openbindings_openapi::{KIND_30, KIND_31};
+use std::collections::{BTreeMap, HashSet};
+
+struct Snapshot<'a> {
+    doc: &'a ConformantDocument,
+    stored: Option<Found>,
+}
+
+impl<'a> Snapshot<'a> {
+    fn pair(
+        before: Option<&'a ConformantDocument>,
+        after: Option<&'a ConformantDocument>,
+        path: &str,
+        key: &str,
+        edit: &edit::Finish,
+    ) -> Option<(Self, Self)> {
+        let (before, after) = (before?, after?);
+        let (old_source, new_source) = (before.source(key)?, after.source(key)?);
+        if ![old_source.kind(), new_source.kind()]
+            .iter()
+            .all(|kind| matches!(*kind, KIND_30 | KIND_31))
+        {
+            return None;
+        }
+        let (old, mut new) = if path == "-" {
+            (None, None)
+        } else {
+            let old = Key::from_source(path, &old_source).ok()?;
+            let new = Key::from_source(path, &new_source).ok()?;
+            Store::configured().ok()?.lookup_for_refresh(&old, &new)?
+        };
+        if edit.kept.iter().any(|k| k == key) && old.is_some() {
+            new = old.clone();
+        }
+        if let Some((_, acquired)) = edit.stored.iter().rev().find(|(k, _)| k == key) {
+            let choices = new.map(|r| r.choices).unwrap_or_default();
+            new = Some(Found {
+                context: acquired.clone(),
+                choices,
+            });
+        }
+        Some((
+            Self {
+                doc: before,
+                stored: old,
+            },
+            Self {
+                doc: after,
+                stored: new,
+            },
+        ))
+    }
+
+    fn prediction(
+        &self,
+        registry: &Registry,
+        rt: &tokio::runtime::Runtime,
+        key: &str,
+        source: &str,
+        operation: &str,
+    ) -> Option<ContextNeed> {
+        let binding = self.doc.binding(key)?;
+        if binding.source_key() != source || binding.operation_key() != operation {
+            return None;
+        }
+        let provider = registry.for_invoke(binding.source().kind())?;
+        rt.block_on(refresh_preflight(provider, &binding, self.stored.as_ref()))
+    }
+}
+
+pub(super) fn report(
+    loaded: &Loaded,
+    after: &Document,
+    m: &ArgMatches,
+    result: &mut edit::Finish,
+    io: &mut Output,
+) -> Result<()> {
+    if result.forgotten.is_empty() && result.kept.is_empty() && result.applied_bindings.is_empty() {
+        return Ok(());
+    }
+    let replaced: HashSet<_> = result
+        .forgotten
+        .iter()
+        .chain(&result.kept)
+        .map(String::as_str)
+        .collect();
+    let mut sources = BTreeMap::<_, Vec<_>>::new();
+    for (key, binding) in entries(after.value().view(), "bindings") {
+        let Some(source) = binding.get("source").and_then(JsonRef::as_str) else {
+            continue;
+        };
+        if (replaced.contains(source) || result.applied_bindings.contains(key))
+            && let Some(operation) = binding.get("operation").and_then(JsonRef::as_str)
+        {
+            sources.entry(source).or_default().push((key, operation));
+        }
+    }
+    if sources.is_empty() {
+        return Ok(());
+    }
+    let local = crate::install::resolve::built_in_invocation_is_known();
+    let registry = crate::installed_kinds::builtins();
+    let rt = runtime().ok();
+    let before = loaded.validation.conformant();
+    let after = after.validate().ok().and_then(|v| v.conformant());
+    let path = one(m, "obi");
+    let mut changes = Vec::new();
+    for (source, bindings) in sources {
+        let pair = local
+            .then(|| Snapshot::pair(before.as_ref(), after.as_ref(), path, source, result))
+            .flatten();
+        // Process one version at a time so the adapter can reuse its analysis
+        // of the source across every binding.
+        let prior: Vec<_> = bindings
+            .iter()
+            .map(|(key, op)| {
+                pair.as_ref()?
+                    .0
+                    .prediction(&registry, rt.as_ref()?, key, source, op)
+            })
+            .collect();
+        let command = format!(
+            "ob context set {} {}",
+            hint_document(path),
+            text::shell(source)
+        );
+        for ((binding, op), was) in bindings.into_iter().zip(prior) {
+            let now = pair
+                .as_ref()
+                .and_then(|(_, new)| new.prediction(&registry, rt.as_ref()?, binding, source, op));
+            let mut fields = vec![
+                ("source", Json::string(source)),
+                ("binding", Json::string(binding)),
+                ("operation", Json::string(op)),
+            ];
+            match (was, now) {
+                (
+                    Some(ContextNeed::NoChallenge),
+                    Some(need @ (ContextNeed::OperationChoice | ContextNeed::Source)),
+                ) => {
+                    let command = if need == ContextNeed::OperationChoice {
+                        format!("{command} --operation {} -", text::shell(op))
+                    } else {
+                        format!("{command} -")
+                    };
+                    let verb = if flag(m, "dry-run") {
+                        "would newly need"
+                    } else {
+                        "newly needs"
+                    };
+                    writeln!(
+                        io.err(),
+                        "{} through {} {verb} context according to preflight. Supply it with {command}",
+                        text::visible(op),
+                        text::visible(binding)
+                    )?;
+                    fields.push(("status", Json::string("newly-required")));
+                    fields.push(("command", Json::string(&command)));
+                }
+                (None, _) | (_, None) => {
+                    writeln!(
+                        io.err(),
+                        "preflight for {} through {}: unknown whether context is newly required",
+                        text::visible(op),
+                        text::visible(binding)
+                    )?;
+                    fields.push(("status", Json::string("unknown")));
+                }
+                _ => continue,
+            }
+            changes.push(Json::Object(fields));
+        }
+    }
+    if !changes.is_empty() {
+        result.fields.push(("contextChanges", Json::Array(changes)));
+    }
+    Ok(())
+}

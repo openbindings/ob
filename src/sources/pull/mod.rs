@@ -220,7 +220,6 @@ pub(super) fn run(
     // on standard error (STYLE S1).
     let mut rendered = Output::default();
     let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, None)?;
-    orphan_hints(doc, &plan.doc, &rows, m, &mut notes);
     if flag(m, "check") {
         for warning in std::mem::take(&mut notes.warnings) {
             warnings.add(warning);
@@ -246,6 +245,22 @@ pub(super) fn run(
         }
         warnings.print(&mut io.warnings())?;
     } else {
+        if flag(m, "prune") {
+            let unbound = unbound_after_prune(doc, &plan.doc, &rows);
+            let verb = if flag(m, "dry-run") {
+                "would have"
+            } else {
+                "has"
+            };
+            for op in &unbound {
+                writeln!(
+                    rendered.err(),
+                    "{} {verb} no bindings left",
+                    text::visible(op)
+                )?;
+            }
+            result.fields.push(("unboundOperations", strings(unbound)));
+        }
         unreferenced::warn(doc, &plan.doc, &rows, m, &mut notes);
         data::warn(&rows, &plan.doc, loaded, m, &mut notes);
         result.fields.push(("sources", fields));
@@ -609,8 +624,8 @@ fn stage(
     reserve(remaining, result.value().value().text().len())?;
     reserve(remaining, schemas.bytes())?;
     let report = result.report();
-    if flag(m, "prune") && !report.is_complete() {
-        let error = incomplete(row, &report);
+    if flag(m, "prune") && !can_prune(&report) {
+        let error = prune_refusal(row, &report);
         // The hint describes the command with --prune omitted. Only a pull
         // without --add can name several sources.
         let mut without_prune = m.clone();
@@ -773,37 +788,30 @@ fn repull(
     }
     Ok(())
 }
-fn orphan_hints(
-    doc: &Document,
+/// All sources contribute to the final set of bindings for an operation.
+fn unbound_after_prune<'a>(
+    doc: &'a Document,
     edited: &Document,
     rows: &[Row],
-    m: &ArgMatches,
-    notes: &mut report::Notes,
-) {
-    let mut orphans = std::collections::BTreeSet::new();
-    for row in rows.iter().filter_map(|r| r.pulled.as_ref()) {
-        for key in &row.pruned {
-            if let Some(op) = doc
-                .value()
-                .at(&format!("/bindings/{key}/operation"))
-                .and_then(JsonRef::as_str)
-                && names(edited, "bindings", "operation", op).is_empty()
-            {
-                orphans.insert(op);
-            }
+) -> BTreeSet<&'a str> {
+    let pruned: HashSet<_> = rows
+        .iter()
+        .filter_map(|r| r.pulled.as_ref())
+        .flat_map(|p| p.pruned.iter().map(String::as_str))
+        .collect();
+    if pruned.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut unbound: BTreeSet<_> = entries(doc.value().view(), "bindings")
+        .filter(|(key, _)| pruned.contains(key))
+        .filter_map(|(_, binding)| binding.get("operation")?.as_str())
+        .collect();
+    for (_, binding) in entries(edited.value().view(), "bindings") {
+        if let Some(op) = binding.get("operation").and_then(JsonRef::as_str) {
+            unbound.remove(op);
         }
     }
-    let verb = if flag(m, "dry-run") {
-        "would have"
-    } else {
-        "has"
-    };
-    for op in orphans {
-        notes.hint(format!(
-            "{} {verb} no bindings left; remove it in your editor if it is gone",
-            text::visible(op)
-        ));
-    }
+    unbound
 }
 fn conformant(doc: &Document) -> Result<ConformantDocument> {
     doc.validate()
@@ -1215,12 +1223,19 @@ fn form(schema: Option<JsonValue>, data: Option<JsonRef<'_>>) -> Option<Form> {
     }
     found
 }
-/// --prune needs a complete pull: the refusal of one that is not, naming
-/// each thing missing from it (the Source Puller's complete pull), as the
-/// report's rows and warnings name them.
-fn incomplete(row: &Row, report: &PullReport) -> Error {
+/// An unassessed entry corresponds to something the source offers. It cannot
+/// account for an unmatched binding, even when the kind could not judge it.
+fn can_prune(report: &PullReport) -> bool {
+    report.exhaustive()
+        && report
+            .omitted()
+            .into_iter()
+            .flatten()
+            .all(|loss| loss.status() != OmittedStatus::ImplementationUnsupported)
+}
+fn prune_refusal(row: &Row, report: &PullReport) -> Error {
     let mut error = Error::refuse(format!(
-        "cannot prune {}: the pull is not complete; nothing was written",
+        "cannot prune {}: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written",
         text::visible(&row.key)
     ));
     if report.limitation().is_some() {
@@ -1229,18 +1244,6 @@ fn incomplete(row: &Row, report: &PullReport) -> Error {
             "",
             report::unread(&row.kind, report, &[]).len(),
         ));
-    }
-    for entry in report.existing().into_iter().flatten() {
-        if entry.status() == ExistingStatus::Unassessed {
-            let (map, key) = proposal::target(&entry);
-            let message = entry.message().map(|m| format!(": {}", word(m)));
-            let code = entry.reason_code().map(|c| format!(" ({})", word(c)));
-            error = error.detail(text::visible(&format!(
-                "unassessed {map}/{key}{}{}",
-                message.unwrap_or_default(),
-                code.unwrap_or_default()
-            )));
-        }
     }
     for loss in report.omitted().into_iter().flatten() {
         if loss.status() == OmittedStatus::ImplementationUnsupported {
@@ -1448,6 +1451,9 @@ fn apply(
             let (writes, dropped) = proposal.carry(original)?;
             plan.batch(writes)?;
             p.dropped.extend(dropped);
+            if let Some(key) = proposal.label.strip_prefix("bindings/") {
+                result.applied_bindings.insert(key.to_owned());
+            }
             p.applied.push(proposal.label.clone());
         }
         if flag(m, "prune") {

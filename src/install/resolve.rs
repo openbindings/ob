@@ -137,6 +137,20 @@ fn preference<'a>(row: &'a Registration, job: &str) -> &'a str {
         .get(job)
         .map_or("0", String::as_str)
 }
+/// A refresh cannot ask a delegate which kinds it invokes. At equal
+/// preference the built-in wins, so only a higher preference needs a query.
+pub(crate) fn built_in_invocation_is_known() -> bool {
+    let Ok(found) = registrations(Some("invoke")) else {
+        return false;
+    };
+    let zero = Decimal::parse("0");
+    found.unreadable.is_empty()
+        && found.rows.iter().all(|row| {
+            !Decimal::parse(preference(row, "invoke"))
+                .compare(&zero)
+                .is_gt()
+        })
+}
 impl Observation {
     /// What its answer retains, charged before it is kept.
     fn charge(&self, budget: &mut super::SnapshotBudget) -> Result<()> {

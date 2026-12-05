@@ -253,7 +253,7 @@ fn rename_hints(
     {
         pull.push_str(&format!(" --prefix {}", text::shell(prefix)));
     }
-    let complete = std::cell::LazyCell::new(|| latest(p).is_complete());
+    let prunable = std::cell::LazyCell::new(|| can_prune(latest(p)));
     let offers = std::cell::LazyCell::new(|| {
         added(p)
             .into_iter()
@@ -297,7 +297,7 @@ fn rename_hints(
                     notes.hint(rename_hint(
                         &pull,
                         mode.written().then_some(doc),
-                        *complete,
+                        *prunable,
                         old,
                         new,
                         binding,
@@ -313,7 +313,7 @@ fn rename_hints(
 fn rename_hint(
     pull: &str,
     written: Option<&Document>,
-    complete: bool,
+    prunable: bool,
     old: &str,
     new: &str,
     binding: &str,
@@ -334,13 +334,14 @@ fn rename_hint(
     } else {
         format!(" --add {}", text::shell(binding))
     };
-    let finish = match (complete, bound) {
+    let when = "once the pull is exhaustive with no implementation-unsupported omissions";
+    let finish = match (prunable, bound) {
         (true, _) => format!("{pull}{add} --prune"),
-        (false, true) => format!("{pull} --prune once the pull is complete"),
-        (false, false) => format!("{pull}{add} and, once the pull is complete, {pull} --prune"),
+        (false, true) => format!("{pull} --prune {when}"),
+        (false, false) => format!("{pull}{add} and, {when}, {pull} --prune"),
     };
     format!(
-        "the source may have renamed {old} to {new}. If so, in your editor {edit}add {new} to the aliases of {old}, then run {finish}"
+        "the source may have renamed {old} to {new}. If so, in your editor {edit}add {new} to the aliases of {old}, then run {finish}. An alias means others may rely on the operation, so pull holds breaking and dangerous proposals for it unless you take one with --apply=<entry>."
     )
 }
 
@@ -1292,7 +1293,7 @@ impl Steps {
         if left && !applying.contains(&"") {
             self.proposals.push(key.clone());
         }
-        if !flag(m, "prune") && p.report.is_complete() && unmatched(p) {
+        if !flag(m, "prune") && unmatched(p) && can_prune(latest(p)) {
             self.prune.push(key.clone());
         }
         let contesting = p.proposals.iter().flat_map(|q| q.contested.iter().cloned());
