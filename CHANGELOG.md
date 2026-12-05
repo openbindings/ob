@@ -219,6 +219,9 @@ and is not kept.
 
 ### Fixed
 
+- An invocation that returns a value outside an enum shows the masked,
+  bounded value and caps a long list of choices.
+
 - Invoke reads a replaced file and its kept context together if a source
   replacement wins the race with context lookup.
 

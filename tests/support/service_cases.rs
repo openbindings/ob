@@ -2544,6 +2544,59 @@ fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
         ),
     );
 }
+#[test]
+fn a_rejected_output_names_its_masked_value_and_bounds_the_enum() {
+    let d = Dir::new();
+    let schema = serde_json::json!({"type":"array","items":{"enum":(0..112).collect::<Vec<_>>()}});
+    d.echo("echo", "fixture.echo", &format!(r#""output":{schema}"#));
+    fs::write(d.path("context"), r#"{"credentials":{"key":"TOKEN"}}"#).unwrap();
+    let item = format!("rank-TOKEN-{}", "x".repeat(80));
+    let input = serde_json::json!([item]).to_string();
+    let result = d.run(
+        &[
+            "invoke",
+            "echo",
+            "echo",
+            "--frames",
+            "--input",
+            &input,
+            "--context",
+            "@context",
+        ],
+        "",
+    );
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains(&format!(
+        "at /0: enum: \"rank-<masked>-{}...\" is not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, and 102 more",
+        "x".repeat(53)
+    )), "{}", result.err);
+    assert!(!result.err.contains("TOKEN"));
+    assert_eq!(
+        result.out,
+        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n"
+    );
+    let compound = d.run(
+        &[
+            "invoke",
+            "echo",
+            "echo",
+            "--input",
+            r#"[{"echo":"\u0054OKEN"}]"#,
+            "--context",
+            "@context",
+        ],
+        "",
+    );
+    assert_eq!(compound.code, 1);
+    assert!(
+        compound
+            .err
+            .contains(r#"at /0: enum: {"echo":"<masked>"} is not one of"#),
+        "{}",
+        compound.err
+    );
+}
+
 /// AL-006, AL-042: an output that fails its schema is still withheld, and
 /// where it fails a failed anyOf the error names the deepest failing
 /// location, in the alternative that came closest, worded without the

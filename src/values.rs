@@ -415,6 +415,21 @@ pub(crate) fn judged(
     value: Option<&JsonValue>,
     document: &ConformantDocument,
 ) -> Outcome {
+    judged_with(outcome, value, document, false)
+}
+
+/// Invocation output enum messages already include the masked failing
+/// value from ob's evaluator, before the SDK withheld it.
+pub(crate) fn judged_output(outcome: &ValueOutcome, document: &ConformantDocument) -> Outcome {
+    judged_with(outcome, None, document, true)
+}
+
+fn judged_with(
+    outcome: &ValueOutcome,
+    value: Option<&JsonValue>,
+    document: &ConformantDocument,
+    output_messages: bool,
+) -> Outcome {
     match outcome {
         ValueOutcome::Satisfies => Outcome::Satisfies,
         ValueOutcome::Fails {
@@ -436,8 +451,12 @@ pub(crate) fn judged(
                             place: None,
                             code: p.code.clone(),
                             keyword: keyword(p).to_owned(),
-                            message: described(p, "the value".to_owned(), schemas(p, document))
-                                .unwrap_or_else(|| p.message.clone()),
+                            message: if output_messages && p.code == "enum" {
+                                p.message.clone()
+                            } else {
+                                described(p, "the value".to_owned(), schemas(p, document))
+                                    .unwrap_or_else(|| p.message.clone())
+                            },
                             // The value is not at hand to tell an object.
                             scalar: None,
                         },

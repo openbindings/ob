@@ -1,3 +1,4 @@
+use super::evaluator::Evaluator;
 use super::*;
 use crate::{
     kinds::{self, Provider, Registry},
@@ -11,7 +12,6 @@ use openbindings_invocation::{
     InvocationError, InvocationSupport, OperationAddress, OperationRequest, OutputEvent,
     ValidationEvidence, ValidationFailure,
 };
-use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
     cell::Cell,
@@ -264,7 +264,7 @@ async fn call(
         let registry = kinds(wanted).await?;
         let invoker = DefaultOperationInvoker::new(
             &registry,
-            DefaultEvaluator::new(),
+            Evaluator::new(&op),
             ExternalSchemas::default(),
         )
         .with_validation_detail(Detail::Explain);
@@ -566,7 +566,7 @@ impl Drop for Hold<'_> {
         }
     }
 }
-type Invoker<'a> = DefaultOperationInvoker<&'a Registry, DefaultEvaluator>;
+type Invoker<'a> = DefaultOperationInvoker<&'a Registry, Evaluator>;
 fn select<'a>(
     opts: &'a Options<'a>,
     op: &Operation,
@@ -659,6 +659,7 @@ async fn execute(
         .map_err(|e| Error::usage(e.to_string()))?;
         let sent = input::Sent::new();
         let (outcome, exchange) = kinds::Exchange::observe(opts.may_ask(), async {
+            kinds::Exchange::hold(context.as_ref().map(|ctx| ctx.value().value().clone()));
             let outcome = crate::install::answer::run(
                 answer,
                 drive(invocation, &mut inputs, opts, op, warnings, &sent),
@@ -2279,6 +2280,9 @@ fn invalid_value(
         ),
     );
     let details = input::details(match failure.evidence() {
+        ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => {
+            crate::values::judged_output(outcome, op.document())
+        }
         ValidationEvidence::Evaluation(outcome) => {
             crate::values::judged(outcome, value, op.document())
         }

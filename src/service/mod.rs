@@ -3,6 +3,7 @@ pub(crate) mod context;
 mod credentials;
 mod declaration;
 mod entry;
+mod evaluator;
 pub(crate) use entry::proposal_digest;
 mod fetch;
 pub(crate) use fetch::{openapi_r3_route, openapi_route};

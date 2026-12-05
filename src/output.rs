@@ -204,6 +204,15 @@ pub(crate) fn error_line(message: &str, code: &str) -> String {
 /// The most detail lines a capped warning shows in text.
 pub(crate) const SHOWN: usize = 10;
 
+/// Keep one last item when its count would take as much room as the item.
+pub(crate) fn shown_items<T>(items: &[T]) -> (&[T], usize) {
+    if items.len() > SHOWN + 1 {
+        (&items[..SHOWN], items.len() - SHOWN)
+    } else {
+        (items, 0)
+    }
+}
+
 /// The first [SHOWN] of `lines`, then a line counting the rest, worded by
 /// `rest` from how many there are, such as `and 5 more; -F json lists them
 /// all`, naming where they all are. A line counting one more line would
@@ -212,11 +221,12 @@ pub(crate) fn capped(
     lines: &[String],
     rest: impl FnOnce(usize) -> String,
 ) -> std::borrow::Cow<'_, [String]> {
-    if lines.len() <= SHOWN + 1 {
+    let (items, remaining) = shown_items(lines);
+    if remaining == 0 {
         return std::borrow::Cow::Borrowed(lines);
     }
-    let mut shown = lines[..SHOWN].to_vec();
-    shown.push(rest(lines.len() - SHOWN));
+    let mut shown = items.to_vec();
+    shown.push(rest(remaining));
     std::borrow::Cow::Owned(shown)
 }
 
