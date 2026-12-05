@@ -8,8 +8,8 @@ use crate::{
 use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, JsonValue, Operation};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
-    BindingRequest, CancellationToken, DefaultOperationInvoker, Direction, Invocation,
-    InvocationError, InvocationSupport, OperationAddress, OperationRequest, OutputEvent,
+    BindingRequest, CanActOnKind, CancellationToken, DefaultOperationInvoker, Direction,
+    Invocation, InvocationError, OperationAddress, OperationRequest, OutputEvent,
     ValidationEvidence, ValidationFailure,
 };
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
@@ -253,7 +253,7 @@ async fn call(
     let mut announced: Option<String> = None;
     let mut kept: Option<(store::Key, store::Found)> = None;
     loop {
-        let op = resolve(opts, &proof)?;
+        let op = identify(opts, &proof)?;
         references::check(&op, opts.doc)?;
         let mut wanted: Vec<_> = ordered_bindings(&op)
             .iter()
@@ -333,7 +333,7 @@ async fn call(
     }
 }
 
-fn resolve(opts: &Options<'_>, proof: &ConformantDocument) -> Result<Operation> {
+fn identify(opts: &Options<'_>, proof: &ConformantDocument) -> Result<Operation> {
     if opts.operation.is_empty() {
         let mut e = Error::usage("ob invoke needs <operation>");
         // What there is to call, then the command that calls one.
@@ -361,7 +361,7 @@ fn resolve(opts: &Options<'_>, proof: &ConformantDocument) -> Result<Operation> 
         }
         return Err(e);
     }
-    let op = match validate::resolved(proof, opts.operation, opts.doc) {
+    let op = match validate::identified(proof, opts.operation, opts.doc) {
         Ok(operation) => operation,
         Err(problem) => {
             let mut e = Error::from(problem);
@@ -942,7 +942,7 @@ fn selection_error(
     }
     let candidates: Vec<_> = all
         .into_iter()
-        .filter(|b| registry.can_invoke(b.source().kind()))
+        .filter(|b| registry.can_act_on(b.source().kind()))
         .collect();
     let mut err = Error::new(
         3,
@@ -972,7 +972,7 @@ fn next_calls(
         .collect();
     let calls: Vec<_> = all
         .iter()
-        .filter(|b| registry.can_invoke(b.source().kind()))
+        .filter(|b| registry.can_act_on(b.source().kind()))
         .map(|b| opts.retry_after(b, named.iter().map(Binding::source_key)))
         .collect();
     if calls.is_empty() {
@@ -1159,7 +1159,7 @@ impl Call<'_> {
         let used = self.binding.source_key();
         ordered_bindings(op)
             .iter()
-            .filter(|b| b.key() != self.binding.key() && registry.can_invoke(b.source().kind()))
+            .filter(|b| b.key() != self.binding.key() && registry.can_act_on(b.source().kind()))
             .map(|b| {
                 format!(
                     "{} calls it through source {}",

@@ -14,7 +14,7 @@ From the repository root, on a host that permits loopback sockets, run the nativ
 cargo test --locked --test journeys -- --ignored --skip known_failure_ --test-threads=4 --nocapture
 ```
 
-The output lists the checked method and path at each numbered origin for each journey. The recorder compares the complete request target, including its encoded query. The printed summary drops the query. The limit of four test threads keeps the large inputs from competing with every other journey at once. On macOS the warm debug run checks 201 requests across 55 journeys in about 21 seconds. CI runs this one integration target on Linux, macOS and Windows. Unix also runs the repository's Python pseudo-terminal driver for the human prompts. All three hosts exercise the unattended caller.
+The output lists the checked method and path at each numbered origin for each journey. The recorder compares the complete request target, including its encoded query. The printed summary drops the query. The limit of four test threads keeps the large inputs from competing with every other journey at once. On macOS the warm debug run checks 203 requests across 57 journeys in about 21 seconds. CI runs this one integration target on Linux, macOS and Windows. Unix also runs the repository's Python pseudo-terminal driver for the human prompts. All three hosts exercise the unattended caller.
 
 For an adoption-round replay, set `OB_JOURNEYS_BIN` to the executable to test. Relative paths resolve from the launch directory before the child changes directory. For example, after building a release binary with Cargo's default target directory, run the following on Unix.
 
@@ -26,7 +26,7 @@ In PowerShell, set `$env:OB_JOURNEYS_BIN = (Resolve-Path 'target/release/ob.exe'
 
 ## Extend the suite
 
-For another generator shape, add a case under `frameworks/` and register it in `frameworks.rs`. Supply the description, operation, CLI input, expected HTTP method and target, media headers and body, and the service's reply. Write the wire example independently of the description. The springdoc case shows a path parameter and a wildcard response. The Swashbuckle case checks the full Accept list and a response sent as `text/json`.
+For another generator shape, add a case under `frameworks/` and register it in `frameworks.rs`. Supply the description, operation, CLI input, expected HTTP method and target, media headers and body, and the service's reply. Write the wire example independently of the description. The springdoc case shows a path parameter and a wildcard response. The Swashbuckle case checks the elected JSON media type and the refusal when the server sends `text/json`.
 
 For a multi-step task, use `Journey::new(name, origin_count)`. It creates the OBI with `ob init`. Write files with `file`, run commands with `run`, or give a non-seekable stdin stream with `input`. Register synthetic secret values with `protect` before providing them. Every subsequent command checks stdout, stderr and the OBIs for those values. Register each expected exchange on its receiving server **before** running the command. This step calls a pulled operation named `wash` with no response content.
 
@@ -39,22 +39,9 @@ Use `Report::json` for `-F json` reports, exact output for stable values, and `s
 
 For a new kind family, register a sibling module in `tests/journeys.rs`. Its descriptions, commands, services and assertions belong together there. HTTP services can use the existing recorder. For another transport, implement `runner::LocalService` and pass the service instances to `Journey::with_services`. Its `verify` method consumes the current step's expectations, rejects missing or extra calls, and returns checked request descriptions safe to print. Its `shutdown` drains and joins any listener before the last check. It can provide a local `proxy_trap` for any HTTP part of its journey. The process runner owns the isolation, exit checks, output capture, per-command deadline and reporting for every family.
 
-## Known failures
-
-Each of these tests asserts the intended outcome. The CI command selects the green journeys. Run the two named cases with this command. A passing case is ready to move into CI by dropping the `known_failure_` name prefix and using a loopback ignore reason.
-
-```sh
-cargo test --locked --test journeys known_failure_ -- --ignored --nocapture
-```
-
-| Finding | Test | Result on the pinned build |
-| --- | --- | --- |
-| AL-025 | `known_failure_relative_id` | An anonymous embedded description cannot resolve a relative schema identifier against its own private base. The projected output accepts a string where the schema requires an integer. |
-| AL-076 | `known_failure_nonobject_form` | Pull offers a required array-valued URL-encoded form although only an object can be sent. |
-
 ## Adoption findings
 
-The IDs come from the adoption loop's findings register and the round-three draft and results. The expectations follow the later rulings and the pins in this binary, through ob#92, openapi#40 and openapi-client#104. An entry describing an open question records the boundary of the check.
+The IDs come from the adoption loop's findings register and the round-three draft and results. The expectations follow the later rulings and the pins in this binary, including sdk#132, openapi#42 and openapi-client#105. An entry describing an open question records the boundary of the check.
 
 | Finding | What exercises it |
 | --- | --- |
@@ -73,7 +60,7 @@ The IDs come from the adoption loop's findings register and the round-three draf
 | AL-017, AL-024, AL-041 | `authored_media` checks the exact passing but unassessed binding, authored media through apply, both encodings on the wire and pruning with an unassessed binding. `keep_apply_prune_and_replace` checks narrowed input, a matching keep record, red drift, plain apply preserving it and named apply taking it. |
 | AL-019, AL-023 | `edition_registry` reads the supported kinds and adds explicit embedded source data. The add hint leads to a working plain pull. A person's interpretation of a help example requires observation in the adoption loop. |
 | AL-022 | `refuse_expression` calls a hand-mapped parameter, checks the curated binding as current and gets the explained pre-dispatch expression refusal. |
-| AL-025 | `locate_relative_schema` checks the relative identifier in a loss diagnostic when emitted, then supplies the location and verifies a bad output is withheld. The private-base ruling has a separate known failure. |
+| AL-025 | `embedded_relative_id` checks projection by a relative identifier without a source location and withholds a bad output. `locate_relative_schema` follows a pointer to a schema with a relative identifier, then checks a bad output after adding a location. |
 | AL-029 | `respond_to_a_call` accepts over 4 MiB, refuses over 32 MiB with the bound, and reaches the caller's deadline before a delayed reply. An elapsed connect timeout needs control over the network path. |
 | AL-031, AL-066 | `query_shapes` checks deepObject, the array limit, the `explode: true` repair, empty JSON content values and the second-input count. `refuse_expression` and the media and server journeys also check named causes. |
 | AL-033, AL-064, AL-085 | `required_inside_a_body` checks that the stale row names the binding and breaking input change. Plain apply protects an aliased operation, named apply changes it and a call through its alias succeeds. |
@@ -85,10 +72,10 @@ The IDs come from the adoption loop's findings register and the round-three draf
 | AL-054, AL-055 | `identity_escape` covers the escaped underscore. `acquire_and_repair` checks line, path and both remedies for a plain YAML merge key, including preservation of the OBI. `signed_location_hint` accepts a quoted literal key. |
 | AL-056, AL-057 | `fastapi_login_form` and `nullable_multipart` check nullable form members. `multipart_editions` independently checks bytes, filename, media type, multipart framing and conflicting form charset. A 3.1 `format: binary` string travels as text with a pull warning. |
 | AL-060 | The draft reported a private CA failure without verifying the trust setup. This HTTP suite does not install a CA. TLS trust and browser/token-endpoint interoperability need a separate fixture. |
-| AL-068, AL-071, AL-072 | The parameter-moving proposal and adapted-output proposal remain open. The proposed fixes for context replacement races and lock waits also remain open. This deterministic command script does not manufacture a scheduling window or pin a new lock policy. |
+| AL-068, AL-071, AL-072 | The adapter preserves an authored member when its parameter moves to a single usable slot. Its tests cover that move. The command journeys cover a renamed path parameter. The adapted-output proposal and concurrent context cases have no journey here. |
 | AL-070 | `exchange_failures` counts the 21 requests at the redirect ceiling and checks failures for a coded response and a response that violates the operation's schema. The malformed JSON case separately asserts the missing reading diagnosis. The redirect cases check the limit and cross-origin query-credential explanations. |
-| AL-073, AL-074, AL-077, AL-087 | The generator examples retain real shape characteristics such as Huma's read-only schema link, springdoc's wildcard and Swashbuckle's alternate media. Projection of singular `example`, deprecation notices, echoing read-only fields as input and stronger inferred output schemas remain open. |
-| AL-076, AL-083 | The impossible-form pull has a named failing case. `authored_media` checks that `validate --kinds` rejects a hand-written wildcard binding media. |
+| AL-073, AL-074, AL-077, AL-087 | The springdoc fixture requests JSON for its object-valued wildcard and the Swashbuckle fixture checks both elected and off-media responses. Huma's read-only schema link occurs in a response here. The adapter tests cover singular examples and 3.1 read-only request properties. Deprecation notices on current entries remain open. |
+| AL-076, AL-083 | `exclude_nonobject_form` checks the omitted operation, its source pointer, reason code and OA31-073. `authored_media` checks that `validate --kinds` rejects a hand-written wildcard binding media. |
 | AL-080, AL-082, AL-084 | The SIGTERM result, machine-readable inventory of orphaned entries and large-enum presentation remain open. `keep_apply_prune_and_replace` does check the operation and binding left by prune. |
 | AL-051, AL-078 | `pulled_sign_in_and_basic_prompts` checks the loopback browser offer and terminal echo for Basic credentials from a pulled description. |
 | AL-090, AL-104 | `context_and_schemes` checks the cause of an input-independent preflight refusal. `split_inventory_and_schema_loss` counts files in the inventory and in a loss without a loader. |

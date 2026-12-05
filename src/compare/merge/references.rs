@@ -1,7 +1,7 @@
 //! Use the SDK's schema inventory for reachability. A "$ref" in data,
 //! examples, or an instance-valued schema keyword never becomes an edge.
 use super::*;
-use openbindings::{Reference, ReferenceRefusalReason, ReferenceReport, ReferenceResolution};
+use openbindings::{Reference, ReferenceReport, ReferenceResolution};
 use openbindings_schema_comparison::{ComparisonContext, identical};
 
 struct Inventory(BTreeMap<String, Reference>);
@@ -246,7 +246,7 @@ pub(super) fn also_named(merge: &Merge<'_>, ops: &[&String]) -> Vec<String> {
     for op in merge.from.doc.operations() {
         let names = std::iter::once(op.key()).chain(op.aliases().into_iter().flatten());
         let matched: BTreeSet<String> = names
-            .filter_map(|name| merge.ours.doc.resolve_operation(name))
+            .filter_map(|name| merge.ours.doc.operation_identified_by(name))
             .map(|matched| matched.key().to_owned())
             .collect();
         if matched.len() == 1 {
@@ -412,7 +412,7 @@ fn captures(merge: &Merge<'_>, e: &Edits, result: &Inventory) -> Result<Vec<Conf
             let ReferenceResolution::Unresolved { detail } = &reference.resolution else {
                 return None;
             };
-            detail.resource_uri.as_ref()?;
+            detail.resource_uri()?;
             let after = result.0.get(site)?;
             if after.spelling != reference.spelling {
                 return None;
@@ -549,10 +549,7 @@ fn rebound(
                 (
                     ReferenceResolution::Unresolved { detail: a },
                     Some(ReferenceResolution::Unresolved { detail: b }),
-                ) if a.reason == ReferenceRefusalReason::ResourceUnavailable
-                    && a.reason == b.reason
-                    && a.resource_uri.is_some()
-                    && a.resource_uri == b.resource_uri => {}
+                ) if a.resource_uri().is_some() && a.reason == b.reason => {}
                 _ => return Ok(Some(differing(merge, e, reference, &src))),
             }
         }

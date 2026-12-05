@@ -138,16 +138,16 @@ pub(crate) fn reference_limit(
     limitation: &openbindings::ReferenceRefusal,
     consequence: &str,
 ) -> Option<String> {
-    (limitation.reason == openbindings::ReferenceRefusalReason::LimitExceeded).then(|| {
-        let reached = limit_reached(&limitation.code).unwrap_or_else(|| {
-            "inspecting the document's schema references reached one of ob's fixed limits"
-                .to_owned()
-        });
-        format!(
-            "{reached} ({}), so {consequence}; {LIMIT_NOT_AT_FAULT}",
-            limitation.code
-        )
-    })
+    let openbindings::ResolutionFailureKind::LimitExceeded { resource } = &limitation.reason else {
+        return None;
+    };
+    let reached = limit_reached(resource).unwrap_or_else(|| {
+        "inspecting the document's schema references reached one of ob's fixed limits".to_owned()
+    });
+    Some(format!(
+        "{reached} ({}), so {consequence}; {LIMIT_NOT_AT_FAULT}",
+        limitation.code
+    ))
 }
 
 /// What an incomplete reference report stops, for a command that reads

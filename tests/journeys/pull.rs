@@ -212,3 +212,42 @@ fn refuse_expression() {
         .says(&["expression", "adaptation-unimplemented"]);
     j.finish();
 }
+
+#[test]
+#[ignore = "requires a loopback origin for an excluded form target"]
+fn exclude_nonobject_form() {
+    let j = Journey::new("pull a catalogue containing an impossible form", 1);
+    let mut op = empty("upload");
+    body(
+        &mut op,
+        "application/x-www-form-urlencoded",
+        json!({"type":"array","items":{"type":"string"}}),
+    );
+    let report = add(
+        &j,
+        &api("3.1.0", &j.servers[0].url, json!({"/load":{"post":op}})),
+    );
+    report.says(&[
+        "excluded operations/upload under OA31-073",
+        "admits no object",
+    ]);
+    let doc = j.obi();
+    assert!(doc["operations"].get("upload").is_none());
+    assert!(doc["bindings"].get("upload.kiln").is_none());
+    let checked = j
+        .run(&["source", "pull", DOC, "--check", "-F", "json"], 0)
+        .json();
+    let omitted = checked["sources"][0]["report"]["omitted"]
+        .as_array()
+        .unwrap();
+    assert_eq!(omitted.len(), 1);
+    assert_eq!(omitted[0]["status"], "excluded");
+    assert_eq!(omitted[0]["item"], "operations/upload");
+    assert_eq!(omitted[0]["details"]["target"], "/paths/~1load/post");
+    assert_eq!(omitted[0]["rule"], "OA31-073");
+    assert_eq!(
+        omitted[0]["reasonCode"],
+        "openbindings.openapi.form-body-non-object"
+    );
+    j.finish();
+}

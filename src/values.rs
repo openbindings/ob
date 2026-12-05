@@ -311,7 +311,7 @@ pub(crate) enum Outcome {
         reason: String,
         code: String,
         message: String,
-        /// The external reference the answer rests on, for the bundle hint.
+        /// The external reference the evaluator could not reach, for the bundle hint.
         reference: Option<String>,
     },
     NoSchema,
@@ -954,7 +954,9 @@ fn no_verdict(detail: &NoVerdict, document: &ConformantDocument) -> Outcome {
         reason,
         code: detail.code.to_string(),
         message: match &reference {
-            Some(uri) => format!("the answer rests on {uri}, which the document does not contain"),
+            Some(uri) => {
+                format!("the evaluator could not reach {uri}, which the document does not contain")
+            }
             None => detail.message.to_string(),
         },
         reference,
@@ -967,7 +969,7 @@ pub(crate) fn unprepared(failure: &PreparationFailure) -> Outcome {
     use PreparationFailureKind as K;
     let (reason, code) = match &failure.kind {
         K::UnsupportedCapability { capability } => ("unsupported-capability", capability.clone()),
-        K::Limit { resource } => ("limit-exceeded", resource.clone()),
+        K::LimitExceeded { resource } => ("limit-exceeded", resource.clone()),
         K::Cancelled => ("cancelled", "cancelled".to_owned()),
         K::Resolution {
             cause: ResolutionFailureKind::ResourceUnavailable { .. },
@@ -978,7 +980,7 @@ pub(crate) fn unprepared(failure: &PreparationFailure) -> Outcome {
     // a CLI user can raise nothing, so a limit reads in ob's words, from the
     // structured failure (e2e5-ci F1).
     let message = match &failure.kind {
-        K::Limit { resource } => format!(
+        K::LimitExceeded { resource } => format!(
             "{}, so ob cannot check the value; {}",
             crate::schema::limit_reached(resource).unwrap_or_else(|| {
                 "preparing the schema reached a fixed limit of ob's schema evaluator".to_owned()

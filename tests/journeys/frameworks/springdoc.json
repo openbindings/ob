@@ -2,7 +2,7 @@
   "method": "GET",
   "operation": "getReading",
   "path": "/kilns/7",
-  "accept": "*/*",
+  "accept": "application/json",
   "response": [
     "application/json",
     {

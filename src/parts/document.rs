@@ -253,7 +253,7 @@ impl<'a> Parts<'a> {
     pub fn operation(&self, name: &str, form: &str) -> Result<String> {
         let keys: Vec<_> = self.entries("operations").map(|(k, _)| k).collect();
         if let Some(proof) = self.loaded.validation.conformant() {
-            return crate::validate::resolved(&proof, name, self.argument)
+            return crate::validate::identified(&proof, name, self.argument)
                 .map(|operation| operation.key().to_owned())
                 .map_err(|mut problem| {
                     // The did-you-mean in the form the name was typed in;

@@ -300,8 +300,8 @@ pub(crate) fn unsupported(shown: &str, refusal: &VersionRefusal) -> Problem {
         Status::Refused,
         "ERR_UNSUPPORTED_VERSION",
         format!(
-            "{shown} declares OpenBindings {}, outside the 0.2 line this ob reads, so it is not checked",
-            text::visible(refusal.declared())
+            "{shown} declares OpenBindings {}, outside the {} line this ob reads, so it is not checked",
+            text::visible(refusal.declared()), refusal.supported_line
         ),
     )
     .hint("ob help documents says which versions this ob reads".to_owned())

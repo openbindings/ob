@@ -689,6 +689,12 @@ fn differing(report: &PullReport, full: &Document) -> Vec<Option<Differs>> {
     use openbindings_schema_comparison as profile;
     let context = profile::ComparisonContext::new(full.value().clone());
     let schema = |value: Option<JsonRef<'_>>| value.map(|v| context.schema(v.to_owned()));
+    // An offered schema is the provider's value, never a schema the document
+    // contains, even when a provider hands back part of its own source data:
+    // compare a detached copy, whose pointer references still start at `full`.
+    let offered_schema = |value: Option<JsonRef<'_>>| {
+        value.and_then(|v| JsonValue::parse(v.text()).ok().map(|v| context.schema(v)))
+    };
     report
         .omitted()
         .into_iter()
@@ -705,7 +711,7 @@ fn differing(report: &PullReport, full: &Document) -> Vec<Option<Differs>> {
                 .filter(|slot| {
                     let identical = profile::identical_with_references(
                         schema(operation.get(slot)).as_ref(),
-                        schema(offered.get(slot)).as_ref(),
+                        offered_schema(offered.get(slot)).as_ref(),
                         &|_| true,
                         &crate::compare::limits(),
                     );
@@ -950,7 +956,7 @@ impl Command<'_> {
                         schemas,
                     });
                 }
-                Ok(PullOutcome::ContextRequired(c)) => {
+                Ok(PullOutcome::Challenge(c)) => {
                     let hint = if builtin {
                         format!(
                             "ob context set {} {} {} supplies context for this source",

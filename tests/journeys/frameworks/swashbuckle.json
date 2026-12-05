@@ -2,9 +2,10 @@
   "method": "GET",
   "operation": "GetReading",
   "path": "/api/reading",
-  "accept": "application/json, application/problem+json, text/json, text/plain",
+  "accept": "application/json",
+  "refused_response_media": "text/json",
   "response": [
-    "text/json",
+    "application/json",
     {
       "id": 7
     }

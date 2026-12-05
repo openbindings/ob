@@ -16,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone)]
 pub struct Wire {
     method: String,
     target: String,

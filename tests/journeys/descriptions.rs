@@ -327,6 +327,37 @@ fn edition_registry() {
 }
 
 #[test]
+#[ignore = "requires a loopback socket to check output against an embedded schema"]
+fn embedded_relative_id() {
+    let j = Journey::new(
+        "resolve a schema identifier inside an embedded description",
+        1,
+    );
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.2",
+        &host.url,
+        json!({"/tile":{"get":output("tile",JSON,json!({"$ref":"tile.json"}))}}),
+    );
+    spec["components"] = json!({"schemas":{"Tile":{"$id":"tile.json","type":"integer"}}});
+    add(&j, &spec);
+    let doc = j.obi();
+    assert_eq!(
+        doc["operations"]["tile"]["output"],
+        json!({"$ref":"#/schemas/Tile"})
+    );
+    assert_eq!(doc["schemas"]["Tile"]["type"], "integer");
+    host.expect(
+        Wire::new("GET", "/tile", JSON),
+        json_reply(&json!("not a count")),
+    );
+    let result = call(&j, "tile", &[], 1);
+    assert!(result.out.is_empty());
+    result.says(&["integer"]);
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for a reference resolved against a source location"]
 fn locate_relative_schema() {
     let j = Journey::new("give an embedded schema identifier its retrieval base", 1);
@@ -338,11 +369,13 @@ fn locate_relative_schema() {
     );
     spec["components"] = json!({"schemas":{"Tile":{"type":"object","properties":{"grade":{"$ref":"#/components/schemas/Grade"}}},"Grade":{"$id":"grade.json","type":"integer"}}});
     let added = add(&j, &spec);
-    // A host with the private-base fix can already project the schema here.
-    if added.err.contains("schema-not-projected") {
-        added.says(&["relative $id", "grade.json"]);
-        assert!(!added.err.contains("OA31-020"));
-    }
+    assert!(!added.err.contains("schema-not-projected"), "{}", added.err);
+    let doc = j.obi();
+    assert_eq!(
+        doc["schemas"]["Tile"]["properties"]["grade"]["$ref"],
+        "#/schemas/Grade"
+    );
+    assert_eq!(doc["schemas"]["Grade"]["type"], "integer");
     let url = format!("{}/glaze.json", host.url);
     host.expect(description_request("/glaze.json"), json_reply(&spec));
     j.run(

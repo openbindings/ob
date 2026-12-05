@@ -175,6 +175,7 @@
               "input-incompatible",
               "output-incompatible",
               "outside-profile",
+              "reference-cycle",
               "unresolved",
               "comparison-error"
             ]

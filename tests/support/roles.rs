@@ -199,7 +199,7 @@ impl SourceChecker for Roles {
     type Check<'a> = Ready<Result<CheckResult, CheckFailure<Self::Error>>>;
     fn handle_check_source(&self, r: CheckSourceRequest, _: CancellationToken) -> Self::Check<'_> {
         if !permitted(self.0, r.context().as_ref()) {
-            return ready(Ok(CheckResult::ContextRequired(
+            return ready(Ok(CheckResult::Challenge(
                 ContextChallengeResult::new(challenge(self.0)).unwrap(),
             )));
         }
@@ -268,7 +268,7 @@ impl SourcePuller for Roles {
     type Pull<'a> = Ready<Result<PullOutcome, PullFailure<Self::Error>>>;
     fn handle_pull_source(&self, r: PullRequest, _: CancellationToken) -> Self::Pull<'_> {
         if !permitted(self.0, r.context()) {
-            return ready(Ok(PullOutcome::ContextRequired(
+            return ready(Ok(PullOutcome::Challenge(
                 ContextChallengeResult::new(challenge(self.0)).unwrap(),
             )));
         }
