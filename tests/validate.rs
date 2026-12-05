@@ -543,7 +543,7 @@ hint: ob bundle tasks.obi.json embeds it
         dir.console(&check),
         (
             "listTasks
-  output 1   no-verdict (resource-unavailable): the answer rests on https://schemas.example.com/common/date.json, which the document does not contain
+  output 1   no-verdict (resource-unavailable): the evaluator could not reach https://schemas.example.com/common/date.json, which the document does not contain
 hint: ob bundle tasks.obi.json embeds it
 "
             .to_owned(),
@@ -718,7 +718,7 @@ fn every_result_word_for_values_with_its_exit_status() {
             "external",
             "{}",
             4,
-            "  input 1    no-verdict (resource-unavailable): the answer rests on https://example.com/thing.json, which the document does not contain\n",
+            "  input 1    no-verdict (resource-unavailable): the evaluator could not reach https://example.com/thing.json, which the document does not contain\n",
         ),
         ("open", "{}", 4, "  input 1    no-schema\n"),
     ];
@@ -3077,7 +3077,7 @@ fn unavailable_dynamic_reference_names_its_resource() {
     assert_eq!(run.code, 4, "{run:?}");
     assert!(
         run.stdout
-            .contains("the answer rests on https://schemas.example.invalid/types#value")
+            .contains("the evaluator could not reach https://schemas.example.invalid/types#value")
     );
     assert_eq!(run.stderr, "hint: ob bundle dynamic embeds it\n");
 }

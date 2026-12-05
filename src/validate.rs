@@ -1250,7 +1250,7 @@ fn print<'a>(
     Ok(())
 }
 
-/// When an answer rests on a schema the document does not contain, the
+/// When the evaluator could not reach a schema the document does not contain, the
 /// command that embeds it (choice 33).
 fn bundle_hint<'a>(
     output: &Output<'_>,

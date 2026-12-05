@@ -78,6 +78,9 @@ and is not kept.
 
 ### Changed
 
+- When a value check cannot reach an external schema, ob names the URI
+  the evaluator could not reach.
+
 - `ob compat` and `ob merge` report `reference-cycle` as the issue when
   a schema comparison stops at the reference that closes a cycle.
 - Source replacement and applied pull proposals report which bindings newly

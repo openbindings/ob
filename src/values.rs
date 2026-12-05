@@ -311,7 +311,7 @@ pub(crate) enum Outcome {
         reason: String,
         code: String,
         message: String,
-        /// The external reference the answer rests on, for the bundle hint.
+        /// The external reference the evaluator could not reach, for the bundle hint.
         reference: Option<String>,
     },
     NoSchema,
@@ -954,7 +954,9 @@ fn no_verdict(detail: &NoVerdict, document: &ConformantDocument) -> Outcome {
         reason,
         code: detail.code.to_string(),
         message: match &reference {
-            Some(uri) => format!("the answer rests on {uri}, which the document does not contain"),
+            Some(uri) => {
+                format!("the evaluator could not reach {uri}, which the document does not contain")
+            }
             None => detail.message.to_string(),
         },
         reference,
