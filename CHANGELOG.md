@@ -83,6 +83,8 @@ and is not kept.
 
 ### Changed
 
+- The credentials topic is now `ob help openapi`. It also covers server
+  choices, redirects, request limits and diagnostics for the built-in kinds.
 - `ob source add --from`, `ob show`, `ob validate` and `--data` use the
   built-in kinds to recognise a source description. When no kind recognises
   a document, `--from` says so.

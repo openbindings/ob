@@ -179,9 +179,9 @@ out of it.
 
 --context on ob invoke, ob source add and ob source pull gives one run its
 context in place of what is stored; the two never merge. ob never changes
-a value --context gives: when the binding wants another, such as a
-security alternative the operation offers in place of one it does not, the
-call stops with the challenge (exit 3).
+a value --context gives. When the binding wants another, the call stops
+with the challenge (exit 3). See 'ob help openapi' for the built-in kinds'
+credentials and choices.
 
 Stored context lives in the OS keychain where there is one (macOS
 Keychain, Windows Credential Manager, the Secret Service), otherwise in
@@ -290,8 +290,8 @@ Options:
   -h, --help                Print help (see a summary with '-h')
 
 Examples:
-  # A bearer token for the bearerAuth scheme at https://api.example.com
-  # See 'ob help credentials'.
+  # Supply a bearer token for a built-in OpenAPI kind at https://api.example.com
+  # using its bearerAuth scheme. See 'ob help openapi'.
   jq -n '{security:["bearerAuth"], credentials:{"https://api.example.com":
     {bearerAuth:(env.TASKS_TOKEN // error("TASKS_TOKEN is not set"))}}}' \
       | ob context set tasks.obi.json httpApi -

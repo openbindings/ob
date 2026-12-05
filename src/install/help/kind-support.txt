@@ -39,12 +39,7 @@ its check (ob source add asks before a check that executes), its pull
 (ob invoke asks before a call that executes); then its source-data
 schema and its binding-data schema, which ob source add prompts from and
 ob validate --kinds checks against. An agent fills them as it fills any
-JSON Schema. The built-in OpenAPI kinds say (built in, preview), how an
-operation's input becomes a request (the native request of path, query,
-header, cookie and body, or a member map in the binding naming the input
-member for each part) and how responses become its output (a 2xx's
-content; another status fails the call unless the binding's failure
-lists it).
+JSON Schema. A built-in preview kind is marked (built in, preview).
 
 Last, for each job, pull and invoke, the provider ob would use and why,
 under the rule in 'ob help delegation': the only one that supports the
@@ -74,16 +69,5 @@ nothing that could be asked supports it but a registered delegate could
 not be asked, ob cannot answer: it prints no report, warns about the
 delegate, and exits 4 with an error.
 
-OpenAPI 3.1 and 3.0 invocation diagnostics
-
-The built-in kinds label the diagnostic in an invoke error with kind.
-On refusal, reason is the qualified reason code and class is its OA31-135
-class when known. limit names a setting that stopped the call. clientCause
-gives the client's code and message, and reason for a known native failure.
-origin names the last destination. request gives the method and masked
-path when sent. proxy, redirectedFrom and hostLimit identify the route
-and any limit ob reached. A final response can give status, retryAfter
-as received, and redirectOrigin for a stopped redirect. content is the
-masked UTF-8 excerpt. contentLength counts delivered bytes, including for
-non-text content. ob masks before cutting content at 1024 bytes and
-retryAfter at 64. A cut field gives its byte count in retryAfterLength.
+A kind may add diagnostics to an invocation error. See 'ob help openapi'
+for the built-in kinds' diagnostics.

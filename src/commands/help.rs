@@ -57,8 +57,8 @@ Help topics:
   formatting       Document layout and canonical JSON
   adding-sources   Source descriptions, replacement and stored context
   pulling-sources  Pull reports, proposals and checks
-  invoking         Binding choice, input checks, request limits and errors
-  credentials      Credentials for the built-in OpenAPI kinds
+  invoking         Binding choice, input checks, deadlines and errors
+  openapi          OpenAPI credentials, servers, redirects, limits and statuses
   kind-support     Kind descriptions and the provider chosen for each job
   delegation       Registration, jobs and provider selection
 
