@@ -918,7 +918,8 @@ mod tests {
             String::from_utf8(out.stdout).unwrap()
         };
         let list = |file: &Path| {
-            let shown = tool("/bin/ls", &["-le"], file);
+            // Compare stable principal UUIDs even when directory services cannot resolve a name.
+            let shown = tool("/bin/ls", &["-lne"], file);
             let entries = shown.lines().skip(1).map(str::to_owned);
             entries.collect::<Vec<_>>()
         };
@@ -945,7 +946,10 @@ mod tests {
             tool("/bin/chmod", &["+a", "user:nobody deny read"], &file);
             tool("/usr/bin/xattr", &["-w", "com.example.note", "kept"], &file);
             let entries = list(&file);
-            assert_eq!(entries, [" 0: user:nobody deny read"]);
+            assert_eq!(
+                entries,
+                [" 0: FFFFEEEE-DDDD-CCCC-BBBB-AAAAFFFFFFFE deny read"]
+            );
             replaced(&file, force);
             let meta = fs::metadata(&file).unwrap();
             assert_eq!((meta.gid(), meta.mode() & 0o777), (group, 0o640));
@@ -972,7 +976,10 @@ mod tests {
                 temp.path(),
             );
             let entries = list(&file);
-            assert_eq!(entries, [" 0: group:everyone inherited allow read"]);
+            assert_eq!(
+                entries,
+                [" 0: ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C inherited allow read"]
+            );
             replaced(&file, force);
             assert_eq!(list(&file), entries);
         }

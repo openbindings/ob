@@ -291,6 +291,20 @@ impl Exchange {
         });
     }
 
+    /// Display one field of a rejected output with the same bound and
+    /// masking as a response header. A kind may keep credentials anywhere
+    /// in its context, so include the strings in the whole object.
+    pub fn field_display() -> impl Fn(&str) -> String {
+        let forms = CURRENT
+            .try_with(|record| record.mask_forms(Some("")))
+            .unwrap_or_default();
+        move |field| {
+            Shown::of(field.as_bytes(), &forms, FIELD_SHOWN)
+                .expect("a string is UTF-8")
+                .line()
+        }
+    }
+
     pub fn current() -> Option<Self> {
         CURRENT
             .try_with(|record| record.exchange.borrow().clone())

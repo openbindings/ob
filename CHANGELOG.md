@@ -219,6 +219,25 @@ and is not kept.
 
 ### Fixed
 
+- An invocation that returns a value outside an enum shows the masked,
+  bounded value and caps a long list of choices.
+
+- Invoke reads a replaced file and its kept context together if a source
+  replacement wins the race with context lookup.
+
+- On Unix, SIGTERM ends an invocation with a final cancellation frame and
+  exit 143. SIGINT and SIGTERM say whether the call may have taken effect.
+
+- Invoke reports a wait for the context store lock. A deadline during that
+  wait reports that nothing was sent (exit 2, `ERR_CONTEXT_LOCKED`).
+
+- A security re-election names schemes declared by an embedded YAML
+  description as it does for JSON.
+
+- A passing OpenAPI pull check gives the file-based refresh command for an
+  embedded description without an HTTP location. An explicit non-HTTP
+  location stays the base of the replacement.
+
 - OpenAPI pulls follow renamed path parameters and keep the caller's input
   names. When an operation moves to a new path or method, pull offers to
   update the binding whose key its operationId generates. If both the name

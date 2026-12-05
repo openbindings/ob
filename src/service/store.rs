@@ -3,7 +3,7 @@
 use super::credentials::Backend;
 use super::*;
 use crate::storage::Part;
-use openbindings::Source;
+use openbindings::{ConformantDocument, Source};
 use openbindings_context::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -358,6 +358,18 @@ pub(crate) enum Lookup {
     OtherEntry,
     Absent,
 }
+/// A kept context and the document it belongs to, read under the writer's lock.
+pub(super) enum CallLookup {
+    Current(Lookup),
+    Replaced(Replacement),
+}
+
+pub(super) struct Replacement {
+    pub document: ConformantDocument,
+    pub key: Key,
+    pub found: Found,
+}
+
 /// The document's key: its URL in one spelling, or its absolute path with
 /// `.` and `..` resolved by name, so each spelling of one document finds the
 /// same record.
@@ -427,6 +439,15 @@ impl Store {
         })
     }
     fn lock(&self, create: bool) -> Result<Option<File>> {
+        let file = self.lock_file(create)?;
+        if let Some(file) = &file {
+            let access = if create { WRITE } else { READ };
+            file.lock().map_err(failed(&self.dir, access))?;
+        }
+        Ok(file)
+    }
+
+    fn lock_file(&self, create: bool) -> Result<Option<File>> {
         let access = if create { WRITE } else { READ };
         if create {
             private_dir(&self.dir)?;
@@ -460,7 +481,6 @@ impl Store {
             &lock,
             false,
         )?;
-        file.lock().map_err(failed(&self.dir, access))?;
         Ok(Some(file))
     }
 
@@ -600,6 +620,104 @@ impl Store {
         let Some(_lock) = self.lock(false)? else {
             return Ok(Lookup::Absent);
         };
+        self.lookup_locked(key)
+    }
+
+    /// Read stored context for an invocation. Only actual lock contention
+    /// starts the progress timer and counts as waiting for the lock.
+    pub(super) async fn lookup_for_call(
+        key: Key,
+        waiting: &std::cell::Cell<bool>,
+    ) -> Result<CallLookup> {
+        let (store, file) = read_on_worker(|| {
+            let store = Self::configured()?;
+            let file = store.lock_file(false)?;
+            Ok((store, file))
+        })
+        .await?;
+        let Some(file) = file else {
+            return Ok(CallLookup::Current(Lookup::Absent));
+        };
+        let lock = match file.try_lock() {
+            Ok(()) => file,
+            Err(fs::TryLockError::Error(e)) => return Err(failed(&store.dir, READ)(e)),
+            Err(fs::TryLockError::WouldBlock) => {
+                waiting.set(true);
+                let dir = store.dir.clone();
+                let lock = read_on_worker(move || {
+                    file.lock().map_err(failed(&dir, READ))?;
+                    Ok(file)
+                });
+                tokio::pin!(lock);
+                let result = tokio::select! { biased;
+                    result = &mut lock => result,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
+                        writeln!(output::stderr(), "waiting for the context store lock")?;
+                        lock.await
+                    }
+                };
+                waiting.set(false);
+                result?
+            }
+        };
+        read_on_worker(move || {
+            let _lock = lock;
+            let found = store.lookup_locked(&key)?;
+            if matches!(found, Lookup::OtherEntry)
+                && let Some(new) = store.replacement(&key)?
+            {
+                return Ok(CallLookup::Replaced(new));
+            }
+            Ok(CallLookup::Current(found))
+        })
+        .await
+    }
+
+    /// An invocation may have read its file just before publish kept the
+    /// context for the new entry. Only use that record with its own document.
+    /// A record stale for the file on disk still requires fresh context.
+    fn replacement(&self, before: &Key) -> Result<Option<Replacement>> {
+        if obi::is_url(&before.document) {
+            return Ok(None);
+        }
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let Ok(file) = options.open(&before.document) else {
+            return Ok(None);
+        };
+        if !file.metadata()?.is_file() {
+            return Ok(None);
+        }
+        let bytes = obi::admitted(file)?;
+        let Ok(loaded) = obi::Versioned::from_bytes(bytes).loaded(&before.document) else {
+            return Ok(None);
+        };
+        let Some(document) = loaded.validation.conformant() else {
+            return Ok(None);
+        };
+        let Some(source) = document.source(&before.source) else {
+            return Ok(None);
+        };
+        let key = Key::from_source(&before.document, &source)?;
+        if key.same_entry(before) {
+            return Ok(None);
+        }
+        Ok(match self.lookup_locked(&key)? {
+            Lookup::Found(found) => Some(Replacement {
+                document,
+                key,
+                found,
+            }),
+            _ => None,
+        })
+    }
+
+    fn lookup_locked(&self, key: &Key) -> Result<Lookup> {
         let found = || -> Read<Lookup> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
                 Some((r, at)) if key.matches(&r) => Lookup::Found(Found {

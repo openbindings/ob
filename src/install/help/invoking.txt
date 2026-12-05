@@ -23,6 +23,8 @@ checked as it is read, after the call opened: one that fails ends the call
 with ERR_OPERATION_VALIDATION_FAILED, one with no verdict with
 ERR_SCHEMA_UNRESOLVED, and the call may have taken effect (exit 1). An
 output value that fails or gets no verdict ends the call the same way.
+For an output enum failure, ob shows the masked value, cut at 64 bytes.
+With more than eleven choices, it lists the first ten and the count left.
 ob never fetches a schema: when the input or output schema refers, even
 indirectly, to one the document does not contain, ob refuses before
 sending (ERR_EXTERNAL_SCHEMA), names each, and gives the ob bundle command
@@ -73,13 +75,17 @@ approval even with --no-input. With --no-input alone, ob refuses a call
 that needs approval. An OpenAPI redirect that would resend a request body
 to another origin needs separate confirmation at a terminal.
 
---timeout gives the call a deadline, which ob keeps itself. It covers
-everything the call does, reading the document and asking delegates
-included, and it pauses while ob waits for a person: answering a
-challenge, confirming a call that executes, or typing --context - at a
-terminal. When it passes while ob is still reading the document, ob cannot
-read it (exit 2), and no call was sent; after that, ob cancels the call,
-which ends with ERR_CANCELLED (exit 1; 4 with --preflight).
+--timeout covers the whole call, including document reads and delegates.
+The clock pauses for a person answering a challenge, confirming execution
+or typing --context - at a terminal. A deadline reading the document
+means ob could not read it (exit 2). ob reports a wait for the context
+store lock. A deadline waiting for that lock means nothing was sent
+(ERR_CONTEXT_LOCKED, exit 2). Otherwise a deadline after the document
+read cancels the call (ERR_CANCELLED, exit 1 or 4 with --preflight).
+
+On Unix, Ctrl-C (exit 130) and SIGTERM (exit 143) end an invocation with
+ERR_CANCELLED. ob says whether the call may have taken effect. Windows
+handles Ctrl-C and has no SIGTERM.
 
 Without --timeout, ob sets no deadline for the whole call. Reading a
 document by URL has a 30-second limit, as does each HTTP request of the

@@ -102,6 +102,7 @@ Exit status:
        the call or needs context
   4    with --preflight, the binding could not answer
   130  cancelled (Ctrl-C)
+  143  cancelled by SIGTERM (Unix)
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_context() -> Command {

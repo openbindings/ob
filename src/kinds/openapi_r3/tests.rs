@@ -170,16 +170,18 @@ fn the_destination_words_name_the_base_url_member_ob_accepts() {
 /// An answer that elects another security alternative than the context
 /// did is named by its schemes and the context's election (OA31-100 step
 /// 1). The context's names are said only when the description declares
-/// each, in an embedded object or JSON text; otherwise it is "the
+/// each, in an embedded object, JSON or YAML text; otherwise it is "the
 /// alternative the context elected". The same set, or no election, is no
 /// replacement.
 #[test]
 fn a_replaced_election_names_only_what_the_description_declares() {
     let parse = |text: &str| JsonValue::parse(text).unwrap();
-    let schemes = r#"{"components":{"securitySchemes":{"key":{},"bearer":{},"basic":{}}}}"#;
+    let schemes = r#"{"openapi":"3.1.0","info":{"title":"test","version":"1"},"paths":{},"components":{"securitySchemes":{"key":{},"bearer":{},"basic":{}}}}"#;
     let embedded = parse(&format!(r#"{{"document":{schemes}}}"#));
     let text = parse(&json!({ "document": schemes }).to_string());
-    let yaml = parse(r#"{"document":"components: {}\n"}"#);
+    let yaml = parse(
+        r#"{"document":"openapi: 3.1.0\ninfo: {title: test, version: '1'}\npaths: {}\ncomponents:\n  securitySchemes:\n    key: {}\n"}"#,
+    );
     let answer = parse(r#"{"security":["bearer"],"credentials":{}}"#);
     let said = |source: &JsonValue, carried: &str, answer: &JsonValue| {
         reelected(Some(source), &parse(carried), answer)
@@ -189,7 +191,7 @@ fn a_replaced_election_names_only_what_the_description_declares() {
     let key = r#"{"security":["key"]}"#;
     assert_eq!(said(&embedded, key, &answer).as_deref(), Some(named));
     assert_eq!(said(&text, key, &answer).as_deref(), Some(named));
-    assert_eq!(said(&yaml, key, &answer).as_deref(), Some(unnamed));
+    assert_eq!(said(&yaml, key, &answer).as_deref(), Some(named));
     assert_eq!(
         said(&embedded, r#"{"security":["sk-not-a-name"]}"#, &answer).as_deref(),
         Some(unnamed)

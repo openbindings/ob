@@ -3,6 +3,7 @@ pub(crate) mod context;
 mod credentials;
 mod declaration;
 mod entry;
+mod evaluator;
 pub(crate) use entry::proposal_digest;
 mod fetch;
 pub(crate) use fetch::{openapi_r3_route, openapi_route};
@@ -64,7 +65,7 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Option<
 pub(crate) fn run_using(
     id: CommandId,
     m: &ArgMatches,
-    registry: impl FnOnce() -> crate::kinds::Registry,
+    registry: impl Fn() -> crate::kinds::Registry,
     warnings: &Warnings,
 ) -> Option<io::Result<u8>> {
     use CommandId::*;

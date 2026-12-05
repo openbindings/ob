@@ -1109,27 +1109,72 @@ fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
     use std::io::Read;
     let d = Dir::new();
     d.echo("wait-after-output", "fixture.echo", "");
+    for (signal, status) in [
+        (rustix::process::Signal::TERM, 143),
+        (rustix::process::Signal::INT, 130),
+    ] {
+        let mut child = d
+            .command(&["invoke", "echo", "echo", "--input", "-", "--frames"])
+            .spawn()
+            .unwrap();
+        // The first value, which ob reads before it opens the call (choice 75).
+        child.stdin.as_mut().unwrap().write_all(b"1 ").unwrap();
+        let mut reader = next_output(&mut child);
+        let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
+        rustix::process::kill_process(pid, signal).unwrap();
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        assert_eq!(
+            rest,
+            "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n"
+        );
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(status));
+        assert_eq!(
+            out.stderr,
+            b"using binding b\nerror: cancelled; the call may have taken effect (ERR_CANCELLED)\n"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn termination_before_dispatch_says_nothing_was_sent() {
+    use std::io::{BufRead, BufReader, Read};
+    let d = Dir::new();
+    d.store();
+    let lock = fs::File::open(d.path("config/contexts/.lock")).unwrap();
+    lock.lock().unwrap();
     let mut child = d
-        .command(&["invoke", "echo", "echo", "--input", "-", "--frames"])
+        .command(&[
+            "invoke",
+            "tasks.obi.json",
+            "listTasks",
+            "--frames",
+            "--timeout",
+            "10s",
+        ])
         .spawn()
         .unwrap();
-    // The first value, which ob reads before it opens the call (choice 75).
-    child.stdin.as_mut().unwrap().write_all(b"1 ").unwrap();
-    let mut reader = next_output(&mut child);
+    let mut err = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert_ne!(err.read_line(&mut line).unwrap(), 0);
+        if line.trim_end() == "waiting for the context store lock" {
+            break;
+        }
+    }
     let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
-    rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
-    let mut rest = String::new();
-    reader.read_to_string(&mut rest).unwrap();
-    assert_eq!(
-        rest,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n"
-    );
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(130));
-    assert_eq!(
-        out.stderr,
-        b"using binding b\nerror: cancelled (ERR_CANCELLED)\n"
-    );
+    assert_eq!(out.status.code(), Some(143));
+    assert!(String::from_utf8(out.stdout).unwrap().ends_with(
+        "{\"kind\":\"error\",\"binding\":\"listTasks.http\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n"
+    ));
+    line.clear();
+    err.read_to_string(&mut line).unwrap();
+    assert_eq!(line, "error: cancelled; nothing was sent (ERR_CANCELLED)\n");
 }
 
 #[test]
@@ -1886,8 +1931,22 @@ fn a_deadline_can_cancel_waiting_for_a_busy_context_store() {
     let r = d.invoke(&["listTasks", "--timeout", "2s", "--frames"]);
     let _ = done.send(());
     holder.join().unwrap();
-    assert_eq!(r.code, 1, "{}", r.err);
-    assert!(r.out.contains("ERR_CANCELLED"));
+    assert_eq!(r.code, 2, "{}", r.err);
+    assert_eq!(
+        r.err
+            .lines()
+            .filter(|line| *line == "waiting for the context store lock")
+            .count(),
+        1
+    );
+    assert!(
+        r.err.contains("nothing was sent (ERR_CONTEXT_LOCKED)"),
+        "{}",
+        r.err
+    );
+    let frame: serde_json::Value = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(frame["kind"], "error");
+    assert_eq!(frame["error"]["code"], "ERR_CONTEXT_LOCKED");
 }
 
 #[cfg(unix)]
@@ -2485,6 +2544,59 @@ fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
         ),
     );
 }
+#[test]
+fn a_rejected_output_names_its_masked_value_and_bounds_the_enum() {
+    let d = Dir::new();
+    let schema = serde_json::json!({"type":"array","items":{"enum":(0..112).collect::<Vec<_>>()}});
+    d.echo("echo", "fixture.echo", &format!(r#""output":{schema}"#));
+    fs::write(d.path("context"), r#"{"credentials":{"key":"TOKEN"}}"#).unwrap();
+    let item = format!("rank-TOKEN-{}", "x".repeat(80));
+    let input = serde_json::json!([item]).to_string();
+    let result = d.run(
+        &[
+            "invoke",
+            "echo",
+            "echo",
+            "--frames",
+            "--input",
+            &input,
+            "--context",
+            "@context",
+        ],
+        "",
+    );
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains(&format!(
+        "at /0: enum: \"rank-<masked>-{}...\" is not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, and 102 more",
+        "x".repeat(53)
+    )), "{}", result.err);
+    assert!(!result.err.contains("TOKEN"));
+    assert_eq!(
+        result.out,
+        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n"
+    );
+    let compound = d.run(
+        &[
+            "invoke",
+            "echo",
+            "echo",
+            "--input",
+            r#"[{"echo":"\u0054OKEN"}]"#,
+            "--context",
+            "@context",
+        ],
+        "",
+    );
+    assert_eq!(compound.code, 1);
+    assert!(
+        compound
+            .err
+            .contains(r#"at /0: enum: {"echo":"<masked>"} is not one of"#),
+        "{}",
+        compound.err
+    );
+}
+
 /// AL-006, AL-042: an output that fails its schema is still withheld, and
 /// where it fails a failed anyOf the error names the deepest failing
 /// location, in the alternative that came closest, worded without the

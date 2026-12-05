@@ -1689,8 +1689,8 @@ fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
 
 /// A passing check re-adds a source that holds a location from the
 /// description there, which --from fetches again, a location whose query
-/// messages hide as the placeholder; one with no location keeps the data's
-/// placeholder.
+/// messages hide as the placeholder; an embedded description with no
+/// location gets a file placeholder.
 #[test]
 fn a_passing_check_re_adds_a_located_source_from_its_location() {
     let work = Work::new();
@@ -1711,8 +1711,12 @@ fn a_passing_check_re_adds_a_located_source_from_its_location() {
             "re-add it from there with --dry-run:\n    ob source add doc.obi.json api --from '<url>' --replace --dry-run\n",
         ),
         (
+            Some("file:///specs/api.yaml"),
+            "re-add it from its file with --dry-run:\n    ob source add doc.obi.json api --from '<file>' --location file:///specs/api.yaml --replace --dry-run\n",
+        ),
+        (
             None,
-            "to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add doc.obi.json api --kind local.openapi-3.1.r3 --replace --data '<data>' --dry-run\n",
+            "to compare a newer copy of the description, re-add it from its file with --dry-run:\n    ob source add doc.obi.json api --from '<file>' --replace --dry-run\n",
         ),
     ] {
         let mut args = add_from("doc.obi.json", "api", "api.yaml");
@@ -1726,6 +1730,16 @@ fn a_passing_check_re_adds_a_located_source_from_its_location() {
         assert!(said.contains(compared), "{location:?}: {said}");
         assert!(said.ends_with(again), "{location:?}: {said}");
         assert!(!said.contains("secret"), "{said}");
+        if location.is_none_or(|uri| uri.starts_with("file:")) {
+            let before = work.read("doc.obi.json");
+            let mut check = vec!["source", "add", "doc.obi.json", "api", "--from", "api.yaml"];
+            if let Some(uri) = location {
+                check.extend(["--location", uri]);
+            }
+            check.extend(["--replace", "--dry-run"]);
+            work.run(&check, 0);
+            assert_eq!(work.read("doc.obi.json"), before);
+        }
     }
 }
 
@@ -2007,6 +2021,98 @@ fn pull_with_add_writes_once_and_reports_both() {
         notes(&refused)
     );
     assert_eq!(work.read("draft.obi.json"), draft);
+}
+
+/// Hold a call between reading its document and consuming its first input.
+#[cfg(unix)]
+#[test]
+fn a_call_racing_a_replacement_uses_its_kept_context() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let work = Work::new();
+    let server = Server::start(|_| (204, None));
+    write_bearer_call(&work, KIND_31, "3.1.0", &server.origin);
+    work.run(
+        &["context", "set", "call.obi.json", "api", "@context.json"],
+        0,
+    );
+    let mut doc: Value = serde_json::from_str(&work.read("call.obi.json")).unwrap();
+    let spec = &mut doc["sources"]["api"]["data"]["document"];
+    spec["servers"][0]["url"] = json!(format!("{}/updated", server.origin));
+    spec["paths"]["/read"]["get"]["parameters"] = json!([{
+        "name": "page", "in": "query", "required": true, "schema": {"type": "string"}
+    }]);
+    work.file("new.json", spec.to_string());
+    let pipe = work.0.path().join("input");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let child = work
+        .ob(&[
+            "invoke",
+            "call.obi.json",
+            "read",
+            "--input",
+            "@input",
+            "--frames",
+            "--no-input",
+            "--timeout",
+            "15s",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let mut writer = loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+        {
+            Ok(file) => break file,
+            Err(e)
+                if e.raw_os_error() == Some(libc::ENXIO)
+                    && start.elapsed() < Duration::from_secs(10) =>
+            {
+                thread::sleep(Duration::from_millis(5))
+            }
+            Err(e) => panic!("waiting for the call to open its input: {e}"),
+        }
+    };
+    work.run(
+        &[
+            "source",
+            "add",
+            "call.obi.json",
+            "api",
+            "--from",
+            "new.json",
+            "--replace",
+            "--keep-context",
+        ],
+        0,
+    );
+    writer.write_all(br#"{"query":{"page":"one"}} "#).unwrap();
+    drop(writer);
+    let output = child.wait_with_output().unwrap();
+    expect(&output, 0);
+    let frames = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(
+        frames
+            .lines()
+            .last()
+            .unwrap()
+            .contains(r#""kind":"complete""#),
+        "{frames}"
+    );
+    let request = server.request();
+    assert_eq!(request.line, "GET /updated/read?page=one HTTP/1.1");
+    assert_eq!(request.field("authorization"), Some("Bearer test-token"));
+    server.empty();
 }
 
 #[test]

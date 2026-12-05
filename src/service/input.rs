@@ -23,7 +23,12 @@ pub(super) enum Input {
 /// counting from 1 (R7), as `ob validate` numbers them; after a stream,
 /// whose count is known only during the call, an inline value is named by
 /// its argument and a file's value by its place in the file.
-pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Vec<Input>> {
+pub(super) async fn prepare(
+    args: &[String],
+    operation: &Operation,
+    previous: Vec<Input>,
+) -> Result<Vec<Input>> {
+    let mut previous = previous.into_iter();
     let mut inputs = vec![];
     let prepared = std::cell::OnceCell::new();
     let schema = || prepared.get_or_init(|| Side::input(operation));
@@ -81,7 +86,12 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
             count += 1;
             Input::Inline(v)
         };
-        inputs.push(input);
+        // A replacement may require checking the inputs against a new
+        // document. A pipe already opened still has the bytes read ahead.
+        inputs.push(match (previous.next(), input) {
+            (Some(Input::Stream(stream)), Input::Stream(_)) => Input::Stream(stream),
+            (_, input) => input,
+        });
     }
     // Once nothing else is left to refuse, the first value a stream gives:
     // the first stream's, or, when that one ends with none, the next's. Any
@@ -282,9 +292,16 @@ impl Stream {
     /// The first value, read before the call opens, or none when the stream
     /// ends before one begins. What was read stays the call's to send.
     async fn first(&mut self) -> Result<Option<JsonValue>> {
-        let mut values = Splitter::default();
+        let mut values = Splitter {
+            offset: self.skipped,
+            ..Splitter::default()
+        };
+        let mut ahead = std::mem::take(&mut self.ahead);
         loop {
-            let bytes = self.read().await?;
+            let bytes = match ahead.pop_front() {
+                Some(bytes) => bytes,
+                None => self.read().await?,
+            };
             let ended = bytes.is_empty();
             let (complete, problem) = values.read(&bytes, &self.name);
             if values.frame.bytes.is_empty() && complete.is_empty() && problem.is_none() {

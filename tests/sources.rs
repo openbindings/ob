@@ -713,7 +713,7 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     // hint on a passing check, never two (e2e2-ci), says in plain words what
     // was compared and gives the pipeline that checks a newer description
     // (e2e3-provider F2, e2e3-contracts F9). The source holds no location,
-    // so the pipeline holds a placeholder for its data.
+    // so the command holds a placeholder for the description file.
     // The report is the check's result, on standard output (item 30). The
     // route is a re-add's dry run, which compares the whole source, where
     // the check compares only what the bindings rest on (panel g16, Opus 2).
@@ -721,7 +721,7 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     assert!(
         r.stdout
             .ends_with("\nfound nothing stale, unmatched or in conflict; 1 omitted\n")
-            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add e.json httpApi --kind local.openapi-3.1.r3 --replace --data '<data>' --dry-run\n"),
+            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds; to compare a newer copy of the description, re-add it from its file with --dry-run:\n    ob source add e.json httpApi --from '<file>' --replace --dry-run\n"),
         "{}\n{}",
         r.stdout,
         r.stderr
