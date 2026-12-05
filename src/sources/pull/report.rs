@@ -683,6 +683,12 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
         }
         for entry in existing.iter().filter(|e| e.status() == status) {
             rows.extend(existing_entry(p, entry, mode, bare_apply));
+            entry_notices(&mut rows, entry, "notice");
+        }
+    }
+    if let Some(after) = &p.after {
+        for entry in after.report.existing().into_iter().flatten() {
+            entry_notices(&mut rows, &entry, "notice after apply");
         }
     }
     let makes = if mode.written() { "added" } else { "would add" };
@@ -722,6 +728,18 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
         None => {}
     }
     rows
+}
+/// Keep notices with their source and entry, in the puller's words and order.
+fn entry_notices(rows: &mut Vec<Entry>, entry: &ExistingEntry, label: &'static str) {
+    let Some(notices) = entry.notices() else {
+        return;
+    };
+    let (map, key) = proposal::target(entry);
+    for notice in notices {
+        let message = word(notice.message());
+        let code = word(notice.code());
+        rows.push((label, format!("{map}/{key}: {message} ({code})")));
+    }
 }
 /// What a proposal changes: the kind's message for the entry when it gives
 /// one, otherwise what ob reads from the two values (describe).

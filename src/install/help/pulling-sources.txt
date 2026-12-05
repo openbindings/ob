@@ -114,8 +114,8 @@ that binds only part of the source can pass the check.
 
 An unassessed binding passes with a note when the puller reports that every
 part it judged is current (judgedPartsCurrent). For example, the OpenAPI kinds
-can judge around a member with an unread schema. Other unassessed entries
-without a keep record and unmatched entries in an incomplete pull give exit 4.
+can judge around an unread schema. Other unassessed entries without a keep
+record and unmatched entries in an incomplete pull give no verdict (exit 4).
 A failure anywhere in the run takes precedence and gives exit 1.
 
 --check compares operations, schemas and binding data using the source
@@ -141,10 +141,10 @@ ID), appliedProposals, appliedAdditions, pruned, affected, contested,
 compatibility, differs, reportAfterApply (the pull after --apply),
 droppedAnnotations and skipped, with its code; --check has no change or patch.
 
-For each source, kept lists compared proposals or observations still in place.
-Each has entry (the binding label) and matches (true if its proposal
-matches the record). A matching observation adds note ("kept, not assessed").
-In a check, passedUnassessed lists the binding labels that pass with a note.
-The kind's report still has the original entries and their reasons.
+Pull and --check show each source notice with its entry, message and code.
+kept lists each entry (the binding label) and whether its proposal or
+observation matches the record (matches). A matching observation adds note
+("kept, not assessed"). In a check, passedUnassessed lists binding labels
+that pass with a note. The kind's report keeps the entries and their reasons.
 
 See 'ob help adding-sources' for refreshes and their contextChanges report.

@@ -420,6 +420,27 @@
         "message"
       ]
     },
+    "PullNotice": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
     "PullExistingEntry": {
       "type": "object",
       "properties": {
@@ -471,6 +492,16 @@
         "details": {
           "type": "object",
           "additionalProperties": true
+        },
+        "judgedPartsCurrent": {
+          "const": true
+        },
+        "notices": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/PullNotice"
+          }
         }
       },
       "required": [
@@ -530,14 +561,16 @@
                 "change": false,
                 "reasonCode": false,
                 "message": false,
-                "details": false
+                "details": false,
+                "judgedPartsCurrent": false
               }
             },
             {
               "properties": {
                 "status": {
                   "const": "stale"
-                }
+                },
+                "judgedPartsCurrent": false
               },
               "required": [
                 "proposal",
@@ -550,7 +583,8 @@
                   "const": "unmatched"
                 },
                 "proposal": false,
-                "change": false
+                "change": false,
+                "judgedPartsCurrent": false
               }
             },
             {

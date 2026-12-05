@@ -16,6 +16,10 @@ and is not kept.
 
 ### Added
 
+- Pull and `--check` show the source's notices for each existing entry in
+  text and JSON. The built-in OpenAPI kinds report when the source marks a
+  binding's operation deprecated.
+
 - `ob source pull --check` passes an unassessed binding with a note when
   its puller reports `judgedPartsCurrent: true`. A reason code alone gives
   no assurance.

@@ -550,6 +550,34 @@ fn source_reports_satisfy_their_published_schemas_and_a_check_has_no_change() {
             "{args:?}: {out}"
         );
     }
+    let (out, _) = run(&["source", "pull", "-", "--check", "-F", "json"], &doc, 0);
+    let mut report = parse(&out);
+    for (entry, valid) in [
+        (
+            json!({"binding":"b","status":"current","notices":[{"code":"test.fact","message":"Source fact."}]}),
+            true,
+        ),
+        (
+            json!({"binding":"b","status":"unassessed","judgedPartsCurrent":true,"reasonCode":"test.partial","message":"Opaque member."}),
+            true,
+        ),
+        (
+            json!({"binding":"b","status":"current","judgedPartsCurrent":true}),
+            false,
+        ),
+        (
+            json!({"binding":"b","status":"current","notices":[{"message":"Missing code."}]}),
+            false,
+        ),
+    ] {
+        report["sources"][0]["report"]["existing"] = json!([entry]);
+        let value = JsonValue::from_serializable(&report).unwrap();
+        assert_eq!(
+            matches!(pull.evaluate(&value), ValueOutcome::Satisfies),
+            valid,
+            "{entry}"
+        );
+    }
     let replaced = json!({"document": artifact}).to_string();
     let d = dir();
     fs::write(d.path().join("doc.obi.json"), &doc).unwrap();

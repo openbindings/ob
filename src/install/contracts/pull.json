@@ -308,6 +308,31 @@
                 "schema"
             ]
         },
+        "PullNotice": {
+            "type": "object",
+            "description": "A fact about the source that bears on this existing entry. The message reports what the source says. A notice changes no status, proposal, completeness or authored field.",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The kind's stable namespaced code for the source fact."
+                },
+                "message": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The source fact in the puller's words."
+                },
+                "details": {
+                    "type": "object",
+                    "description": "Kind-specific evidence for the fact.",
+                    "additionalProperties": true
+                }
+            },
+            "required": [
+                "code",
+                "message"
+            ]
+        },
         "PullExistingEntry": {
             "type": "object",
             "description": "How one entry of the input document that the pulled source accounts for compares with what the puller read: a binding naming the source, a schema the source offers under a key the document already has, or the source entry itself. Exactly one of binding, schema or source names the entry. current: the puller would write the entry unchanged. Schemas compare as the schema-comparison profile's identical mode compares them, so a difference only in what the profile strips as annotations never makes an entry stale: annotations are the author's. The reference rule in PullReport applies. An entry that differs only through a target the report does not account for is unassessed, since nothing the puller would write at the entry carries the change. Binding data and source data compare as JSON values. stale: the entry still corresponds to something the source offers, but the puller would write it differently now; the entry carries a proposal and the kind's judgment of the change. unmatched: nothing the puller read and would write corresponds to the entry any more; when exhaustive is false, it may correspond to something unread. unassessed: the entry corresponds to something the source offers, but the puller could not judge it, as when it cannot represent that item; reasonCode and message say why.",
@@ -371,6 +396,18 @@
                     "type": "object",
                     "description": "Kind-specific structured evidence about a stale, unmatched or unassessed entry.",
                     "additionalProperties": true
+                },
+                "judgedPartsCurrent": {
+                    "const": true,
+                    "description": "Only on an unassessed entry. The puller found every part it judged current. Only parts it cannot judge remain uncertain. Absence gives no such assurance. The entry keeps the kind's reasonCode and the pull remains incomplete. Callers decide what the finding means for them."
+                },
+                "notices": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "$ref": "#/schemas/PullNotice"
+                    },
+                    "description": "Facts about the source that bear on this entry, on any status including current. A source marking a bound target deprecated is reported on the binding's entry. The operation's and binding's deprecation fields express the author's recommendation."
                 }
             },
             "required": [
@@ -430,14 +467,16 @@
                                 "change": false,
                                 "reasonCode": false,
                                 "message": false,
-                                "details": false
+                                "details": false,
+                                "judgedPartsCurrent": false
                             }
                         },
                         {
                             "properties": {
                                 "status": {
                                     "const": "stale"
-                                }
+                                },
+                                "judgedPartsCurrent": false
                             },
                             "required": [
                                 "proposal",
@@ -450,7 +489,8 @@
                                     "const": "unmatched"
                                 },
                                 "proposal": false,
-                                "change": false
+                                "change": false,
+                                "judgedPartsCurrent": false
                             }
                         },
                         {
@@ -924,7 +964,13 @@
                             "existing": [
                                 {
                                     "binding": "repeatText",
-                                    "status": "current"
+                                    "status": "current",
+                                    "notices": [
+                                        {
+                                            "code": "example.target-deprecated",
+                                            "message": "The source marks the echo target deprecated."
+                                        }
+                                    ]
                                 },
                                 {
                                     "binding": "shoutText",
