@@ -7,7 +7,7 @@ mod from;
 mod prompt;
 mod pull;
 mod refresh;
-pub(crate) use from::unfetched;
+use crate::kinds::{FindingExplanation, SourceFinding, SourceHints};
 
 use crate::{
     command_id::CommandId,
@@ -34,13 +34,49 @@ const SHOWS_KINDS: &str = "ob kind shows the kinds this ob supports, and for wha
 /// The hint for support ob could not establish (STYLE S4).
 const SHOWS_REGISTRATIONS: &str = "ob delegate list shows the registrations";
 
-/// A pull check can show what the source offers for the missing target
-/// before a writing pull takes any additions. Pull reads a path or stdin.
-pub(crate) fn absent_target_hint(code: &str, document: &str, source: &str) -> Option<String> {
-    if code != "openbindings.openapi.target-absent" {
-        return None;
+/// The commands available to a kind explaining a source finding.
+pub(crate) struct SourceCommands<'a> {
+    document: &'a str,
+    key: &'a str,
+    attempt: Option<&'a ArgMatches>,
+    prior: &'a [Warning],
+}
+impl<'a> SourceCommands<'a> {
+    pub(crate) fn new(document: &'a str, key: &'a str) -> Self {
+        Self {
+            document,
+            key,
+            attempt: None,
+            prior: &[],
+        }
     }
-    Some(check_source_hint(document, source))
+}
+impl SourceHints for SourceCommands<'_> {
+    fn source(&self) -> &str {
+        self.key
+    }
+    fn check(&self) -> String {
+        check_source_hint(self.document, self.key)
+    }
+    fn add(&self, options: &str) -> String {
+        format!(
+            "ob source add {} {}{options}",
+            hint_document(self.document),
+            text::shell(self.key)
+        )
+    }
+    fn retry_add(&self, options: &str) -> String {
+        match self.attempt {
+            Some(m) => add::retry(m, options),
+            None => self.add(&format!("{options} --replace")),
+        }
+    }
+    fn prior_details(&self, hint: &str) -> &[String] {
+        self.prior
+            .iter()
+            .find_map(|w| w.details_for_hint(hint))
+            .unwrap_or_default()
+    }
 }
 
 pub(crate) fn check_source_hint(document: &str, source: &str) -> String {
@@ -56,7 +92,7 @@ pub(crate) fn check_source_hint(document: &str, source: &str) -> String {
     )
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Error {
     status: Status,
     /// The failure's code, an interface's, a kind's or ob's, which the

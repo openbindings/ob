@@ -30,10 +30,15 @@
 //! Built-in support may also attach hooks no interface carries, each
 //! optional: a rule for binding data beyond its schema
 //! ([Provider::check_binding]), what a binding's target takes as input, the
-//! kind's explanation of an ended call ([Provider::explain]).
+//! kind's explanation of an ended call ([Provider::explain]) or a source finding
+//! ([Provider::explain_finding]), and a reader for descriptions the kind recognises.
 
+mod description;
+pub use description::*;
 mod diagnosed;
 mod exchange;
+mod finding;
+pub use finding::*;
 mod input;
 mod invoke;
 mod openapi_r3;
@@ -44,7 +49,7 @@ pub use exchange::{
     Bound, CONNECT_FAILED, Carried, Exchange, Hop, Response, field_display, may_ask, observe_call,
 };
 pub use input::{InputMismatch, Takes};
-pub use openapi_r3::{embedding_hint as openapi_embedding_hint, options as openapi_options};
+pub use openapi_r3::{checks_written_data, options as openapi_options};
 pub use provider::{
     BindingCheck, BindingProblem, CallEnd, CallHints, Carrier, Explained, Explanation, KindFailure,
     Provider, ProviderError, Rejected, Uncallable, Unchecked, explanation, invocation_error,
@@ -145,6 +150,31 @@ pub fn registry_with_openapi<T: openbindings_openapi::Transport + 'static>(
 }
 
 impl Registry {
+    /// Built-in readers, visiting a reader shared by several editions only once.
+    pub fn description_readers(
+        &self,
+        named: Option<&str>,
+    ) -> Vec<std::rc::Rc<dyn DescriptionReader>> {
+        let mut readers = Vec::new();
+        for p in self
+            .iter()
+            .filter(|p| named.is_none_or(|kind| p.kind() == kind))
+        {
+            if let Some(reader) = p.description_reader()
+                && !readers.iter().any(|r| std::rc::Rc::ptr_eq(r, reader))
+            {
+                readers.push(reader.clone());
+            }
+        }
+        readers
+    }
+
+    pub fn recognise(&self, json: &str) -> Option<Recognised> {
+        self.description_readers(None)
+            .iter()
+            .find_map(|r| r.recognise(json))
+    }
+
     pub fn register(&mut self, provider: Provider) {
         self.providers.push(provider);
     }

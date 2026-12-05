@@ -698,18 +698,7 @@ pub(crate) fn admission_limit(code: &str) -> Option<Limit> {
     })
 }
 
-/// A count with its thousands grouped: 1,000,000.
-pub(crate) fn grouped(n: usize) -> String {
-    let digits = n.to_string();
-    let mut text = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
-}
+pub(crate) use openbindings_cli::text::grouped;
 
 /// The finding in the document's words, from the SDK's code, keyword and
 /// facts and the value at its pointer; `None` keeps the SDK's message.

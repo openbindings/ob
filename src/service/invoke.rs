@@ -1871,8 +1871,7 @@ pub(crate) enum ContextNeed {
     Source,
 }
 
-/// Used only with the built-in OpenAPI binding invoker, whose preflight never
-/// enters the transport. A refresh does not acquire context or issue a call.
+/// Used only when the invoker declares that preflight sends nothing.
 pub(crate) async fn refresh_preflight(
     provider: &Provider,
     binding: &Binding,

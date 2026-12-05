@@ -323,10 +323,7 @@ pub(crate) fn gated_with_hint(requested: &str, status: u16, hint: String) -> Pro
     .hint(hint)
 }
 
-pub(crate) fn is_url(argument: &str) -> bool {
-    let lower = argument.get(..8).unwrap_or(argument).to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://")
-}
+pub(crate) use openbindings_cli::text::is_url;
 
 /// Open a file a person names, to read it. Windows refuses to open a
 /// directory as a file with the error it gives for denied access, so there a

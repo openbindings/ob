@@ -11,7 +11,7 @@ use std::future::{Ready, ready};
 /// A kind and the provider that registers it.
 pub(crate) struct Roles(&'static str, &'static str);
 pub(super) fn providers() -> Vec<Provider> {
-    [
+    let mut providers: Vec<_> = [
         // The Tasks HTTP source has a provider. Its MCP source has none.
         (task_fixture::installed_kind(), "built-in", true),
         ("test@1", "built-in", true),
@@ -59,7 +59,48 @@ pub(super) fn providers() -> Vec<Provider> {
         }
         provider
     })
-    .into()
+    .into();
+    if std::env::var(task_fixture::KIND_ENV).as_deref() == Ok("ledger@1") {
+        for kind in ["ledger@1", "ledger@2"] {
+            let roles = std::rc::Rc::new(Roles(kind, "built-in"));
+            let p = Provider::new(kind, "built-in", roles.clone())
+                .with_puller(roles.clone(), 0)
+                .with_checker(roles.clone())
+                .with_invoker(roles, 0);
+            providers.push(if kind == "ledger@1" {
+                p.marked_bound_credentials()
+                    .marked_local_preflight()
+                    .with_finding_explanation(ledger_finding)
+            } else {
+                p
+            });
+        }
+    }
+    providers
+}
+fn ledger_finding(
+    finding: crate::kinds::SourceFinding<'_>,
+    _: Option<JsonRef<'_>>,
+    hints: &dyn crate::kinds::SourceHints,
+) -> crate::kinds::FindingExplanation {
+    let mut explained = crate::kinds::FindingExplanation::default();
+    match finding {
+        crate::kinds::SourceFinding::Loss {
+            code: "ledger.field",
+            bindings,
+        } => {
+            explained.sentence = Some(format!("{bindings} entries lost a field"));
+            explained.hints.push(hints.check());
+        }
+        crate::kinds::SourceFinding::Check {
+            code: "BAD_SOURCE", ..
+        } => {
+            explained.sentence = Some("the account list is incomplete".into());
+            explained.hints.push(hints.check());
+        }
+        _ => {}
+    }
+    explained
 }
 fn exact(v: &Value) -> JsonValue {
     JsonValue::parse(v.to_string()).expect("test carrier")
@@ -105,7 +146,10 @@ impl Roles {
         if !matches!(self.0, "invoke@1" | "empty@1") {
             ops.push(PULL_SOURCE);
         }
-        if matches!(self.0, KIND | RECORDED_KIND | "invoke@1") {
+        if matches!(
+            self.0,
+            KIND | RECORDED_KIND | "invoke@1" | "ledger@1" | "ledger@2"
+        ) {
             ops.push(openbindings_invocation::INVOKE_BINDING);
         }
         ops
@@ -404,9 +448,15 @@ impl openbindings_invocation::BindingInvoker for Roles {
     }
     fn handle_preflight<'a>(
         &'a self,
-        _: openbindings_invocation::BindingRequest,
+        request: openbindings_invocation::BindingRequest,
         _: CancellationToken,
     ) -> Self::Preflight<'a> {
-        ready(Ok(None))
+        let needs_context = matches!(self.0, "ledger@1" | "ledger@2")
+            && request
+                .interface
+                .binding(&request.binding)
+                .and_then(|b| b.source().data())
+                .is_some_and(|d| d.get("restricted").is_some());
+        ready(Ok(needs_context.then(|| challenge(self.0))))
     }
 }

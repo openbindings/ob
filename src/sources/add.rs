@@ -22,21 +22,17 @@ pub(super) fn run(
     if pull && let Some(refusal) = unpulled(loaded, one(m, "obi")) {
         return Err(refusal);
     }
-    // A description --from gives is read first: its edition names the kind,
-    // the one kind the registry is asked about.
-    let from = from::ingest(m, warnings)?;
+    // A built-in reader identifies the kind before ob asks for its provider.
+    let from = arg(m, "from")
+        .map(|from| from::ingest(m, from, warnings, &crate::installed_kinds::builtins()))
+        .transpose()?;
     let named = from.as_ref().map(|from| from.kind).or(arg(m, "kind"));
     let registry = &installed(named.map(|kind| vec![kind.to_owned()]).as_deref())?;
     let rt = runtime()?;
     let provider = select(m, named, registry, &rt)?;
-    if flag(m, "keep-context") && !is_r3(provider) {
-        // The OpenAPI kinds key credentials by origin, so a newer description
-        // cannot carry one to a server the old did not name; another kind's
-        // context makes no such promise (Decision 3).
+    if flag(m, "keep-context") && !provider.credentials_stay_bound() {
         return Err(Error::usage(format!(
-            "--keep-context applies to the built-in OpenAPI kinds, {} and {}; {} context is stored for one exact entry",
-            openbindings_openapi::KIND_31,
-            openbindings_openapi::KIND_30,
+            "--keep-context requires a kind whose source data cannot redirect a stored credential from its bound destination, such as the built-in OpenAPI kinds; {} context is stored for one exact entry",
             text::visible(provider.kind())
         )));
     }
@@ -55,7 +51,10 @@ pub(super) fn run(
                 let prepared = prompt::prepare(provider, schema)?;
                 prompt::validate(provider, &prepared, &from.data, None)?;
             }
-            (Some(from.data), from.warnings)
+            (
+                Some(from.data),
+                from.warnings.into_iter().map(Warning::from).collect(),
+            )
         }
         None => (proposed_data(provider, desc.source_data(), m)?, vec![]),
     };
@@ -94,6 +93,7 @@ pub(super) fn run(
                 result,
                 io,
                 warnings,
+                registry,
             )?;
             return Ok(Status::Done);
         }
@@ -122,7 +122,9 @@ pub(super) fn run(
         }
     }
     let data = match data {
-        Some(data) if is_r3(provider) => Some(as_written(doc, key, provider.kind(), &data)?),
+        Some(data) if crate::kinds::checks_written_data(provider) => {
+            Some(as_written(doc, key, provider.kind(), &data)?)
+        }
         data => data,
     };
     let (checked, acquired) = checked(provider, &rt, data, ctx, m).map_err(|e| {
@@ -207,14 +209,6 @@ fn place(doc: &Document, entry: &str, source: &JsonValue) -> Result<Plan> {
     plan.ensure_maps(["sources".into()])?;
     plan.batch(vec![(entry.to_owned(), Some(source.clone()))])?;
     Ok(plan)
-}
-
-fn is_r3(provider: &Provider) -> bool {
-    provider.origin() == "built-in"
-        && matches!(
-            provider.kind(),
-            openbindings_openapi::KIND_30 | openbindings_openapi::KIND_31
-        )
 }
 
 /// The description of the replaced entry, when the author wrote it: one the
@@ -499,14 +493,14 @@ fn unprompted(option: &str, m: &ArgMatches, kind: Option<&str>) -> Error {
         ),
     };
     let add = with_context(attempt(m, kind.unwrap_or("<kind>"), data), m);
-    // With no data given, an OpenAPI description, whose edition chooses the
-    // kind, is the other way to add one, and the first named.
+    // Name the descriptions that built-in readers accept before the explicit kind.
     if option == "--kind" && arg(m, "data").is_none() {
         let from = with_context(command(m, None, " --from '<file-or-url>'"), m);
-        return Error::usage("--from or --kind is required without a terminal")
-            .hint(format!(
-                "{from} adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects"
-            ))
+        let mut error = Error::usage("--from or --kind is required without a terminal");
+        for reader in crate::installed_kinds::builtins().description_readers(None) {
+            error.hints.push(reader.add_hint(&from));
+        }
+        return error
             .hint(format!("{add} runs without a terminal{qualifier}"))
             .hint(shows);
     }
@@ -546,16 +540,9 @@ fn proposed_data(
         }
     })
 }
-/// The attempt again with its data embedded, as the hint of data that is an
-/// OpenAPI description itself, where a built-in OpenAPI kind takes it
-/// embedded: the route ob gives for such a document wherever it reads one.
-/// An OpenAPI 3.0 or 3.1 description is read with --from, from the file
-/// given, standard input again, or `<file>` where neither was.
+/// The recognising kind's hint for giving this data as a description.
 fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<String> {
-    if !is_r3(provider) {
-        return None;
-    }
-    openbindings_openapi::kind_for(data.text())?;
+    let recognised = provider.description_reader()?.recognise(data.text())?;
     let file = arg(m, "data").and_then(|data| data.strip_prefix('@'));
     let from = match (arg(m, "data"), file) {
         (_, Some(file)) => text::document_argument(file),
@@ -563,10 +550,13 @@ fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<St
         _ => "'<file>'".into(),
     };
     let add = with_context(command(m, None, &format!(" --from {from}")), m);
-    Some(crate::service::openapi_r3_route(&add))
+    Some(recognised.hint(&add))
 }
 /// The attempt with the --context it was given, a file for standard input,
 /// which the attempt's data or document may need.
+pub(super) fn retry(m: &ArgMatches, options: &str) -> String {
+    with_context(command(m, None, options), m)
+}
 fn with_context(mut add: String, m: &ArgMatches) -> String {
     match arg(m, "context") {
         Some("-") => add.push_str(&format!(" --context {}", text::shell("@FILE"))),
@@ -758,8 +748,8 @@ fn write_checked(
         && (!context::same(o.get("data"), source.value().get("data"))
             || !context::same(o.get("kind"), source.value().get("kind")))
     {
-        let same_kind =
-            context::same(o.get("kind"), source.value().get("kind")) && is_r3(checked.provider);
+        let same_kind = context::same(o.get("kind"), source.value().get("kind"))
+            && checked.provider.credentials_stay_bound();
         let dry = flag(m, "dry-run");
         if flag(m, "keep-context")
             && !same_kind
@@ -840,7 +830,16 @@ fn write_checked(
         ));
     }
     if !flag(m, "pull") {
-        edit::finish("source add", loaded, m, plan, result, io, warnings)?;
+        edit::finish(
+            "source add",
+            loaded,
+            m,
+            plan,
+            result,
+            io,
+            warnings,
+            checked.registry,
+        )?;
         return Ok(Status::Done);
     }
     let pull::AfterAdd {
@@ -866,7 +865,16 @@ fn write_checked(
     // The pull's report, then the add's summary, warnings and hints, as
     // ob source pull orders its own (STYLE S2).
     let mut edit = Output::default();
-    edit::finish("source add", loaded, m, plan, result, &mut edit, warnings)?;
+    edit::finish(
+        "source add",
+        loaded,
+        m,
+        plan,
+        result,
+        &mut edit,
+        warnings,
+        checked.registry,
+    )?;
     let (out, err) = edit.split();
     io.append(out);
     io.append(rendered);
@@ -945,12 +953,12 @@ fn unbound(
     Some(warning)
 }
 /// The context stored for `old`, the entry a replacement of the same
-/// OpenAPI kind replaces, when it is kept for the new entry (Decision 3):
+/// kind replaces, when it is kept for the new entry (Decision 3):
 /// with --keep-context, or when the answer at a terminal is yes. A dry run
 /// asks nothing, and without either the record is not read, as before.
-/// Under the OpenAPI kinds credentials are keyed by origin, so a newer
-/// description cannot carry one to a server it did not name, and a stored
-/// server or security choice it no longer offers is asked again. A record
+/// The kind guarantees that changing the data cannot redirect a credential
+/// from its bound destination, as the built-in OpenAPI kinds bind each
+/// credential to its origin (OA31-128). A record
 /// ob cannot read refuses the add when --keep-context asked to keep it, so
 /// nothing is written or removed; asked at a terminal, it is not kept, and
 /// removing it says why.
@@ -1117,22 +1125,32 @@ fn checked(
             // code closes the line (STYLE S4).
             Ok(CheckResult::Rejected(r)) => {
                 let message = r.message();
-                let reason = message
-                    .as_str()
-                    .filter(|m| !m.trim().is_empty())
-                    .map(|m| format!(": {}", text::visible(m)))
-                    .unwrap_or_default();
                 let code = r.code().as_str().unwrap_or("rejected").to_owned();
-                let fetch =
-                    from::unfetched(kind, &code, data.as_ref().map(JsonValue::view), |from| {
-                        with_context(command(m, None, from), m)
-                    });
+                let message = message.as_str().unwrap_or_default();
+                let hints = SourceCommands {
+                    attempt: Some(m),
+                    ..SourceCommands::new(one(m, "obi"), key)
+                };
+                let explained = provider.explain_finding(
+                    SourceFinding::Check {
+                        code: &code,
+                        message,
+                    },
+                    data.as_ref().map(JsonValue::view),
+                    &hints,
+                );
+                let reason = explained.sentence.as_deref().unwrap_or(message);
+                let reason = if reason.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", text::visible(reason))
+                };
                 let mut error = Error::usage(format!(
                     "{} rejected the source{reason}",
                     text::visible(kind)
                 ))
                 .coded(code);
-                error.hints.extend(fetch);
+                error.hints.extend(explained.hints);
                 return Err(error);
             }
             Err(KindError::Provider(CheckFailure::Operational(e))) => {

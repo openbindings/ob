@@ -1,6 +1,7 @@
 //! The private OpenAPI editions, over the adapter's shared SDK roles.
+mod description;
 mod explanation;
-pub use explanation::embedding_hint;
+mod findings;
 mod validation;
 
 use super::{Exchange, KindFailure, Provider, ProviderError, Registry, Takes};
@@ -173,9 +174,15 @@ pub(crate) fn adapter() -> OpenApi {
     OpenApi::new(options()).expect("ob's OpenAPI options are within the adapter's own")
 }
 
+/// The two built-in checkers whose size limit counts the persisted bytes (S15).
+pub fn checks_written_data(provider: &Provider) -> bool {
+    provider.origin() == "built-in" && matches!(provider.kind(), KIND_30 | KIND_31)
+}
+
 pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transport: T) {
     let api = Rc::new(adapter().with_transport(transport));
     let check = validation::rule();
+    let reader = Rc::new(description::Reader);
     let base_url = options().caller_base_url;
     for kind in [KIND_31, KIND_30] {
         let explain = api.clone();
@@ -183,8 +190,14 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_checker(api.clone())
             .with_puller(api.clone(), 0)
             .with_invoker(Rc::new(Observed(api.clone())), 0)
+            .with_finding_explanation(findings::explain)
+            .with_description_reader(reader.clone())
             .marked_preview()
             .marked_one_value()
+            // OA31-128 binds credentials to their origin. The adapter's preflight
+            // examines the description without entering its transport.
+            .marked_bound_credentials()
+            .marked_local_preflight()
             .marked_own_errors()
             .with_binding_check(check.clone())
             .with_target_input(Rc::new(|_, data| {

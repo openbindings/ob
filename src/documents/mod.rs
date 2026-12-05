@@ -175,15 +175,19 @@ fn hint(path: &str) -> String {
     )
 }
 
-/// For a document that declares no version and is an OpenAPI description,
-/// the route fetch gives for one: a source of an OBI can stand for it
-/// (e2e4-newcomer F4).
-pub(crate) fn openapi_hint(input: &Loaded, argument: &str) -> Option<String> {
+/// The recognised description's hint when the input declares no OBI version.
+pub(crate) fn description_hint(input: &Loaded, argument: &str) -> Option<String> {
     let doc = input.validation.document()?;
     if declares_version(doc) {
         return None;
     }
-    crate::service::openapi_route(&input.validation, argument)
+    let recognised = crate::installed_kinds::builtins().recognise(doc.value().text())?;
+    let from = if crate::obi::is_url(argument) && text::public_url(argument) != argument {
+        "'<url>'".into()
+    } else {
+        text::document_argument(argument)
+    };
+    Some(recognised.hint(&format!("ob source add '<obi>' '<key>' --from {from}")))
 }
 
 /// Whether a text declares a version, by §8.1's test: an object with exactly

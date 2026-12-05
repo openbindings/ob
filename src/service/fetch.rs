@@ -91,28 +91,3 @@ pub(super) fn unsupported(name: &str, version: &str) -> Error {
         ),
     )
 }
-/// When show or validate reads a raw OpenAPI 3.0 or 3.1 description, give
-/// the command that adds it as a source, under the kind its edition selects:
-/// --from what was given. A URL whose query was left out of messages is a
-/// placeholder here.
-pub(crate) fn openapi_route(v: &openbindings::DocumentValidation, name: &str) -> Option<String> {
-    let root = v.document()?.value().view();
-    openbindings_openapi::kind_for(root.text())?;
-    let from = if obi::is_url(name) && text::public_url(name) != name {
-        "'<url>'".into()
-    } else {
-        text::document_argument(name)
-    };
-    Some(openapi_r3_route(&format!(
-        "ob source add '<obi>' '<key>' --from {from}"
-    )))
-}
-
-/// The route for an OpenAPI 3.0 or 3.1 description: `add`, the ob source add
-/// command that reads it with --from.
-pub(crate) fn openapi_r3_route(add: &str) -> String {
-    stands_for(add)
-}
-fn stands_for(command: &str) -> String {
-    format!("it is an OpenAPI description, which a source of an OBI can stand for:\n    {command}")
-}

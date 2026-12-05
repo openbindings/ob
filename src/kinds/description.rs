@@ -1,0 +1,110 @@
+//! Optional description ingestion supplied by built-in kinds.
+use openbindings::JsonValue;
+
+/// The HTTP response and byte limit a kind accepts when reading a description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Retrieval {
+    pub accept: Option<&'static str>,
+    pub status: u16,
+    pub status_hint: &'static str,
+    pub sign_in: &'static str,
+    pub limit: usize,
+}
+
+pub trait DescriptionHints {
+    fn piped(&self, location: &str) -> String;
+    fn add(&self, options: &str) -> String;
+}
+
+pub struct DescriptionInput<'a> {
+    pub from: &'a str,
+    pub shown: &'a str,
+    pub bytes: &'a [u8],
+    pub size: Option<u64>,
+    pub location: Option<&'a str>,
+    pub moved: Option<&'a str>,
+    pub key: &'a str,
+    pub named: Option<&'a str>,
+    pub hints: &'a dyn DescriptionHints,
+}
+
+pub struct Recognised {
+    pub kind: &'static str,
+    /// The kind's introduction to the command that adds this document.
+    pub message: &'static str,
+}
+impl Recognised {
+    pub fn hint(&self, command: &str) -> String {
+        format!("{}:\n    {command}", self.message)
+    }
+}
+
+pub struct Ingested {
+    pub kind: &'static str,
+    pub data: JsonValue,
+    pub warnings: Vec<SourceNote>,
+}
+
+#[derive(Default, Debug)]
+pub struct SourceNote {
+    pub message: String,
+    pub details: Vec<String>,
+    pub hints: Vec<String>,
+}
+
+impl SourceNote {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            ..Self::default()
+        }
+    }
+    pub fn hints(mut self, hints: Vec<String>) -> Self {
+        self.hints = hints;
+        self
+    }
+}
+
+#[derive(Debug)]
+pub struct DescriptionError {
+    pub refused: bool,
+    pub message: String,
+    pub code: String,
+    pub hints: Vec<String>,
+}
+
+impl DescriptionError {
+    pub fn usage(message: impl Into<String>) -> Self {
+        Self {
+            refused: false,
+            message: message.into(),
+            code: String::new(),
+            hints: Vec::new(),
+        }
+    }
+    pub fn refuse(message: impl Into<String>) -> Self {
+        Self {
+            refused: true,
+            ..Self::usage(message)
+        }
+    }
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hints.push(hint.into());
+        self
+    }
+    pub fn coded(mut self, code: String) -> Self {
+        self.code = code;
+        self
+    }
+}
+
+/// A family can share one reader across its editions. The caller reads the
+/// input once. The reader returns None for a document outside its family.
+pub trait DescriptionReader {
+    fn recognise(&self, json: &str) -> Option<Recognised>;
+    fn ingest(&self, input: &DescriptionInput<'_>) -> Result<Option<Ingested>, DescriptionError>;
+    fn retrieval(&self) -> &'static Retrieval;
+    fn check_location(&self, from: &str, location: &str) -> Result<(), String>;
+    fn sign_in(&self, url: &str, hints: &dyn DescriptionHints) -> String;
+    fn add_hint(&self, command: &str) -> String;
+}

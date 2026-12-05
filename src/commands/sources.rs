@@ -85,16 +85,16 @@ const PAGE_SOURCE_ADD: &str = r####"Add a source, as its kind describes it
 
 Usage: ob source add [options] <obi> <key>
 
-Add a source under <key>. Give an OpenAPI description with --from, supply
+Add a source under <key>. Give a description with --from, supply
 the kind's source data with --data, or answer the prompts at a terminal.
 ob has the kind check the entry and writes the entry the kind returns.
 ob source pull then brings in what the source offers.
 
-Use --from for an OpenAPI 3.0 or 3.1 description. ob selects the matching
-built-in kind and embeds the description you supply. If you need
-definitions from other files, bundle them into the OpenAPI description
-first. Use --location with a file or standard input to tell ob where
-the description is served.
+Use --from when a built-in kind can read the description. For example,
+the built-in OpenAPI kinds recognise 3.0 and 3.1 descriptions in JSON or
+YAML and embed them under the matching kind. Bundle any definitions you
+need from other files into the OpenAPI description first. For these kinds,
+--location gives a file or standard input the URL it is served from.
 
 Use --kind and --data for other kinds, or answer the prompts at a terminal.
 Use --replace to refresh a source and --dry-run to preview the change.
@@ -111,13 +111,14 @@ Options:
                                omitted
       --data <value>           The source's data, as the kind's schema
                                describes it: JSON, @FILE, or -
-      --from <URL|FILE|->      An OpenAPI description to add, JSON or
-                               YAML, in place of --data
-      --location <URI>         Where the description --from reads from a
-                               file or - is served: its base URL
+      --from <URL|FILE|->      A description a built-in kind can read
+                               in place of --data
+      --location <URI>         The location to give the kind for a
+                               description read from a file or -
       --replace                Replace a source already under <key>
-      --keep-context           Keep stored context when replacing an
-                               OpenAPI source with the same built-in kind
+      --keep-context           Keep stored context for the same kind if
+                               new data cannot redirect a credential,
+                               as with the built-in OpenAPI kinds
       --pull                   Pull what the source offers in the same
                                write
       --prefix <prefix>        With --pull, store the prefix for later pulls

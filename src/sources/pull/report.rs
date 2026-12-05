@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(super) struct Notes {
     pub warnings: Vec<Warning>,
+    pub(super) replaces: Vec<String>,
     hints: Vec<String>,
 }
 impl Notes {
@@ -73,7 +74,7 @@ pub(super) fn render(
     doc: &Document,
     m: &ArgMatches,
     io: &mut Output,
-    add_files: Option<&[String]>,
+    prior: Option<&[Warning]>,
 ) -> Result<(Json, Notes, String)> {
     let mode = Mode::of(m);
     let bare_apply = many(m, "apply").contains(&"");
@@ -94,7 +95,7 @@ pub(super) fn render(
     let mut contests = contests(rows);
     let mut steps = Steps {
         contested: Contested::find(rows, &contests, doc),
-        refresh: add_files.is_none(),
+        refresh: prior.is_none(),
         ..Steps::default()
     };
     let mut prefix_reach = None;
@@ -112,7 +113,7 @@ pub(super) fn render(
             ("kind", Json::string(&row.kind)),
         ];
         if let Some(provider) = &row.provider {
-            fields.push(("provider", Json::string(provider)));
+            fields.push(("provider", Json::string(provider.origin())));
         }
         let key = text::visible(&row.key);
         let kind = text::visible(&row.kind);
@@ -143,17 +144,31 @@ pub(super) fn render(
         }
         if let (Some(p), Some(entries)) = (&row.pulled, entries) {
             fields.extend(details(p, mode));
-            let files = unread(&row.kind, &p.report, add_files.unwrap_or_default());
+            let hints = SourceCommands {
+                prior: prior.unwrap_or_default(),
+                ..SourceCommands::new(one(m, "obi"), &row.key)
+            };
+            let explained = row.explain(
+                SourceFinding::Pull {
+                    report: &p.report,
+                    can_add: p.re_add,
+                },
+                &hints,
+            );
+            notes.replaces.extend(explained.replaces_hint);
+            for hint in explained.hints {
+                notes.hint(hint);
+            }
             // A delegate's pull says so on the source's line; the built-in
             // kind's line is the draft's (J11, J16).
-            let through = match row.provider.as_deref() {
+            let through = match row.provider.map(Provider::origin) {
                 Some(id) if id != "built-in" => format!(", through delegate {}", text::visible(id)),
                 _ => String::new(),
             };
             writeln!(
                 report(io, m),
                 "{key:<width$}   {kind}   {}",
-                completeness(&p.report, &through, files.len())
+                completeness(&p.report, &through, explained.sentence.as_deref())
             )?;
             for (status, detail) in entries {
                 writeln!(
@@ -163,7 +178,7 @@ pub(super) fn render(
                 )?;
             }
             totals.add(p, mode, bare_apply);
-            warnings(&mut notes, row, p, files, &mut contests, m);
+            warnings(&mut notes, row, p, explained.warning, &mut contests, m);
             rename_hints(doc, row, p, m, mode, &mut notes);
             steps.collect(row, p, m, mode);
             if many(m, "apply").is_empty() && many(m, "add").is_empty() && !flag(m, "prune") {
@@ -562,51 +577,13 @@ fn verdict_name(verdict: openbindings_schema_comparison::Verdict) -> &'static st
 /// one pulled it; and the kind's words for what may be missing, which follow
 /// ob's after a colon (STYLE S4), or ob's own for files the description
 /// refers to that the source does not hold.
-pub(super) fn completeness(report: &PullReport, through: &str, files: usize) -> String {
+pub(super) fn completeness(report: &PullReport, through: &str, sentence: Option<&str>) -> String {
     let Some(l) = report.limitation() else {
         return format!("read in full{through}");
     };
-    let why = match files {
-        0 => text::visible(&word(l.message())).into_owned(),
-        n => format!(
-            "the description refers to {} ob was not given, so what {} is left out",
-            crate::documents::count(n, "file"),
-            if n == 1 { "it holds" } else { "they hold" }
-        ),
-    };
+    let message = word(l.message());
+    let why = text::visible(sentence.unwrap_or(&message));
     format!("read in part{through}: {why}")
-}
-/// The files identified by the OpenAPI inventory, loss and omission details
-/// and the files the loader reported at add, shown once by their public URLs.
-pub(super) fn unread(kind: &str, report: &PullReport, add_files: &[String]) -> Vec<String> {
-    let inventory = report
-        .limitation()
-        .filter(|l| l.code().as_str() == Some("openbindings.openapi.inventory-incomplete"));
-    if inventory.is_none() && !from::KINDS.contains(&kind) {
-        return vec![];
-    }
-
-    let mut files: BTreeSet<_> = add_files.iter().cloned().collect();
-    let mut collect = |details: Option<JsonValue>| {
-        let Some(details) = details else { return };
-        let resources = details
-            .get("inventory")
-            .and_then(|inventory| inventory.get("requiredResources"))
-            .and_then(|resources| resources.elements());
-        for uri in resources.into_iter().flatten().filter_map(|v| v.as_str()) {
-            files.insert(text::public_url(uri).into_owned());
-        }
-    };
-    collect(inventory.and_then(|l| l.details()));
-    for entry in report.added() {
-        for loss in entry.lossy().into_iter().flatten() {
-            collect(loss.details());
-        }
-    }
-    for entry in report.omitted().into_iter().flatten() {
-        collect(entry.details());
-    }
-    files.into_iter().collect()
 }
 /// The additions of the pull and of a pull run again after applying.
 fn additions(p: &Pulled) -> impl Iterator<Item = &Additions> {
@@ -1314,10 +1291,7 @@ impl Steps {
         // ob reads no URL from it. The hint is the re-add's, so it is given
         // only where ob source add can run, for a kind whose check this ob
         // runs (e2e8-ci F3).
-        if mode == Mode::Check
-            && super::verdict(p) == Status::Done
-            && let Some(re_add) = &p.re_add
-        {
+        if mode == Mode::Check && super::verdict(p) == Status::Done && p.re_add {
             let mut what = format!(
                 "the check compared {}'s bindings with the source data the document holds",
                 text::visible(&row.key)
@@ -1328,43 +1302,25 @@ impl Steps {
                     json::quoted(&form.title)
                 ));
             }
-            let add = format!(
-                "ob source add {} {}",
-                hint_document(one(m, "obi")),
-                text::shell(&row.key)
-            );
-            self.compared.push(match re_add {
-                ReAdd::From(location) => format!(
-                    "{what}; to see whether the description at its location now changes the source, re-add it from there with --dry-run:\n    {add} --from {} --replace --dry-run",
-                    text::hint_url(location)
-                ),
-                ReAdd::File(location) => {
-                    let base = location.as_ref().map(|uri| format!(" --location {}", text::hint_url(uri))).unwrap_or_default();
-                    format!("{what}; to compare a newer copy of the description, re-add it from its file with --dry-run:\n    {add} --from '<file>'{base} --replace --dry-run")
-                }
-                ReAdd::Data => format!(
-                    "{what}; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    {add} --kind {} --replace --data '<data>' --dry-run",
+            let commands = SourceCommands::new(one(m, "obi"), &row.key);
+            let mut hints = row
+                .explain(SourceFinding::ReAdd { check: true }, &commands)
+                .hints;
+            if hints.is_empty() {
+                let add = commands.add(&format!(
+                    " --kind {} --replace --data '<data>' --dry-run",
                     text::shell(&row.kind)
-                ),
-            });
+                ));
+                hints.push(format!("to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    {add}"));
+            }
+            self.compared.push(format!("{what}; {}", hints.join("\n")));
         }
-        // A pull reads the description the source holds, so its "no change"
-        // says nothing of the description at the source's location; every
-        // pull that writes, or would, gives the re-add that takes that one,
-        // as a passing check gives the one that compares it (Decision panel
-        // 2026-12-02, item 56). Pulling stays a read of what the document
-        // holds; the re-add is the act that reads the location.
-        if mode != Mode::Check
-            && self.refresh
-            && let Some(ReAdd::From(location)) = &p.re_add
-        {
-            self.compared.push(format!(
-                "the pull read {}'s description as the document holds it; to take the one at its location now, re-add it from there with --pull:\n    ob source add {} {} --from {} --replace --pull",
-                text::visible(&row.key),
-                hint_document(one(m, "obi")),
-                text::shell(&row.key),
-                text::hint_url(location)
-            ));
+        if mode != Mode::Check && self.refresh && p.re_add {
+            let commands = SourceCommands::new(one(m, "obi"), &row.key);
+            self.compared.extend(
+                row.explain(SourceFinding::ReAdd { check: false }, &commands)
+                    .hints,
+            );
         }
     }
     /// The remedy for a conflict, as the pull page lists them (item 27). When
@@ -1539,7 +1495,7 @@ fn warnings(
     notes: &mut Notes,
     row: &Row,
     p: &Pulled,
-    files: Vec<String>,
+    warning: Option<crate::kinds::SourceNote>,
     contests: &mut BTreeMap<String, BTreeSet<String>>,
     m: &ArgMatches,
 ) {
@@ -1577,56 +1533,56 @@ fn warnings(
             ),
         });
     }
-    // The files the description refers to that ob was not given, which a
-    // bundled description holds.
-    if !files.is_empty() {
-        let location = match &p.re_add {
-            Some(ReAdd::From(location)) => Some(location.as_str()),
-            _ => None,
-        };
-        let hint = super::from::bundle(one(m, "obi"), &row.key, location);
-        let head = format!(
-            "{key}: {} the description refers to {} not given to ob",
-            crate::documents::count(files.len(), "file"),
-            if files.len() == 1 { "was" } else { "were" }
-        );
-        notes.warn(alike(head, files).hints(vec![hint]));
+    if let Some(warning) = warning {
+        notes.warn(Warning::from(warning).capped());
     }
-    let mut lost = Alike::default();
+    let mut losses: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for (a, _) in added(p) {
         for loss in a.lossy().into_iter().flatten() {
-            let reason = word(loss.reason_code());
+            let code = word(loss.reason_code());
             let message = text::visible(&word(loss.message())).into_owned();
             let binding = format!("bindings/{}", text::visible(&word(a.binding())));
-            if reason == "openbindings.openapi.operation-id-not-used" {
-                lost.add((None, reason), format!("{binding}: {message}"));
+            let item = (binding, message);
+            if let Some((_, items)) = losses.iter_mut().find(|(c, _)| *c == code) {
+                items.push(item);
             } else {
-                lost.add((Some(message), reason), binding);
+                losses.push((code, vec![item]));
             }
         }
     }
-    for ((message, reason), bindings) in lost.0 {
-        let reason = text::visible(&reason);
-        let Some(message) = message else {
-            notes.warn(match bindings.as_slice() {
-                [one] => Warning::new(format!("{key}: {one} ({reason})")),
-                _ => alike(
-                    format!(
-                        "{key}: {} bindings use a key other than the operationId ({reason})",
-                        bindings.len()
-                    ),
-                    bindings,
-                ),
-            });
-            continue;
+    let commands = SourceCommands::new(one(m, "obi"), &row.key);
+    for (code, items) in losses {
+        let n = items.len();
+        let explained = row.explain(
+            SourceFinding::Loss {
+                code: &code,
+                bindings: n,
+            },
+            &commands,
+        );
+        let code = text::visible(&code);
+        let message = &items[0].1;
+        let warning = if n == 1 {
+            Warning::new(format!("{key}: {}: {message} ({code})", items[0].0))
+        } else if explained.sentence.is_none() && items.iter().all(|(_, m)| m == message) {
+            alike(
+                format!("{key}: {n} bindings: {message} ({code})"),
+                items.into_iter().map(|(binding, _)| binding).collect(),
+            )
+        } else {
+            let heading = match explained.sentence {
+                Some(s) => format!("{key}: {s} ({code})"),
+                None => format!("{key}: {code}"),
+            };
+            alike(
+                heading,
+                items
+                    .into_iter()
+                    .map(|(binding, message)| format!("{binding}: {message}"))
+                    .collect(),
+            )
         };
-        notes.warn(match bindings.as_slice() {
-            [binding] => Warning::new(format!("{key}: {binding}: {message} ({reason})")),
-            _ => alike(
-                format!("{key}: {} bindings: {message} ({reason})", bindings.len()),
-                bindings,
-            ),
-        });
+        notes.warn(warning.hints(explained.hints));
     }
     // An addition is brought in by what needs it, so one nothing needs is
     // left, and the pull says so (choice 77, item 25). One --add left, or a

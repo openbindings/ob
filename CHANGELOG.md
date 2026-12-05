@@ -83,6 +83,13 @@ and is not kept.
 
 ### Changed
 
+- `ob source add --from`, `ob show`, `ob validate` and `--data` use the
+  built-in kinds to recognise a source description. When no kind recognises
+  a document, `--from` says so.
+- Pull groups losses with one code and different messages under the
+  heading supplied by the built-in kind, or the code for a delegate.
+  Only the provider that produced a finding explains its details.
+
 - OpenAPI pull selects a success media type for a 3.0 operation with several
   representations. For a sole wildcard that admits JSON, it selects JSON
   when every contributing schema has a qualifying non-string type.
@@ -100,6 +107,9 @@ and is not kept.
 - Source replacement and applied pull proposals report which bindings newly
   need context according to preflight, with the operation and context command.
   Dry runs include the comparison, and `contextChanges` carries it in JSON.
+  Refresh skips bindings whose calls a delegate carries, since delegates
+  acquire their own context. For built-in kinds, ob compares preflights
+  only when the invoker declares that preflight sends nothing.
 - `ob help documents` describes certificate trust on Linux, macOS and Windows.
 - When a redirect would resend a request body to another origin, the refusal
   and `ob help invoking` explain how a script can address the new origin.

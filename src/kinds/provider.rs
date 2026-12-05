@@ -216,6 +216,8 @@ pub struct Provider {
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
     explain: Option<Explain>,
+    explain_finding: Option<super::ExplainFinding>,
+    reader: Option<Rc<dyn super::DescriptionReader>>,
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
     unrouted: Option<Unrouted>,
@@ -225,6 +227,8 @@ pub struct Provider {
     show_choice: Option<PublicChoice>,
     preview: bool,
     one_value: bool,
+    credentials_bound: bool,
+    local_preflight: bool,
     own_errors: bool,
 }
 
@@ -322,6 +326,8 @@ impl Provider {
             preflight: None,
             binding_check: None,
             explain: None,
+            explain_finding: None,
+            reader: None,
             target_input: None,
             carrier: None,
             unrouted: None,
@@ -331,6 +337,8 @@ impl Provider {
             show_choice: None,
             preview: false,
             one_value: false,
+            credentials_bound: false,
+            local_preflight: false,
             own_errors: false,
         }
     }
@@ -362,6 +370,56 @@ impl Provider {
     /// for a delegate's kind ob cannot judge it.
     pub fn one_value_per_call(&self) -> bool {
         self.one_value
+    }
+
+    #[must_use]
+    pub fn with_finding_explanation(mut self, explain: super::ExplainFinding) -> Self {
+        self.explain_finding = Some(explain);
+        self
+    }
+
+    pub fn explain_finding(
+        &self,
+        finding: super::SourceFinding<'_>,
+        data: Option<JsonRef<'_>>,
+        hints: &dyn super::SourceHints,
+    ) -> super::FindingExplanation {
+        self.explain_finding
+            .filter(|_| self.origin == "built-in")
+            .map(|f| f(finding, data, hints))
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn with_description_reader(mut self, reader: Rc<dyn super::DescriptionReader>) -> Self {
+        self.reader = Some(reader);
+        self
+    }
+
+    pub fn description_reader(&self) -> Option<&Rc<dyn super::DescriptionReader>> {
+        self.reader.as_ref().filter(|_| self.origin == "built-in")
+    }
+
+    /// Changing source data cannot redirect a credential from its bound destination.
+    #[must_use]
+    pub fn marked_bound_credentials(mut self) -> Self {
+        self.credentials_bound = true;
+        self
+    }
+
+    pub fn credentials_stay_bound(&self) -> bool {
+        self.origin == "built-in" && self.credentials_bound
+    }
+
+    /// The invoker can preflight a binding without sending anything.
+    #[must_use]
+    pub fn marked_local_preflight(mut self) -> Self {
+        self.local_preflight = true;
+        self
+    }
+
+    pub fn preflight_sends_nothing(&self) -> bool {
+        self.origin == "built-in" && self.local_preflight
     }
 
     /// Mark built-in support whose calls end only in errors of the kind's
