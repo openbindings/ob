@@ -44,6 +44,13 @@ refuses a value that names no http or https proxy before it sends
 anything (exit 2), rather than connecting directly, and names a proxy
 that refuses the connection. Delegates choose their own routes.
 
+ob and its built-in OpenAPI kinds verify TLS certificates using the
+platform's trust store. On Linux, setting SSL_CERT_FILE or SSL_CERT_DIR
+loads roots only from the specified file or directories. On macOS and
+Windows you can trust a CA for your own account without an administrator:
+use the login keychain on macOS or the CurrentUser Trusted Root
+Certification Authorities store on Windows.
+
 Limits: ob admits a document, from a file, standard input or a URL, up
 to the SDK's default admission limits, 32 MiB (33,554,432 bytes),
 1,000,000 JSON values and 10,000 levels of nesting, and reads no

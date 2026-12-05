@@ -78,6 +78,7 @@ and is not kept.
 
 ### Changed
 
+- `ob help documents` describes certificate trust on Linux, macOS and Windows.
 - When a redirect would resend a request body to another origin, the refusal
   and `ob help invoking` explain how a script can address the new origin.
 - The rename hint and `ob help obi` explain how keeping an alias affects pull.
