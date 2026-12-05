@@ -219,6 +219,9 @@ and is not kept.
 
 ### Fixed
 
+- On Unix, SIGTERM ends an invocation with a final cancellation frame and
+  exit 143. SIGINT and SIGTERM say whether the call may have taken effect.
+
 - Invoke reports a wait for the context store lock. A deadline during that
   wait reports that nothing was sent (exit 2, `ERR_CONTEXT_LOCKED`).
 

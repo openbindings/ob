@@ -13,6 +13,7 @@ Exit status
   4    no verdict: a check could not decide, or ob source pull skipped
        a source and may have written changes
   130  cancelled
+  143  invoke cancelled by SIGTERM (Unix)
 
 Scripts read ob as they read grep: 0 yes, 1 no, 2 trouble. Statuses 3
 and 4 separate a refusal and no verdict from both. Where a check gives

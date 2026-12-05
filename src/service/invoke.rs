@@ -190,10 +190,14 @@ pub(super) fn run(
     runtime()?
         .block_on(async {
             tokio::select! { biased;
-                signal = tokio::signal::ctrl_c() => {
-                    signal?;
+                signal = cancellation_signal() => {
+                    let status = signal?;
                     control.cancel();
-                    Err(Error::new(130, "ERR_CANCELLED", "cancelled"))
+                    let message = if cfg!(unix) {
+                        if deadline.opened.get() { "cancelled; the call may have taken effect" }
+                        else { "cancelled; nothing was sent" }
+                    } else { "cancelled" };
+                    Err(Error::new(status, "ERR_CANCELLED", message))
                 }
                 _ = deadline.passed() => {
                     control.cancel();
@@ -216,6 +220,20 @@ pub(super) fn run(
             error
         })
 }
+async fn cancellation_signal() -> io::Result<u8> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        tokio::select! {
+            signal = tokio::signal::ctrl_c() => signal.map(|()| 130),
+            _ = term.recv() => Ok(143),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await.map(|()| 130)
+}
+
 async fn call(
     opts: &Options<'_>,
     deadline: &Deadline,

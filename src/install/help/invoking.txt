@@ -83,6 +83,10 @@ deadline during that wait means nothing was sent (ERR_CONTEXT_LOCKED,
 exit 2). Otherwise the deadline after the read cancels the call
 (ERR_CANCELLED, exit 1 or 4 with --preflight).
 
+On Unix, Ctrl-C (exit 130) and SIGTERM (exit 143) end an invocation with
+ERR_CANCELLED. ob says whether the call may have taken effect. Windows
+handles Ctrl-C and has no SIGTERM.
+
 Without --timeout, ob sets no deadline for the whole call. Reading a
 document by URL has a 30-second limit, as does each HTTP request of the
 built-in OpenAPI kinds. With --timeout, the call's deadline replaces that

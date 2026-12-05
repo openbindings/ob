@@ -1109,27 +1109,72 @@ fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
     use std::io::Read;
     let d = Dir::new();
     d.echo("wait-after-output", "fixture.echo", "");
+    for (signal, status) in [
+        (rustix::process::Signal::TERM, 143),
+        (rustix::process::Signal::INT, 130),
+    ] {
+        let mut child = d
+            .command(&["invoke", "echo", "echo", "--input", "-", "--frames"])
+            .spawn()
+            .unwrap();
+        // The first value, which ob reads before it opens the call (choice 75).
+        child.stdin.as_mut().unwrap().write_all(b"1 ").unwrap();
+        let mut reader = next_output(&mut child);
+        let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
+        rustix::process::kill_process(pid, signal).unwrap();
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        assert_eq!(
+            rest,
+            "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n"
+        );
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(status));
+        assert_eq!(
+            out.stderr,
+            b"using binding b\nerror: cancelled; the call may have taken effect (ERR_CANCELLED)\n"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn termination_before_dispatch_says_nothing_was_sent() {
+    use std::io::{BufRead, BufReader, Read};
+    let d = Dir::new();
+    d.store();
+    let lock = fs::File::open(d.path("config/contexts/.lock")).unwrap();
+    lock.lock().unwrap();
     let mut child = d
-        .command(&["invoke", "echo", "echo", "--input", "-", "--frames"])
+        .command(&[
+            "invoke",
+            "tasks.obi.json",
+            "listTasks",
+            "--frames",
+            "--timeout",
+            "10s",
+        ])
         .spawn()
         .unwrap();
-    // The first value, which ob reads before it opens the call (choice 75).
-    child.stdin.as_mut().unwrap().write_all(b"1 ").unwrap();
-    let mut reader = next_output(&mut child);
+    let mut err = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert_ne!(err.read_line(&mut line).unwrap(), 0);
+        if line.trim_end() == "waiting for the context store lock" {
+            break;
+        }
+    }
     let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
-    rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
-    let mut rest = String::new();
-    reader.read_to_string(&mut rest).unwrap();
-    assert_eq!(
-        rest,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n"
-    );
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(130));
-    assert_eq!(
-        out.stderr,
-        b"using binding b\nerror: cancelled (ERR_CANCELLED)\n"
-    );
+    assert_eq!(out.status.code(), Some(143));
+    assert!(String::from_utf8(out.stdout).unwrap().ends_with(
+        "{\"kind\":\"error\",\"binding\":\"listTasks.http\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n"
+    ));
+    line.clear();
+    err.read_to_string(&mut line).unwrap();
+    assert_eq!(line, "error: cancelled; nothing was sent (ERR_CANCELLED)\n");
 }
 
 #[test]
