@@ -358,7 +358,7 @@ async fn confirm_redirect(previous: &str, origin: &str) -> Option<String> {
     let sent = format!("the earlier request to {previous} was already sent");
     if !Exchange::may_ask() || !prompt::interactive() {
         return Some(format!(
-            "redirect would resend the request body to {origin} and needs confirmation at a terminal; {sent}"
+            "redirect would resend the request body to {origin} and needs confirmation at a terminal; {sent}. Refresh the source if the publisher moved, or set server.baseUrl to the new base URL in context."
         ));
     }
     let question = format!(

@@ -73,7 +73,9 @@ If a kind would run something named by the source or binding, such as
 a command, ob describes it and asks for approval. --yes grants that
 approval even with --no-input. With --no-input alone, ob refuses a call
 that needs approval. An OpenAPI redirect that would resend a request body
-to another origin needs separate confirmation at a terminal.
+to another origin needs separate confirmation at a terminal. The earlier
+request was already sent. For a script, refresh the source if the publisher
+moved, or set server.baseUrl to the new base URL in context.
 
 --timeout covers the whole call, including document reads and delegates.
 The clock pauses for a person answering a challenge, confirming execution
