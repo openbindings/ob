@@ -14,17 +14,14 @@ tokio::task_local! {
     static CURRENT: Record;
 }
 
-/// Isolate one attempt's observations and masking, including nested delegate calls.
-pub async fn observe_call<F: Future>(
+/// Isolate one attempt's observations and masking, including nested delegate
+/// calls, holding the context the call carries ([Exchange::hold]).
+pub fn observe_call<F: Future>(
     may_ask: bool,
     context: Option<JsonValue>,
     call: F,
-) -> F::Output {
-    Exchange::observe(may_ask, async move {
-        Exchange::hold(context);
-        call.await
-    })
-    .await
+) -> impl Future<Output = F::Output> {
+    Exchange::scope(may_ask, context, call)
 }
 
 pub fn may_ask() -> bool {
@@ -238,19 +235,29 @@ pub struct Response<'a> {
 impl Exchange {
     /// Scope a new record to polling one call. Independent calls may be
     /// interleaved on the same runtime, including delegate queries.
-    pub async fn observe<F: Future>(may_ask: bool, call: F) -> F::Output {
-        CURRENT
-            .scope(
-                Record {
-                    exchange: RefCell::default(),
-                    may_ask,
-                    held: RefCell::default(),
-                    withheld: RefCell::default(),
-                    sent: RefCell::default(),
-                },
-                call,
-            )
-            .await
+    pub fn observe<F: Future>(may_ask: bool, call: F) -> impl Future<Output = F::Output> {
+        Self::scope(may_ask, None, call)
+    }
+
+    /// The record's future is the call's own, beside the record: no async
+    /// layer of its own, which would keep a second copy of the call's
+    /// future (rust-lang/rust#62958) and, in a build without optimization,
+    /// add frames sized to it on every poll.
+    fn scope<F: Future>(
+        may_ask: bool,
+        held: Option<JsonValue>,
+        call: F,
+    ) -> impl Future<Output = F::Output> {
+        CURRENT.scope(
+            Record {
+                exchange: RefCell::default(),
+                may_ask,
+                held: RefCell::new(held),
+                withheld: RefCell::default(),
+                sent: RefCell::default(),
+            },
+            call,
+        )
     }
 
     /// Hold the context the call carries, where its requests' credentials
