@@ -17,6 +17,7 @@ struct Example {
     body: Option<(String, String)>,
     security: Option<String>,
     response: (String, Value),
+    refused_response_media: Option<String>,
     document: Value,
 }
 
@@ -81,15 +82,26 @@ fn generated_shapes() {
             };
         }
         let (media, expected) = case.response;
-        service.expect(
-            wire,
-            Reply::new(200, expected.to_string()).field("Content-Type", media),
-        );
         let input = case.input.map(|v| v.to_string());
         let args = input
             .as_deref()
             .map(|s| vec!["--input", s])
             .unwrap_or_default();
+        if let Some(alternate) = case.refused_response_media {
+            service.expect(
+                wire.clone(),
+                Reply::new(200, expected.to_string()).field("Content-Type", &alternate),
+            );
+            let refused = call(&j, &case.operation, &args, 1);
+            assert!(refused.out.is_empty());
+            refused.says(&[&format!(
+                "the response media type \"{alternate}\" does not match the binding's responseMedia \"{media}\""
+            )]);
+        }
+        service.expect(
+            wire,
+            Reply::new(200, expected.to_string()).field("Content-Type", media),
+        );
         assert_eq!(call(&j, &case.operation, &args, 0).json(), expected);
         j.finish();
     }

@@ -78,9 +78,18 @@ and is not kept.
 
 ### Changed
 
+- OpenAPI pull selects a success media type for a 3.0 operation with several
+  representations. For a sole wildcard that admits JSON, it selects JSON
+  when every contributing schema has a qualifying non-string type.
+- Pull translates a singular schema `example` into `examples`. It keeps
+  read-only properties optional in 3.1 request schemas. When a parameter
+  moves to a single free slot and the mapping still works, the proposal
+  preserves the authored input member or constant.
+- An embedded OpenAPI 3.1 description can use a relative schema identifier
+  without a source location. Pull excludes a required form target whose
+  declared representations all require a form and admit no object (OA31-073).
 - When a value check cannot reach an external schema, ob names the URI
   the evaluator could not reach.
-
 - `ob compat` and `ob merge` report `reference-cycle` as the issue when
   a schema comparison stops at the reference that closes a cycle.
 - Source replacement and applied pull proposals report which bindings newly
@@ -262,7 +271,7 @@ and is not kept.
   When a binding's target is absent, invoke and validate --kinds give the
   source pull command that shows its proposals and unmatched bindings.
 - OpenAPI pulls preserve literal pattern escapes and nullable form fields.
-  A 3.1 binding can select its success media with `responseMedia`. Multipart
+  A 3.0 or 3.1 binding can select its success media with `responseMedia`. Multipart
   parts declared `binary` send decoded bytes, and a concrete vendor JSON
   request media can match a structured-suffix key. The native client sends
   `Content-Length: 0` for a supplied empty body.
