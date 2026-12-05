@@ -78,6 +78,7 @@ and is not kept.
 
 ### Changed
 
+- The rename hint and `ob help obi` explain how keeping an alias affects pull.
 - A prune report names each operation that lost its last binding, in text and
   in JSON. `ob help obi` shows how to remove one and check its references.
 
