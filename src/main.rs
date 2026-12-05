@@ -324,6 +324,14 @@ fn run() -> io::Result<u8> {
         });
     }
     let mut command = commands::root();
+    let json_usage = syntax::invoke_json_usage(&command, &words);
+    let usage_error = |usage| {
+        if json_usage {
+            service::invoke_usage(usage)
+        } else {
+            usage_error(usage)
+        }
+    };
     if let Some(usage) = syntax::misread_dash(&command, &words) {
         return usage_error(usage);
     }

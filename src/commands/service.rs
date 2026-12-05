@@ -23,6 +23,7 @@ pub(super) fn cmd_invoke() -> Command {
     .arg(text("context").value_name("@FILE|-"))
     .arg(boolean("yes"))
     .arg(boolean("no-input"))
+    .arg(format(&["text", "json"]))
     .arg(boolean("frames"))
     .arg(boolean("preflight"))
     .arg(duration("timeout").allow_hyphen_values(true))
@@ -49,11 +50,10 @@ Browser sign-in needs an HTTPS or loopback HTTP authorization URL or, if
 none is supplied, a usable metadata URL under the same rule. When ob asks
 for a token directly, it names the token endpoint if the kind gives one.
 
-When a built-in OpenAPI kind gets an HTTP status the binding does not map,
-or when the kind cannot read a response, the error shows the status and any
-Retry-After value as sent, subject to masking and length limits. A
-masked excerpt follows when available. ob makes no retry and does not
-wait on Retry-After. These details stay on standard error with --frames.
+With -F json, a failure ends standard error with one JSON object. It gives
+formatVersion, code, message, mayHaveTakenEffect and the selected binding
+when known. A kind may add a diagnostic block labelled with its kind.
+Output values, frames and preflight answers stay on standard output.
 
 See 'ob help invoking' for checks, binding choice, limits and errors.
 
@@ -73,6 +73,7 @@ Options:
                               place of the stored context
       --yes                   Run a call that executes without asking
       --no-input              Ask nothing, even at a terminal
+  -F, --format <format>       Failure report: text (default) or json
       --frames                Print every frame of the call
       --preflight             Print the binding's challenge, acquire what
                               is missing at a terminal, call nothing

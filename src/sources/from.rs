@@ -168,9 +168,9 @@ pub(crate) fn unfetched(
     if !obi::is_url(location) {
         return None;
     }
-    let command = add(&format!(" --from {}", text::hint_url(location)));
-    Some(format!(
-        "--from fetches the description at the location and embeds it:\n    {command}"
+    Some(crate::kinds::openapi_embedding_hint(
+        &text::hint_url(location),
+        add,
     ))
 }
 

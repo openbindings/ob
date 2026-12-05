@@ -3316,6 +3316,45 @@ fn a_challenge_after_a_request_that_carried_credentials_says_they_were_rejected(
     d.run(&["invoke", "echo", "echo", "--context", "@good.json"], "")
         .exact(0, "\"ok\"\n", "using binding b\n");
 }
+#[test]
+fn a_queue_explains_its_failure_and_sets_aside_an_expired_lease() {
+    let d = Dir::new();
+    d.echo("closed", "fixture.queue", "");
+    let args = ["invoke", "echo", "echo", "-F", "json", "--no-input"];
+    let closed = d.run(&args, "");
+    assert_eq!(closed.code, 2, "{}", closed.err);
+    assert!(closed.out.is_empty());
+    assert!(closed.err.contains("hint: open the inbox"));
+    let report: serde_json::Value =
+        serde_json::from_str(closed.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        report["diagnostic"],
+        serde_json::json!({"kind":"fixture.queue","queue":"inbox"})
+    );
+    assert_eq!(report["message"], "The inbox is closed.");
+    assert_eq!(report["mayHaveTakenEffect"], false);
+
+    // The challenge can supply its constant once the expired lease is set aside.
+    d.echo("renew", "fixture.queue", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"lease":"expired"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    assert_eq!(d.run(&args, "").code, 0);
+
+    d.echo("kind-failure", "fixture.delegate", "");
+    let remote = d.run(&[&args[..], &["--frames"]].concat(), "");
+    assert_eq!(remote.code, 1, "{}", remote.err);
+    let report: serde_json::Value =
+        serde_json::from_str(remote.err.lines().last().unwrap()).unwrap();
+    assert!(report.get("diagnostic").is_none());
+    assert_eq!(report["code"], "fixture.http");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&remote.out).unwrap()["error"],
+        serde_json::json!({"code":"fixture.http", "data":"The request did not complete."})
+    );
+}
 /// At a terminal, the rejection is said before ob asks again.
 #[cfg(unix)]
 #[test]

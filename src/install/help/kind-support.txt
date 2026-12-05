@@ -73,3 +73,17 @@ close, and no provider lines, since there is nothing to choose. When
 nothing that could be asked supports it but a registered delegate could
 not be asked, ob cannot answer: it prints no report, warns about the
 delegate, and exits 4 with an error.
+
+OpenAPI 3.1 and 3.0 invocation diagnostics
+
+The built-in kinds label the diagnostic in an invoke error with kind.
+On refusal, reason is the qualified reason code and class is its OA31-135
+class when known. limit names a setting that stopped the call. clientCause
+gives the client's code and message, and reason for a known native failure.
+origin names the last destination. request gives the method and masked
+path when sent. proxy, redirectedFrom and hostLimit identify the route
+and any limit ob reached. A final response can give status, retryAfter
+as received, and redirectOrigin for a stopped redirect. content is the
+masked UTF-8 excerpt. contentLength counts delivered bytes, including for
+non-text content. ob masks before cutting content at 1024 bytes and
+retryAfter at 64. A cut field gives its byte count in retryAfterLength.

@@ -7,6 +7,117 @@ use serde_json::json;
 use std::time::Duration;
 
 #[test]
+#[ignore = "requires a loopback socket for a credentialed call"]
+fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
+    const SECRET: &str = "private-kiln-key";
+    let mut j = Journey::new(
+        "decide when to retry from the last line of standard error",
+        1,
+    );
+    j.protect(&[SECRET]);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.2", &host.url, json!({"/read":{"get":empty("read")}}));
+    spec["components"] =
+        json!({"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}});
+    spec["security"] = json!([{"key":[]}]);
+    add(&j, &spec);
+    j.file(
+        "ctx",
+        json!({"credentials":{(&host.url):{"key":SECRET}}}).to_string(),
+    );
+    let content = format!("{}{}", "x".repeat(1020), SECRET);
+    let mut text_frames = String::new();
+    for args in [
+        vec![],
+        vec!["--frames"],
+        vec!["-Fjson"],
+        vec!["--frames", "-Fjson"],
+    ] {
+        host.expect(
+            Wire::new("GET", "/read", "*/*").field("x-key", SECRET),
+            Reply::new(503, content.as_bytes()).field("Retry-After", "120"),
+        );
+        let result = call(&j, "read", &[&["--context", "@ctx"][..], &args].concat(), 1);
+        if !args.contains(&"-Fjson") {
+            result.says(&["status 503, Retry-After: 120", "<masked>"]);
+        } else {
+            let report: serde_json::Value =
+                serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+            assert_eq!(report["formatVersion"], 1);
+            assert_eq!(report["code"], "openbindings.openapi.status");
+            assert_eq!(report["binding"], "read.kiln");
+            assert!(report.get("status").is_none());
+            let d = &report["diagnostic"];
+            assert_eq!(d["kind"], KIND31);
+            assert_eq!(d["request"], "GET /read");
+            assert_eq!(d["origin"], host.url);
+            assert_eq!(d["status"], 503);
+            assert_eq!(d["retryAfter"], "120");
+            assert_eq!(d["content"], format!("{}<masked>", "x".repeat(1020)));
+            assert_eq!(d["contentLength"], content.len());
+        }
+        if args.contains(&"--frames") {
+            let frames: Vec<serde_json::Value> = result
+                .out
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(frames[0]["binding"], "read.kiln");
+            assert_eq!(
+                frames.last().unwrap()["error"],
+                json!({"code":"openbindings.openapi.status"})
+            );
+            if args.contains(&"-Fjson") {
+                assert_eq!(result.out, text_frames);
+            } else {
+                text_frames = result.out;
+            }
+        } else {
+            assert!(result.out.is_empty());
+        }
+    }
+    host.expect(
+        Wire::new("GET", "/read", "*/*").field("x-key", SECRET),
+        Reply::new(503, "first\u{2028}last".as_bytes()).field("Retry-After", SECRET),
+    );
+    let result = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
+    assert!(!result.err.contains('\u{2028}'));
+    let report: serde_json::Value =
+        serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["diagnostic"]["retryAfter"], "<masked>");
+    assert_eq!(report["diagnostic"]["content"], "first\u{2028}last");
+
+    // An unused loopback port exercises the native client and ob's reachability decision.
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let offline = format!("http://{}", unused.local_addr().unwrap());
+    drop(unused);
+    let mut doc = j.obi();
+    doc["sources"]["kiln"]["data"]["document"]["servers"] = json!([{"url":offline}]);
+    doc["sources"]["kiln"]["data"]["document"]["security"] = json!([]);
+    j.file(DOC, doc.to_string());
+    let result = call(&j, "read", &["-Fjson"], 2);
+    let report: serde_json::Value =
+        serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["mayHaveTakenEffect"], false);
+    assert_eq!(report["diagnostic"]["origin"], offline);
+    assert_eq!(
+        report["diagnostic"]["clientCause"]["code"],
+        "TransportFailure"
+    );
+    assert_eq!(
+        report["diagnostic"]["clientCause"]["reason"],
+        "connection-or-tls"
+    );
+    assert!(
+        report["message"]
+            .as_str()
+            .unwrap()
+            .contains("connection or TLS")
+    );
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for a relative server URL"]
 fn a_failure_shows_the_resolved_request_path_and_masks_sent_values() {
     let mut j = Journey::new("read the doubled path of a scheme-less server URL", 1);
@@ -179,10 +290,18 @@ fn exchange_failures() {
             Reply::new(302, "").field("Location", "/read"),
         );
     }
-    call(&j, "read", &[], 1).says(&[
-        "answered with status 302: more than 20 redirects",
-        "ERR_EXECUTION_FAILED",
-    ]);
+    let limited = call(&j, "read", &["-Fjson"], 1);
+    let report: serde_json::Value =
+        serde_json::from_str(limited.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["diagnostic"]["limit"], "limits.redirects");
+    assert_eq!(report["diagnostic"]["status"], 302);
+    assert_eq!(report["code"], "ERR_EXECUTION_FAILED");
+    assert!(
+        report["message"]
+            .as_str()
+            .unwrap()
+            .contains("more than 20 redirects")
+    );
     host.expect(
         Wire::new("GET", "/read", JSON).field("accept-encoding", "identity"),
         Reply::new(200, "example")

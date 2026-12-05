@@ -472,6 +472,31 @@ pub(crate) fn command_named<'a, S: AsRef<str>>(
     (path, current)
 }
 
+/// A usage failure can precede clap's matches. Read only invoke's format
+/// option, respecting attached values, other options' operands and `--`.
+pub(crate) fn invoke_json_usage<S: AsRef<str>>(root: &Command, words: &[S]) -> bool {
+    if words.first().map(AsRef::as_ref) != Some("invoke") {
+        return false;
+    }
+    let invoke = root.find_subcommand("invoke").expect("invoke command");
+    let mut args = words.iter().skip(1).map(AsRef::as_ref);
+    while let Some(word) = args.next() {
+        match word {
+            "--" => break,
+            "-Fjson" | "-F=json" | "--format=json" => return true,
+            "-F" | "--format" => return args.next() == Some("json"),
+            _ if word
+                .strip_prefix("--")
+                .is_some_and(|name| long_takes_value(invoke, name)) =>
+            {
+                args.next();
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// A dash argument the parser would misread, said before it parses: a
 /// word such as a file named `-h.obi.json`, which it would take as the
 /// cluster `-h`, and a value that starts with `-` given after an option,
@@ -989,19 +1014,15 @@ fn unknown_command<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], word:
 }
 
 /// An option the command does not take: a mistyped option gets the one it
-/// is close to, `--json` gets `-F json`, a format for ob invoke, whose output
-/// is JSON already, gets `--frames`, and a word that looks like a file
+/// is close to, `--json` gets `-F json`, and a word that looks like a file
 /// name gets the two ways to name a file that starts with `-`.
 fn unknown_option(path: &str, leaf: &Command, typed: &str) -> Usage {
     let shown = crate::text::visible(typed);
     let message = format!("{path} takes no {shown} option");
     let has_format = leaf.get_arguments().any(|a| a.get_long() == Some("format"));
     let longs: Vec<&str> = leaf.get_arguments().filter_map(|a| a.get_long()).collect();
-    let format = matches!(typed.split('=').next(), Some("-F" | "--format"));
     let hint = if typed == "--json" && has_format {
         "did you mean -F json?".to_owned()
-    } else if format && CommandId::from_path(path) == Some(CommandId::Invoke) {
-        "ob invoke prints JSON values; --frames prints every frame of the call".to_owned()
     } else if let Some(name) = typed
         .strip_prefix("--")
         .and_then(|name| close(name.split('=').next().unwrap_or(name), &longs))

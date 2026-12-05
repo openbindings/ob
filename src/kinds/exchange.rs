@@ -4,7 +4,7 @@
 //! a server rejected the credentials a request carried, and where the
 //! call's context held them, which of ob's limits ended a request, or the
 //! diagnostics of the response the call ended on. No interface carries it:
-//! a kind supplies it through [super::Provider::with_exchange].
+//! the OpenAPI provider interprets it in [super::Provider::explain].
 
 use super::diagnosed::{self, CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Shown};
 use openbindings::{JsonRef, JsonValue, Pointer};
@@ -12,6 +12,24 @@ use std::{cell::RefCell, future::Future, time::Duration};
 
 tokio::task_local! {
     static CURRENT: Record;
+}
+
+/// Isolate one attempt's observations and masking, including nested delegate
+/// calls, holding the context the call carries ([Exchange::hold]).
+pub fn observe_call<F: Future>(
+    may_ask: bool,
+    context: Option<JsonValue>,
+    call: F,
+) -> impl Future<Output = F::Output> {
+    Exchange::scope(may_ask, context, call)
+}
+
+pub fn may_ask() -> bool {
+    Exchange::may_ask()
+}
+
+pub fn field_display() -> impl Fn(&str) -> String {
+    Exchange::field_display()
 }
 
 struct Record {
@@ -135,7 +153,7 @@ pub enum Bound {
 impl Bound {
     /// ob's words for it, after what the request showed: `answered`, that
     /// a server answered with a status before the limit ended the request.
-    fn words(self, answered: bool) -> String {
+    pub(super) fn words(self, answered: bool) -> String {
         match self {
             Self::Connect(limit) => format!(
                 "{CONNECT_FAILED} or took longer than {}, ob's limit on connecting",
@@ -197,8 +215,7 @@ pub struct Exchange {
     pub diagnosed: Option<Box<Diagnosed>>,
 }
 
-/// The diagnostics of the response a call ended on, as its kind's
-/// transport is given them, before ob masks and cuts them.
+/// The fields ob masks before displaying the kind's response diagnostic.
 pub struct Response<'a> {
     /// The canonical origin of the request it answered.
     pub origin: &'a str,
@@ -218,19 +235,29 @@ pub struct Response<'a> {
 impl Exchange {
     /// Scope a new record to polling one call. Independent calls may be
     /// interleaved on the same runtime, including delegate queries.
-    pub async fn observe<F: Future>(may_ask: bool, call: F) -> F::Output {
-        CURRENT
-            .scope(
-                Record {
-                    exchange: RefCell::default(),
-                    may_ask,
-                    held: RefCell::default(),
-                    withheld: RefCell::default(),
-                    sent: RefCell::default(),
-                },
-                call,
-            )
-            .await
+    pub fn observe<F: Future>(may_ask: bool, call: F) -> impl Future<Output = F::Output> {
+        Self::scope(may_ask, None, call)
+    }
+
+    /// The record's future is the call's own, beside the record: no async
+    /// layer of its own, which would keep a second copy of the call's
+    /// future (rust-lang/rust#62958) and, in a build without optimization,
+    /// add frames sized to it on every poll.
+    fn scope<F: Future>(
+        may_ask: bool,
+        held: Option<JsonValue>,
+        call: F,
+    ) -> impl Future<Output = F::Output> {
+        CURRENT.scope(
+            Record {
+                exchange: RefCell::default(),
+                may_ask,
+                held: RefCell::new(held),
+                withheld: RefCell::default(),
+                sent: RefCell::default(),
+            },
+            call,
+        )
     }
 
     /// Hold the context the call carries, where its requests' credentials
@@ -269,26 +296,101 @@ impl Exchange {
     /// masked in each form a response repeats it in, and at most
     /// [CONTENT_SHOWN] bytes of content and [FIELD_SHOWN] of `Retry-After`
     /// are kept. Nothing outside a record.
-    pub fn diagnose(response: Response<'_>) {
-        let _ = CURRENT.try_with(|record| {
-            let forms = record.mask_forms(response.credentials);
-            let shown = |value: &[u8], bound| Shown::of(value, &forms, bound);
-            let diagnosed = Diagnosed {
-                origin: response.origin.to_owned(),
-                status: response.status,
-                reason: response
-                    .reason
-                    .and_then(|s| shown(s.as_bytes(), CONTENT_SHOWN)),
-                retry_after: (response.retry_after)
-                    .and_then(|value| shown(value.as_bytes(), FIELD_SHOWN)),
-                content: response.content.map(|content| {
-                    shown(content, CONTENT_SHOWN)
-                        .map_or(Content::Octets(content.len()), Content::Text)
-                }),
-                proxy: response.proxy,
+    pub(super) fn masked_response(response: Response<'_>) -> Option<Diagnosed> {
+        CURRENT
+            .try_with(|record| {
+                let forms = record.mask_forms(response.credentials);
+                let shown = |value: &[u8], bound| Shown::of(value, &forms, bound);
+                Diagnosed {
+                    origin: response.origin.to_owned(),
+                    status: response.status,
+                    reason: response
+                        .reason
+                        .and_then(|s| shown(s.as_bytes(), CONTENT_SHOWN)),
+                    retry_after: (response.retry_after)
+                        .and_then(|value| shown(value.as_bytes(), FIELD_SHOWN)),
+                    content: response.content.map(|content| {
+                        shown(content, CONTENT_SHOWN)
+                            .map_or(Content::Octets(content.len()), Content::Text)
+                    }),
+                    proxy: response.proxy,
+                }
+            })
+            .ok()
+    }
+
+    #[cfg(test)]
+    fn diagnose(response: Response<'_>) {
+        let diagnosed = Self::masked_response(response).map(Box::new);
+        let _ = CURRENT.try_with(|record| record.exchange.borrow_mut().diagnosed = diagnosed);
+    }
+
+    /// Interpret the host's observations before leaving this kind.
+    pub fn explanation(
+        &self,
+        error: Option<&openbindings_invocation::InvocationError>,
+        unmapped: bool,
+        hints: Option<&dyn super::CallHints>,
+    ) -> super::Explanation {
+        let mut explanation = super::Explanation {
+            note: self.redirected_content(),
+            service_answered: self.answered(),
+            ..Default::default()
+        };
+        let Some(error) = error else {
+            return explanation;
+        };
+        if error.context_required().is_some()
+            && let Some(hop) = self.rejected()
+        {
+            let schemes: Vec<_> = hop.credentials.iter().map(|c| c.scheme.as_str()).collect();
+            let names = match schemes.split_last() {
+                Some((last, [])) => (*last).to_owned(),
+                Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+                None => String::new(),
             };
-            record.exchange.borrow_mut().diagnosed = Some(Box::new(diagnosed));
-        });
+            explanation.rejected = Some(super::Rejected {
+                said: self.status_line(format!(
+                    "the server at {} rejected the credentials for {names}, answering {}",
+                    hop.origin,
+                    hop.status.expect("answered")
+                )),
+                held: hop
+                    .credentials
+                    .iter()
+                    .filter_map(|c| c.context.clone())
+                    .collect(),
+            });
+        }
+        let unsent = self.unsent();
+        explanation.unreached = unsent.is_some()
+            && !matches!(
+                error.code(),
+                "ERR_REFUSED" | "ERR_CANCELLED" | "CONTEXT_REQUIRED"
+            );
+        if error.data().is_none() {
+            explanation.words = self.said();
+            explanation.details.extend(self.content());
+            if unmapped
+                && self
+                    .hops
+                    .last()
+                    .is_some_and(|h| h.status.is_some() && h.bound.is_none() && h.failure.is_none())
+            {
+                explanation.outcome = explanation.words.as_ref().map(|said| {
+                    format!("{}; the call did not succeed", said.trim_end_matches('.'))
+                });
+            }
+        }
+        if let Some(hints) = hints {
+            if matches!(self.bound(), Some(Bound::Request(_))) {
+                explanation.hints.push("--timeout gives the call a deadline of its own, such as --timeout 2m, in place of ob's limit on a request".into());
+            }
+            if unsent.is_some_and(|h| h.unconnected() && h.proxy.is_none()) {
+                explanation.hints.extend(hints.destination());
+            }
+        }
+        explanation
     }
 
     /// Display one field of a rejected output with the same bound and
@@ -402,7 +504,7 @@ impl Exchange {
     }
 
     /// The line below ob's sentence about the call that shows the content
-    /// of the response it ended on, as ob keeps it ([Exchange::diagnose]),
+    /// of the response it ended on, as ob keeps it after masking,
     /// saying whose it is when it is not that of the origin the call was
     /// sent to: another origin's, where a redirect led, or a proxy's. None
     /// without content.

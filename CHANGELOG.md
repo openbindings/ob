@@ -16,6 +16,11 @@ and is not kept.
 
 ### Added
 
+- `ob invoke -F json` ends standard error with a versioned error object on
+  failure. Built-in OpenAPI kinds report their refusal class, limit, client
+  cause and masked response details when available. Output values and frames
+  keep their existing form.
+
 - CI replays OpenAPI journeys against local recording services on Linux,
   macOS and Windows. The suite checks the CLI reports, requests and stored
   credential isolation. Set `OB_JOURNEYS_BIN` to replay a pinned binary.

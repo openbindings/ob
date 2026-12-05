@@ -1,4 +1,3 @@
-use super::exchange::{Exchange, Hop};
 use openbindings::{ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::ContextChallenge;
 use openbindings_internal_json::decimal::Decimal;
@@ -24,14 +23,24 @@ type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
-/// Preflight checks the binding and context alone. An invocation also checks
-/// its input, including the case where the caller sent no value.
-pub enum RefusalCheck<'a> {
-    Preflight(&'a CancellationToken),
-    Invocation(Option<&'a JsonValue>),
+/// The completed attempt, or the input-independent check that predicted refusal.
+#[derive(Clone, Copy)]
+pub enum CallEnd<'a> {
+    Invocation {
+        error: Option<&'a InvocationError>,
+        control: &'a openbindings_invocation::InvocationControl,
+    },
+    Preflight(&'a BindingRequest, &'a CancellationToken),
 }
-type RefusalReason = Rc<dyn Fn(&BindingRequest, RefusalCheck<'_>) -> Option<KindRefusal>>;
-type ExchangeOf = Rc<dyn Fn() -> Option<Exchange>>;
+
+/// Commands available to the caller, rendered with the current document and context.
+pub trait CallHints {
+    fn destination(&self) -> Option<String>;
+    fn check_source(&self) -> String;
+    fn add_source(&self) -> Option<String>;
+    fn source_location(&self, member: &str) -> Option<String>;
+}
+type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
 /// Given a binding's source data, the context an attempt carried and the
@@ -65,85 +74,32 @@ pub struct Carrier {
     pub explanation: Option<Explanation>,
 }
 
-/// A built-in kind's reason for refusing a call, which its ERR_REFUSED
-/// carries nothing of: the code the kind gives the reason, qualified as its
-/// codes are, and its words, the code and what failed.
+/// What the kind knows about the context the service asked for again.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KindRefusal {
-    pub code: String,
-    pub words: String,
+pub struct Rejected {
+    pub said: String,
+    /// JSON Pointers into the context carried by this attempt.
+    pub held: Vec<String>,
 }
 
-/// What a built-in kind tells ob of a call that failed, beyond the call's
-/// error, through its ob-only hooks: why it refused
-/// ([Provider::refusal_reason]), and what the call's requests showed
-/// ([Provider::exchange]). No interface carries it, so a delegate's own
-/// call has none.
+/// A kind's local explanation of one ended call. Only the provider interprets
+/// its diagnostic and decides which observations matter to the caller.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Explanation {
-    /// The kind's reason for refusing the call.
-    pub refusal: Option<KindRefusal>,
-    /// What the call's requests showed.
-    pub exchange: Option<Exchange>,
-}
-
-impl Explanation {
-    /// The words ob relays after its sentence about a call that ended with
-    /// `error`, when the error carries nothing of the kind's own: for a
-    /// refusal, the kind's reason; otherwise, or without one, what the
-    /// call's requests showed.
-    pub fn words(&self, error: &InvocationError) -> Option<String> {
-        if error.data().is_some() {
-            return None;
-        }
-        let refusal = match error.code() {
-            "ERR_REFUSED" => self.refusal.as_ref().map(|r| r.words.clone()),
-            _ => None,
-        };
-        refusal.or_else(|| self.exchange.as_ref()?.said())
-    }
-
-    /// What happened, when the call ended on `error`, the kind's code for a
-    /// status the binding does not map ([Provider::unmapped_status]), and a
-    /// server answered the request the call ended on: the service answered
-    /// with that status, and the call did not succeed. That says nothing of
-    /// effects either way, which is what the outcome claims, where ob's
-    /// general sentence for a call that did not complete says it may have
-    /// taken effect, which reads as nonsense on a GET answered 404
-    /// (AL-048). None otherwise.
-    pub fn unmapped_answer(&self, error: &InvocationError) -> Option<String> {
-        if error.data().is_some() {
-            return None;
-        }
-        let exchange = self.exchange.as_ref()?;
-        let last = exchange.hops.last()?;
-        if last.status.is_none() || last.bound.is_some() || last.failure.is_some() {
-            return None;
-        }
-        Some(format!("{}; the call did not succeed", exchange.said()?))
-    }
-
-    /// The line below ob's sentence about a call that ended with `error`,
-    /// when the error carries nothing of the kind's own, that shows the
-    /// content of the response the call ended on ([Exchange::content]).
-    pub fn content(&self, error: &InvocationError) -> Option<String> {
-        if error.data().is_some() {
-            return None;
-        }
-        self.exchange.as_ref()?.content()
-    }
-
-    /// The request nothing was sent with, when the call sent nothing at all
-    /// ([Exchange::unsent]).
-    pub fn unsent(&self) -> Option<&Hop> {
-        self.exchange.as_ref()?.unsent()
-    }
-
-    /// Whether a server answered the request the call ended on, so a
-    /// delegate reached through it could be asked.
-    pub fn answered(&self) -> bool {
-        self.exchange.as_ref().is_some_and(Exchange::answered)
-    }
+    /// The diagnostic's display message, when the kind supplied one.
+    pub message: Option<String>,
+    /// Extra words after ob's description of the outcome.
+    pub words: Option<String>,
+    /// A complete description when the kind knows how the call ended.
+    pub outcome: Option<String>,
+    pub details: Vec<String>,
+    pub hints: Vec<String>,
+    pub unreached: bool,
+    pub service_answered: bool,
+    pub rejected: Option<Rejected>,
+    pub note: Option<String>,
+    /// Kind-specific facts. The provider labels these with its kind.
+    pub diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// A failed call's error and what the built-in kind that carried it told
@@ -259,14 +215,12 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
-    refusal_reason: Option<RefusalReason>,
-    exchange: Option<ExchangeOf>,
+    explain: Option<Explain>,
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
     unrouted: Option<Unrouted>,
     destination: Option<(&'static str, &'static str)>,
     replaced: Option<Replaced>,
-    unmapped: Option<String>,
     choices: &'static [&'static str],
     show_choice: Option<PublicChoice>,
     preview: bool,
@@ -367,14 +321,12 @@ impl Provider {
             invoke: None,
             preflight: None,
             binding_check: None,
-            refusal_reason: None,
-            exchange: None,
+            explain: None,
             target_input: None,
             carrier: None,
             unrouted: None,
             destination: None,
             replaced: None,
-            unmapped: None,
             choices: &[],
             show_choice: None,
             preview: false,
@@ -482,52 +434,40 @@ impl Provider {
             .map_or(BindingCheck::Met, |check| check(document, binding))
     }
 
-    /// Attach what says why a built-in kind refuses a call, which its
-    /// ERR_REFUSED carries nothing of: that code asserts only that the call
-    /// had no effect. No interface carries it either, so installation code
-    /// attaches none to a delegate's provider.
     #[must_use]
-    pub fn with_refusal_reason(mut self, reason: RefusalReason) -> Self {
-        self.refusal_reason = Some(reason);
+    pub fn with_explanation(mut self, explain: Explain) -> Self {
+        self.explain = Some(explain);
         self
     }
 
-    /// The reason a built-in kind refused this check, when it supplies one.
-    pub fn refusal_reason(
-        &self,
-        request: &BindingRequest,
-        check: RefusalCheck<'_>,
-    ) -> Option<KindRefusal> {
-        self.refusal_reason.as_ref()?(request, check)
+    pub fn explain(&self, end: CallEnd<'_>, hints: Option<&dyn CallHints>) -> Explanation {
+        // The delegate interface carries only frames.
+        if self.origin() != "built-in" {
+            return Explanation::default();
+        }
+        let mut explanation = self
+            .explain
+            .as_ref()
+            .map(|f| f(end, hints))
+            .unwrap_or_default();
+        if explanation.message.is_none()
+            && let CallEnd::Invocation { control, .. } = end
+            && let Some(diagnostic) = control.diagnostic()
+        {
+            let message = diagnostic.to_string();
+            explanation.words.get_or_insert_with(|| message.clone());
+            explanation.message = Some(message);
+            explanation.diagnostic.get_or_insert_with(Default::default);
+        }
+        if let Some(block) = &mut explanation.diagnostic {
+            block.insert("kind".into(), self.kind().into());
+        }
+        explanation
     }
 
-    /// Attach what reads a built-in kind's record of the requests of the
-    /// last call it carried, which its errors need not say anything of: the
-    /// kind's transport records it, call by call. No interface carries it,
-    /// so installation code attaches none to a delegate's provider.
-    #[must_use]
-    pub fn with_exchange(mut self, record: ExchangeOf) -> Self {
-        self.exchange = Some(record);
-        self
-    }
-
-    /// What the requests of the last call this provider carried showed, as
-    /// its kind's transport recorded them; None when it keeps no record, as
-    /// a provider without the hook does. ob reads it as that call ends,
-    /// before it makes another through the provider, and never for a
-    /// preflight, which sends nothing.
-    pub fn exchange(&self) -> Option<Exchange> {
-        self.exchange.as_ref()?()
-    }
-
-    /// Attach a built-in kind's words for the context that sends a call to
-    /// another destination, such as `its base URL as the context member
-    /// server.baseUrl`, which ob offers when a call could make no
-    /// connection, and where that context holds it, as a JSON Pointer
-    /// (`/server/baseUrl`): a call whose context holds it already went
-    /// where it says. Context members are the kind's, and no interface
-    /// carries them, so installation code attaches none to a delegate's
-    /// provider.
+    /// Attach the kind's words and JSON Pointer for the context member
+    /// that chooses a destination. ob can then tell whether the caller
+    /// already supplied the choice a hint would suggest.
     #[must_use]
     pub fn with_destination(mut self, words: &'static str, at: &'static str) -> Self {
         self.destination = Some((words, at));
@@ -613,23 +553,6 @@ impl Provider {
         } else {
             None
         }
-    }
-
-    /// Attach the code a built-in kind's calls end with when the service
-    /// answered with a status the binding does not map, such as
-    /// `openbindings.openapi.status`: the service answered, and the call did
-    /// not succeed. No interface carries it, so installation code attaches
-    /// none to a delegate's provider.
-    #[must_use]
-    pub fn with_unmapped_status(mut self, code: impl Into<String>) -> Self {
-        self.unmapped = Some(code.into());
-        self
-    }
-
-    /// Whether `error` is the kind's code for a status the binding does not
-    /// map ([Provider::with_unmapped_status]).
-    pub fn unmapped_status(&self, error: &InvocationError) -> bool {
-        self.unmapped.as_deref() == Some(error.code())
     }
 
     /// Attach what a built-in kind's binding target takes as input, given
@@ -823,23 +746,6 @@ impl BindingInvoker for Provider {
         c: CancellationToken,
     ) -> Self::Invoke<'_> {
         match &self.invoke {
-            Some((_, invoke)) if self.exchange.is_some() => {
-                // The record holds the context the call carries, so the
-                // kind's transport keeps the credentials it holds out of
-                // what ob shows of a response.
-                let held = (r.context.as_ref()).map(|context| context.value().value().clone());
-                let call = invoke((r, io), c);
-                let call = Box::pin(async move {
-                    Exchange::hold(held);
-                    call.await
-                });
-                if Exchange::is_observed() {
-                    call
-                } else {
-                    // Direct SDK callers also get a record for redirect decisions.
-                    Box::pin(Exchange::observe(true, call))
-                }
-            }
             Some((_, invoke)) => invoke((r, io), c),
             None => Box::pin(async { Err(InvocationError::refused()) }),
         }

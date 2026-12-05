@@ -1493,7 +1493,7 @@ fn what_a_delegate_querys_requests_showed_says_whether_it_answered() {
                 let carrier = remote.carried(&error).expect("a failure carrying it");
                 let explanation = carrier.explanation.expect("what the kind told");
                 assert_eq!(
-                    (explanation.answered(), explanation.unsent().is_some()),
+                    (explanation.service_answered, explanation.unreached),
                     (answered, !answered),
                     "{mode}"
                 );

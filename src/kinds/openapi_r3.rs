@@ -1,12 +1,16 @@
 //! The private OpenAPI editions, over the adapter's shared SDK roles.
+mod explanation;
+pub use explanation::embedding_hint;
 mod validation;
 
-use super::{Exchange, KindFailure, KindRefusal, Provider, ProviderError, Registry, Takes};
+use super::{Exchange, KindFailure, Provider, ProviderError, Registry, Takes};
 use openbindings::{JsonRef, JsonValue};
-use openbindings_openapi::{
-    DirectLoopback, Error, KIND_30, KIND_31, OpenApi, Options, PreRequest, Transport,
+use openbindings_invocation::{
+    BindingInvoker, BindingRequest, CancellationToken, InvocationError, ProviderIo,
 };
+use openbindings_openapi::{DirectLoopback, Error, KIND_30, KIND_31, OpenApi, Options, Transport};
 use std::{collections::BTreeSet, io, rc::Rc};
+use std::{future::Future, pin::Pin};
 
 /// The limits ob gives the OpenAPI kinds, a host's choice (OA31-112): every
 /// byte budget as large as the OBIs ob reads, so a description an OBI can
@@ -33,6 +37,7 @@ pub fn options() -> Options {
     let obi = obi.max_bytes;
     options.limits.document_bytes = obi;
     options.limits.body_bytes = obi;
+    options.diagnostic_content_bytes = options.limits.body_bytes;
     options.source_bytes = obi;
     options.result_bytes = obi;
     options
@@ -177,7 +182,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
         let provider = Provider::new(kind, "built-in", api.clone())
             .with_checker(api.clone())
             .with_puller(api.clone(), 0)
-            .with_invoker(api.clone(), 0)
+            .with_invoker(Rc::new(Observed(api.clone())), 0)
             .marked_preview()
             .marked_one_value()
             .marked_own_errors()
@@ -188,23 +193,9 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                     what: "the native HTTP request: path, query, header, cookie and body".into(),
                 })
             }))
-            .with_refusal_reason(Rc::new(move |request, check| {
-                let result = match check {
-                    super::RefusalCheck::Preflight(control) => {
-                        explain.preflight_details(request, control)
-                    }
-                    super::RefusalCheck::Invocation(input) => explain.pre_request(request, input),
-                };
-                match result {
-                    Ok(PreRequest::Refused(reason)) => Some(KindRefusal {
-                        code: qualified(reason.code()),
-                        words: reason.to_string(),
-                    }),
-                    _ => None,
-                }
+            .with_explanation(Rc::new(move |end, hints| {
+                explanation::explain(&explain, end, hints)
             }))
-            .with_exchange(Rc::new(Exchange::current))
-            .with_unmapped_status(qualified("status"))
             .with_choices(&["security", "server"])
             .with_choice_display(public_choice)
             .with_replaced(Rc::new(reelected));
@@ -212,6 +203,38 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             true => provider.with_destination(BASE_URL, BASE_URL_AT),
             false => provider,
         });
+    }
+}
+
+/// Direct SDK callers also need an isolated record while redirects are followed.
+struct Observed<T>(Rc<T>);
+impl<T: BindingInvoker + 'static> BindingInvoker for Observed<T> {
+    type Invoke<'a> = Pin<Box<dyn Future<Output = Result<(), InvocationError>> + 'a>>;
+    type Preflight<'a> = T::Preflight<'a>;
+
+    fn handle_invoke(
+        &self,
+        request: BindingRequest,
+        io: ProviderIo,
+        control: CancellationToken,
+    ) -> Self::Invoke<'_> {
+        let held = request.context.as_ref().map(|c| c.value().value().clone());
+        let call = self.0.handle_invoke(request, io, control);
+        Box::pin(async move {
+            if Exchange::is_observed() {
+                Exchange::hold(held);
+                call.await
+            } else {
+                super::observe_call(true, held, call).await
+            }
+        })
+    }
+    fn handle_preflight(
+        &self,
+        request: BindingRequest,
+        control: CancellationToken,
+    ) -> Self::Preflight<'_> {
+        self.0.handle_preflight(request, control)
     }
 }
 

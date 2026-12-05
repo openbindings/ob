@@ -6,7 +6,7 @@ use openbindings_invocation::BindingRequest;
 use openbindings_kind_description::{
     CancellationToken, CheckFailure, CheckResult, CheckSourceRequest, SourceChecker,
 };
-use openbindings_openapi::{OpenApi, PreRequest};
+use openbindings_openapi::{OpenApi, Preflight};
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
@@ -134,7 +134,10 @@ impl Checks {
             });
         }
         let request = BindingRequest::new(document.clone(), key);
-        let Ok(PreRequest::Refused(refusal)) = prepared.api.pre_request(&request, None) else {
+        let Ok(Preflight::Refused(refusal)) = prepared
+            .api
+            .preflight_details(&request, &CancellationToken::new())
+        else {
             return BindingCheck::Met;
         };
         let code = refusal.code();
@@ -159,7 +162,7 @@ impl Checks {
                     binding
                         .value()
                         .get("data")
-                        .expect("pre_request read the binding data"),
+                        .expect("preflight read the binding data"),
                 ),
             ),
             "media-unmatched" => problem(

@@ -251,10 +251,27 @@ fn structured_reports_satisfy_their_published_schema() {
     ));
 }
 
-/// Choice 76: every report schema requires the run's warnings, by the one
+#[test]
+fn the_last_invoke_error_line_satisfies_its_published_schema() {
+    let uri = "https://reports.test/1/invoke-error.json";
+    let schemas = ExternalSchemas::new([ExternalSchema {
+        uri: uri.into(),
+        document: JsonValue::parse(include_str!("../schemas/reports/1/invoke-error.json")).unwrap(),
+    }])
+    .unwrap();
+    let validator = schemas.prepare(uri, &DefaultEvaluator::new()).unwrap();
+    let (_, stderr) = run(&["invoke", "--unknown", "-Fjson"], "", 2);
+    let report = JsonValue::parse(stderr.lines().last().unwrap()).unwrap();
+    assert!(matches!(
+        validator.evaluate(&report),
+        ValueOutcome::Satisfies
+    ));
+}
+
+/// Choice 76: every stdout report schema requires the run's warnings, by the one
 /// definition the reports share.
 #[test]
-fn every_report_schema_requires_the_runs_warnings() {
+fn every_stdout_report_schema_requires_the_runs_warnings() {
     fn reports(schema: &Value, found: &mut Vec<Value>) {
         if schema["properties"]["formatVersion"].is_object() {
             found.push(schema.clone());
@@ -271,7 +288,12 @@ fn every_report_schema_requires_the_runs_warnings() {
     let mut found = Vec::new();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/reports/1");
     for file in fs::read_dir(dir).unwrap() {
-        let text = fs::read_to_string(file.unwrap().path()).unwrap();
+        let file = file.unwrap();
+        // Invoke's error is the last line of stderr. Warnings precede it as text.
+        if file.file_name() == "invoke-error.json" {
+            continue;
+        }
+        let text = fs::read_to_string(file.path()).unwrap();
         reports(&parse(&text), &mut found);
     }
     // source add's and source pull's are source-edit.json's, kind has three,
