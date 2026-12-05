@@ -89,6 +89,7 @@ namesNotCarried, the published names it does not carry; and notCompared, each
 slot only one document states a schema for, with the document that states
 none. Each issue is missing, input-incompatible, output-incompatible,
 outside-profile (with keyword, where the detail names the one left undecided),
+reference-cycle (the comparison stopped where a reference closes a cycle),
 unresolved or comparison-error, with checkedAs (the side), slot (input or
 output), pointer (into the slot's schema, "" at its root),
 detail (the text's words) and locations: where each document states that

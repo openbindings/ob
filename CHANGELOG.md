@@ -78,6 +78,8 @@ and is not kept.
 
 ### Changed
 
+- `ob compat` and `ob merge` report `reference-cycle` as the issue when
+  a schema comparison stops at the reference that closes a cycle.
 - Source replacement and applied pull proposals report which bindings newly
   need context according to preflight, with the operation and context command.
   Dry runs include the comparison, and `contextChanges` carries it in JSON.

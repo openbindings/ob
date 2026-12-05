@@ -580,6 +580,7 @@ fn compat_reports_where_a_changed_recursive_schema_closes_the_cycle() {
     let op = &r["operations"][0];
     assert_eq!(op["verdict"], "indeterminate");
     let issue = &op["issues"][0];
+    assert_eq!(issue["issue"], "reference-cycle");
     assert_eq!(issue["slot"], "input");
     assert_eq!(issue["pointer"], "/properties/replies/items");
     assert!(
@@ -588,6 +589,15 @@ fn compat_reports_where_a_changed_recursive_schema_closes_the_cycle() {
             .unwrap()
             .contains("reference-cycle"),
         "{issue}"
+    );
+    let out = f.run(&["merge", "a", "b", "-F", "json"], 3);
+    assert!(stderr(&out).contains("reference-cycle: a reference closes a cycle"));
+    assert!(
+        report(&out)["conflicts"][0]["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["issue"] == "reference-cycle")
     );
 }
 
@@ -3155,6 +3165,7 @@ fn compat_schema_enumerates_issue_values() {
             "input-incompatible",
             "output-incompatible",
             "outside-profile",
+            "reference-cycle",
             "unresolved",
             "comparison-error"
         ])

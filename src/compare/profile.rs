@@ -718,6 +718,8 @@ fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -
             "output-incompatible"
         };
         (kind, plain(), None)
+    } else if c.finding() == Some("reference-cycle") {
+        ("reference-cycle", plain(), None)
     } else {
         // The keyword the words name as the one left undecided, which JSON
         // carries on an outside-profile issue (choice 74).
@@ -731,8 +733,11 @@ fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -
                 ))
             })
             .unwrap_or_else(|| (plain(), None));
-        let kind = c.finding().unwrap_or("unresolved");
-        (kind, detail, keyword.filter(|_| kind == "outside-profile"))
+        if c.finding() == Some("outside-profile") {
+            ("outside-profile", detail, keyword)
+        } else {
+            ("unresolved", detail, None)
+        }
     };
     // The same position in each operation's slot, where each document
     // states it: the target's first, as the row names it.
