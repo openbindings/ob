@@ -102,11 +102,11 @@ A writing pull also clears records for current or pruned bindings and
 for keys that no longer belong to the source. A check warns about a
 record whose binding no longer belongs to the source.
 
---check runs the pull without writing. The closing line reports what it
-found. Use -q for the exit status without the report.
-The check exits 1 for a stale entry without a matching keep record,
-an unmatched entry in a complete pull, or a conflict over what the
-source's bindings reach. A kept binding fails when what the source
+--check reports its findings without writing. Use -q for the exit status alone.
+The check exits 1 for a stale entry without a matching keep record, an
+unmatched entry in a complete pull, or a conflict over what the source's
+bindings reach. A complete pull meets the prune requirements and has no
+unassessed entries. A kept binding fails when what the source
 proposes for it changes, including when a newer ob or kind reads the
 same description differently. If an upgrade caused the change, re-read
 the proposal and run --keep again. Additions alone pass, so a document

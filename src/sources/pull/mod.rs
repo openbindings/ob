@@ -794,15 +794,17 @@ fn unbound_after_prune<'a>(
     edited: &Document,
     rows: &[Row],
 ) -> BTreeSet<&'a str> {
-    let mut unbound: BTreeSet<_> = rows
+    let pruned: HashSet<_> = rows
         .iter()
         .filter_map(|r| r.pulled.as_ref())
-        .flat_map(|p| &p.pruned)
-        .filter_map(|key| {
-            doc.value()
-                .at(&format!("/bindings/{key}/operation"))?
-                .as_str()
-        })
+        .flat_map(|p| p.pruned.iter().map(String::as_str))
+        .collect();
+    if pruned.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut unbound: BTreeSet<_> = entries(doc.value().view(), "bindings")
+        .filter(|(key, _)| pruned.contains(key))
+        .filter_map(|(_, binding)| binding.get("operation")?.as_str())
         .collect();
     for (_, binding) in entries(edited.value().view(), "bindings") {
         if let Some(op) = binding.get("operation").and_then(JsonRef::as_str) {

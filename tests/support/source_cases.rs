@@ -1181,6 +1181,37 @@ fn prune_removes_only_unmatched_bindings_beside_an_unassessed_one() {
     assert_eq!(r.json()["unboundOperations"], json!([]));
     assert_eq!(s.doc()["bindings"], json!({"kept":doc["bindings"]["kept"]}));
 }
+#[test]
+fn a_multi_source_prune_reports_a_newly_unbound_operation_once() {
+    let s = Session::new();
+    let report = |key| json!({"added":[],"exhaustive":true,"existing":[{"binding":key,"status":"unmatched"}]});
+    s.put_result(report("b"), json!({}));
+    let mut doc = s.doc();
+    doc["operations"]["alreadyUnbound"] = json!({});
+    doc["sources"]["other"] = doc["sources"]["s"].clone();
+    doc["sources"]["other"]["data"]["result"]["report"] = report("second");
+    doc["bindings"]["second"] = json!({"operation":"op","source":"other"});
+    s.put("doc", &doc.to_string());
+    let preview = s
+        .cmd(&["pull", "doc", "--prune", "--dry-run", "-F", "json"])
+        .code(0);
+    assert_eq!(preview.json()["unboundOperations"], json!(["op"]));
+    assert_eq!(
+        preview
+            .stderr
+            .matches("op would have no bindings left")
+            .count(),
+        1
+    );
+    let partial = s
+        .cmd(&["pull", "doc", "s", "--prune", "-F", "json"])
+        .code(0);
+    assert_eq!(partial.json()["unboundOperations"], json!([]));
+    assert_eq!(
+        s.doc()["bindings"],
+        json!({"second":doc["bindings"]["second"]})
+    );
+}
 fn selective_doc() -> Value {
     let additions = json!({
         "operations":{"new":{"output":{"$ref":"#/schemas/Public"}},"unrelated":{}},

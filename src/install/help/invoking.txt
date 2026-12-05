@@ -70,10 +70,10 @@ Since set replaces what is stored, the hint names the members the stored
 object lacks and those it holds that the challenge does not ask for.
 
 If a kind would run something the source or binding names, ob describes it
-and asks. --no-input refuses unless --yes grants approval. Resending a body
-to another origin needs separate confirmation at a terminal. The earlier
-request was already sent. For a script, refresh the source if the publisher
-moved, or set server.baseUrl to the new base URL in context.
+and asks. --yes grants that approval even with --no-input. An OpenAPI redirect
+that resends a body to another origin needs separate confirmation at a terminal.
+The earlier request was already sent. For a script, refresh the source if the
+publisher moved, or set server.baseUrl to the new base URL in context.
 
 --timeout covers the whole call, including document reads and delegates.
 The clock pauses for a person answering a challenge, confirming execution
