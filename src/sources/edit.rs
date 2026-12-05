@@ -120,6 +120,7 @@ impl Finish {
 }
 /// Write the change `command` ("source add" or "pull") made, guarded as
 /// every change to a document is, the guard's messages naming the command.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn finish(
     command: &'static str,
     loaded: &Loaded,
@@ -128,6 +129,7 @@ pub(super) fn finish(
     mut result: Finish,
     io: &mut Output,
     warnings: &Warnings,
+    registry: &Registry,
 ) -> Result<()> {
     let changed = plan.changed();
     let dry = flag(m, "dry-run");
@@ -139,7 +141,7 @@ pub(super) fn finish(
     let mut advisory = Output::default();
     if changed {
         found = crate::documents::Guard::named(command).check(loaded, &plan.doc)?;
-        super::refresh::report(loaded, &plan.doc, m, &mut result, &mut advisory)?;
+        super::refresh::report(loaded, &plan.doc, m, &mut result, &mut advisory, registry)?;
     }
     if dry && path != "-" {
         // A dry run removes nothing, but says what the edit would remove.

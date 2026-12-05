@@ -116,8 +116,8 @@ Options:
       --location <URI>         Where the description --from reads from a
                                file or - is served: its base URL
       --replace                Replace a source already under <key>
-      --keep-context           Keep stored context when replacing an
-                               OpenAPI source with the same built-in kind
+      --keep-context           Keep stored context for the same kind if
+                               new data cannot redirect a credential
       --pull                   Pull what the source offers in the same
                                write
       --prefix <prefix>        With --pull, store the prefix for later pulls

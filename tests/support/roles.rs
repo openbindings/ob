@@ -11,7 +11,7 @@ use std::future::{Ready, ready};
 /// A kind and the provider that registers it.
 pub(crate) struct Roles(&'static str, &'static str);
 pub(super) fn providers() -> Vec<Provider> {
-    [
+    let mut providers: Vec<_> = [
         // The Tasks HTTP source has a provider. Its MCP source has none.
         (task_fixture::installed_kind(), "built-in", true),
         ("test@1", "built-in", true),
@@ -59,7 +59,18 @@ pub(super) fn providers() -> Vec<Provider> {
         }
         provider
     })
-    .into()
+    .into();
+    if std::env::var(task_fixture::KIND_ENV).as_deref() == Ok("ledger@1") {
+        let roles = std::rc::Rc::new(Roles("ledger@1", "built-in"));
+        providers.push(
+            Provider::new("ledger@1", "built-in", roles.clone())
+                .with_checker(roles.clone())
+                .with_invoker(roles, 0)
+                .marked_bound_credentials()
+                .marked_local_preflight(),
+        );
+    }
+    providers
 }
 fn exact(v: &Value) -> JsonValue {
     JsonValue::parse(v.to_string()).expect("test carrier")
@@ -105,7 +116,7 @@ impl Roles {
         if !matches!(self.0, "invoke@1" | "empty@1") {
             ops.push(PULL_SOURCE);
         }
-        if matches!(self.0, KIND | RECORDED_KIND | "invoke@1") {
+        if matches!(self.0, KIND | RECORDED_KIND | "invoke@1" | "ledger@1") {
             ops.push(openbindings_invocation::INVOKE_BINDING);
         }
         ops
@@ -404,9 +415,15 @@ impl openbindings_invocation::BindingInvoker for Roles {
     }
     fn handle_preflight<'a>(
         &'a self,
-        _: openbindings_invocation::BindingRequest,
+        request: openbindings_invocation::BindingRequest,
         _: CancellationToken,
     ) -> Self::Preflight<'a> {
-        ready(Ok(None))
+        let needs_context = self.0 == "ledger@1"
+            && request
+                .interface
+                .binding(&request.binding)
+                .and_then(|b| b.source().data())
+                .is_some_and(|d| d.get("restricted").is_some());
+        ready(Ok(needs_context.then(|| challenge(self.0))))
     }
 }

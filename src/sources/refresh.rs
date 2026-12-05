@@ -1,10 +1,8 @@
-//! Advisory preflight for the bindings of a refreshed source. The built-in
-//! invoker can answer from the embedded description without sending a request.
+//! Advisory preflight for the bindings of a refreshed source.
 use super::*;
 use crate::service::store::{Found, Key, Store};
 use crate::service::{ContextNeed, refresh_preflight};
 use openbindings::ConformantDocument;
-use openbindings_openapi::{KIND_30, KIND_31};
 use std::collections::{BTreeMap, HashSet};
 
 struct Snapshot<'a> {
@@ -19,13 +17,15 @@ impl<'a> Snapshot<'a> {
         path: &str,
         key: &str,
         edit: &edit::Finish,
+        registry: &Registry,
     ) -> Option<(Self, Self)> {
         let (before, after) = (before?, after?);
         let (old_source, new_source) = (before.source(key)?, after.source(key)?);
-        if ![old_source.kind(), new_source.kind()]
-            .iter()
-            .all(|kind| matches!(*kind, KIND_30 | KIND_31))
-        {
+        if ![old_source.kind(), new_source.kind()].iter().all(|kind| {
+            registry
+                .for_invoke(kind)
+                .is_some_and(Provider::preflight_sends_nothing)
+        }) {
             return None;
         }
         let (old, mut new) = if path == "-" {
@@ -80,6 +80,7 @@ pub(super) fn report(
     m: &ArgMatches,
     result: &mut edit::Finish,
     io: &mut Output,
+    registry: &Registry,
 ) -> Result<()> {
     if result.forgotten.is_empty() && result.kept.is_empty() && result.applied_bindings.is_empty() {
         return Ok(());
@@ -105,15 +106,35 @@ pub(super) fn report(
         return Ok(());
     }
     let local = crate::install::resolve::built_in_invocation_is_known();
-    let registry = crate::installed_kinds::builtins();
     let rt = runtime().ok();
     let before = loaded.validation.conformant();
     let after = after.validate().ok().and_then(|v| v.conformant());
     let path = one(m, "obi");
     let mut changes = Vec::new();
     for (source, bindings) in sources {
+        // A delegate acquires its own context. A refresh never asks it to preflight.
+        if let Some(kind) = after
+            .as_ref()
+            .and_then(|d| d.source(source))
+            .map(|s| s.kind().to_owned())
+            && registry
+                .for_invoke(&kind)
+                .or_else(|| registry.get(&kind))
+                .is_some_and(|p| p.origin() != "built-in")
+        {
+            continue;
+        }
         let pair = local
-            .then(|| Snapshot::pair(before.as_ref(), after.as_ref(), path, source, result))
+            .then(|| {
+                Snapshot::pair(
+                    before.as_ref(),
+                    after.as_ref(),
+                    path,
+                    source,
+                    result,
+                    registry,
+                )
+            })
             .flatten();
         // Process one version at a time so the adapter can reuse its analysis
         // of the source across every binding.
@@ -122,7 +143,7 @@ pub(super) fn report(
             .map(|(key, op)| {
                 pair.as_ref()?
                     .0
-                    .prediction(&registry, rt.as_ref()?, key, source, op)
+                    .prediction(registry, rt.as_ref()?, key, source, op)
             })
             .collect();
         let command = format!(
@@ -133,7 +154,7 @@ pub(super) fn report(
         for ((binding, op), was) in bindings.into_iter().zip(prior) {
             let now = pair
                 .as_ref()
-                .and_then(|(_, new)| new.prediction(&registry, rt.as_ref()?, binding, source, op));
+                .and_then(|(_, new)| new.prediction(registry, rt.as_ref()?, binding, source, op));
             let mut fields = vec![
                 ("source", Json::string(source)),
                 ("binding", Json::string(binding)),

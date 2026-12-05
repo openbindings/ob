@@ -225,6 +225,8 @@ pub struct Provider {
     show_choice: Option<PublicChoice>,
     preview: bool,
     one_value: bool,
+    credentials_bound: bool,
+    local_preflight: bool,
     own_errors: bool,
 }
 
@@ -331,6 +333,8 @@ impl Provider {
             show_choice: None,
             preview: false,
             one_value: false,
+            credentials_bound: false,
+            local_preflight: false,
             own_errors: false,
         }
     }
@@ -362,6 +366,28 @@ impl Provider {
     /// for a delegate's kind ob cannot judge it.
     pub fn one_value_per_call(&self) -> bool {
         self.one_value
+    }
+
+    /// Changing source data cannot redirect a credential from its bound destination.
+    #[must_use]
+    pub fn marked_bound_credentials(mut self) -> Self {
+        self.credentials_bound = true;
+        self
+    }
+
+    pub fn credentials_stay_bound(&self) -> bool {
+        self.origin == "built-in" && self.credentials_bound
+    }
+
+    /// The invoker can preflight a binding without sending anything.
+    #[must_use]
+    pub fn marked_local_preflight(mut self) -> Self {
+        self.local_preflight = true;
+        self
+    }
+
+    pub fn preflight_sends_nothing(&self) -> bool {
+        self.origin == "built-in" && self.local_preflight
     }
 
     /// Mark built-in support whose calls end only in errors of the kind's

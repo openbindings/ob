@@ -772,6 +772,86 @@ fn what_executes_is_attributed_and_a_refusal_says_what_it_left_undone() {
     }
 }
 #[test]
+fn refresh_uses_the_context_guarantees_of_the_provider() {
+    let s = Session::with_kind("ledger@1");
+    let doc = |kind: &str| {
+        json!({"openbindings":"0.2.0","operations":{"read":{}},
+        "sources":{"s":{"kind":kind,"data":{}}},"bindings":{"b":{"source":"s","operation":"read"}}})
+    };
+    let replace = |kind, keep| {
+        let mut args = vec![
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            kind,
+            "--data",
+            r#"{"restricted":true}"#,
+            "--replace",
+            "--dry-run",
+            "-F",
+            "json",
+        ];
+        if keep {
+            args.push("--keep-context");
+        }
+        s.cmd(&args)
+    };
+
+    s.put("doc", &doc("test@1").to_string());
+    assert!(
+        replace("test@1", true)
+            .code(2)
+            .stderr
+            .contains("bound destination")
+    );
+    assert_eq!(
+        replace("test@1", false).code(0).json()["contextChanges"][0]["status"],
+        "unknown"
+    );
+
+    s.put("doc", &doc("ledger@1").to_string());
+    s.put("ctx", r#"{"saved":true}"#);
+    let stored = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "service_cases::service_driver", "--nocapture"])
+        .env("OB_CONFIG_DIR", s.path("config"))
+        .env(
+            "OB_SERVICE_FIXTURE_ARGS",
+            json!(["context", "set", "doc", "s", "@ctx"]).to_string(),
+        )
+        .current_dir(s.dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        stored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stored.stderr)
+    );
+    let kept = replace("ledger@1", true).code(0).json();
+    assert_eq!(kept["contextKept"], true);
+    assert_eq!(kept["contextChanges"][0]["status"], "newly-required");
+
+    s.put("doc", &doc("split@1").to_string());
+    let delegated = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "split@1",
+            "--data",
+            "null",
+            "--replace",
+            "--dry-run",
+            "-F",
+            "json",
+        ])
+        .code(0);
+    assert!(delegated.json().get("contextChanges").is_none());
+    assert!(!delegated.stderr.contains("unknown whether context"));
+}
+
+#[test]
 fn context_is_separate_and_never_sent_to_a_delegate() {
     let s = Session::new();
     s.put("doc", EMPTY);

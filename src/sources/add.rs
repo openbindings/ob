@@ -29,14 +29,9 @@ pub(super) fn run(
     let registry = &installed(named.map(|kind| vec![kind.to_owned()]).as_deref())?;
     let rt = runtime()?;
     let provider = select(m, named, registry, &rt)?;
-    if flag(m, "keep-context") && !is_r3(provider) {
-        // The OpenAPI kinds key credentials by origin, so a newer description
-        // cannot carry one to a server the old did not name; another kind's
-        // context makes no such promise (Decision 3).
+    if flag(m, "keep-context") && !provider.credentials_stay_bound() {
         return Err(Error::usage(format!(
-            "--keep-context applies to the built-in OpenAPI kinds, {} and {}; {} context is stored for one exact entry",
-            openbindings_openapi::KIND_31,
-            openbindings_openapi::KIND_30,
+            "--keep-context requires a kind whose source data cannot redirect a stored credential from its bound destination, such as the built-in OpenAPI kinds; {} context is stored for one exact entry",
             text::visible(provider.kind())
         )));
     }
@@ -94,6 +89,7 @@ pub(super) fn run(
                 result,
                 io,
                 warnings,
+                registry,
             )?;
             return Ok(Status::Done);
         }
@@ -122,7 +118,9 @@ pub(super) fn run(
         }
     }
     let data = match data {
-        Some(data) if is_r3(provider) => Some(as_written(doc, key, provider.kind(), &data)?),
+        Some(data) if crate::kinds::checks_written_data(provider) => {
+            Some(as_written(doc, key, provider.kind(), &data)?)
+        }
         data => data,
     };
     let (checked, acquired) = checked(provider, &rt, data, ctx, m).map_err(|e| {
@@ -207,14 +205,6 @@ fn place(doc: &Document, entry: &str, source: &JsonValue) -> Result<Plan> {
     plan.ensure_maps(["sources".into()])?;
     plan.batch(vec![(entry.to_owned(), Some(source.clone()))])?;
     Ok(plan)
-}
-
-fn is_r3(provider: &Provider) -> bool {
-    provider.origin() == "built-in"
-        && matches!(
-            provider.kind(),
-            openbindings_openapi::KIND_30 | openbindings_openapi::KIND_31
-        )
 }
 
 /// The description of the replaced entry, when the author wrote it: one the
@@ -552,7 +542,7 @@ fn proposed_data(
 /// An OpenAPI 3.0 or 3.1 description is read with --from, from the file
 /// given, standard input again, or `<file>` where neither was.
 fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<String> {
-    if !is_r3(provider) {
+    if !crate::kinds::checks_written_data(provider) {
         return None;
     }
     openbindings_openapi::kind_for(data.text())?;
@@ -758,8 +748,8 @@ fn write_checked(
         && (!context::same(o.get("data"), source.value().get("data"))
             || !context::same(o.get("kind"), source.value().get("kind")))
     {
-        let same_kind =
-            context::same(o.get("kind"), source.value().get("kind")) && is_r3(checked.provider);
+        let same_kind = context::same(o.get("kind"), source.value().get("kind"))
+            && checked.provider.credentials_stay_bound();
         let dry = flag(m, "dry-run");
         if flag(m, "keep-context")
             && !same_kind
@@ -840,7 +830,16 @@ fn write_checked(
         ));
     }
     if !flag(m, "pull") {
-        edit::finish("source add", loaded, m, plan, result, io, warnings)?;
+        edit::finish(
+            "source add",
+            loaded,
+            m,
+            plan,
+            result,
+            io,
+            warnings,
+            checked.registry,
+        )?;
         return Ok(Status::Done);
     }
     let pull::AfterAdd {
@@ -866,7 +865,16 @@ fn write_checked(
     // The pull's report, then the add's summary, warnings and hints, as
     // ob source pull orders its own (STYLE S2).
     let mut edit = Output::default();
-    edit::finish("source add", loaded, m, plan, result, &mut edit, warnings)?;
+    edit::finish(
+        "source add",
+        loaded,
+        m,
+        plan,
+        result,
+        &mut edit,
+        warnings,
+        checked.registry,
+    )?;
     let (out, err) = edit.split();
     io.append(out);
     io.append(rendered);
@@ -945,12 +953,12 @@ fn unbound(
     Some(warning)
 }
 /// The context stored for `old`, the entry a replacement of the same
-/// OpenAPI kind replaces, when it is kept for the new entry (Decision 3):
+/// kind replaces, when it is kept for the new entry (Decision 3):
 /// with --keep-context, or when the answer at a terminal is yes. A dry run
 /// asks nothing, and without either the record is not read, as before.
-/// Under the OpenAPI kinds credentials are keyed by origin, so a newer
-/// description cannot carry one to a server it did not name, and a stored
-/// server or security choice it no longer offers is asked again. A record
+/// The kind guarantees that changing the data cannot redirect a credential
+/// from its bound destination, as the built-in OpenAPI kinds bind each
+/// credential to its origin (OA31-128). A record
 /// ob cannot read refuses the add when --keep-context asked to keep it, so
 /// nothing is written or removed; asked at a terminal, it is not kept, and
 /// removing it says why.

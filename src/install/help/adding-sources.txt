@@ -63,16 +63,18 @@ description: ob reads nothing behind an embedded document on its own, so
 bringing a new version in is your act, and ob source pull then pulls what
 it offers. Context stored for the source belongs to its exact entry, so a
 newer API description, which is new data, removes it, and the summary says
-so; whoever calls through the source acquires it again. For a built-in
-OpenAPI kind, which sends a credential only to its origin, ob asks at a
-terminal whether to keep it instead; --keep-context says yes in a script when
-the built-in kind stays the same.
+so; whoever calls through the source acquires it again. When the kind stays the same and guarantees that new data cannot
+redirect a stored credential from its bound destination, ob asks at a
+terminal whether to keep the record. --keep-context says yes in a script.
+For example, the built-in OpenAPI kinds bind each credential to its origin.
 
 When a refresh changes source or binding data, the report names bindings
 whose preflight newly asks for context and gives the ob context set command.
 This includes a dry run. ob compares what each entry would receive, including
 stored choices for its operations. The comparison makes no requests and asks
-no questions. When ob cannot compare the answers locally, it reports unknown.
+no questions. It skips sources whose calls a delegate carries, since the
+delegate acquires its own context. When ob cannot compare a built-in
+invoker's answers locally, it reports unknown.
 In JSON, contextChanges lists the source, operation, binding and status, plus
 the command when context is newly required.
 

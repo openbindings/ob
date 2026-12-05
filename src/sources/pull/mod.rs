@@ -267,7 +267,9 @@ pub(super) fn run(
         result.summary = summary;
         result.warnings = std::mem::take(&mut notes.warnings);
         let mut edit = Output::default();
-        edit::finish("pull", loaded, m, plan, result, &mut edit, warnings)?;
+        edit::finish(
+            "pull", loaded, m, plan, result, &mut edit, warnings, registry,
+        )?;
         let (out, err) = edit.split();
         io.append(out);
         io.append(rendered);

@@ -44,7 +44,9 @@ pub use exchange::{
     Bound, CONNECT_FAILED, Carried, Exchange, Hop, Response, field_display, may_ask, observe_call,
 };
 pub use input::{InputMismatch, Takes};
-pub use openapi_r3::{embedding_hint as openapi_embedding_hint, options as openapi_options};
+pub use openapi_r3::{
+    checks_written_data, embedding_hint as openapi_embedding_hint, options as openapi_options,
+};
 pub use provider::{
     BindingCheck, BindingProblem, CallEnd, CallHints, Carrier, Explained, Explanation, KindFailure,
     Provider, ProviderError, Rejected, Uncallable, Unchecked, explanation, invocation_error,
