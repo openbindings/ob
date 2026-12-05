@@ -72,6 +72,7 @@ struct Pulled {
 /// under; or with other data, which ob cannot read from the source's.
 enum ReAdd {
     From(String),
+    File,
     Data,
 }
 /// A titled alternative of the kind's source-data schema: its title, as
@@ -878,7 +879,17 @@ impl Command<'_> {
                 .and_then(|data| data.get("location"))
                 .and_then(JsonRef::as_str)
                 .filter(|location| from::KINDS.contains(&kind) && obi::is_url(location));
-            location.map_or(ReAdd::Data, |location| ReAdd::From(location.to_owned()))
+            match location {
+                Some(location) => ReAdd::From(location.to_owned()),
+                None if from::KINDS.contains(&kind)
+                    && data.is_some_and(|data| {
+                        data.get("document").is_some() && data.get("location").is_none()
+                    }) =>
+                {
+                    ReAdd::File
+                }
+                None => ReAdd::Data,
+            }
         });
         // A check reads the form the source's data takes; a run that writes
         // keeps the schemas of what it writes.

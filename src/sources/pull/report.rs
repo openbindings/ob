@@ -1337,6 +1337,9 @@ impl Steps {
                     "{what}; to see whether the description at its location now changes the source, re-add it from there with --dry-run:\n    {add} --from {} --replace --dry-run",
                     text::hint_url(location)
                 ),
+                ReAdd::File => format!(
+                    "{what}; to compare a newer copy of the description, re-add it from its file with --dry-run:\n    {add} --from '<file>' --replace --dry-run"
+                ),
                 ReAdd::Data => format!(
                     "{what}; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    {add} --kind {} --replace --data '<data>' --dry-run",
                     text::shell(&row.kind)

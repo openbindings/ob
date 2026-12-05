@@ -1689,8 +1689,8 @@ fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
 
 /// A passing check re-adds a source that holds a location from the
 /// description there, which --from fetches again, a location whose query
-/// messages hide as the placeholder; one with no location keeps the data's
-/// placeholder.
+/// messages hide as the placeholder; an embedded description with no
+/// location gets a file placeholder.
 #[test]
 fn a_passing_check_re_adds_a_located_source_from_its_location() {
     let work = Work::new();
@@ -1712,7 +1712,7 @@ fn a_passing_check_re_adds_a_located_source_from_its_location() {
         ),
         (
             None,
-            "to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add doc.obi.json api --kind local.openapi-3.1.r3 --replace --data '<data>' --dry-run\n",
+            "to compare a newer copy of the description, re-add it from its file with --dry-run:\n    ob source add doc.obi.json api --from '<file>' --replace --dry-run\n",
         ),
     ] {
         let mut args = add_from("doc.obi.json", "api", "api.yaml");
