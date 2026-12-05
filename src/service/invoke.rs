@@ -1,7 +1,7 @@
 use super::evaluator::Evaluator;
 use super::*;
 use crate::{
-    kinds::{self, Provider, Registry},
+    kinds::{self, Provider, Registry, Rejected},
     output::{Warning, display},
     validate,
 };
@@ -27,8 +27,10 @@ struct Options<'a> {
     inputs: Vec<String>,
     context: Option<&'a str>,
     frames: bool,
+    json: bool,
     /// Selected binding until the first caller-visible frame, including across retries.
     first_binding: Cell<Option<String>>,
+    selected_binding: Cell<Option<String>>,
     preflight: bool,
     yes: bool,
     /// Ask nothing, even at a terminal (choice 79).
@@ -51,7 +53,9 @@ impl<'a> Options<'a> {
             inputs: many("input"),
             context: m.get_one::<String>("context").map(String::as_str),
             first_binding: Cell::default(),
+            selected_binding: Cell::default(),
             frames: m.get_flag("frames"),
+            json: arg(m, "format") == "json",
             preflight: m.get_flag("preflight"),
             yes: m.get_flag("yes"),
             no_input: m.get_flag("no-input"),
@@ -115,6 +119,7 @@ impl<'a> Options<'a> {
             (self.yes && same_source, " --yes"),
             (self.no_input, " --no-input"),
             (self.frames, " --frames"),
+            (self.json, " -F json"),
             (self.preflight, " --preflight"),
         ] {
             if given {
@@ -209,14 +214,20 @@ pub(super) fn run(
                 }
                 result = INVOKE_DEADLINE.scope(
                     deadline.clone(),
-                    kinds::Exchange::observe(
-                        opts.may_ask(), call(&opts, &deadline, kinds, &control, warnings),
+                    kinds::observe_call(
+                        opts.may_ask(), None, call(&opts, &deadline, kinds, &control, warnings),
                     ),
                 ) => result,
             }
         })
         .map_err(|mut error| {
             error.frame.binding = opts.first_binding.take();
+            error.report.binding = opts.selected_binding.take();
+            error.report.may_have_taken_effect.get_or_insert(
+                deadline.opened.get()
+                    && !opts.preflight
+                    && !matches!(error.code.as_str(), "ERR_REFUSED" | "CONTEXT_REQUIRED"),
+            );
             error
         })
 }
@@ -272,6 +283,9 @@ async fn call(
         inputs = input::prepare(&opts.inputs, &op, inputs)
             .await
             .map_err(|mut e| {
+                if e.code.is_empty() {
+                    e.report.code = Some("OB_INPUT_UNREADABLE");
+                }
                 // A hint that says how to write the value is the next step already.
                 if e.code == "ERR_OPERATION_VALIDATION_FAILED" && e.hints.is_empty() {
                     e.hints.extend(input_hint(opts, &op));
@@ -319,6 +333,7 @@ async fn call(
                     store::CallLookup::Replaced(new) => {
                         proof = new.document;
                         kept = Some((new.key, new.found));
+                        opts.selected_binding.take();
                         opts.first_binding.take();
                         continue;
                     }
@@ -480,15 +495,13 @@ tokio::task_local! {
 
 /// The transport's question is part of the same terminal wait as a
 /// context challenge. Delegate queries outside invoke have no such clock.
-pub(crate) async fn confirm_redirect(question: &str) -> Result<bool> {
+pub(crate) async fn confirm_call(question: &str) -> Result<bool> {
     let deadline = INVOKE_DEADLINE.try_with(Rc::clone).ok();
     let _hold = deadline.as_deref().map(Deadline::hold);
     prompt::confirm(question, false).await
 }
 
-/// Whether the call has a deadline of its own, from --timeout, which then
-/// bounds each request of the built-in OpenAPI kinds in place of ob's
-/// limit on one. False outside ob invoke.
+/// Whether the caller supplied a deadline with --timeout.
 pub(crate) fn has_deadline() -> bool {
     INVOKE_DEADLINE
         .try_with(|deadline| deadline.end.get().is_some())
@@ -591,6 +604,7 @@ fn select<'a>(
             }
             error
         })?;
+    opts.selected_binding.set(Some(binding.key().to_owned()));
     if opts.frames {
         opts.first_binding.set(Some(binding.key().to_owned()));
     }
@@ -646,7 +660,6 @@ async fn execute(
     loop {
         held.carry(context.as_ref());
         let request = call.request(context.clone());
-        call.deadline.opened.set(true);
         let invocation = invoker
             .invoke(request, control.clone())
             .map_err(|e| Error::usage(e.to_string()))?;
@@ -658,23 +671,36 @@ async fn execute(
         )
         .map_err(|e| Error::usage(e.to_string()))?;
         let sent = input::Sent::new();
-        let (outcome, exchange) = kinds::Exchange::observe(opts.may_ask(), async {
-            kinds::Exchange::hold(context.as_ref().map(|ctx| ctx.value().value().clone()));
-            let outcome = crate::install::answer::run(
-                answer,
-                drive(invocation, &mut inputs, opts, op, warnings, &sent),
-            )
-            .await?;
-            Ok::<_, Error>((outcome, call.provider.exchange()))
-        })
+        let observed = invocation.control();
+        call.deadline.opened.set(true);
+        let (outcome, explanation) = kinds::observe_call(
+            opts.may_ask(),
+            context.as_ref().map(|ctx| ctx.value().value().clone()),
+            async {
+                let outcome = crate::install::answer::run(
+                    answer,
+                    drive(invocation, &mut inputs, opts, op, warnings, &sent),
+                )
+                .await?;
+                let end = kinds::CallEnd::Invocation {
+                    error: outcome.as_ref(),
+                    control: &observed,
+                };
+                let explanation = call.provider.explain(
+                    end,
+                    Some(&Advice {
+                        call,
+                        context: context.as_ref(),
+                    }),
+                );
+                Ok::<_, Error>((outcome, explanation))
+            },
+        )
         .await?;
         match outcome {
             None => {
-                if let Some(line) = exchange
-                    .as_ref()
-                    .and_then(kinds::Exchange::redirected_content)
-                {
-                    writeln!(crate::output::stderr(), "{line}")?;
+                if let Some(line) = explanation.note {
+                    writeln!(crate::output::stderr(), "{}", text::visible(&line))?;
                 }
                 return Ok(0);
             }
@@ -684,21 +710,31 @@ async fn execute(
                 let carrier = call.provider.carrier(&error);
                 let challenge = error.context_required().filter(|_| carrier.is_none());
                 if let Some(challenge) = challenge {
-                    let rejected = Call::rejected(exchange.as_ref());
+                    let rejected = explanation.rejected;
                     let next = call.acquire(&challenge, context.as_ref(), rejected, &mut held);
-                    context = Some(next.await?);
+                    context = Some(next.await.map_err(|mut e| {
+                        if e.code == error.code() {
+                            e.report.message = explanation.message;
+                            e.report.diagnostic = explanation.diagnostic;
+                            e.hints.extend(explanation.hints);
+                            e.report.kind_details.extend(
+                                explanation
+                                    .details
+                                    .iter()
+                                    .map(|line| text::visible(line).into_owned()),
+                            );
+                        }
+                        e
+                    })?);
                 } else {
-                    let explanation = (carrier.is_none())
-                        .then(|| call.explain(&error, context.as_ref(), &sent, exchange));
-                    let unsent = unreached(&error, explanation.as_ref());
+                    let unsent = explanation.unreached;
                     let mut err = terminal(
                         &error,
                         false,
                         true,
                         call,
                         carrier.as_ref(),
-                        explanation.as_ref(),
-                        call.provider.unmapped_status(&error),
+                        Some(&explanation),
                     );
                     // The binding's own refusal of a call that gave it
                     // nothing, where the operation needs something, not
@@ -712,17 +748,6 @@ async fn execute(
                     {
                         err.hints.extend(input_hint(opts, op));
                     }
-                    // ob's limit on a request ended the call, which a
-                    // deadline of the call's own replaces.
-                    let exchange = explanation.as_ref().and_then(|e| e.exchange.as_ref());
-                    if let Some(kinds::Bound::Request(_)) =
-                        exchange.and_then(kinds::Exchange::bound)
-                    {
-                        err.hints.push(LONGER.into());
-                    }
-                    err.hints
-                        .extend(call.elsewhere(explanation.as_ref(), context.as_ref()));
-                    err.hints.extend(call.fetched(explanation.as_ref()));
                     if unsent {
                         err.hints.extend(call.other_bindings(op, registry));
                     }
@@ -741,9 +766,6 @@ fn changes(place: &str) -> String {
         text::visible(place)
     )
 }
-/// The hint after a call ob's limit on a request ended.
-const LONGER: &str = "--timeout gives the call a deadline of its own, such as --timeout 2m, in place of ob's limit on a request";
-
 /// Whether the operation's input schema establishes that a call must give
 /// more than the empty object, which is what ob itself can tell of one that
 /// gave nothing (choice 77).
@@ -1093,12 +1115,8 @@ impl Held {
             return Unasked::Given;
         }
         // An answer that gives another value where the caller gave one
-        // changes the caller's choice. ob never changes what --context
-        // gives, a security alternative it elects included: the binding's
-        // challenge says what it accepts instead (OA31-100 step 4). Of what
-        // is stored, ob gives another value only where the kind can say
-        // what it replaced, as it can of a security alternative, and so
-        // answers nothing in place of a server.url that names none.
+        // changes the caller's choice. ob keeps explicit context and
+        // replaces a stored choice only if the kind can name it.
         if let Some(held) = &self.values
             && let Some(place) = changed(
                 held.value().value().view(),
@@ -1131,7 +1149,7 @@ impl Held {
         self.carried.iter().any(|c| same(c) == Some(true))
     }
     /// What the call holds, less the values at `places`, JSON Pointers
-    /// into it: credentials a server rejected, which ob reuses no more.
+    /// into it that the kind asked ob to set aside.
     /// Everything else stays, and an answer may give them anew.
     fn withhold(&mut self, places: &[String]) -> Result<()> {
         if let Some(values) = &self.values {
@@ -1151,7 +1169,7 @@ impl Held {
 }
 impl Call<'_> {
     /// A binding that could not reach its service, as what its kind
-    /// recorded of the call's requests shows ([unreached]), sent nothing,
+    /// reported when the call ended, sent nothing,
     /// so the same command through each of the operation's other bindings
     /// ob can invoke is a safe next try (the invoke page's Errors), once it
     /// leaves out what was given for this source: a hint for each.
@@ -1169,24 +1187,12 @@ impl Call<'_> {
             })
             .collect()
     }
-    /// Where a call that could make no connection may go instead: the
-    /// kind's words for the context that names another destination, and
-    /// how to give it. The one server a description declares can be wrong
-    /// or a placeholder, and its kind asks for nothing then. ob context set
-    /// replaces the stored object, so the hint names what it holds. None
-    /// when a proxy was to carry the call, whose connection it was, or when
-    /// the context the call carried, `context`, already names another
-    /// destination.
-    fn elsewhere(
-        &self,
-        explanation: Option<&kinds::Explanation>,
-        context: Option<&Context>,
-    ) -> Option<String> {
-        let hop = explanation?.unsent()?;
-        if hop.proxy.is_some() || self.provider.destination_given(context) {
+    /// How the caller can supply the kind's destination setting.
+    fn elsewhere(&self, context: Option<&Context>) -> Option<String> {
+        if self.provider.destination_given(context) {
             return None;
         }
-        let words = self.provider.destination().filter(|_| hop.unconnected())?;
+        let words = self.provider.destination()?;
         let how = match self.one_call() {
             Some(given) => format!("add it to {given}"),
             None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
@@ -1216,109 +1222,11 @@ impl Call<'_> {
         };
         Some(format!("if the service is elsewhere, give {words}: {how}"))
     }
-    /// The way on after the kind refused a call because its source holds
-    /// only a location, which the OpenAPI kinds read by dereferencing it
-    /// (OA31-011) and this adapter never does: the add with --from that
-    /// embeds the description, as ob source add and pull give it. None for
-    /// a document ob source add cannot write, read from standard input or
-    /// a URL.
-    fn fetched(&self, explanation: Option<&kinds::Explanation>) -> Option<String> {
-        let refusal = explanation?.refusal.as_ref()?;
-        if self.opts.doc == "-" || obi::is_url(self.opts.doc) {
-            return None;
-        }
-        let source = self.binding.source();
-        let data = source.data();
-        crate::sources::unfetched(
-            source.kind(),
-            &refusal.code,
-            data.as_ref().map(JsonValue::view),
-            |from| {
-                format!(
-                    "ob source add {} {}{from} --replace",
-                    text::hint_document(self.opts.doc),
-                    text::shell(self.binding.source_key())
-                )
-            },
-        )
-    }
     fn request(&self, context: Option<Context>) -> OperationRequest {
         let mut request =
             OperationRequest::binding(self.binding.document().clone(), self.binding.key());
         request.context = context;
         request
-    }
-    fn refusal_reason(
-        &self,
-        context: Option<&Context>,
-        check: kinds::RefusalCheck<'_>,
-    ) -> Option<kinds::KindRefusal> {
-        let mut request = BindingRequest::new(self.binding.document().clone(), self.binding.key());
-        request.context = context.cloned();
-        self.provider.refusal_reason(&request, check)
-    }
-    /// What the built-in kind that carried the call tells ob, through its
-    /// hooks, of the failure `error` carries nothing of the kind's own of:
-    /// what the call's requests showed, read as the call ends, and for a
-    /// refusal, its reason, asked for the call's `context` and the one input
-    /// value it sent, or none. A reason is about one value at most, so a
-    /// call that sent more is not asked about.
-    fn explain(
-        &self,
-        error: &InvocationError,
-        context: Option<&Context>,
-        sent: &input::Sent,
-        exchange: Option<kinds::Exchange>,
-    ) -> kinds::Explanation {
-        let mut explanation = kinds::Explanation {
-            exchange,
-            ..Default::default()
-        };
-        if error.code() == "ERR_REFUSED" && error.data().is_none() && sent.count() <= 1 {
-            explanation.refusal = self.refusal_reason(
-                context,
-                kinds::RefusalCheck::Invocation(sent.value(1).as_ref()),
-            );
-        } else if error.code() == "ERR_REFUSED"
-            && error.data().is_none()
-            && self.provider.one_value_per_call()
-        {
-            // A built-in kind that carries one input value per call refuses
-            // a second before anything is sent. ob sent them, so it says so.
-            explanation.refusal = Some(kinds::KindRefusal {
-                code: String::new(),
-                words: format!(
-                    "it takes one input value per call, and {} were given",
-                    sent.count()
-                ),
-            });
-        }
-        explanation
-    }
-    /// That the server rejected the credentials the call's last request
-    /// carried, when the built-in kind that carried it recorded that a
-    /// server answered a request that carried some and the call asks for
-    /// context again; and where the call's context held them, which ob no
-    /// longer reuses (I08, panel-ob ruling 5): a person then acquires other
-    /// credentials rather than entering the same ones. A request that
-    /// carried none rejected none (I09, I10). Read as the call ends.
-    fn rejected(exchange: Option<&kinds::Exchange>) -> Option<Rejected> {
-        let exchange = exchange?;
-        let hop = exchange.rejected()?;
-        let schemes: Vec<String> = (hop.credentials.iter())
-            .map(|carried| text::visible(&carried.scheme).into_owned())
-            .collect();
-        Some(Rejected {
-            said: exchange.status_line(format!(
-                "the server at {} rejected the credentials for {}, answering {}",
-                text::visible(&hop.origin),
-                text::series(&schemes, "and"),
-                hop.status?
-            )),
-            held: (hop.credentials.iter())
-                .filter_map(|carried| carried.context.clone())
-                .collect(),
-        })
     }
     /// What the call holds as it begins: `context`, unless a delegate
     /// carries it ([Held]).
@@ -1575,14 +1483,18 @@ impl Call<'_> {
                     let carrier = self.provider.carrier(&e);
                     let explanation =
                         if carrier.is_none() && e.code() == "ERR_REFUSED" && e.data().is_none() {
-                            self.refusal_reason(
-                                context.as_ref(),
-                                kinds::RefusalCheck::Preflight(control),
-                            )
-                            .map(|refusal| kinds::Explanation {
-                                refusal: Some(refusal),
-                                ..Default::default()
-                            })
+                            let mut request = BindingRequest::new(
+                                self.binding.document().clone(),
+                                self.binding.key(),
+                            );
+                            request.context = context.clone();
+                            Some(self.provider.explain(
+                                kinds::CallEnd::Preflight(&request, control),
+                                Some(&Advice {
+                                    call: self,
+                                    context: context.as_ref(),
+                                }),
+                            ))
                         } else {
                             None
                         };
@@ -1593,7 +1505,6 @@ impl Call<'_> {
                         self,
                         carrier.as_ref(),
                         explanation.as_ref(),
-                        self.provider.unmapped_status(&e),
                     ));
                 }
             };
@@ -1718,9 +1629,8 @@ impl Call<'_> {
         err.hint(action)
     }
     /// The call's answer when the binding asks for context ob cannot ask for.
-    /// `rejected` says the server rejected the credentials the call's last
-    /// request carried, when it did ([Call::rejected]): a reason, so a
-    /// detail line under the error (STYLE S2).
+    /// The provider's reason for rejecting the context, when known,
+    /// appears as a detail line under the error.
     fn missing(
         &self,
         ch: &ContextChallenge,
@@ -1732,7 +1642,7 @@ impl Call<'_> {
             id if id != "built-in" => self.delegate_hint(id),
             _ => {
                 let b_arg = (!self.opts.bindings.is_empty()).then(|| self.binding.key());
-                // After the server rejected the credentials, what the stored
+                // After the service rejected the context, what the stored
                 // object lacks of the challenge is not why the call failed,
                 // so the hint does not say it; what replacing the object
                 // drops it still says.
@@ -1752,7 +1662,7 @@ impl Call<'_> {
                     None => self.set_stores(replaced),
                 };
                 // Preflight answers from the context the call would get, so
-                // after the server rejected it, preflight finds nothing
+                // after the service rejected it, preflight finds nothing
                 // missing: the detail line says what to replace instead.
                 if rejected.is_some() {
                     supply
@@ -1786,14 +1696,8 @@ impl Call<'_> {
             |note| self.warnings.warn(note),
         )
     }
-    /// Say, once a call, when an answer ob gives from what it holds,
-    /// unasked, after a server rejected the credentials a request carried
-    /// (OA31-125), replaces a choice the context the attempt carried,
-    /// `carried`, made, such as the security alternative it elected: ob
-    /// changed it without asking. The kind names the choice, whose member
-    /// is its own. A choice stored for another operation, or for the
-    /// source, that this operation does not offer is no choice of this
-    /// call's, so nothing is said of it.
+    /// Say once when an answer ob gives without asking replaces a choice
+    /// this attempt carried. The kind names the choice.
     fn say_replaced(&self, carried: Option<&Context>, answer: &prompt::Answer) {
         let Some(carried) = carried.filter(|_| !self.replaced.get()) else {
             return;
@@ -1821,10 +1725,8 @@ impl Call<'_> {
     /// when a person gave any of it, storing adds it to what is stored for
     /// the source, as the challenge's schema describes it
     /// ([context::merged]): each challenge asks only for what its binding
-    /// lacks. `context`: what the attempt carried. `rejected`: the
-    /// credentials the call's last request carried, which a server
-    /// rejected ([Call::rejected]): ob reuses them no more, and says so
-    /// before it asks for others.
+    /// lacks. The provider names any carried context to set aside.
+    /// ob says why before asking for its replacement.
     async fn acquire(
         &self,
         ch: &ContextChallenge,
@@ -1835,7 +1737,7 @@ impl Call<'_> {
         let rejected = match rejected {
             Some(Rejected { said, held: places }) => {
                 held.withhold(&places)?;
-                Some(said)
+                Some(text::visible(&said).into_owned())
             }
             None => None,
         };
@@ -2028,12 +1930,33 @@ pub(crate) async fn refresh_preflight(
     }
 }
 
-/// Credentials a server rejected ([Call::rejected]).
-struct Rejected {
-    /// ob's words for it.
-    said: String,
-    /// Where the call's context held them, as JSON Pointers.
-    held: Vec<String>,
+struct Advice<'a> {
+    call: &'a Call<'a>,
+    context: Option<&'a Context>,
+}
+
+impl kinds::CallHints for Advice<'_> {
+    fn destination(&self) -> Option<String> {
+        self.call.elsewhere(self.context)
+    }
+    fn check_source(&self) -> String {
+        crate::sources::check_source_hint(self.call.opts.doc, self.call.binding.source_key())
+    }
+    fn add_source(&self) -> Option<String> {
+        let doc = self.call.opts.doc;
+        (doc != "-" && !obi::is_url(doc)).then(|| {
+            format!(
+                "ob source add {} {}",
+                text::hint_document(doc),
+                text::shell(self.call.binding.source_key())
+            )
+        })
+    }
+    fn source_location(&self, member: &str) -> Option<String> {
+        let data = self.call.binding.source().data()?;
+        let location = data.get(member)?.as_str()?;
+        obi::is_url(location).then(|| text::hint_url(location).into_owned())
+    }
 }
 /// What ob holds makes of a challenge, unasked ([Call::unasked]).
 enum Unasked {
@@ -2150,9 +2073,7 @@ impl Replaced {
 /// carrying the call to a delegate, which `carrier` names, names the
 /// delegate's own binding, whose kind gave the explanation. `opened`: the
 /// call itself had opened, so one that did not complete may have taken
-/// effect, which ob's sentence says. `unmapped`: `e` is the built-in kind's
-/// code for a status the binding does not map
-/// ([kinds::Provider::unmapped_status]).
+/// effect, which ob's sentence says.
 fn terminal(
     e: &InvocationError,
     preflight: bool,
@@ -2160,20 +2081,19 @@ fn terminal(
     call: &Call<'_>,
     carrier: Option<&kinds::Carrier>,
     explanation: Option<&kinds::Explanation>,
-    unmapped: bool,
 ) -> Error {
     let (b, explanation) = match carrier {
         Some(c) => (c.subject.as_str().into(), c.explanation.as_ref()),
         None => (text::visible(call.binding.key()), explanation),
     };
-    // A status the binding does not map, which the service answered: ob
-    // says what happened, and nothing of effects (AL-048).
-    let answered = (carrier.is_none() && !preflight && unmapped)
-        .then(|| explanation?.unmapped_answer(e))
-        .flatten();
+    let answered = explanation
+        .and_then(|e| e.outcome.as_deref())
+        .filter(|_| carrier.is_none() && !preflight);
     let (status, sentence) = match e.code() {
         _ if let Some(answered) = &answered => (1, text::visible(answered).into_owned()),
-        _ if unreached(e, explanation) => (2, format!("{b} could not reach its service")),
+        _ if explanation.is_some_and(|e| e.unreached) => {
+            (2, format!("{b} could not reach its service"))
+        }
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
         "ERR_CANCELLED" => (
@@ -2200,7 +2120,7 @@ fn terminal(
         sentence
     };
     let relayed = (e.data().and_then(|d| d.view().as_str().map(str::to_owned)))
-        .or_else(|| explanation?.words(e))
+        .or_else(|| explanation?.words.clone().filter(|_| e.data().is_none()))
         .filter(|_| answered.is_none());
     let message = match relayed {
         Some(relayed) => format!("{sentence}: {}", text::visible(&relayed)),
@@ -2212,36 +2132,26 @@ fn terminal(
         None => message,
     };
     let mut error = Error::new(status, e.code(), message);
-    if carrier.is_none()
-        && let Some(refusal) = explanation.and_then(|e| e.refusal.as_ref())
+    if let Some(why) = explanation
+        && carrier.is_none()
     {
-        error.hints.extend(crate::sources::absent_target_hint(
-            &refusal.code,
-            call.opts.doc,
-            call.binding.source_key(),
-        ));
+        error.report.message.clone_from(&why.message);
+        error.report.diagnostic.clone_from(&why.diagnostic);
+        error.hints.extend(why.hints.iter().cloned());
     }
+    error.report.may_have_taken_effect = Some(opened && status == 1);
     error.frame.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
-    // The content of the response the call ended on, which the kind gave
-    // ob alone (OA31-134): below the message, never in a frame, and shown
-    // as text, its controls escaped (STYLE S4).
-    let content = explanation.and_then(|explanation| explanation.content(e));
-    error
-        .details
-        .extend(content.map(|line| text::visible(&line).into_owned()));
+    if let Some(why) = explanation {
+        error.report.kind_details.extend(
+            why.details
+                .iter()
+                .map(|line| text::visible(line).into_owned()),
+        );
+    }
     error
 }
-/// Whether the call ending with `e` could not reach its service, so it sent
-/// nothing: what its kind told ob of it shows that none of the call's
-/// requests was sent. A refusal says so already, and a challenge or a
-/// cancellation is no failure to reach.
-fn unreached(e: &InvocationError, explanation: Option<&kinds::Explanation>) -> bool {
-    !matches!(
-        e.code(),
-        "ERR_REFUSED" | "CONTEXT_REQUIRED" | "ERR_CANCELLED"
-    ) && explanation.and_then(kinds::Explanation::unsent).is_some()
-}
+
 async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     invocation: Invocation<F>,
     inputs: &mut [input::Input],

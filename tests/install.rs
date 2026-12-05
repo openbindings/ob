@@ -2264,7 +2264,7 @@ fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
     assert!(stderr.starts_with(cause), "{stderr}");
     assert!(
         stderr.ends_with(
-            " answered with status 500: the final status 500 is not a 2xx, and the binding's failure lists no key for it (OA31-117) (openbindings.openapi.status)\n\
+            " answered with status 500: The final status 500 is not a 2xx, and the binding's failure lists no key for it (OA31-117). (openbindings.openapi.status)\n\
              hint: ob delegate list shows registration d_0001\n"
         ),
         "{stderr}"
@@ -2305,7 +2305,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
         let head = format!("error: {sentence} through delegate d_0001: its {op} call failed: ");
         assert!(stderr.starts_with(&head), "{stderr}");
         assert!(
-            stderr.ends_with(" answered with status 500: the final status 500 is not a 2xx, and the binding's failure lists no key for it (OA31-117) (openbindings.openapi.status)\n"),
+            stderr.ends_with(" answered with status 500: The final status 500 is not a 2xx, and the binding's failure lists no key for it (OA31-117). (openbindings.openapi.status)\n"),
             "{stderr}"
         );
     };
@@ -4496,6 +4496,7 @@ fn the_output_topic_names_where_the_report_schemas_are() {
             "delegate-list.json",
             "delegate.json",
             "fmt.json",
+            "invoke-error.json",
             "kind.json",
             "merge.json",
             "source-add.json",

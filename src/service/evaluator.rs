@@ -1,7 +1,7 @@
 //! The SDK withholds a rejected output at the operation boundary. Word
 //! its enum problems while the default evaluator still has the value.
 //! Only the masked message survives in the invocation's local evidence.
-use crate::{json::quoted, kinds::Exchange, output};
+use crate::{json::quoted, kinds::field_display, output};
 use openbindings::{
     Detail, EvaluationRequest, JsonRef, JsonValue, Operation, PreparationFailure,
     PreparationLimits, SchemaEvaluator, SchemaOrigin, SchemaRoot, SchemaValidator, ValueOutcome,
@@ -57,9 +57,7 @@ impl SchemaValidator for Validator {
             && let ValueOutcome::Fails { problems, .. } = &mut result
         {
             let show = std::cell::OnceCell::new();
-            describe_enums(problems, value, &|s| {
-                show.get_or_init(Exchange::field_display)(s)
-            });
+            describe_enums(problems, value, &|s| show.get_or_init(field_display)(s));
         }
         result
     }

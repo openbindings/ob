@@ -651,9 +651,9 @@ fn live_refusal_uses_the_actual_input_and_keeps_portable_error_data_empty() {
 }
 
 /// A binding takes one input value a call; a second is refused before
-/// anything is sent, and ob says so, with how many were given.
+/// anything is sent, and ob shows the reason from the actual attempt.
 #[test]
-fn a_second_input_value_is_refused_with_its_count() {
+fn a_second_input_value_is_refused_with_its_reason_and_class() {
     let work = Work::new();
     let doc = document(
         KIND_31,
@@ -675,8 +675,99 @@ fn a_second_input_value_is_refused_with_its_count() {
     let result = work.run(&args, 3);
     assert_eq!(
         notes(&result),
-        "using binding read.http\nerror: read.http refused the call: it takes one input value per call, and 2 were given (ERR_REFUSED)\n"
+        "using binding read.http\nerror: read.http refused the call: second-input: The call received a second input value. Supply at most one value (OA31-037). (ERR_REFUSED)\n  refusal class: cannotBeSent\n"
     );
+}
+
+#[test]
+fn invoke_reports_all_five_refusal_classes_and_preflight_uses_its_prediction() {
+    let work = Work::new();
+    let api = |version| json!({"document":api(version,"http://127.0.0.1",json!({"/read":{"get":get()}}))});
+    for (source, path, input, class, reason) in [
+        (json!({}), "/read", None, "notValid", "document-required"),
+        (api("3.1.2"), "/missing", None, "unusable", "target-absent"),
+        (
+            api("3.0.4"),
+            "/read",
+            None,
+            "excluded",
+            "unqualified-description",
+        ),
+        (
+            api("3.1.2"),
+            "/read",
+            Some("1"),
+            "cannotBeSent",
+            "input-not-native",
+        ),
+        (
+            json!({"location":"https://example.invalid/api"}),
+            "/read",
+            None,
+            "notSupported",
+            "document-retrieval-unimplemented",
+        ),
+    ] {
+        work.file(
+            "doc",
+            document(KIND_31, source, json!({"method":"get","path":path})).to_string(),
+        );
+        for preflight in [false, true] {
+            let mut args = vec!["invoke", "doc", "read", "-Fjson"];
+            if preflight {
+                args.push("--preflight");
+            } else {
+                args.push("--frames");
+            }
+            if let Some(value) = input {
+                if preflight {
+                    continue;
+                }
+                args.extend(["--input", value]);
+            }
+            let output = work.run(&args, 3);
+            let report: Value =
+                serde_json::from_str(notes(&output).lines().last().unwrap()).unwrap();
+            assert_eq!(
+                report["diagnostic"],
+                json!({"kind":KIND_31,"class":class,"reason":format!("openbindings.openapi.{reason}")})
+            );
+            assert_eq!(report["code"], "ERR_REFUSED");
+            assert_eq!(report["mayHaveTakenEffect"], false);
+            assert_eq!(report["binding"], "read.http");
+            if preflight {
+                assert!(output.stdout.is_empty());
+            } else {
+                assert_eq!(
+                    std::str::from_utf8(&output.stdout).unwrap(),
+                    "{\"kind\":\"error\",\"binding\":\"read.http\",\"error\":{\"code\":\"ERR_REFUSED\"}}\n"
+                );
+            }
+        }
+    }
+    work.file(
+        "doc",
+        document(
+            KIND_30,
+            api("3.0.4"),
+            json!({"method":"get","path":"/missing"}),
+        )
+        .to_string(),
+    );
+    let edition = work.run(&["invoke", "doc", "read", "-Fjson"], 3);
+    let report: Value = serde_json::from_str(notes(&edition).lines().last().unwrap()).unwrap();
+    assert_eq!(report["diagnostic"]["kind"], KIND_30);
+    let malformed = work.run(
+        &[
+            "invoke", "doc", "read", "--input", "{", "--frames", "-Fjson",
+        ],
+        2,
+    );
+    assert!(malformed.stdout.is_empty());
+    let report: Value = serde_json::from_str(notes(&malformed).lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "OB_INPUT_UNREADABLE");
+    assert_eq!(report["mayHaveTakenEffect"], false);
+    assert!(report.get("diagnostic").is_none());
 }
 
 // The listener never forwards a request. It records the received request
@@ -1672,7 +1763,7 @@ fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
     let called = work.run(&["invoke", "doc.obi.json", "read"], 3);
     assert!(
         notes(&called).contains(&format!(
-            "Supply the original document bytes through the host or embed the document beside location. (ERR_REFUSED)\n{fetch}"
+            "Supply the original document bytes through the host or embed the document beside location. (ERR_REFUSED)\n  refusal class: notSupported\n{fetch}"
         )),
         "{}",
         notes(&called)

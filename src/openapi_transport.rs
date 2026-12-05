@@ -1,5 +1,5 @@
 use crate::{
-    kinds::{Bound, CONNECT_FAILED, Carried, Exchange, Hop, Response, credential_parts},
+    kinds::{Bound, CONNECT_FAILED, Carried, Exchange, Hop, credential_parts},
     network::{
         self,
         proxy::{self, Route},
@@ -8,7 +8,7 @@ use crate::{
 };
 use dynamic_openapi_client_reqwest::{Client, ClientBuilder, advanced};
 use openbindings_openapi::{
-    Cancellation, Diagnostic, Outcome, ResponseDiagnostics, Transport,
+    Cancellation, Diagnostic, Outcome, Transport,
     diagnostics::{Code, DiagnosticReason, LimitKind},
     transport::{BodyState, DispatchEvidence, PreparedRequest},
 };
@@ -173,10 +173,6 @@ impl Transport for Native {
             builder,
         ))
     }
-
-    fn diagnose(&self, response: &ResponseDiagnostics<'_>) {
-        diagnose(response);
-    }
 }
 
 /// Where the OpenAPI kinds' context keeps credentials (OA31-126): every
@@ -186,32 +182,6 @@ const CREDENTIALS: &str = "/credentials";
 fn record_request(request: &PreparedRequest, url: &Url, hop: Hop) {
     let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
     Exchange::record_request(hop, request.method().as_str(), path, CREDENTIALS);
-}
-
-/// Keep the diagnostics of the response a call ends on, which the adapter
-/// gives ob alone when the call ends with its code for a status the
-/// binding does not map, or for a response that cannot become a value
-/// (OA31-134), for ob's message about the call ([Exchange::diagnose]),
-/// with every credential the call's context holds masked. A 407 that came
-/// through a proxy is the proxy's: ob names the proxy it sent the request
-/// through, as it decides one for each request.
-pub(crate) fn diagnose(response: &ResponseDiagnostics<'_>) {
-    let proxy = (response.status() == 407)
-        .then(|| proxy::route(response.origin()).ok())
-        .flatten()
-        .and_then(|route| match route {
-            Route::Proxy(endpoint) => Some(endpoint.authority().to_owned()),
-            Route::Direct => None,
-        });
-    Exchange::diagnose(Response {
-        origin: response.origin(),
-        status: response.status(),
-        reason: response.reason(),
-        retry_after: response.retry_after(),
-        content: response.content(),
-        proxy,
-        credentials: Some(CREDENTIALS),
-    });
 }
 
 /// Note what a request carries that no diagnostics ob shows may repeat:
@@ -364,7 +334,7 @@ async fn confirm_redirect(previous: &str, origin: &str) -> Option<String> {
     let question = format!(
         "The earlier request to {previous} was already sent. Resend its body to {origin}? [y/N] "
     );
-    match service::confirm_redirect(&question).await {
+    match service::confirm_call(&question).await {
         Ok(true) => None,
         Ok(false) => Some(format!("redirect of the request body was declined; {sent}")),
         Err(_) => Some(format!(
@@ -587,10 +557,6 @@ mod tests {
                 outcome
             })
         }
-
-        fn diagnose(&self, response: &ResponseDiagnostics<'_>) {
-            diagnose(response);
-        }
     }
 
     /// A call through the adapter that ends with its code for a status no
@@ -641,6 +607,7 @@ mod tests {
                 let invocation = (provider.invoker().unwrap())
                     .invoke(request, CancellationToken::new())
                     .unwrap();
+                let observed = invocation.control();
                 let (mut input, mut output) = invocation.split();
                 input.close();
                 let mut error = None;
@@ -649,7 +616,14 @@ mod tests {
                         error = Some(e);
                     }
                 }
-                (error.unwrap(), Exchange::current().unwrap())
+                let why = provider.explain(
+                    crate::kinds::CallEnd::Invocation {
+                        error: error.as_ref(),
+                        control: &observed,
+                    },
+                    None,
+                );
+                (error.unwrap(), why)
             })
         };
         let echo = br#"{"title":"Unavailable","auth":"Bearer tok-1\/2",
@@ -660,13 +634,17 @@ mod tests {
             ("openbindings.openapi.status", true)
         );
         assert_eq!(
-            exchange.said().as_deref(),
+            exchange.words.as_deref(),
             Some(
-                "GET /read?key=<masked>: https://api.test answered with status 503, Retry-After: 7: the final status 503 is not a 2xx, and the binding's failure lists no key for it (OA31-117)"
+                "GET /read?key=<masked>: https://api.test answered with status 503, Retry-After: 7: The final status 503 is not a 2xx, and the binding's failure lists no key for it (OA31-117)."
             )
         );
         assert_eq!(
-            exchange.content().as_deref(),
+            exchange
+                .details
+                .iter()
+                .find(|s| s.starts_with("content:"))
+                .map(String::as_str),
             Some(
                 r#"content: {"title":"Unavailable","auth":"<masked>", "url":"https://api.test/read?key=<masked>","key":"<masked>"}"#
             )
@@ -677,7 +655,11 @@ mod tests {
             ("openbindings.openapi.response", true)
         );
         assert_eq!(
-            exchange.content().as_deref(),
+            exchange
+                .details
+                .iter()
+                .find(|s| s.starts_with("content:"))
+                .map(String::as_str),
             Some(r#"content: {"auth":"<masked>""#)
         );
     }
@@ -727,7 +709,8 @@ mod tests {
             let invocation = (provider.invoker().unwrap())
                 .invoke(request, CancellationToken::new())
                 .unwrap();
-            let (mut input, mut output) = invocation.split();
+            let observed = invocation.control();
+                let (mut input, mut output) = invocation.split();
             let value = openbindings::JsonValue::parse(
                 r#"{"header":{"Api-Key":"discourse-key-0123","Tag":"abc def"},"cookie":{"session":"s3ss10n-value"},
                     "query":{"filter":"status:open now","page":"1"},"body":{"order":"A-17-long"}}"#,
@@ -735,12 +718,19 @@ mod tests {
             .unwrap();
             input.send(value).await.unwrap();
             input.close();
-            while output.next().await.is_some() {}
-            Exchange::current().unwrap()
+            let mut error = None;
+            while let Some(event) = output.next().await {
+                if let openbindings_invocation::OutputEvent::Error(e) = event { error = Some(e); }
+            }
+            provider.explain(crate::kinds::CallEnd::Invocation {error: error.as_ref(), control: &observed}, None)
         })
         .await;
         assert_eq!(
-            exchange.content().as_deref(),
+            exchange
+                .details
+                .iter()
+                .find(|s| s.starts_with("content:"))
+                .map(String::as_str),
             Some(
                 r#"content: {"key":"<masked>","tag":"abc def","session":"<masked>","filter":"<masked>","raw":"<masked>","page":"1","body":"order A-17-long","type":"application/json"}"#
             )

@@ -4,7 +4,7 @@
 pub(crate) mod job_contract;
 use crate::{
     install::bridge::Task,
-    kinds::{Exchange, Hop, KindRefusal, Provider, Registry},
+    kinds::{CallEnd, Explanation, Provider, Registry},
 };
 use openbindings::JsonValue;
 use openbindings_invocation::{
@@ -32,7 +32,7 @@ pub(crate) struct Local {
     /// Whether the built-in kind's own calls execute what their data names.
     pub executes: bool,
     /// What its transport recorded of the requests of the last call.
-    pub record: Rc<RefCell<Exchange>>,
+    pub record: Rc<RefCell<Explanation>>,
 }
 impl Local {
     fn context(
@@ -71,41 +71,12 @@ pub(crate) fn registry(local: Local) -> Registry {
             .with_checker(local.clone())
             .with_puller(local.clone(), 0)
             .with_invoker(local, 0)
-            .with_refusal_reason(Rc::new(refusal))
-            .with_exchange(Rc::new(move || Some(record.borrow().clone()))),
+            .with_explanation(Rc::new(move |end, _| match end {
+                CallEnd::Invocation { .. } => record.borrow().clone(),
+                CallEnd::Preflight(..) => Explanation::default(),
+            })),
     );
     registry
-}
-/// A request to the delegate as the kind's transport records it.
-fn hop(status: Option<u16>) -> Hop {
-    Hop {
-        origin: "http://127.0.0.1:9".into(),
-        status,
-        dispatched: status.is_some(),
-        failure: status
-            .is_none()
-            .then(|| "connection or TLS establishment failed".to_owned()),
-        bound: None,
-        credentials: Vec::new(),
-        proxy: None,
-    }
-}
-/// Why the built-in kind refused a call through a delegate's binding whose
-/// data is `refused`, which its error carries nothing of: what a kind says
-/// through ob's hook, given the one value the call sent, or none.
-fn refusal(request: &BindingRequest, check: crate::kinds::RefusalCheck<'_>) -> Option<KindRefusal> {
-    let crate::kinds::RefusalCheck::Invocation(sent) = check else {
-        return None;
-    };
-    let binding = request.interface.binding(&request.binding)?;
-    (binding.data()?.view().as_str()? == "refused").then(|| KindRefusal {
-        code: "test.refused".into(),
-        words: match sent {
-            Some(_) => "the test transport carries no value",
-            None => "the test transport carries no call without a value",
-        }
-        .to_owned(),
-    })
 }
 fn exact(v: Value) -> JsonValue {
     JsonValue::parse(v.to_string()).unwrap()
@@ -187,7 +158,7 @@ impl BindingInvoker for Local {
         Box::pin(async move {
             self.calls.set(self.calls.get() + 1);
             // A call that sends no request records none.
-            *self.record.borrow_mut() = Exchange::default();
+            *self.record.borrow_mut() = Explanation::default();
             assert!(r.context.is_none(), "transport received caller context");
             let binding = r.interface.binding(&r.binding).unwrap();
             let call = binding.data().unwrap();
@@ -284,20 +255,31 @@ impl BindingInvoker for Local {
                 "fail" => return Err(InvocationError::execution_failed()),
                 // A refusal that carries nothing: the kind says why through
                 // ob's hook.
-                "refused" => return Err(InvocationError::refused()),
+                "refused" => {
+                    self.record.borrow_mut().words = Some(
+                        if io.next().await.is_some() {
+                            "the test transport carries no value"
+                        } else {
+                            "the test transport carries no call without a value"
+                        }
+                        .to_string(),
+                    );
+                    return Err(InvocationError::refused());
+                }
                 // Failures that carry nothing, which what the kind's
                 // transport recorded says: nothing listens where the
                 // delegate should be, or the delegate answered unusably.
                 "unsent" => {
-                    *self.record.borrow_mut() = Exchange {
-                        hops: vec![hop(None)],
+                    *self.record.borrow_mut() = Explanation {
+                        unreached: true, words: Some("nothing was sent to http://127.0.0.1:9: connection or TLS establishment failed".into()),
                         ..Default::default()
                     };
                     return Err(InvocationError::execution_failed());
                 }
                 "answered" => {
-                    *self.record.borrow_mut() = Exchange {
-                        hops: vec![hop(Some(500))],
+                    *self.record.borrow_mut() = Explanation {
+                        service_answered: true,
+                        words: Some("http://127.0.0.1:9 answered with status 500".into()),
                         ..Default::default()
                     };
                     return Err(InvocationError::new("test.status", None).unwrap());

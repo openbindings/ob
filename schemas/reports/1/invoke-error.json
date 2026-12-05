@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob invoke error, format version 1",
+  "type": "object",
+  "required": ["formatVersion", "code", "message", "mayHaveTakenEffect"],
+  "properties": {
+    "formatVersion": { "const": 1 },
+    "code": { "type": "string", "minLength": 1 },
+    "message": { "type": "string" },
+    "binding": { "type": "string" },
+    "mayHaveTakenEffect": { "type": "boolean" },
+    "details": { "type": "array", "items": { "type": "string" } },
+    "diagnostic": {
+      "description": "Local facts from the provider. Its kind defines the other members.",
+      "type": "object",
+      "required": ["kind"],
+      "properties": { "kind": { "type": "string" } }
+    }
+  }
+}

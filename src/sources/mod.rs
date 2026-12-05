@@ -40,16 +40,20 @@ pub(crate) fn absent_target_hint(code: &str, document: &str, source: &str) -> Op
     if code != "openbindings.openapi.target-absent" {
         return None;
     }
+    Some(check_source_hint(document, source))
+}
+
+pub(crate) fn check_source_hint(document: &str, source: &str) -> String {
     let (local, document) = if obi::is_url(document) {
         ("with a local copy, ", "-")
     } else {
         ("", document)
     };
-    Some(format!(
+    format!(
         "{local}ob source pull {} {} --check shows proposals and unmatched bindings",
         hint_document(document),
         text::shell(source)
-    ))
+    )
 }
 
 #[derive(Debug)]

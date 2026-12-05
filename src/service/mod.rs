@@ -9,7 +9,7 @@ mod fetch;
 pub(crate) use fetch::{openapi_r3_route, openapi_route};
 mod input;
 mod invoke;
-pub(crate) use invoke::{ContextNeed, confirm_redirect, has_deadline, refresh_preflight};
+pub(crate) use invoke::{ContextNeed, confirm_call, has_deadline, refresh_preflight};
 mod oauth;
 pub(crate) mod prompt;
 mod references;
@@ -85,7 +85,11 @@ fn finish(
 ) -> io::Result<u8> {
     match result {
         Ok(status) => Ok(status),
-        Err(error) => error.print(id == CommandId::Invoke && m.get_flag("frames"), warnings),
+        Err(error) => error.print(
+            id == CommandId::Invoke && m.get_flag("frames"),
+            id == CommandId::Invoke && arg(m, "format") == "json",
+            warnings,
+        ),
     }
 }
 
@@ -96,11 +100,43 @@ pub(crate) struct Error {
     pub details: Vec<String>,
     pub hints: Vec<String>,
     frame: Box<ErrorFrame>,
+    report: Box<ReportFacts>,
 }
 #[derive(Default)]
 struct ErrorFrame {
     data: Option<openbindings::JsonValue>,
     binding: Option<String>,
+}
+/// Local facts for ob's stderr report, independent of the portable frame.
+#[derive(Default)]
+struct ReportFacts {
+    kind_details: Vec<String>,
+    code: Option<&'static str>,
+    message: Option<String>,
+    binding: Option<String>,
+    may_have_taken_effect: Option<bool>,
+    diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InvokeErrorReport<'a> {
+    format_version: u8,
+    code: &'a str,
+    message: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binding: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    details: &'a [String],
+    may_have_taken_effect: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<&'a serde_json::Map<String, serde_json::Value>>,
+}
+
+pub(crate) fn invoke_usage(usage: crate::syntax::Usage) -> io::Result<u8> {
+    let mut error = Error::usage(usage.message);
+    error.hints.extend(usage.hint);
+    error.print(false, true, &Warnings::default())
 }
 fn binding_member(key: Option<&str>) -> String {
     key.map(|key| format!(",\"binding\":{}", quoted(key)))
@@ -116,6 +152,7 @@ impl Error {
             details: vec![],
             hints: vec![],
             frame: Box::default(),
+            report: Box::default(),
         }
     }
     fn usage(message: impl Into<String>) -> Self {
@@ -125,7 +162,7 @@ impl Error {
         self.hints.push(hint.into());
         self
     }
-    fn print(self, frames: bool, warnings: &Warnings) -> io::Result<u8> {
+    fn print(self, frames: bool, json: bool, warnings: &Warnings) -> io::Result<u8> {
         // Made first, as a warning may be about it.
         let mut frame = Vec::new();
         if frames && !self.code.is_empty() {
@@ -166,7 +203,40 @@ impl Error {
         {
             details.push(obi::reason(error));
         }
-        if !self.message.is_empty() {
+        if json && self.status != 0 {
+            for hint in self.hints {
+                output::diagnostic(&mut err, "hint", hint)?;
+            }
+            let code = if self.code.is_empty() {
+                self.report.code.unwrap_or(if self.status == 2 {
+                    "OB_USAGE"
+                } else {
+                    "OB_INVOKE_FAILED"
+                })
+            } else {
+                &self.code
+            };
+            let report = InvokeErrorReport {
+                format_version: 1,
+                details: &details,
+                code,
+                message: self
+                    .report
+                    .message
+                    .as_deref()
+                    .unwrap_or(if self.message.is_empty() {
+                        "The call's output could not be delivered."
+                    } else {
+                        &self.message
+                    }),
+                binding: self.report.binding.as_deref(),
+                may_have_taken_effect: self.report.may_have_taken_effect.unwrap_or(false),
+                diagnostic: self.report.diagnostic.as_ref(),
+            };
+            let line = serde_json::to_string(&report)?;
+            writeln!(err, "{}", text::displayed(&line).0)?;
+        } else if !self.message.is_empty() {
+            details.extend(self.report.kind_details);
             let line = output::error_line(&self.message, &self.code);
             output::message(&mut err, "error", line, &details, &self.hints)?;
         }

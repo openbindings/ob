@@ -187,7 +187,8 @@ fn query_shapes() {
         3,
     )
     .says(&["explode: true"]);
-    call(&j, "filter", &["--input", "{}", "--input", "{}"], 3).says(&["one input", "2"]);
+    call(&j, "filter", &["--input", "{}", "--input", "{}"], 3)
+        .says(&["second-input", "cannotBeSent"]);
     j.finish();
 }
 
@@ -284,7 +285,11 @@ fn selected_success_media() {
     );
     let refused = call(&j, "stream", &[], 1);
     assert!(refused.out.is_empty());
-    refused.says(&[r#"answered with status 200: the response media type "application/x-ndjson" does not match the binding's responseMedia "application/json""#, "openbindings.openapi.response"]);
+    refused.says(&[
+        "answered with status 200",
+        "its media type does not match the binding's responseMedia",
+        "openbindings.openapi.response",
+    ]);
     j.finish();
 }
 

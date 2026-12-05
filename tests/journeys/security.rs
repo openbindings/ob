@@ -377,10 +377,17 @@ fn combined_credentials() {
         start(),
         Reply::new(302, "").field("Location", format!("{}/finish?serial={QUERY}", archive.url)),
     );
-    call(&j, "press", &[], 1).says(&[&format!(
-        "answered with status 302: a redirect to {} would carry the query credential",
-        archive.url
-    )]);
+    let refused = call(&j, "press", &["-Fjson"], 1);
+    let report: serde_json::Value =
+        serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["diagnostic"]["status"], 302);
+    assert_eq!(report["diagnostic"]["redirectOrigin"], archive.url);
+    assert!(
+        report["message"]
+            .as_str()
+            .unwrap()
+            .contains("would carry a credential")
+    );
     api_host.expect(
         start(),
         Reply::new(

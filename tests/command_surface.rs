@@ -12,6 +12,25 @@ fn ob() -> Command {
 }
 
 #[test]
+fn invoke_accepts_the_report_format_in_each_spelling_even_on_usage_failure() {
+    for format in [vec!["-F", "json"], vec!["-Fjson"], vec!["--format=json"]] {
+        let output = ob()
+            .arg("invoke")
+            .args(format)
+            .arg("--unknown-flag")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let err = String::from_utf8(output.stderr).unwrap();
+        let report: serde_json::Value = serde_json::from_str(err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "OB_USAGE");
+        assert_eq!(report["mayHaveTakenEffect"], false);
+        assert!(report.get("diagnostic").is_none());
+    }
+}
+
+#[test]
 fn help_and_version_work_without_a_document() {
     // Command help carries a usage line; a help topic is prose and does not.
     for (args, usage) in [
@@ -622,19 +641,6 @@ fn usage_errors_are_obs_own_lines() {
             vec!["show", "x", "y", "json"],
             "error: ob show takes no further argument \"json\"\nhint: did you mean -F json?\n",
         ),
-        // Choice 76: ob invoke has no format to choose.
-        (
-            vec!["invoke", "x", "createTask", "-F", "json"],
-            "error: ob invoke takes no -F option\nhint: ob invoke prints JSON values; --frames prints every frame of the call\n",
-        ),
-        (
-            vec!["invoke", "x", "-Fjson", "createTask"],
-            "error: ob invoke takes no -F option\nhint: ob invoke prints JSON values; --frames prints every frame of the call\n",
-        ),
-        (
-            vec!["invoke", "x", "createTask", "--format=json"],
-            "error: ob invoke takes no --format option\nhint: ob invoke prints JSON values; --frames prints every frame of the call\n",
-        ),
         (
             vec!["context", "set", "x", "s", "-", "-F", "json"],
             "error: ob context set takes no -F option\nhint: ob context set --help shows the syntax\n",
@@ -893,8 +899,8 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         // fact of the result (choice 76), nor words it holds in other members
         // (choice 77).
         "JSON carries every fact the text shows, though not words ob derives from members it \
-         holds whole, such as a pull row's summary of a proposal: each report's warnings array \
-         holds every warning: line the run printed, its message and, indented below it in \
+         holds whole, such as a pull row's summary of a proposal. Each stdout report's warnings array \
+         holds every warning: line it printed, its message and, indented below it in \
          text, its details.",
         "When a capped warning lists more than eleven like details, text shows the first ten \
          and how many more there are. JSON lists every detail.",
@@ -1188,6 +1194,12 @@ fn a_completion_script_describes_an_option_as_its_page_does() {
     };
     let (zsh, fish) = (completion("zsh"), completion("fish"));
     for (command, option, zsh_text, fish_text) in [
+        (
+            "invoke",
+            "format",
+            r"--format=[Failure report\: text (default) or json]",
+            "Failure report: text (default) or json",
+        ),
         (
             "source; and __fish_seen_subcommand_from pull",
             "yes",

@@ -10,10 +10,11 @@ use openbindings_kind_description::{
 use std::{
     future::{Future, Ready, ready},
     pin::Pin,
+    rc::Rc,
 };
 
 use crate::kinds::{
-    Carried, Content, Diagnosed, Exchange, Hop, KindRefusal, Provider, Registry, Shown,
+    CallEnd, Carried, Content, Diagnosed, Exchange, Explanation, Hop, Provider, Registry, Shown,
 };
 use crate::task_fixture::{self, KIND, RECORDED_KIND};
 /// A test kind, and what its transport recorded of the requests of the
@@ -42,12 +43,21 @@ pub(super) fn registry() -> Registry {
             "built-in"
         };
         let role = std::rc::Rc::new(Fixture(kind, Default::default()));
-        let mut provider = Provider::new(kind, origin, role.clone()).with_invoker(role.clone(), 0);
+        let mut provider =
+            Provider::new(kind, origin, Rc::new(Description(kind))).with_invoker(role.clone(), 0);
         if origin == "built-in" {
             provider = provider
-                .with_refusal_reason(std::rc::Rc::new(refusal))
-                .with_exchange(std::rc::Rc::new(move || Some(role.1.borrow().clone())))
-                .with_unmapped_status("fixture.status")
+                .with_explanation(std::rc::Rc::new(move |end, hints| {
+                    let CallEnd::Invocation { error, control } = end else {
+                        return Explanation::default();
+                    };
+                    let unmatched = error.is_some_and(|e| e.code() == "fixture.status");
+                    let mut explanation = role.1.borrow().explanation(error, unmatched, hints);
+                    if let Some(reason) = control.diagnostic() {
+                        explanation.words = Some(reason.to_string());
+                    }
+                    explanation
+                }))
                 .with_choices(&["security", "server"])
                 .with_replaced(std::rc::Rc::new(reelected));
         }
@@ -56,8 +66,74 @@ pub(super) fn registry() -> Registry {
         }
         registry.register(provider);
     }
+    registry.register(
+        Provider::new(
+            "fixture.queue",
+            "built-in",
+            Rc::new(Description("fixture.queue")),
+        )
+        .with_invoker(Rc::new(Queue), 0)
+        .with_explanation(Rc::new(|end, _| {
+            let CallEnd::Invocation {
+                error: Some(error), ..
+            } = end
+            else {
+                return Explanation::default();
+            };
+            if error.context_required().is_some() {
+                return Explanation {
+                    rejected: Some(crate::kinds::Rejected {
+                        said: "The lease expired.".into(),
+                        held: vec!["/lease".into()],
+                    }),
+                    ..Default::default()
+                };
+            }
+            Explanation {
+                unreached: true,
+                diagnostic: Some([("queue".into(), "inbox".into())].into_iter().collect()),
+                hints: vec!["open the inbox".into()],
+                ..Default::default()
+            }
+        })),
+    );
     registry
 }
+/// A queue has a lease and an inbox. Its provider needs no transport record.
+struct Queue;
+impl BindingInvoker for Queue {
+    type Invoke<'a> = Ready<Result<(), InvocationError>>;
+    type Preflight<'a> = Ready<Result<Option<ContextChallenge>, InvocationError>>;
+
+    fn handle_invoke(
+        &self,
+        request: BindingRequest,
+        io: ProviderIo,
+        _: CancellationToken,
+    ) -> Self::Invoke<'_> {
+        if behavior(&request) == "closed" {
+            io.report_diagnostic(std::sync::Arc::new(std::io::Error::other(
+                "The inbox is closed.",
+            )));
+            return ready(Err(InvocationError::execution_failed()));
+        }
+        let lease = request
+            .context
+            .as_ref()
+            .and_then(|c| c.value().value().get("lease"))
+            .and_then(|v| v.as_str());
+        if lease == Some("current") {
+            return ready(Ok(()));
+        }
+        ready(Err(challenge_of(serde_json::json!({
+            "message":"Renew the lease.", "schema":{"type":"object","properties":{"lease":{"const":"current"}},"required":["lease"]}
+        }))))
+    }
+    fn handle_preflight(&self, _: BindingRequest, _: CancellationToken) -> Self::Preflight<'_> {
+        ready(Ok(None))
+    }
+}
+
 /// The security set an answer elects in place of the one the context
 /// elected, in the fixture's words.
 fn reelected(_: Option<&JsonValue>, carried: &JsonValue, answer: &JsonValue) -> Option<String> {
@@ -65,27 +141,8 @@ fn reelected(_: Option<&JsonValue>, carried: &JsonValue, answer: &JsonValue) -> 
     let (was, now) = (set(carried)?, set(answer)?);
     (was != now).then(|| format!("the security set {now} replaces {was}"))
 }
-/// The fixture's reason for refusing a call of `req`'s binding with `input`
-/// as its one value, which a refusal whose error carries nothing says
-/// instead of ob's bare sentence, as a built-in kind gives one.
-fn refusal(req: &BindingRequest, check: crate::kinds::RefusalCheck<'_>) -> Option<KindRefusal> {
-    let crate::kinds::RefusalCheck::Invocation(input) = check else {
-        return None;
-    };
-    match behavior(req).as_str() {
-        "refused-quietly" | "refused-before-sending" | "late-refusal" | "preflight-refused" => {
-            Some(KindRefusal {
-                code: "fixture.refused".into(),
-                words: match input {
-                    Some(value) => format!("the fixture does not take {}", value.text()),
-                    None => "the fixture takes one value".to_owned(),
-                },
-            })
-        }
-        _ => None,
-    }
-}
-impl KindDescriptor for Fixture {
+struct Description(&'static str);
+impl KindDescriptor for Description {
     type Error = std::io::Error;
     type List<'a> = Ready<Result<Vec<KindSummary>, Self::Error>>;
     type Describe<'a> = Ready<Result<KindDescription, Self::Error>>;
@@ -381,7 +438,14 @@ impl BindingInvoker for Fixture {
                 // A refusal that carries nothing: the kind says why through
                 // ob's hook, once it has read the call's input.
                 "refused-quietly" => {
-                    while io.next().await.is_some() {}
+                    let words = match io.next().await {
+                        Some(value) => format!("the fixture does not take {}", value.text()),
+                        None => "the fixture takes one value".to_owned(),
+                    };
+                    if io.next().await.is_some() {
+                        return Err(InvocationError::refused());
+                    }
+                    io.report_diagnostic(std::sync::Arc::new(std::io::Error::other(words)));
                     return Err(InvocationError::refused());
                 }
                 // A kind's own code with its message as the data, as the

@@ -111,18 +111,17 @@ the final complete or error frame. Every failure with a code ends with its
 error frame, carrying the code and any data, such as a CONTEXT_REQUIRED
 challenge, but not ob's message; one with none prints no frame.
 
-The built-in OpenAPI kinds report the status and any Retry-After value
-on the error line when a status has no mapping or a response cannot become
-a value. ob shows the server's Retry-After value, with masking and a limit
-of 64 bytes of the original. Below it, ob shows a masked excerpt from up
-to 1024 bytes of content, or the byte count if the content is not UTF-8
-text. The content line appears when the kind supplies content to show.
+With -F json, a failure ends standard error with one JSON error object.
+It gives the call's code, or ob's own code for an error such as malformed
+input. A kind may add a diagnostic block labelled with its kind. These
+details stay on standard error with --frames. See 'ob help output'.
 
-ob masks every credential the call held or sent, at any length. It masks
-values sent as header, cookie or query parameters when they are at least
-eight characters long, including their decoded forms where applicable.
-The status, Retry-After and excerpt stay on standard error, including
-with --frames. ob does not retry the request or wait on Retry-After.
+The built-in OpenAPI kinds show the final status, any Retry-After value
+and a masked content excerpt when available. ob makes no retry and does
+not wait on Retry-After. See 'ob help kind-support' for these fields.
+ob masks credentials the call held or sent at any length. It masks
+header, cookie and query parameter values of at least eight characters,
+including their decoded forms where applicable.
 
 --preflight leaves the operation uncalled. It prints one line of JSON with
 binding and source, the keys the answer is about, and challenge, what the

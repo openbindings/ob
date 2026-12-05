@@ -30,9 +30,7 @@
 //! Built-in support may also attach hooks no interface carries, each
 //! optional: a rule for binding data beyond its schema
 //! ([Provider::check_binding]), what a binding's target takes as input, the
-//! kind's reason for a refusal ([Provider::refusal_reason]), and its record
-//! of the last call's requests ([Provider::exchange]). Without one, ob
-//! behaves as it does for a kind that says nothing more.
+//! kind's explanation of an ended call ([Provider::explain]).
 
 mod diagnosed;
 mod exchange;
@@ -42,12 +40,14 @@ mod openapi_r3;
 mod provider;
 
 pub use diagnosed::{CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Shown, credential_parts};
-pub use exchange::{Bound, CONNECT_FAILED, Carried, Exchange, Hop, Response};
+pub use exchange::{
+    Bound, CONNECT_FAILED, Carried, Exchange, Hop, Response, field_display, may_ask, observe_call,
+};
 pub use input::{InputMismatch, Takes};
-pub use openapi_r3::options as openapi_options;
+pub use openapi_r3::{embedding_hint as openapi_embedding_hint, options as openapi_options};
 pub use provider::{
-    BindingCheck, BindingProblem, Carrier, Explained, Explanation, KindFailure, KindRefusal,
-    Provider, ProviderError, RefusalCheck, Uncallable, Unchecked, explanation, invocation_error,
+    BindingCheck, BindingProblem, CallEnd, CallHints, Carrier, Explained, Explanation, KindFailure,
+    Provider, ProviderError, Rejected, Uncallable, Unchecked, explanation, invocation_error,
     kind_code,
 };
 

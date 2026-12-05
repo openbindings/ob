@@ -1,0 +1,179 @@
+use super::qualified;
+use crate::kinds::{CallEnd, CallHints, Content, Exchange, Explanation, Response};
+use openbindings_openapi::{Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, Transport};
+use serde_json::{Map, json};
+use std::error::Error;
+
+pub(super) fn explain<T: Transport>(
+    api: &OpenApi<T>,
+    end: CallEnd<'_>,
+    hints: Option<&dyn CallHints>,
+) -> Explanation {
+    match end {
+        CallEnd::Invocation { error, control } => {
+            let diagnostic = control.diagnostic();
+            let diagnostic = diagnostic
+                .as_deref()
+                .and_then(|d| d.downcast_ref::<OpenApiDiagnostic>());
+            let mut exchange = Exchange::current().unwrap_or_default();
+            if let Some(response) = diagnostic.and_then(OpenApiDiagnostic::response) {
+                let proxy = exchange
+                    .hops
+                    .last()
+                    .filter(|_| response.status() == 407)
+                    .and_then(|hop| hop.proxy.clone());
+                exchange.diagnosed = Exchange::masked_response(Response {
+                    origin: response.origin(),
+                    status: response.status(),
+                    reason: diagnostic.map(ToString::to_string).as_deref(),
+                    retry_after: response.retry_after(),
+                    content: response.content(),
+                    proxy,
+                    credentials: Some("/credentials"),
+                })
+                .map(Box::new);
+            }
+            let unmapped = error.is_some_and(|e| e.code() == "openbindings.openapi.status");
+            let mut explanation = exchange.explanation(error, unmapped, hints);
+            if let Some(d) = diagnostic {
+                describe(d, &exchange, hints, &mut explanation);
+            }
+            explanation
+        }
+        CallEnd::Preflight(request, control) => {
+            let mut explanation = Explanation::default();
+            if let Ok(Preflight::Refused(reason)) = api.preflight_details(request, control) {
+                describe(
+                    &reason.into(),
+                    &Exchange::default(),
+                    hints,
+                    &mut explanation,
+                );
+            }
+            explanation
+        }
+    }
+}
+
+fn describe(
+    diagnostic: &OpenApiDiagnostic,
+    exchange: &Exchange,
+    hints: Option<&dyn CallHints>,
+    explanation: &mut Explanation,
+) {
+    let mut fields = Map::new();
+    if let Some(hop) = exchange.hops.last() {
+        fields.insert("origin".into(), hop.origin.clone().into());
+        if let Some(request) = &exchange.request {
+            fields.insert("request".into(), request.clone().into());
+        }
+        if let Some(proxy) = &hop.proxy {
+            fields.insert("proxy".into(), proxy.clone().into());
+        }
+        if let Some(first) = exchange.hops.first().filter(|h| h.origin != hop.origin) {
+            fields.insert("redirectedFrom".into(), first.origin.clone().into());
+        }
+        if let Some(bound) = hop.bound {
+            fields.insert("hostLimit".into(), bound.words(hop.status.is_some()).into());
+        }
+    }
+    let message = diagnostic.to_string();
+    let mut words = message.clone();
+    if let Some(refusal) = diagnostic.refusal() {
+        let code = refusal.code();
+        fields.insert("reason".into(), qualified(code).into());
+        words = format!("{code}: {message}");
+        if let Some(class) = diagnostic.class() {
+            fields.insert("class".into(), class.as_str().into());
+            explanation
+                .details
+                .push(format!("refusal class: {}", class.as_str()));
+        }
+        if let Some(hints) = hints {
+            match code {
+                "target-absent" => explanation.hints.push(hints.check_source()),
+                "document-retrieval-unimplemented" => {
+                    if let (Some(command), Some(location)) =
+                        (hints.add_source(), hints.source_location("location"))
+                    {
+                        explanation.hints.push(embedding_hint(&location, |from| {
+                            format!("{command}{from} --replace")
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(limit) = diagnostic.limit() {
+        fields.insert("limit".into(), limit.into());
+        if !words.contains(limit) {
+            explanation.details.push(format!("limit: {limit}"));
+        }
+    }
+    if let Some(cause) = diagnostic
+        .source()
+        .and_then(|e| e.downcast_ref::<Diagnostic>())
+    {
+        // The client's Display describes its code and structured reason without raw host data.
+        let code = format!("{:?}", cause.code());
+        let cause = cause.to_string();
+        let mut client = json!({"code": code, "message": cause});
+        // The native client supplies these fixed categories beside its error.
+        // Other host detail can contain arbitrary text.
+        let reason = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
+            Some(crate::kinds::CONNECT_FAILED) => Some("connection-or-tls"),
+            Some("request deadline exceeded") => Some("request-deadline"),
+            Some("response body deadline exceeded") => Some("response-body-deadline"),
+            Some("response body delivery failed") => Some("response-body-delivery"),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            client["reason"] = reason.into();
+        }
+        fields.insert("clientCause".into(), client);
+        if !message.contains(&cause) {
+            explanation.details.push(format!("client cause: {cause}"));
+        }
+    }
+    if let Some(response) = diagnostic.response() {
+        fields.insert("status".into(), response.status().into());
+        fields.insert("origin".into(), response.origin().into());
+        if let Some(origin) = response.redirect_origin() {
+            fields.insert("redirectOrigin".into(), origin.into());
+            explanation
+                .details
+                .push(format!("redirect destination: {origin}"));
+        }
+        if let Some(d) = &exchange.diagnosed {
+            if let Some(field) = &d.retry_after {
+                fields.insert("retryAfter".into(), field.text.clone().into());
+                if field.cut() {
+                    fields.insert("retryAfterLength".into(), field.bytes.into());
+                }
+            }
+            if let Some(content) = &d.content {
+                if let Content::Text(shown) = content {
+                    fields.insert("content".into(), shown.text.clone().into());
+                }
+                if let Some(length) = response.content_length() {
+                    fields.insert("contentLength".into(), length.into());
+                }
+            }
+        }
+    }
+    // Keep the host's request, route and dispatch evidence beside the kind's words.
+    match &explanation.words {
+        Some(_) if exchange.diagnosed.is_none() => explanation.details.insert(0, words),
+        None => explanation.words = Some(words),
+        _ => {}
+    }
+    explanation.message = Some(message);
+    explanation.diagnostic = Some(fields);
+}
+
+/// The source command supplies a quoted location and its other operands.
+pub fn embedding_hint(location: &str, add: impl FnOnce(&str) -> String) -> String {
+    let command = add(&format!(" --from {location}"));
+    format!("--from fetches the description at the location and embeds it:\n    {command}")
+}
