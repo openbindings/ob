@@ -209,9 +209,9 @@ impl Error {
             }
             let code = if self.code.is_empty() {
                 self.report.code.unwrap_or(if self.status == 2 {
-                    "OB_USAGE"
+                    "ERR_USAGE"
                 } else {
-                    "OB_INVOKE_FAILED"
+                    "ERR_INVOKE_FAILED"
                 })
             } else {
                 &self.code

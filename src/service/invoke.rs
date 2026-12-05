@@ -284,7 +284,7 @@ async fn call(
             .await
             .map_err(|mut e| {
                 if e.code.is_empty() {
-                    e.report.code = Some("OB_INPUT_UNREADABLE");
+                    e.report.code = Some("ERR_INPUT_UNREADABLE");
                 }
                 // A hint that says how to write the value is the next step already.
                 if e.code == "ERR_OPERATION_VALIDATION_FAILED" && e.hints.is_empty() {

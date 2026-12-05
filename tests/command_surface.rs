@@ -24,7 +24,7 @@ fn invoke_accepts_the_report_format_in_each_spelling_even_on_usage_failure() {
         assert!(output.stdout.is_empty());
         let err = String::from_utf8(output.stderr).unwrap();
         let report: serde_json::Value = serde_json::from_str(err.lines().last().unwrap()).unwrap();
-        assert_eq!(report["code"], "OB_USAGE");
+        assert_eq!(report["code"], "ERR_USAGE");
         assert_eq!(report["mayHaveTakenEffect"], false);
         assert!(report.get("diagnostic").is_none());
     }

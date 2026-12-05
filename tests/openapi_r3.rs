@@ -765,7 +765,7 @@ fn invoke_reports_all_five_refusal_classes_and_preflight_uses_its_prediction() {
     );
     assert!(malformed.stdout.is_empty());
     let report: Value = serde_json::from_str(notes(&malformed).lines().last().unwrap()).unwrap();
-    assert_eq!(report["code"], "OB_INPUT_UNREADABLE");
+    assert_eq!(report["code"], "ERR_INPUT_UNREADABLE");
     assert_eq!(report["mayHaveTakenEffect"], false);
     assert!(report.get("diagnostic").is_none());
 }
