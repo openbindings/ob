@@ -16,6 +16,10 @@ and is not kept.
 
 ### Added
 
+- `ob source pull --check` passes an unassessed binding with a note when
+  its puller reports `judgedPartsCurrent: true`. A reason code alone gives
+  no assurance.
+
 - `ob invoke -F json` ends standard error with a versioned error object on
   failure. Built-in OpenAPI kinds report their refusal class, limit, client
   cause and masked response details when available. Output values and frames

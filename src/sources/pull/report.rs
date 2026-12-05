@@ -526,7 +526,7 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
             .existing()
             .into_iter()
             .flatten()
-            .filter(|e| only_unjudged_members(e) && kept_match(p, e).is_none())
+            .filter(|e| binding_judged_parts_current(e) && kept_match(p, e).is_none())
             .map(|entry| format!("bindings/{}", proposal::target(&entry).1))
             .collect();
         if !passed.is_empty() {
@@ -776,7 +776,7 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
     {
         detail.push_str(&format!(" ({})", word(code)));
     }
-    if mode == Mode::Check && only_unjudged_members(e) && !p.kept.contains_key(&label) {
+    if mode == Mode::Check && binding_judged_parts_current(e) && !p.kept.contains_key(&label) {
         detail.push_str("; check passes for this binding");
     }
     let Some(matches) = p.kept.get(&label) else {

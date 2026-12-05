@@ -1134,10 +1134,44 @@ fn a_check_that_reads_no_source_says_it_checked_nothing() {
     );
 }
 #[test]
+fn check_reads_the_delegates_assurance_on_an_unassessed_binding() {
+    let s = Session::new();
+    for (assured, reason, exit) in [
+        (true, "delegate.opaque-member", 0),
+        (false, "openbindings.openapi.only-unjudged-members", 4),
+    ] {
+        let mut entry = json!({"binding":"b","status":"unassessed","reasonCode":reason,"message":"One member is opaque."});
+        if assured {
+            entry["judgedPartsCurrent"] = json!(true);
+        }
+        s.put_result(
+            json!({"added":[],"exhaustive":true,"existing":[entry]}),
+            json!({}),
+        );
+        let mut doc = s.doc();
+        doc["sources"]["s"]["kind"] = json!("delegate@1");
+        s.put("doc", &doc.to_string());
+        let text = s.cmd(&["pull", "doc", "s", "--check"]).code(exit).stdout;
+        assert!(text.contains(reason));
+        assert_eq!(text.contains("check passes for this binding"), assured);
+        let json = s
+            .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+            .code(exit)
+            .json();
+        let source = &json["sources"][0];
+        assert_eq!(source["provider"], "d_test");
+        assert_eq!(source["report"]["existing"][0], entry);
+        assert_eq!(
+            source.get("passedUnassessed"),
+            assured.then_some(&json!(["bindings/b"]))
+        );
+    }
+}
+
+#[test]
 fn changed_observations_fail_a_kept_binding() {
     let s = Session::new();
-    let entry =
-        json!({"binding":"b","status":"unassessed","reasonCode":"limit","message":"not read"});
+    let entry = json!({"binding":"b","status":"unassessed","reasonCode":"limit","message":"not read","judgedPartsCurrent":true});
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[entry]}),
         json!({}),

@@ -112,11 +112,11 @@ same description differently. If an upgrade caused the change, re-read
 the proposal and run --keep again. Additions alone pass, so a document
 that binds only part of the source can pass the check.
 
-An OpenAPI binding passes with a note when only members the kind cannot
-judge differ. The row stays unassessed with its reason
-openbindings.openapi.only-unjudged-members. Other unassessed entries without
-a keep record and unmatched entries in an incomplete pull give no verdict
-(exit 4). A failure anywhere in the run takes precedence and gives exit 1.
+An unassessed binding passes with a note when the puller reports that every
+part it judged is current (judgedPartsCurrent). For example, the OpenAPI kinds
+can judge around a member with an unread schema. Other unassessed entries
+without a keep record and unmatched entries in an incomplete pull give exit 4.
+A failure anywhere in the run takes precedence and gives exit 1.
 
 --check compares operations, schemas and binding data using the source
 data the document holds. An embedded description is checked as stored.
