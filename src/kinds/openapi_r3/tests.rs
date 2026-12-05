@@ -78,6 +78,25 @@ fn provider() -> Provider {
     registry.get(KIND_31).unwrap().clone()
 }
 
+#[test]
+fn malformed_choices_have_no_public_value() {
+    let provider = provider();
+    for (name, text) in [
+        ("security", r#"["scheme",42]"#),
+        (
+            "server",
+            r#"{"url":"https://api.test","variables":{"port":443}}"#,
+        ),
+        (
+            "server",
+            r#"{"baseUrl":"https://api.test","extra":"private"}"#,
+        ),
+    ] {
+        let value = JsonValue::parse(text).unwrap();
+        assert!(provider.public_choice(name, value.view()).is_none());
+    }
+}
+
 /// Close the input and read the call to its end, giving its terminal event.
 async fn finish(call: Invocation<impl Future<Output = Ended>>) -> String {
     let (mut input, mut output) = call.split();

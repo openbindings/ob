@@ -4,6 +4,7 @@
 //! location, an error), is written on one line.
 use crate::output::{Warnings, display, stdout};
 use openbindings::Pointer;
+pub(crate) use openbindings_cli::text::quoted;
 use std::io::{self, Write};
 
 #[derive(Clone)]
@@ -404,26 +405,6 @@ pub(crate) fn write_list(
     }
     out.write_all(b"]")?;
     out.write_all(closing(warnings).as_bytes())
-}
-
-/// A JSON string token: the form ob also uses to quote a name or value from a
-/// document in a message, so control characters never reach the terminal raw.
-pub(crate) fn quoted(value: &str) -> String {
-    let mut text = String::with_capacity(value.len() + 2);
-    text.push('"');
-    for c in value.chars() {
-        match c {
-            '"' => text.push_str("\\\""),
-            '\\' => text.push_str("\\\\"),
-            '\n' => text.push_str("\\n"),
-            '\r' => text.push_str("\\r"),
-            '\t' => text.push_str("\\t"),
-            c if crate::text::needs_escape(c) => crate::text::escape(&mut text, c),
-            c => text.push(c),
-        }
-    }
-    text.push('"');
-    text
 }
 
 #[cfg(test)]

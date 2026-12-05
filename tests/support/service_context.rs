@@ -9,6 +9,9 @@ impl Dir {
     /// key, through one source s of kind fixture.echo, the binding's data
     /// being the string given with the operation.
     fn api(&self, operations: &[(&str, &str)]) {
+        self.api_of_kind("fixture.echo", operations);
+    }
+    fn api_of_kind(&self, kind: &str, operations: &[(&str, &str)]) {
         let ops: serde_json::Map<_, _> = (operations.iter())
             .map(|(op, _)| (op.to_string(), serde_json::json!({})))
             .collect();
@@ -21,7 +24,7 @@ impl Dir {
         let document = serde_json::json!({
             "openbindings": "0.2.0",
             "operations": ops,
-            "sources": {"s": {"kind": "fixture.echo"}},
+            "sources": {"s": {"kind": kind}},
             "bindings": bindings,
         });
         fs::write(self.path("api"), document.to_string()).unwrap();
@@ -968,7 +971,7 @@ fn a_copy_is_not_offered_the_context_of_its_original() {
 #[test]
 fn context_list_shows_server_variables_and_masks_credentials_named_after_choices() {
     let d = Dir::new();
-    d.api(&[("read", "servers:api_key")]);
+    d.api_of_kind(openbindings_openapi::KIND_30, &[("read", "")]);
     let server = serde_json::json!({"url":"https://{stage}.test", "variables":{"stage":"demo"}});
     let source = serde_json::json!({"server":server, "security":["key"],
         "credentials":{"https://demo.test":{"security":["hidden-token"],"server":{"url":"private-url"}}}});
@@ -991,9 +994,54 @@ fn context_list_shows_server_variables_and_masks_credentials_named_after_choices
 }
 
 #[test]
+fn context_list_masks_source_and_operation_values_without_the_records_choice_provider() {
+    let d = Dir::new();
+    d.api_of_kind("fixture.delegate", &[("read", "")]);
+    let held = r#"{"security":["private-scheme"],"server":{"url":"https://private.test"}}"#;
+    d.run(&["context", "set", "api", "s", "-"], held)
+        .exact(0, "", "stored context for api s\n");
+
+    // A record can outlive the provider that stored per-operation choices.
+    let path = fs::read_dir(d.path("config/contexts"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap() != ".lock")
+        .unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["choices"] = serde_json::json!({"read": held});
+    fs::write(path, record.to_string()).unwrap();
+
+    let check = |stale: Option<bool>| {
+        let text = d.run(&["context", "list", "api", "s"], "");
+        let json = d.run(&["context", "list", "api", "s", "-F", "json"], "");
+        for output in [&text, &json] {
+            assert_eq!(output.code, 0, "{}", output.err);
+            assert!(!output.out.contains("private"));
+        }
+        assert!(
+            text.out
+                .contains("security, server (url); for operation read: security, server (url)")
+        );
+        let rows: serde_json::Value = serde_json::from_str(&json.out).unwrap();
+        let row = &rows["contexts"][0];
+        assert_eq!(row["stale"].as_bool(), stale);
+        let masked =
+            serde_json::json!({"security":{"masked":true},"server":{"url":{"masked":true}}});
+        assert_eq!(row["context"], masked);
+        assert_eq!(row["choices"]["read"], masked);
+    };
+    check(Some(false));
+    // The new kind declares both names, but the record belongs to the old kind.
+    d.api_of_kind(openbindings_openapi::KIND_31, &[("read", "")]);
+    check(Some(true));
+    fs::write(d.path("api"), "{").unwrap();
+    check(None);
+}
+
+#[test]
 fn context_list_hides_userinfo_in_stored_server_urls() {
     let d = Dir::new();
-    d.api(&[("read", "servers:api_key")]);
+    d.api_of_kind(openbindings_openapi::KIND_31, &[("read", "")]);
     let source = serde_json::json!({"server": {
         "url": "//name:secret@api.test/{stage}?private-query#private-fragment",
         "variables": {"stage": "demo@west"}
@@ -1043,6 +1091,27 @@ fn context_list_hides_userinfo_in_stored_server_urls() {
     ] {
         assert!(!text.out.contains(hidden) && !json.out.contains(hidden));
     }
+}
+
+#[test]
+fn context_list_masks_choices_stored_for_a_url() {
+    let d = Dir::new();
+    let url = "https://api.example.com";
+    let choices = r#"{"security":["private-scheme"],"server":{"baseUrl":"https://private.test"}}"#;
+    for flags in [&[][..], &["--operation", "listTasks"][..]] {
+        let args = [&["context", "set", url, "httpApi", "-"][..], flags].concat();
+        let stored = d.run(&args, choices);
+        assert_eq!(stored.code, 0, "{}", stored.err);
+    }
+    let listed = d.run(&["context", "list", url, "httpApi", "-F", "json"], "");
+    assert_eq!(listed.code, 0, "{}", listed.err);
+    let report: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
+    let row = &report["contexts"][0];
+    let masked =
+        serde_json::json!({"security":{"masked":true},"server":{"baseUrl":{"masked":true}}});
+    assert_eq!(row["context"], masked);
+    assert_eq!(row["choices"]["listTasks"], masked);
+    assert!(row.get("stale").is_none());
 }
 
 #[test]
