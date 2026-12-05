@@ -200,7 +200,7 @@ pub(super) fn run(
                     Err(if deadline.reading.get() {
                         fetch::deadline_while_reading(opts.doc)
                     } else {
-                        deadline_error(&opts, deadline.opened.get())
+                        deadline_error(&opts, &deadline)
                     })
                 }
                 result = INVOKE_DEADLINE.scope(
@@ -348,12 +348,21 @@ fn operation_keys(proof: &ConformantDocument) -> Vec<&str> {
 /// The deadline passed after ob read the document. It names the duration
 /// as it was given, and, once the call had opened, that it may have taken
 /// effect (choice 79).
-fn deadline_error(opts: &Options<'_>, opened: bool) -> Error {
+fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
     let given = opts
         .timeout
         .map(|timeout| format!("{} ", text::visible(timeout)))
         .unwrap_or_default();
-    let effect = if opened && !opts.preflight {
+    if deadline.waiting_for_lock.get() {
+        return Error::new(
+            2,
+            "ERR_CONTEXT_LOCKED",
+            format!(
+                "the {given}deadline passed while waiting for the context store lock, so nothing was sent"
+            ),
+        );
+    }
+    let effect = if deadline.opened.get() && !opts.preflight {
         TAKEN_EFFECT
     } else {
         ""
@@ -400,6 +409,7 @@ struct Deadline {
     /// ob is reading the document: no call has opened, so a deadline that
     /// passes now is a read failure, not a call that may have taken effect.
     reading: Cell<bool>,
+    waiting_for_lock: Cell<bool>,
     /// The call has opened, so a deadline that passes now may leave it
     /// having taken effect.
     opened: Cell<bool>,
@@ -412,6 +422,7 @@ impl Deadline {
             held_since: Cell::new(None),
             changed: tokio::sync::Notify::new(),
             reading: Cell::new(false),
+            waiting_for_lock: Cell::new(false),
             opened: Cell::new(false),
         }
     }
@@ -1212,7 +1223,7 @@ impl Call<'_> {
         let Some(k) = self.key()? else {
             return Ok(None);
         };
-        match read_on_worker(move || store::Store::configured()?.lookup(&k)).await? {
+        match store::Store::lookup_for_call(k, &self.deadline.waiting_for_lock).await? {
             store::Lookup::Found(found) => self.using(found).map(Some),
             store::Lookup::OtherEntry => {
                 self.other_entry.set(true);

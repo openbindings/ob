@@ -78,8 +78,10 @@ everything the call does, reading the document and asking delegates
 included, and it pauses while ob waits for a person: answering a
 challenge, confirming a call that executes, or typing --context - at a
 terminal. When it passes while ob is still reading the document, ob cannot
-read it (exit 2), and no call was sent; after that, ob cancels the call,
-which ends with ERR_CANCELLED (exit 1; 4 with --preflight).
+read it (exit 2). If stored context is locked, ob reports the wait. A
+deadline during that wait means nothing was sent (ERR_CONTEXT_LOCKED,
+exit 2). Otherwise the deadline after the read cancels the call
+(ERR_CANCELLED, exit 1 or 4 with --preflight).
 
 Without --timeout, ob sets no deadline for the whole call. Reading a
 document by URL has a 30-second limit, as does each HTTP request of the

@@ -219,6 +219,9 @@ and is not kept.
 
 ### Fixed
 
+- Invoke reports a wait for the context store lock. A deadline during that
+  wait reports that nothing was sent (exit 2, `ERR_CONTEXT_LOCKED`).
+
 - A security re-election names schemes declared by an embedded YAML
   description as it does for JSON.
 

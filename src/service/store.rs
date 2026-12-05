@@ -427,6 +427,15 @@ impl Store {
         })
     }
     fn lock(&self, create: bool) -> Result<Option<File>> {
+        let file = self.lock_file(create)?;
+        if let Some(file) = &file {
+            let access = if create { WRITE } else { READ };
+            file.lock().map_err(failed(&self.dir, access))?;
+        }
+        Ok(file)
+    }
+
+    fn lock_file(&self, create: bool) -> Result<Option<File>> {
         let access = if create { WRITE } else { READ };
         if create {
             private_dir(&self.dir)?;
@@ -460,7 +469,6 @@ impl Store {
             &lock,
             false,
         )?;
-        file.lock().map_err(failed(&self.dir, access))?;
         Ok(Some(file))
     }
 
@@ -600,6 +608,54 @@ impl Store {
         let Some(_lock) = self.lock(false)? else {
             return Ok(Lookup::Absent);
         };
+        self.lookup_locked(key)
+    }
+
+    /// Read stored context for an invocation. Only actual lock contention
+    /// starts the progress timer and counts as waiting for the lock.
+    pub(super) async fn lookup_for_call(
+        key: Key,
+        waiting: &std::cell::Cell<bool>,
+    ) -> Result<Lookup> {
+        let (store, file) = read_on_worker(|| {
+            let store = Self::configured()?;
+            let file = store.lock_file(false)?;
+            Ok((store, file))
+        })
+        .await?;
+        let Some(file) = file else {
+            return Ok(Lookup::Absent);
+        };
+        let lock = match file.try_lock() {
+            Ok(()) => file,
+            Err(fs::TryLockError::Error(e)) => return Err(failed(&store.dir, READ)(e)),
+            Err(fs::TryLockError::WouldBlock) => {
+                waiting.set(true);
+                let dir = store.dir.clone();
+                let lock = read_on_worker(move || {
+                    file.lock().map_err(failed(&dir, READ))?;
+                    Ok(file)
+                });
+                tokio::pin!(lock);
+                let result = tokio::select! { biased;
+                    result = &mut lock => result,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
+                        writeln!(output::stderr(), "waiting for the context store lock")?;
+                        lock.await
+                    }
+                };
+                waiting.set(false);
+                result?
+            }
+        };
+        read_on_worker(move || {
+            let _lock = lock;
+            store.lookup_locked(&key)
+        })
+        .await
+    }
+
+    fn lookup_locked(&self, key: &Key) -> Result<Lookup> {
         let found = || -> Read<Lookup> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
                 Some((r, at)) if key.matches(&r) => Lookup::Found(Found {

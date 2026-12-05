@@ -1886,8 +1886,22 @@ fn a_deadline_can_cancel_waiting_for_a_busy_context_store() {
     let r = d.invoke(&["listTasks", "--timeout", "2s", "--frames"]);
     let _ = done.send(());
     holder.join().unwrap();
-    assert_eq!(r.code, 1, "{}", r.err);
-    assert!(r.out.contains("ERR_CANCELLED"));
+    assert_eq!(r.code, 2, "{}", r.err);
+    assert_eq!(
+        r.err
+            .lines()
+            .filter(|line| *line == "waiting for the context store lock")
+            .count(),
+        1
+    );
+    assert!(
+        r.err.contains("nothing was sent (ERR_CONTEXT_LOCKED)"),
+        "{}",
+        r.err
+    );
+    let frame: serde_json::Value = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(frame["kind"], "error");
+    assert_eq!(frame["error"]["code"], "ERR_CONTEXT_LOCKED");
 }
 
 #[cfg(unix)]
