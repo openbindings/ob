@@ -263,7 +263,7 @@ fn check_loaded(
     // count is not taken, which is not the same as 0 (choices 72, 74).
     let failing_kind_data = match &mut checks {
         Some(checks) => {
-            checks.warn(output);
+            checks.notes(output)?;
             None
         }
         None => warn_about_kind_data(argument, &document, loaded, output)?,

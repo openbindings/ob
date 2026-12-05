@@ -130,12 +130,14 @@ pub(super) struct Checks {
     /// The warnings, held for after the document's
     /// result line, as every warning follows the report (S2).
     warnings: Vec<Warning>,
+    /// Each pull that can explain a failed binding target, once per source.
+    hints: Vec<String>,
 }
 
 impl Checks {
     /// --kinds: checks each entry's data with what `registry` provides,
     /// printing its findings as it goes; its warnings wait for
-    /// [`Checks::warn`].
+    /// [`Checks::notes`].
     pub(super) fn run(
         argument: &str,
         doc: &ConformantDocument,
@@ -236,6 +238,18 @@ impl Checks {
                         // what the kind left unchecked or of an input no
                         // call can take; the plain check counts what fails.
                         if let BindingCheck::Problem(problem) = check {
+                            if listing.is_some()
+                                && loaded.within.is_none()
+                                && let Some((source, _)) = &source_data
+                                && let Some(hint) = crate::sources::absent_target_hint(
+                                    &problem.code,
+                                    argument,
+                                    source,
+                                )
+                                && !checks.hints.contains(&hint)
+                            {
+                                checks.hints.push(hint);
+                            }
                             issues.push((at(problem.at), problem.message));
                         } else if listing.is_some()
                             && let BindingCheck::Uncallable(uncallable) = &check
@@ -411,11 +425,15 @@ impl Checks {
         Ok(checks)
     }
 
-    /// The warnings the check found, in the order it found them.
-    pub(super) fn warn(&mut self, output: &Output<'_>) {
+    /// Warnings and next steps follow the result line.
+    pub(super) fn notes(&mut self, output: &Output<'_>) -> io::Result<()> {
         for warning in self.warnings.drain(..) {
             output.warnings.warn(warning);
         }
+        for hint in &self.hints {
+            output.note("hint", hint)?;
+        }
+        Ok(())
     }
 
     /// The number of sources and bindings whose data failed.

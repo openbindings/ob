@@ -277,6 +277,22 @@ fn moved_operation() {
     host.expect(Wire::new("GET", "/pots", "*/*"), Reply::new(204, ""));
     call(&j, "count", &[], 0);
     replace(&j, &description("/inventory/count"), &[]);
+    let hint =
+        format!("hint: ob source pull {DOC} kiln --check shows proposals and unmatched bindings");
+    for result in [
+        call(&j, "count", &[], 3),
+        call(&j, "count", &["--preflight"], 3),
+        j.run(&["validate", DOC, "--kinds"], 1),
+    ] {
+        assert_eq!(
+            result
+                .err
+                .lines()
+                .filter(|line| line.starts_with("hint:"))
+                .collect::<Vec<_>>(),
+            [hint.as_str()]
+        );
+    }
     j.run(&["source", "pull", DOC, "--check"], 1)
         .says(&["The source operation moved from GET /pots to GET /inventory/count."]);
     j.run(&["source", "pull", DOC, "--apply=bindings/count.kiln"], 0);

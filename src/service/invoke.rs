@@ -613,7 +613,7 @@ async fn execute(
                         &error,
                         false,
                         true,
-                        &call.binding,
+                        &call,
                         carrier.as_ref(),
                         explanation.as_ref(),
                         call.provider.unmapped_status(&error),
@@ -624,6 +624,7 @@ async fn execute(
                     // operation's input.
                     if error.code() == "ERR_REFUSED"
                         && opts.inputs.is_empty()
+                        && err.hints.is_empty()
                         && carrier.is_none()
                         && needs_input(&op)
                     {
@@ -1459,7 +1460,7 @@ impl Call<'_> {
                         &e,
                         self.opts.preflight,
                         false,
-                        &self.binding,
+                        self,
                         carrier.as_ref(),
                         explanation.as_ref(),
                         self.provider.unmapped_status(&e),
@@ -1993,14 +1994,14 @@ fn terminal(
     e: &InvocationError,
     preflight: bool,
     opened: bool,
-    binding: &Binding,
+    call: &Call<'_>,
     carrier: Option<&kinds::Carrier>,
     explanation: Option<&kinds::Explanation>,
     unmapped: bool,
 ) -> Error {
     let (b, explanation) = match carrier {
         Some(c) => (c.subject.as_str().into(), c.explanation.as_ref()),
-        None => (text::visible(binding.key()), explanation),
+        None => (text::visible(call.binding.key()), explanation),
     };
     // A status the binding does not map, which the service answered: ob
     // says what happened, and nothing of effects (AL-048).
@@ -2048,6 +2049,15 @@ fn terminal(
         None => message,
     };
     let mut error = Error::new(status, e.code(), message);
+    if carrier.is_none()
+        && let Some(refusal) = explanation.and_then(|e| e.refusal.as_ref())
+    {
+        error.hints.extend(crate::sources::absent_target_hint(
+            &refusal.code,
+            call.opts.doc,
+            call.binding.source_key(),
+        ));
+    }
     error.frame.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     // The content of the response the call ended on, which the kind gave

@@ -138,7 +138,13 @@ impl Checks {
             return BindingCheck::Met;
         };
         let code = refusal.code();
-        let problem = |at, message| BindingCheck::Problem(BindingProblem { at, message });
+        let problem = |at, message| {
+            BindingCheck::Problem(BindingProblem {
+                at,
+                message,
+                code: qualified(code),
+            })
+        };
         let warning = |at| {
             BindingCheck::Uncallable(Uncallable {
                 at,
