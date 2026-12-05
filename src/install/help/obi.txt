@@ -96,7 +96,14 @@ the source's kind matches operations by name. For a built-in OpenAPI
 kind, pull can follow a renamed schema through the references that
 already point to it. See 'ob help pulling-sources'.
 
-Removing a part works the same way. Changing a source's key, kind or data
+To remove an operation after pruning its last binding, for example:
+
+  jq 'del(.operations["archiveTask"])' tasks.obi.json > tasks.new.json
+
+Run ob validate tasks.new.json to check references, then ob show tasks.new.json
+to check for schemas with zero references.
+
+Changing a source's key, kind or data
 detaches its stored context. Editing its description or pull settings
 keeps that context available (ob context --help). To claim a shared
 contract's operation for one of yours, add the contract's name to your

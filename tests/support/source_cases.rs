@@ -1138,16 +1138,25 @@ fn prune_and_check_use_the_role_completeness_test() {
         json!({"operations":{"new":{}},"bindings":{"n":{"operation":"new","source":"s"}}}),
     );
     s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    let preview = s
+        .cmd(&["pull", "doc", "s", "--prune", "--dry-run", "-F", "json"])
+        .code(0);
+    assert_eq!(preview.json()["unboundOperations"], json!(["op"]));
+    assert!(
+        preview
+            .stderr
+            .contains("\nop would have no bindings left\n")
+    );
+    assert!(s.doc()["bindings"]["b"].is_object());
     let r = s
         .cmd(&["pull", "doc", "s", "--prune", "-F", "json"])
         .code(0);
     let j = r.json();
     assert_eq!(j["sources"][0]["pruned"], json!(["b"]));
     assert_eq!(j["sources"][0]["appliedAdditions"], json!([]));
-    // ob never removes an operation; the hint leaves it to the editor.
+    assert_eq!(j["unboundOperations"], json!(["op"]));
     assert!(
-        r.stderr
-            .ends_with("hint: op has no bindings left; remove it in your editor if it is gone\n"),
+        r.stderr.contains("\nop has no bindings left\n"),
         "{}",
         r.stderr
     );

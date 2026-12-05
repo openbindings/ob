@@ -78,6 +78,9 @@ and is not kept.
 
 ### Changed
 
+- A prune report names each operation that lost its last binding, in text and
+  in JSON. `ob help obi` shows how to remove one and check its references.
+
 - `ob compat`, `ob merge` and OpenAPI source pulls recognize identical
   recursive schemas through guarded cycles, including renamed definitions.
   A changed recursive schema can still give no verdict where the cycle closes.
