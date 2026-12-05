@@ -624,8 +624,8 @@ fn stage(
     reserve(remaining, result.value().value().text().len())?;
     reserve(remaining, schemas.bytes())?;
     let report = result.report();
-    if flag(m, "prune") && !report.is_complete() {
-        let error = incomplete(row, &report);
+    if flag(m, "prune") && !can_prune(&report) {
+        let error = prune_refusal(row, &report);
         // The hint describes the command with --prune omitted. Only a pull
         // without --add can name several sources.
         let mut without_prune = m.clone();
@@ -1221,12 +1221,19 @@ fn form(schema: Option<JsonValue>, data: Option<JsonRef<'_>>) -> Option<Form> {
     }
     found
 }
-/// --prune needs a complete pull: the refusal of one that is not, naming
-/// each thing missing from it (the Source Puller's complete pull), as the
-/// report's rows and warnings name them.
-fn incomplete(row: &Row, report: &PullReport) -> Error {
+/// An unassessed entry corresponds to something the source offers. It cannot
+/// account for an unmatched binding, even when the kind could not judge it.
+fn can_prune(report: &PullReport) -> bool {
+    report.exhaustive()
+        && report
+            .omitted()
+            .into_iter()
+            .flatten()
+            .all(|loss| loss.status() != OmittedStatus::ImplementationUnsupported)
+}
+fn prune_refusal(row: &Row, report: &PullReport) -> Error {
     let mut error = Error::refuse(format!(
-        "cannot prune {}: the pull is not complete; nothing was written",
+        "cannot prune {}: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written",
         text::visible(&row.key)
     ));
     if report.limitation().is_some() {
@@ -1235,18 +1242,6 @@ fn incomplete(row: &Row, report: &PullReport) -> Error {
             "",
             report::unread(&row.kind, report, &[]).len(),
         ));
-    }
-    for entry in report.existing().into_iter().flatten() {
-        if entry.status() == ExistingStatus::Unassessed {
-            let (map, key) = proposal::target(&entry);
-            let message = entry.message().map(|m| format!(": {}", word(m)));
-            let code = entry.reason_code().map(|c| format!(" ({})", word(c)));
-            error = error.detail(text::visible(&format!(
-                "unassessed {map}/{key}{}{}",
-                message.unwrap_or_default(),
-                code.unwrap_or_default()
-            )));
-        }
     }
     for loss in report.omitted().into_iter().flatten() {
         if loss.status() == OmittedStatus::ImplementationUnsupported {

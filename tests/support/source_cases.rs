@@ -1080,7 +1080,7 @@ fn changed_observations_fail_a_kept_binding() {
 }
 
 #[test]
-fn prune_and_check_use_the_role_completeness_test() {
+fn prune_requires_an_exhaustive_pull_without_unsupported_omissions() {
     let s = Session::new();
     let removed =
         json!({"binding":"b","status":"unmatched","message":"target removed","reasonCode":"gone"});
@@ -1097,14 +1097,10 @@ fn prune_and_check_use_the_role_completeness_test() {
             "implementation-unsupported: unsupported protocol\n  implementation-unsupported operations/up: unsupported body",
         ),
         (
-            json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"unassessed","message":"missing permission","reasonCode":"auth"}]}),
-            "unassessed bindings/b: missing permission (auth)",
-        ),
-        (
             json!({"added":[],"exhaustive":false,"limitation":{"code":"partial","message":"page unavailable"},
                 "omitted":[{"status":"implementation-unsupported","item":"operations/up","rule":"test@1 section 2","message":"unsupported body","reasonCode":"body"}],
                 "existing":[{"binding":"b","status":"unassessed","message":"missing permission","reasonCode":"auth"}]}),
-            "read in part: page unavailable\n  unassessed bindings/b: missing permission (auth)\n  implementation-unsupported operations/up under test@1 section 2: unsupported body",
+            "read in part: page unavailable\n  implementation-unsupported operations/up under test@1 section 2: unsupported body",
         ),
     ] {
         s.put_result(report, json!({}));
@@ -1116,7 +1112,7 @@ fn prune_and_check_use_the_role_completeness_test() {
         assert_eq!(
             r.stderr,
             format!(
-                "error: cannot prune s: the pull is not complete; nothing was written\n  {missing}\n"
+                "error: cannot prune s: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written\n  {missing}\n"
             )
         );
         assert_eq!(s.text("doc"), old);
@@ -1163,6 +1159,27 @@ fn prune_and_check_use_the_role_completeness_test() {
     assert!(s.doc()["operations"]["op"].is_object());
     assert!(s.doc()["operations"].get("new").is_none());
     assert_eq!(s.doc()["bindings"], json!({}));
+}
+#[test]
+fn prune_removes_only_unmatched_bindings_beside_an_unassessed_one() {
+    let s = Session::new();
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[
+            {"binding":"b","status":"unmatched"},
+            {"binding":"kept","status":"unassessed","message":"cannot judge","reasonCode":"partial"}
+        ]}),
+        json!({}),
+    );
+    let mut doc = s.doc();
+    doc["bindings"]["kept"] = doc["bindings"]["b"].clone();
+    s.put("doc", &doc.to_string());
+    s.cmd(&["pull", "doc", "s", "--check"]).code(4);
+    let r = s
+        .cmd(&["pull", "doc", "s", "--prune", "-F", "json"])
+        .code(0);
+    assert_eq!(r.json()["sources"][0]["pruned"], json!(["b"]));
+    assert_eq!(r.json()["unboundOperations"], json!([]));
+    assert_eq!(s.doc()["bindings"], json!({"kept":doc["bindings"]["kept"]}));
 }
 fn selective_doc() -> Value {
     let additions = json!({

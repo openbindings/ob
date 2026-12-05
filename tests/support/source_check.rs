@@ -32,7 +32,7 @@ fn keep_an_unassessed_failure_output_until_a_judged_member_changes() {
             .stdout
             .contains("kept, not assessed")
     );
-    pull(&["--prune"]).code(3);
+    pull(&["--prune"]).code(0);
     let mut changed = s.json("doc");
     changed["sources"]["api"]["data"]["document"]["paths"]["/list"]["get"]["parameters"] =
         json!([{"name":"page","in":"query","required":true,"schema":{"type":"integer"}}]);
@@ -323,7 +323,7 @@ fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output
         "{}",
         whole.stdout
     );
-    run(&["--prune"]).code(3);
+    run(&["--prune"]).code(0);
     assert_eq!(s.json("doc"), doc);
     // With a body member map, the same bundled schema affects only that member.
     doc["bindings"]["getFacets.catalog"]["data"]["output"] = json!({"body":"facets"});
@@ -371,7 +371,7 @@ fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output
             .stdout
             .contains("kept, not assessed")
     );
-    run(&["--prune"]).code(3);
+    run(&["--prune"]).code(0);
 }
 
 #[test]
