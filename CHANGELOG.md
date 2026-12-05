@@ -296,10 +296,12 @@ and is not kept.
   OAuth token prompts name the token endpoint when supplied and explain why
   browser sign-in is unavailable. ob accepts HTTPS and loopback HTTP flow URLs.
   Short header parameters can be read in excerpts. Credentials stay masked.
-- Context listings mark choices for operations that have left the document
-  and show the selected security schemes, server and server variables. Server
-  URLs omit userinfo, query and fragment. A call and its preflight name the
-  operation that lent a choice.
+- Context listings mark choices for operations that have left the document.
+  They show values only for choices the matching source entry's kind declares.
+  Other values stay masked, including every value in a stale or unchecked
+  record. The OpenAPI kinds show scheme names, server and server variables.
+  Server URLs omit userinfo, query and fragment. A call and its preflight
+  name the operation that lent a choice.
   An unattended call names a matching record left behind when a document moved.
 - `ob context set` names dropped nested members by path. `--dry-run` previews
   the replacement, including when `--operation` selects an operation's choices.

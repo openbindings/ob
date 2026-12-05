@@ -57,8 +57,8 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Option<
         });
         return Some(finish(id, m, result, warnings));
     }
-    // ob context set --operation asks the built-in kinds alone which
-    // choices they elect per operation: no delegate's kind names one.
+    // Only built-in providers declare choices to store per operation and
+    // show in context listings.
     run_using(id, m, crate::installed_kinds::builtins, warnings)
 }
 

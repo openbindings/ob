@@ -29,7 +29,7 @@ struct Fixture(&'static str, std::cell::RefCell<Exchange>);
 /// and server, and say when an answer ob gives from what it holds replaces
 /// the security set the context elected.
 pub(super) fn registry() -> Registry {
-    let mut registry = Registry::default();
+    let mut registry = crate::installed_kinds::builtins();
     for kind in [
         task_fixture::installed_kind(),
         "fixture.echo",
@@ -59,6 +59,7 @@ pub(super) fn registry() -> Registry {
                     explanation
                 }))
                 .with_choices(&["security", "server"])
+                .with_choice_display(|_, value| Some(value.to_owned()))
                 .with_replaced(std::rc::Rc::new(reelected));
         }
         if kind == "fixture.located" {

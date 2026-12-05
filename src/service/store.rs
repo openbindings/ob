@@ -1063,8 +1063,23 @@ impl Store {
         only: Option<(&str, &str)>,
         mut project: impl FnMut(Key, &Context, &Choices) -> T,
     ) -> Result<(Vec<T>, Vec<Unlisted>)> {
+        self.scan(only, |key, context, choices, lock| {
+            // Each record is already read in full. Checking its document can
+            // take time, and other calls must still be able to use the store.
+            lock.unlock().map_err(failed(&self.dir, READ))?;
+            let row = project(key, context, choices);
+            lock.lock().map_err(failed(&self.dir, READ))?;
+            Ok(row)
+        })
+    }
+
+    fn scan<T>(
+        &self,
+        only: Option<(&str, &str)>,
+        mut project: impl FnMut(Key, &Context, &Choices, &File) -> Result<T>,
+    ) -> Result<(Vec<T>, Vec<Unlisted>)> {
         let (mut entries, mut unlisted) = (vec![], vec![]);
-        let Some(_lock) = self.lock(false)? else {
+        let Some(lock) = self.lock(false)? else {
             return Ok((entries, unlisted));
         };
         let mut ids = vec![];
@@ -1093,7 +1108,7 @@ impl Store {
             };
             match found() {
                 Ok(Some((key, context, choices))) => {
-                    entries.push(project(key, &context, &choices));
+                    entries.push(project(key, &context, &choices, &lock)?);
                 }
                 Ok(None) => (),
                 Err(Unread::Record(record)) => unlisted.push(Unlisted {
@@ -1111,7 +1126,7 @@ impl Store {
     /// another document: where its context was kept before the document
     /// was moved or copied (Decision panel 2026-12-02, item 55).
     pub(crate) fn elsewhere(&self, key: &Key) -> Result<Vec<Key>> {
-        let (found, _) = self.list(None, |record, _, _| record)?;
+        let (found, _) = self.scan(None, |record, _, _, _| Ok(record))?;
         Ok((found.into_iter())
             .filter(|record| {
                 record.document != key.document

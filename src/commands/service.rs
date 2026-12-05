@@ -334,19 +334,19 @@ const PAGE_CONTEXT_LIST: &str = r####"List the sources that have stored context
 
 Usage: ob context list [options] [<obi> [<source>]]
 
-List each document and source that has stored context, the names in each
-object at every depth, such as origins and scheme names, and the choices
-stored for each operation, with credential values masked; given a document, only
-its sources, and given a source too, that one record. Security choices show
-their scheme names and server choices show the server and its variable values.
-Server URLs omit userinfo, query and fragment. A document under the
-current directory is shown by its path from there, as you would type it,
-and any other by its absolute path or URL. -F json prints contexts, each
-with document (always the absolute path, or the URL), source and context,
-the object as stored but for credential values, shown as {"masked":true},
-and choices, when there are any, each operation's object masked the same
-way. ob never prints a credential value: the kind that asked for it is its
-only reader.
+List the documents and sources with stored context. Give a document to
+list its sources, or a document and source to list one record. Each row
+names the members of the source context and of each operation's choices.
+When the record matches its source entry, the kind can show the public
+values of choices it declares. All other values are masked. A record
+whose kind ob cannot identify shows only member names at every depth.
+
+A path under the current directory is shown relative to it. Other paths
+and URLs are absolute. -F json prints contexts, each with document (the
+absolute path or URL), source and context. Masked objects keep their
+member names. Other masked values, including arrays, appear as
+{"masked":true}. The choices object, when present, lists each operation's
+context the same way.
 
 STALE is yes when the document or source is gone or the source's kind or
 data changed. It is no when the record still matches, and not checked for a

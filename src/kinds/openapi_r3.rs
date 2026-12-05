@@ -53,6 +53,44 @@ const BASE_URL: &str = r#"its base URL as the context member server.baseUrl, suc
 /// Where that context holds the base URL (OA31-126).
 const BASE_URL_AT: &str = "/server/baseUrl";
 
+/// The scheme names or server selection safe to show in a context listing.
+/// An unrecognized shape falls back to masking the whole choice.
+fn public_choice(name: &str, value: JsonRef<'_>) -> Option<JsonValue> {
+    match name {
+        "security" if value.elements()?.all(|v| v.as_str().is_some()) => {
+            // Keep the public array alone, without the rest of the context's backing bytes.
+            JsonValue::parse(value.text()).ok()
+        }
+        "server" => {
+            let mut shown = String::from("{");
+            for (i, m) in value.members()?.enumerate() {
+                if i != 0 {
+                    shown.push(',');
+                }
+                shown.push_str(m.name.text());
+                shown.push(':');
+                match m.name.as_str()? {
+                    "url" | "baseUrl" => {
+                        shown.push_str(&crate::text::quoted(&crate::text::uncredentialed(
+                            m.value.as_str()?,
+                        )));
+                    }
+                    "variables" if m.value.members()?.all(|v| v.value.as_str().is_some()) => {
+                        shown.push_str(m.value.text());
+                    }
+                    _ => return None,
+                }
+            }
+            shown.push('}');
+            // Escaping a URL for display can lengthen its JSON string.
+            let mut limits = openbindings::JsonLimits::default();
+            limits.max_bytes = shown.len();
+            JsonValue::parse_owned_with_limits(shown.into_bytes(), limits).ok()
+        }
+        _ => None,
+    }
+}
+
 /// The security alternative an answer elects in place of the one the
 /// context elected (OA31-100 step 1), as a set of scheme names: `the
 /// security alternative bearer replaces key, which the context elected`.
@@ -159,6 +197,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                 explanation::explain(&explain, end, hints)
             }))
             .with_choices(&["security", "server"])
+            .with_choice_display(public_choice)
             .with_replaced(Rc::new(reelected));
         registry.register(match base_url {
             true => provider.with_destination(BASE_URL, BASE_URL_AT),

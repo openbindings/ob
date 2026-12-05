@@ -1,4 +1,4 @@
-use openbindings::{ConformantDocument, JsonValue};
+use openbindings::{ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::ContextChallenge;
 use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::{
@@ -46,6 +46,7 @@ type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
 /// Given a binding's source data, the context an attempt carried and the
 /// answer ob gives the challenge after it, what the answer replaces.
 type Replaced = Rc<dyn Fn(Option<&JsonValue>, &JsonValue, &JsonValue) -> Option<String>>;
+type PublicChoice = fn(&str, JsonRef<'_>) -> Option<JsonValue>;
 /// Why a delegate's operation cannot be called, None where it can.
 type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
 
@@ -221,6 +222,7 @@ pub struct Provider {
     destination: Option<(&'static str, &'static str)>,
     replaced: Option<Replaced>,
     choices: &'static [&'static str],
+    show_choice: Option<PublicChoice>,
     preview: bool,
     one_value: bool,
     own_errors: bool,
@@ -326,6 +328,7 @@ impl Provider {
             destination: None,
             replaced: None,
             choices: &[],
+            show_choice: None,
             preview: false,
             one_value: false,
             own_errors: false,
@@ -534,6 +537,22 @@ impl Provider {
     /// elects nothing per call.
     pub fn choices(&self) -> &'static [&'static str] {
         self.choices
+    }
+
+    /// Attach the kind's safe display form for its declared choices.
+    #[must_use]
+    pub fn with_choice_display(mut self, show: PublicChoice) -> Self {
+        self.show_choice = Some(show);
+        self
+    }
+
+    /// The value this kind shows in a listing. All other values stay masked.
+    pub fn public_choice(&self, name: &str, value: JsonRef<'_>) -> Option<JsonValue> {
+        if self.choices().contains(&name) {
+            self.show_choice?(name, value)
+        } else {
+            None
+        }
     }
 
     /// Attach what a built-in kind's binding target takes as input, given
