@@ -67,12 +67,11 @@ struct Pulled {
     /// The kind's schemas of the data the run may write.
     schemas: data::Schemas,
 }
-/// How a passing --check re-adds a source: from the description at its
-/// stored location, which --from fetches again, for a kind --from adds
-/// under; or with other data, which ob cannot read from the source's.
+/// How a passing check re-adds a source: fetch its description by URL,
+/// read a file supplied by the caller, or supply kind data directly.
 enum ReAdd {
     From(String),
-    File,
+    File(Option<String>),
     Data,
 }
 /// A titled alternative of the kind's source-data schema: its title, as
@@ -874,23 +873,20 @@ impl Command<'_> {
         // ob source add refuses a kind whose description, from the provider
         // pull uses too, has no check.
         let data = source.value().get("data");
-        let re_add = (data.is_some() && kind_description.check().is_some()).then(|| {
-            let location = data
-                .and_then(|data| data.get("location"))
-                .and_then(JsonRef::as_str)
-                .filter(|location| from::KINDS.contains(&kind) && obi::is_url(location));
-            match location {
-                Some(location) => ReAdd::From(location.to_owned()),
-                None if from::KINDS.contains(&kind)
-                    && data.is_some_and(|data| {
-                        data.get("document").is_some() && data.get("location").is_none()
-                    }) =>
-                {
-                    ReAdd::File
+        let re_add = data
+            .filter(|_| kind_description.check().is_some())
+            .map(|data| {
+                let location = data.get("location").and_then(JsonRef::as_str);
+                match location {
+                    Some(url) if from::KINDS.contains(&kind) && obi::is_url(url) => {
+                        ReAdd::From(url.to_owned())
+                    }
+                    _ if from::KINDS.contains(&kind) && data.get("document").is_some() => {
+                        ReAdd::File(location.map(str::to_owned))
+                    }
+                    _ => ReAdd::Data,
                 }
-                None => ReAdd::Data,
-            }
-        });
+            });
         // A check reads the form the source's data takes; a run that writes
         // keeps the schemas of what it writes.
         let (form, schemas) = if flag(m, "check") {

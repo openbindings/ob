@@ -235,7 +235,8 @@ and is not kept.
   description as it does for JSON.
 
 - A passing OpenAPI pull check gives the file-based refresh command for an
-  embedded description with no stored location.
+  embedded description without an HTTP location. An explicit non-HTTP
+  location stays the base of the replacement.
 
 - OpenAPI pulls follow renamed path parameters and keep the caller's input
   names. When an operation moves to a new path or method, pull offers to

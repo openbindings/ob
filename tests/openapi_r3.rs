@@ -1711,6 +1711,10 @@ fn a_passing_check_re_adds_a_located_source_from_its_location() {
             "re-add it from there with --dry-run:\n    ob source add doc.obi.json api --from '<url>' --replace --dry-run\n",
         ),
         (
+            Some("file:///specs/api.yaml"),
+            "re-add it from its file with --dry-run:\n    ob source add doc.obi.json api --from '<file>' --location file:///specs/api.yaml --replace --dry-run\n",
+        ),
+        (
             None,
             "to compare a newer copy of the description, re-add it from its file with --dry-run:\n    ob source add doc.obi.json api --from '<file>' --replace --dry-run\n",
         ),
@@ -1726,6 +1730,16 @@ fn a_passing_check_re_adds_a_located_source_from_its_location() {
         assert!(said.contains(compared), "{location:?}: {said}");
         assert!(said.ends_with(again), "{location:?}: {said}");
         assert!(!said.contains("secret"), "{said}");
+        if location.is_none_or(|uri| uri.starts_with("file:")) {
+            let before = work.read("doc.obi.json");
+            let mut check = vec!["source", "add", "doc.obi.json", "api", "--from", "api.yaml"];
+            if let Some(uri) = location {
+                check.extend(["--location", uri]);
+            }
+            check.extend(["--replace", "--dry-run"]);
+            work.run(&check, 0);
+            assert_eq!(work.read("doc.obi.json"), before);
+        }
     }
 }
 
