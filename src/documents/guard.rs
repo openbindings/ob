@@ -59,9 +59,9 @@ impl<'a> Guard<'a> {
                 crate::exit::Status::Refused,
                 "ERR_UNSUPPORTED_VERSION",
                 format!(
-                    "the {} would declare OpenBindings {}, outside the 0.2 line this ob reads, so nothing was written",
+                    "the {} would declare OpenBindings {}, outside the {} line this ob reads, so nothing was written",
                     self.noun,
-                    text::visible(refusal.declared())
+                    text::visible(refusal.declared()), refusal.supported_line
                 ),
             )
             .hint("ob help documents says which versions this ob reads".to_owned())

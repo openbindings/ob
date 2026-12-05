@@ -3,7 +3,7 @@ use edit::{Finish, Plan};
 use openbindings_context::Context;
 use openbindings_invocation::INVOKE_BINDING;
 use openbindings_kind_description::{
-    CHECK_SOURCE, CheckFailure, CheckResult, CheckSourceRequest, CheckedSource, SourceCheckerExt,
+    CHECK_SOURCE, CheckFailure, CheckResult, CheckSourceRequest, SourceCheckerExt, SourceEntry,
 };
 
 pub(super) fn run(
@@ -172,7 +172,7 @@ fn grammar(loaded: &Loaded, key: &str) -> Result<()> {
 /// replaces, kept in place of the kind's, and the provider that checked it,
 /// with the schema of source data it describes the kind with.
 struct Checked<'a> {
-    source: CheckedSource,
+    source: SourceEntry,
     description: Option<String>,
     provider: &'a Provider,
     schema: Option<JsonValue>,
@@ -227,7 +227,7 @@ fn is_r3(provider: &Provider) -> bool {
 /// author wrote, so it keeps it, and the write warns, naming both.
 fn custom_description(
     old: JsonRef<'_>,
-    checked: &CheckedSource,
+    checked: &SourceEntry,
     provider: &Provider,
     registry: &Registry,
     rt: &tokio::runtime::Runtime,
@@ -1065,7 +1065,7 @@ fn checked(
     data: Option<JsonValue>,
     context: Option<Context>,
     m: &ArgMatches,
-) -> Result<(CheckedSource, Option<Context>)> {
+) -> Result<(SourceEntry, Option<Context>)> {
     let kind = provider.kind();
     let key = one(m, "key");
     let call = |ctx: Option<Context>, prompted: bool| -> Result<_> {
@@ -1093,7 +1093,7 @@ fn checked(
     loop {
         match result {
             Ok(CheckResult::Checked(source)) => return Ok((source, acquired)),
-            Ok(CheckResult::ContextRequired(c)) => {
+            Ok(CheckResult::Challenge(c)) => {
                 let hint = if provider.origin() == "built-in" {
                     format!(
                         "to supply context for this attempt:\n    {} --context {}",

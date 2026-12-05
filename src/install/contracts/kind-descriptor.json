@@ -144,7 +144,7 @@
             "description": "Opaque context supplied by value for one attempt, as the context document defines it. Its members are whatever a previous challenge's schema described or the caller knows the producer reads; this interface defines none of them, requires no store, and prescribes no acquisition mechanism. How a value is used stays inside the producer's implementation. A value may be secret: a challenge marks secrets writeOnly, and callers avoid disclosing context through logs, diagnostics or storage keys.",
             "additionalProperties": true
         },
-        "ContextRequiredDetails": {
+        "ContextChallenge": {
             "type": "object",
             "description": "The context document's challenge: why the attempt could not proceed, in the producer's words, and a JSON Schema of the context object to supply on the next attempt. The schema is ordinary JSON Schema 2020-12: oneOf branches with a title each for alternatives, required for values needed together, writeOnly on secrets, and a property description for where a person obtains a value. It describes the context requested for one attempt, not permission to disclose anything else. Each adopting contract says how a challenge reaches its caller: as the data of a CONTEXT_REQUIRED error, as a preflight result, or as the challenge of an operation's own answer. Acquisition, trust, storage and retry decisions belong to the caller.",
             "properties": {
@@ -242,7 +242,7 @@
             "description": "An answer asking for context: the operation could not reach what its input names without values the caller did not supply. challenge says why and what to supply, and the next call carries those values as its input's context. This is the operation's own output, not an unsuccessful completion. CONTEXT_REQUIRED from an invocation of the operation means instead that the service performing it needs context of its own, which that invocation carries as its context.",
             "properties": {
                 "challenge": {
-                    "$ref": "#/schemas/ContextRequiredDetails"
+                    "$ref": "#/schemas/ContextChallenge"
                 }
             },
             "required": [

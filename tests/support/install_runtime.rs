@@ -720,7 +720,7 @@ fn one_prompted_answer_stays_with_the_named_delegate_source_and_attempt() {
             let doc = target();
             let check =
                 CheckSourceRequest::new("test.gated@1", None, Some(stored.clone())).unwrap();
-            let Ok(CheckResult::ContextRequired(challenge)) = remote
+            let Ok(CheckResult::Challenge(challenge)) = remote
                 .check_source(check.clone(), CancellationToken::new())
                 .await
             else {
@@ -739,7 +739,7 @@ fn one_prompted_answer_stays_with_the_named_delegate_source_and_attempt() {
                     remote
                         .check_source(check.clone(), CancellationToken::new())
                         .await,
-                    Ok(CheckResult::ContextRequired(_))
+                    Ok(CheckResult::Challenge(_))
                 ));
             })
             .await;
@@ -756,10 +756,10 @@ fn one_prompted_answer_stays_with_the_named_delegate_source_and_attempt() {
                 .unwrap();
             assert!(matches!(
                 remote.check_source(check, CancellationToken::new()).await,
-                Ok(CheckResult::ContextRequired(_))
+                Ok(CheckResult::Challenge(_))
             ));
             let pull = PullRequest::new(doc.clone(), "remote").with_context(stored.clone());
-            let Ok(PullOutcome::ContextRequired(challenge)) = remote
+            let Ok(PullOutcome::Challenge(challenge)) = remote
                 .pull_source(pull.clone(), CancellationToken::new())
                 .await
             else {

@@ -2613,7 +2613,7 @@ fn validate_kinds_names_the_delegate_whose_schemas_judged() {
     assert_eq!(
         text(&r.stdout),
         "doc.obi.json:1:151: mini.text@1: binding data, checked by delegate d_0001: 5 is not a string (at /bindings/o.t/data)\n\
-         doc.obi.json: conformant; of 1 source and 1 binding, 1 fails its kind's check; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision e045514)\n"
+         doc.obi.json: conformant; of 1 source and 1 binding, 1 fails its kind's check; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision d5649f2)\n"
     );
     s.file(
         "doc.obi.json",
@@ -2622,7 +2622,7 @@ fn validate_kinds_names_the_delegate_whose_schemas_judged() {
     let r = s.call(&["validate", "doc.obi.json", "--kinds"], 0);
     assert_eq!(
         text(&r.stdout),
-        "doc.obi.json: conformant; 1 source and 1 binding satisfy their kinds' schemas; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision e045514)\n"
+        "doc.obi.json: conformant; 1 source and 1 binding satisfy their kinds' schemas; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision d5649f2)\n"
     );
 }
 

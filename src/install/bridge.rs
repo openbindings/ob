@@ -4,9 +4,9 @@
 use crate::kinds::{Carrier, Cause, Explained, Explanation, Provider, ProviderError, Registry};
 use openbindings::{ConformantDocument, Detail, ExternalSchemas, JsonValue};
 use openbindings_invocation::{
-    BindingInvoker, BindingRequest, CancellationToken, ContextChallenge, DefaultOperationInvoker,
-    Direction, INVOKE_BINDING, InvocationError, InvocationSupport, OperationRequest, OutputEvent,
-    PREFLIGHT_BINDING, ProviderIo, ValidationEvidence,
+    BindingInvoker, BindingRequest, CanActOnKind, CancellationToken, ContextChallenge,
+    DefaultOperationInvoker, Direction, INVOKE_BINDING, InvocationError, OperationRequest,
+    OutputEvent, PREFLIGHT_BINDING, ProviderIo, ValidationEvidence,
 };
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{
@@ -170,7 +170,7 @@ fn misfit(op: &str, answer: &JsonValue) -> Vec<crate::values::Problem> {
         let document = openbindings::validate_document(text.as_bytes())
             .ok()?
             .conformant()?;
-        let operation = document.resolve_operation(op)?;
+        let operation = document.operation_identified_by(op)?;
         Some(Side::output(&operation).check(answer, &document))
     });
     match held {
@@ -514,8 +514,8 @@ impl Host {
             .map_or(true, |d| d.invoke().is_none_or(|call| call.executes()))
     }
 }
-impl InvocationSupport for Host {
-    fn can_invoke(&self, kind: &str) -> bool {
+impl CanActOnKind for Host {
+    fn can_act_on(&self, kind: &str) -> bool {
         self.builtin(kind).is_some()
     }
 }

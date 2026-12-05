@@ -1,12 +1,11 @@
 use super::{Provider, Registry};
 use openbindings_context::ContextChallenge;
 use openbindings_invocation::{
-    BindingInvoker, BindingRequest, CancellationToken, InvocationError, InvocationSupport,
-    ProviderIo,
+    BindingInvoker, BindingRequest, CanActOnKind, CancellationToken, InvocationError, ProviderIo,
 };
 use std::{future::Future, pin::Pin};
-impl InvocationSupport for Registry {
-    fn can_invoke(&self, kind: &str) -> bool {
+impl CanActOnKind for Registry {
+    fn can_act_on(&self, kind: &str) -> bool {
         self.for_invoke(kind).and_then(Provider::invoker).is_some()
     }
 }

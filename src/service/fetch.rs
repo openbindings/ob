@@ -84,9 +84,10 @@ pub(super) fn unsupported(name: &str, version: &str) -> Error {
         3,
         "ERR_UNSUPPORTED_VERSION",
         format!(
-            "{} declares OpenBindings {}, outside the 0.2 line this ob reads",
+            "{} declares OpenBindings {}, outside the {} line this ob reads",
             obi::label(name),
-            text::visible(version)
+            text::visible(version),
+            openbindings::SUPPORTED_LINE
         ),
     )
 }

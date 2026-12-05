@@ -144,7 +144,7 @@ fn addressed_resources(
         let ReferenceResolution::Unresolved { detail } = &site.resolution else {
             continue;
         };
-        if detail.resource_uri.is_some() {
+        if detail.resource_uri().is_some() {
             continue;
         }
         let Some(uri) = site

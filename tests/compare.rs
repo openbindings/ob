@@ -966,6 +966,15 @@ fn a_partial_check_says_how_many_operations_it_checked() {
         head(&["compat", "a", "b"]),
         "b: 3 operations, profile OB-2020-12 0.1"
     );
+    f.json("a", doc(json!({"y":{}})));
+    let selected = ["compat", "a", "b", "--operation", "ex"];
+    let out = f.run(&selected, 1);
+    assert!(stdout(&out).contains("no operation of a carries x or ex"));
+    let r = report(&f.run(&[&selected[..], &["-F", "json"]].concat(), 1));
+    let rows = r["operations"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["issues"][0]["issue"], "missing");
+    assert_eq!(rows[0]["verdict"], "incompatible");
 }
 
 /// --dependency names a dependency of the second document. Where only the

@@ -950,7 +950,7 @@ impl Command<'_> {
                         schemas,
                     });
                 }
-                Ok(PullOutcome::ContextRequired(c)) => {
+                Ok(PullOutcome::Challenge(c)) => {
                     let hint = if builtin {
                         format!(
                             "ob context set {} {} {} supplies context for this source",

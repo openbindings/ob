@@ -3,7 +3,7 @@ use openbindings::{ConformantDocument, JsonValue};
 use openbindings_context::ContextChallenge;
 use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::{
-    BindingInvoker, BindingRequest, InvocationError, InvocationSupport, ProviderIo,
+    BindingInvoker, BindingRequest, CanActOnKind, InvocationError, ProviderIo,
 };
 use openbindings_kind_description::{
     CancellationToken, CheckFailure, CheckResult, CheckSourceRequest, DescribeKindRequest,
@@ -727,7 +727,7 @@ impl Provider {
     pub fn puller(&self) -> Option<&impl SourcePuller<Error = io::Error>> {
         self.pull.as_ref().map(|_| self)
     }
-    pub fn invoker(&self) -> Option<&(impl BindingInvoker + InvocationSupport)> {
+    pub fn invoker(&self) -> Option<&(impl BindingInvoker + CanActOnKind)> {
         self.invoke.as_ref().map(|_| self)
     }
     /// Its preference for `role`, when it has the role. No preference ranks
@@ -832,8 +832,8 @@ impl BindingInvoker for Provider {
         }
     }
 }
-impl InvocationSupport for Provider {
-    fn can_invoke(&self, kind: &str) -> bool {
+impl CanActOnKind for Provider {
+    fn can_act_on(&self, kind: &str) -> bool {
         self.kind == kind && self.invoke.is_some()
     }
 }

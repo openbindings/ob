@@ -239,7 +239,7 @@ fn j12_j13_init_formats_the_new_document_and_requires_force_to_replace() {
     );
     d.run(&["validate", "billing.obi.json"], "").expect(
         0,
-        "billing.obi.json: conformant (OpenBindings 0.2.0, revision e045514)\n",
+        "billing.obi.json: conformant (OpenBindings 0.2.0, revision d5649f2)\n",
         "",
     );
     let edited = d.get("billing.obi.json");

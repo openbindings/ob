@@ -22,7 +22,7 @@ pub(super) fn operation(job: &str) -> &'static str {
 /// The key in the delegate's OBI of the operation that `accepted`, an
 /// accepted interface's key, identifies; `accepted` when none does.
 pub(super) fn key(document: &ConformantDocument, accepted: &str) -> String {
-    document.resolve_operation(accepted).map_or_else(
+    document.operation_identified_by(accepted).map_or_else(
         || accepted.to_owned(),
         |operation| operation.key().to_owned(),
     )
@@ -195,7 +195,7 @@ pub(super) fn admit(
     let missing = required
         .iter()
         .map(|(expected, _)| expected)
-        .filter(|expected| document.resolve_operation(expected.key()).is_none())
+        .filter(|expected| document.operation_identified_by(expected.key()).is_none())
         .map(|expected| expected.key().to_owned())
         .collect::<Vec<_>>();
     if !missing.is_empty() {
@@ -222,7 +222,7 @@ pub(super) fn admit(
     let mut warnings = Vec::new();
     for (expected, accepted) in required {
         let actual = document
-            .resolve_operation(expected.key())
+            .operation_identified_by(expected.key())
             .expect("no key is missing");
         let name = interface(expected.key());
         let found = crate::compare::realized(accepted, expected.key(), &provided, actual.key());

@@ -428,13 +428,12 @@ pub(super) fn interface(
         &provided.doc,
         &required.context,
         &provided.context,
-        &|op, matched| {
-            (keys.is_empty() || keys.contains(op.key())).then(|| {
-                if dependency {
-                    Role::Realized
-                } else {
-                    matched.map_or(Role::Both, |m| roles.get(m))
-                }
+        &|op| keys.is_empty() || keys.contains(op.key()),
+        &|_, matched| {
+            Some(if dependency {
+                Role::Realized
+            } else {
+                roles.get(matched)
             })
         },
         &limits(),

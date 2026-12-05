@@ -208,7 +208,7 @@ fn check_loaded(
     let operations = match wanted.examples {
         None => None,
         Some(None) => Some(in_order(&document)),
-        Some(Some(name)) => match resolved(&document, name, argument) {
+        Some(Some(name)) => match identified(&document, name, argument) {
             Ok(operation) => Some(vec![operation]),
             Err(problem) => {
                 // ob show reads a whole file, so it lists no operations of
@@ -373,7 +373,7 @@ pub(crate) fn external(reference: &openbindings::Reference) -> Option<External<'
     let openbindings::ReferenceResolution::Unresolved { detail } = &reference.resolution else {
         return None;
     };
-    let resource = detail.resource_uri.as_deref()?;
+    let resource = detail.resource_uri()?;
     let fragment = reference
         .spelling
         .as_deref()
@@ -747,16 +747,15 @@ pub(crate) fn operand<'a>(argument: &'a str, placeholder: &'a str) -> Cow<'a, st
     }
 }
 
-/// The operation a name identifies, its key or an alias (spine, R4). A name
-/// that identifies none is the Operation Invoker's ERR_OPERATION_NOT_FOUND,
-/// a requested name that cannot be resolved, in every command that takes an
-/// operation's name (choice 75; STYLE S4).
-pub(crate) fn resolved(
+/// Identify an operation by its key or alias (spine, R4). Every command that
+/// takes an operation name reports ERR_OPERATION_NOT_FOUND when it identifies
+/// no operation (choice 75; STYLE S4).
+pub(crate) fn identified(
     document: &ConformantDocument,
     name: &str,
     argument: &str,
 ) -> Result<Operation, Problem> {
-    if let Some(operation) = document.resolve_operation(name) {
+    if let Some(operation) = document.operation_identified_by(name) {
         return Ok(operation);
     }
     let problem = not_found(name, &obi::shown_name(argument));
@@ -780,7 +779,7 @@ pub(crate) fn not_found(name: &str, document: &str) -> Problem {
     )
 }
 
-/// [resolved]'s refusal, when no identifier is close, with what there is:
+/// [identified]'s refusal, when no identifier is close, with what there is:
 /// the document's operation keys in document order, in the form every name
 /// that identifies nothing takes (crate::names). A refusal with a
 /// did-you-mean is returned as it is.
@@ -931,7 +930,7 @@ fn check_values(
         Ok(document) => document,
         Err(problem) => return output.problem(entry, &problem),
     };
-    let operation = match resolved(&document, name, argument) {
+    let operation = match identified(&document, name, argument) {
         Ok(operation) => operation,
         Err(problem) => {
             let problem = listed(problem, &document, argument, "<obi>");

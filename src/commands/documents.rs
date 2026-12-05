@@ -190,7 +190,7 @@ Document results:
 Findings share a line when only their rule differs, naming the rules
 (OBI-01 to OBI-14). The last line gives the result and the rules ob used:
 
-  tasks.obi.json: conformant (OpenBindings 0.2.0, revision e045514)
+  tasks.obi.json: conformant (OpenBindings 0.2.0, revision d5649f2)
 
 Use --kinds --examples together to check both. Use --operation with
 --examples for one operation's examples, or with --input or --output
