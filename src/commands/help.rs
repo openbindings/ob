@@ -14,9 +14,8 @@ Start here:
   ob source pull tasks.obi.json             pull its operations in
   ob show tasks.obi.json                    see what a document describes
   ob validate tasks.obi.json                check that it conforms
-  ob invoke tasks.obi.json createTask \
-      --input '{"body":{"title":"Plan the release"}}'
-                                            call one of its operations
+  ob invoke tasks.obi.json getTask \
+      --input '{"id":"t_1"}'                get a task by its ID
 
 Write and change a document in any editor; ob validate checks the result
 ('ob help obi' shows how).
@@ -57,8 +56,8 @@ Help topics:
   formatting       Document layout and canonical JSON
   adding-sources   Source descriptions, replacement and stored context
   pulling-sources  Pull reports, proposals and checks
-  invoking         Binding choice, input checks, request limits and errors
-  credentials      Credentials for the built-in OpenAPI kinds
+  invoking         Binding choice, input checks, deadlines and errors
+  openapi          OpenAPI credentials, servers, redirects, limits and statuses
   kind-support     Kind descriptions and the provider chosen for each job
   delegation       Registration, jobs and provider selection
 

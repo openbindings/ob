@@ -1,8 +1,7 @@
 How ob calls an operation
 
 The document must conform. See 'ob help documents'. The binding decides
-whether it can take a stream of values. The built-in OpenAPI kinds take
-at most one input value and return at most one output value.
+whether it can take a stream of values.
 
 Input: each --input is sent in order; then ob closes the input.
   --input VALUE   one value (JSON)
@@ -62,18 +61,15 @@ the stored context, never merged with it. Inline JSON is refused, since
 context holds secrets. A document read from standard input has no stored
 context: give --context. A binding that lacks something answers
 CONTEXT_REQUIRED, with a message and the schema of what to supply. A
-server can ask for new credentials after receiving a request. At a
-terminal ob asks for them, offers to store the answer, and tries again.
+binding can ask for new context after the call starts. At a terminal
+ob asks for it, offers to store the answer, and tries again.
 Otherwise, or with --no-input, it stops (exit 3) and gives the
 ob context set command or --context for one call.
 Since set replaces what is stored, the hint names the members the stored
 object lacks and those it holds that the challenge does not ask for.
 
 If a kind would run something the source or binding names, ob describes it
-and asks. --yes grants that approval even with --no-input. An OpenAPI redirect
-that resends a body to another origin needs separate confirmation at a terminal.
-The earlier request was already sent. For a script, refresh the source if the
-publisher moved, or set server.baseUrl to the new base URL in context.
+and asks. --yes grants that approval even with --no-input.
 
 --timeout covers the whole call, including document reads and delegates.
 The clock pauses for a person answering a challenge, confirming execution
@@ -88,21 +84,17 @@ ERR_CANCELLED. ob says whether the call may have taken effect. Windows
 handles Ctrl-C and has no SIGTERM.
 
 Without --timeout, ob sets no deadline for the whole call. Reading a
-document by URL has a 30-second limit, as does each HTTP request of the
-built-in OpenAPI kinds. With --timeout, the call's deadline replaces that
-per-request limit and can shorten the document read. Each request still
-has a 10-second connection limit
-(including TLS) and a 32 MiB response body limit. ob names the request limit
-it detects in the error.
+document by URL has a 30-second limit. The call's deadline can shorten
+that read. For the built-in kinds' request limits, approvals and error
+details, see 'ob help openapi'.
 
 Errors: an error's message goes to standard error and, when the failure has
-a code, ends with it: one the interfaces define for the call, such as
-ERR_BINDING_NOT_FOUND or CONTEXT_REQUIRED; one the kind defines, such as
-openbindings.openapi.status for an error status the binding does not map;
-or one of ob's own, such as ERR_DOCUMENT_UNREADABLE. See
-'ob help interfaces' for the codes. When a request could not reach the
-service, ob can suggest other usable bindings. Argument errors may have
-no code. ob names the chosen binding on standard error.
+a code, ends with it. The interfaces define codes such as ERR_BINDING_NOT_FOUND
+and CONTEXT_REQUIRED. A kind can give its own code. ob also defines codes
+such as ERR_DOCUMENT_UNREADABLE. See 'ob help interfaces' for the codes.
+When a request could not reach the service, ob can suggest other usable
+bindings. Argument errors may have no code. ob names the chosen binding
+on standard error.
 
 --frames prints every frame of the call on standard output instead of the
 output values, one JSON object per line, as the interfaces define them and
@@ -116,13 +108,6 @@ It gives the call's code, or ob's own code for an error such as malformed
 input. A kind may add a diagnostic block labelled with its kind. These
 details stay on standard error with --frames. See 'ob help output'.
 
-The built-in OpenAPI kinds show the final status, any Retry-After value
-and a masked content excerpt when available. ob makes no retry and does
-not wait on Retry-After. See 'ob help kind-support' for these fields.
-ob masks credentials the call held or sent at any length. It masks
-header, cookie and query parameter values of at least eight characters,
-including their decoded forms where applicable.
-
 --preflight leaves the operation uncalled. It prints one line of JSON with
 binding and source, the keys the answer is about, and challenge, what the
 binding knows it will ask for (message and schema) exactly as it returned
@@ -134,16 +119,13 @@ error: line ob invoke would print, and how to supply it (exit 3). It is
 advice. Exit 0 means preflight found no known unmet requirement. The
 service can still ask for something when the operation actually runs.
 
-For example, listTasks from a built-in OpenAPI source named httpApi
-can ask for a bearer token. Read the challenge's JSON schema to see
-what to supply. To see just its message and the two keys:
+Read the challenge's JSON schema to see what to supply. To see just its
+message and the two keys:
 
-  ob invoke tasks.obi.json listTasks --preflight |
+  ob invoke tasks.obi.json listTasks --preflight --no-input |
     jq '{binding, source, message: .challenge.message}'
 
-With no context stored, this shows binding listTasks.httpApi, source
-httpApi and the message "Supply the credentials of one of the operation's
-security alternatives for https://api.example.com." ob exits 3 and prints
-the error and a hint on standard error. Use the suggested ob context set
-command to store the answer, or --context @FILE for one call.
-See 'ob help credentials'.
+If binding listTasks.httpApi needs context, this shows its key, source
+httpApi and the challenge's message. ob exits 3 and prints the error and
+a hint on standard error. Use the suggested ob context set command to
+store the answer, or --context @FILE for one call.

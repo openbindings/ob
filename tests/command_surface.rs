@@ -926,11 +926,15 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         ),
         (
             "documents",
-            "ob and its built-in OpenAPI kinds connect directly to localhost, 127.0.0.0/8 and ::1. \
+            "ob connects directly to localhost, 127.0.0.0/8 and ::1. \
              For other hosts, ob uses the proxy the environment names (HTTP_PROXY, HTTPS_PROXY, \
              ALL_PROXY, NO_PROXY, or in lowercase). ob refuses a value that names no http or \
              https proxy before it sends anything (exit 2), rather than connecting directly, and \
              names a proxy that refuses the connection. Delegates choose their own routes.",
+        ),
+        (
+            "openapi",
+            "The built-in kinds use the loopback, proxy and TLS rules in 'ob help documents'.",
         ),
         (
             "documents",
