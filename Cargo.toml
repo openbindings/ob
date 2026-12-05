@@ -39,7 +39,7 @@ similar = { version = "2.1.0", default-features = false, features = ["text"] }
 tempfile = "3.27.0"
 
 openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "c0256ae723a8cca75675f3cf70e2cd36541b9226" }
-openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "af84c5d9c20bc2d0f9880d5a0e1c8070cb67f498" }
+openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "34e4456e1fffd3e6ee92cf50f44f50e79374b2cc" }
 dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "dd015b5ad1028c6c283e3ae9ebc83e16b519d7e6" }
 dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "dd015b5ad1028c6c283e3ae9ebc83e16b519d7e6" }
 serde = { version = "1", features = ["derive"] }

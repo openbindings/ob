@@ -219,6 +219,9 @@ and is not kept.
 
 ### Fixed
 
+- OpenAPI pulls follow renamed path parameters and keep the caller's input
+  names. When an operation moves to a new path or method, pull offers to
+  update the binding whose key its operationId generates.
 - OpenAPI pulls preserve literal pattern escapes and nullable form fields.
   A 3.1 binding can select its success media with `responseMedia`. Multipart
   parts declared `binary` send decoded bytes, and a concrete vendor JSON

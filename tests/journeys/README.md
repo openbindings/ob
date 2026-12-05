@@ -41,7 +41,7 @@ For a new kind family, register a sibling module in `tests/journeys.rs`. Its des
 
 ## Known failures
 
-Each of these tests asserts the intended outcome. The CI command selects the green journeys. Run the four named cases with this command. A passing case is ready to move into CI by dropping the `known_failure_` name prefix and using a loopback ignore reason.
+Each of these tests asserts the intended outcome. The CI command selects the green journeys. Run the two named cases with this command. A passing case is ready to move into CI by dropping the `known_failure_` name prefix and using a loopback ignore reason.
 
 ```sh
 cargo test --locked --test journeys known_failure_ -- --ignored --nocapture
@@ -49,14 +49,12 @@ cargo test --locked --test journeys known_failure_ -- --ignored --nocapture
 
 | Finding | Test | Result on the pinned build |
 | --- | --- | --- |
-| AL-016 | `known_failure_moved_operation` | Moving an operation with the same operationId to another path leaves no named retarget proposal. |
 | AL-025 | `known_failure_relative_id` | An anonymous embedded description cannot resolve a relative schema identifier against its own private base. The projected output accepts a string where the schema requires an integer. |
-| AL-058 | `known_failure_renamed_path_variable` | Renaming only the placeholder leaves its binding unmatched. Pull should update the path and preserve the caller's input name. |
 | AL-076 | `known_failure_nonobject_form` | Pull offers a required array-valued URL-encoded form although only an object can be sent. |
 
 ## Adoption findings
 
-The IDs come from the adoption loop's findings register and the round-three draft and results. The expectations follow the later rulings and the pins in this binary, through ob#91, openapi#39 and openapi-client#104. An entry describing an open question records the boundary of the check.
+The IDs come from the adoption loop's findings register and the round-three draft and results. The expectations follow the later rulings and the pins in this binary, through ob#92, openapi#40 and openapi-client#104. An entry describing an open question records the boundary of the check.
 
 | Finding | What exercises it |
 | --- | --- |
@@ -71,7 +69,7 @@ The IDs come from the adoption loop's findings register and the round-three draf
 | AL-012, AL-013, AL-021, AL-026, AL-027, AL-051, AL-061, AL-065, AL-078 | `context_and_schemes` checks the 401 repair route, HTTP Basic, bearer, all three API-key placements, OAuth client credentials and password flows with supplied tokens, OIDC, alternatives including undefined and mutualTLS schemes, and an anonymous override with file and piped input. Unix preflights distinguish the browser offer for OIDC from the token-only machine flow. `move_and_refresh_context` checks the 3.0 mutualTLS exclusion. The 3.1 diagnostic names the missing client certificate. Actual third-party sign-in and the full prompt-copy concerns in AL-078 stay outside this fixture. |
 | AL-014, AL-043, AL-044 | `rename_a_shared_schema` renames the OBI component, checks it, changes the source and applies at the author's name. It exercises both spellings after an explicit operation alias. `keep_apply_prune_and_replace` checks that prune leaves unrelated additions pending. Plain pull may offer a deleted item again under the scoped-write ruling. |
 | AL-015 | `unused_conflict` leaves out an incompatible operation whose binding was removed, while checking and calling the retained operation. |
-| AL-016, AL-058 | The two retarget cases in the known-failures table check a moved path and a renamed placeholder separately. Replacing a service at the same target works in `keep_apply_prune_and_replace`. |
+| AL-016, AL-058 | `moved_operation` applies the retarget proposal and calls the new path. `renamed_path_variable` calls the repaired binding with the original input name. Replacing a service at the same target works in `keep_apply_prune_and_replace`. |
 | AL-017, AL-024, AL-041 | `authored_media` checks the exact passing but unassessed binding, authored media through apply, both encodings on the wire and the complete-pull requirement for prune. `keep_apply_prune_and_replace` checks narrowed input, a matching keep record, red drift, plain apply preserving it and named apply taking it. |
 | AL-019, AL-023 | `edition_registry` reads the supported kinds and adds explicit embedded source data. The add hint leads to a working plain pull. A person's interpretation of a help example requires observation in the adoption loop. |
 | AL-022 | `refuse_expression` calls a hand-mapped parameter, checks the curated binding as current and gets the explained pre-dispatch expression refusal. |

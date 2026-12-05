@@ -229,3 +229,62 @@ fn rename_a_shared_schema() {
     }
     j.finish();
 }
+
+#[test]
+#[ignore = "requires a loopback socket to call with the original path input"]
+fn renamed_path_variable() {
+    let j = Journey::new(
+        "follow an unchanged wire path through a parameter rename",
+        1,
+    );
+    let host = &j.servers[0];
+    let description = |name: &str| {
+        let mut op = empty("read");
+        op["parameters"] =
+            json!([{"name":name,"in":"path","required":true,"schema":{"type":"string"}}]);
+        api(
+            "3.1.1",
+            &host.url,
+            json!({(format!("/pots/{{{name}}}")):{"get":op}}),
+        )
+    };
+    add(&j, &description("pot"));
+    host.expect(Wire::new("GET", "/pots/ochre", "*/*"), Reply::new(204, ""));
+    call(&j, "read", &["--input", r#"{"pot":"ochre"}"#], 0);
+    replace(&j, &description("id"), &[]);
+    j.run(&["source", "pull", DOC, "--check"], 1).says(&[
+        "GET /pots/{pot} is now GET /pots/{id}",
+        r#"keeps the input member "pot""#,
+    ]);
+    j.run(&["source", "pull", DOC, "--apply"], 0);
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    assert_eq!(
+        j.obi()["bindings"]["read.kiln"]["data"]["path"],
+        "/pots/{id}"
+    );
+    host.expect(Wire::new("GET", "/pots/ochre", "*/*"), Reply::new(204, ""));
+    call(&j, "read", &["--input", r#"{"pot":"ochre"}"#], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket to call an operation at its new path"]
+fn moved_operation() {
+    let j = Journey::new("follow the same published operation to a different path", 1);
+    let host = &j.servers[0];
+    let description = |path: &str| api("3.1.0", &host.url, json!({(path):{"get":empty("count")}}));
+    add(&j, &description("/pots"));
+    host.expect(Wire::new("GET", "/pots", "*/*"), Reply::new(204, ""));
+    call(&j, "count", &[], 0);
+    replace(&j, &description("/inventory/count"), &[]);
+    j.run(&["source", "pull", DOC, "--check"], 1)
+        .says(&["The source operation moved from GET /pots to GET /inventory/count."]);
+    j.run(&["source", "pull", DOC, "--apply=bindings/count.kiln"], 0);
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    host.expect(
+        Wire::new("GET", "/inventory/count", "*/*"),
+        Reply::new(204, ""),
+    );
+    call(&j, "count", &[], 0);
+    j.finish();
+}
