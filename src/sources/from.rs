@@ -36,8 +36,11 @@ pub(super) fn ingest(
     let named = arg(m, "kind");
     let readers = builtins.description_readers(named);
     let shown = shown(from);
+    // Input no built-in kind can read is trouble with what was given
+    // (exit 2), as a document that is not an OpenAPI description was
+    // before ingestion moved behind the kinds.
     let unrecognised = || {
-        Error::refuse(format!(
+        Error::usage(format!(
             "no built-in kind recognises {shown} as a source description; nothing was written"
         ))
     };
@@ -283,7 +286,7 @@ mod tests {
             )
             .err()
             .unwrap();
-            assert_eq!(error.status, Status::Refused);
+            assert_eq!(error.status, Status::Trouble);
             assert_eq!(
                 error.message,
                 format!(
