@@ -802,15 +802,15 @@ fn refresh_uses_the_context_guarantees_of_the_provider() {
         s.cmd(&args)
     };
 
-    s.put("doc", &doc("test@1").to_string());
+    s.put("doc", &doc("ledger@2").to_string());
     assert!(
-        replace("test@1", true)
+        replace("ledger@2", true)
             .code(2)
             .stderr
             .contains("bound destination")
     );
     assert_eq!(
-        replace("test@1", false).code(0).json()["contextChanges"][0]["status"],
+        replace("ledger@2", false).code(0).json()["contextChanges"][0]["status"],
         "unknown"
     );
 
@@ -4815,48 +4815,56 @@ fn a_proposal_of_what_the_document_holds_contradicts_the_source_puller() {
 }
 
 #[test]
-fn a_pull_counts_required_resources_from_the_inventory_losses_and_omissions() {
-    let s = Session::new();
-    let inventory = |files: &[&str]| json!({"inventory":{"requiredResources":files}});
-    let added = json!({"binding":"n.s","operation":"n","lossy":[{
-        "reasonCode":"openbindings.openapi.schema-not-projected","message":"Output schema unavailable.",
-        "details":inventory(&["schemas.json?secret=1#Output","paths.json#items"])
-    }]});
-    let omitted = json!({"status":"implementation-unsupported","item":"operations/missing",
-        "reasonCode":"openbindings.openapi.operation-description-unavailable","message":"Missing path item.",
-        "details":inventory(&["other.json","paths.json?secret=2#Item"])});
-    let additions =
-        json!({"operations":{"n":{}},"bindings":{"n.s":{"operation":"n","source":"s"}}});
-    let mut report = json!({"added":[added],"omitted":[omitted],"exhaustive":false,
-        "existing":[{"binding":"b","status":"current"}],"limitation":{
-        "code":"openbindings.openapi.inventory-incomplete","message":"Partial inventory.",
-        "details":inventory(&["paths.json"])
-    }});
-    s.put_result(report.clone(), additions.clone());
-    let run = s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+fn a_kind_explains_its_findings_and_a_delegate_groups_by_code() {
+    let s = Session::with_kind("ledger@1");
+    s.put("doc", EMPTY);
+    let rejected = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "ledger@1",
+            "--data",
+            r#"{"reject":true}"#,
+        ])
+        .code(2);
     assert!(
-        run.stdout
-            .contains("read in part: the description refers to 3 files ob was not given"),
-        "{}",
-        run.stdout
+        rejected
+            .stderr
+            .contains("ledger@1 rejected the source: the account list is incomplete (BAD_SOURCE)")
     );
-    assert!(run.stderr.contains("3 files the description refers to were not given to ob\n  other.json\n  paths.json\n  schemas.json\n"), "{}", run.stderr);
-    assert!(!run.stderr.contains("secret="));
-    // Message text remains prose even when it looks like the pinned adapter's link list.
-    let loss = &mut report["added"][0]["lossy"][0];
-    loss.as_object_mut().unwrap().remove("details");
-    loss["message"] = json!(
-        "Its references name resources this implementation was not given, and it fetches none (OA31-016, OA31-020): https://example.test/prose.json."
+    assert!(
+        rejected
+            .stderr
+            .contains("hint: ob source pull doc s --check")
     );
-    report["omitted"] = json!([]);
+    let report = json!({"exhaustive":true,"existing":[{"binding":"b","status":"current"}],
+        "added":[{"binding":"n.s","operation":"n","lossy":[{"reasonCode":"ledger.field","message":"first"}]},
+                 {"binding":"m.s","operation":"m","lossy":[{"reasonCode":"ledger.field","message":"second"}]}]});
+    let additions = json!({"operations":{"n":{},"m":{}},"bindings":{"n.s":{"operation":"n","source":"s"},
+        "m.s":{"operation":"m","source":"s"}}});
     s.put_result(report, additions);
-    let run = s.cmd(&["pull", "doc", "s", "--check"]).code(0);
-    assert!(
-        run.stdout
-            .contains("read in part: the description refers to 1 file ob was not given"),
-        "{}",
-        run.stdout
-    );
+    let mut doc = s.doc();
+    for (kind, heading) in [
+        ("ledger@1", "2 entries lost a field (ledger.field)"),
+        ("delegate@1", "ledger.field"),
+    ] {
+        doc["sources"]["s"]["kind"] = json!(kind);
+        s.put("doc", &doc.to_string());
+        let note = s.cmd(&["pull", "doc", "s", "--check"]).code(0).stderr;
+        assert!(
+            note.contains(&format!(
+                "warning: s: {heading}\n  bindings/n.s: first\n  bindings/m.s: second\n"
+            )),
+            "{note}"
+        );
+        assert_eq!(
+            note.contains("hint: ob source pull doc s --check shows proposals"),
+            kind == "ledger@1",
+            "{note}"
+        );
+    }
 }
 
 #[test]

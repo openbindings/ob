@@ -1,0 +1,155 @@
+use super::{description::bundle, explanation::embedding_hint};
+use crate::kinds::{FindingExplanation, SourceFinding, SourceHints, SourceNote};
+use crate::text;
+use openbindings::{JsonRef, JsonValue};
+use openbindings_source_pull::PullReport;
+use std::collections::BTreeSet;
+
+pub(super) fn explain(
+    finding: SourceFinding<'_>,
+    data: Option<JsonRef<'_>>,
+    hints: &dyn SourceHints,
+) -> FindingExplanation {
+    let mut explained = FindingExplanation::default();
+    let location = data.and_then(|d| d.get("location")?.as_str());
+    let url = location.filter(|url| text::is_url(url));
+    match finding {
+        SourceFinding::Check { code, .. } => match code {
+            "openbindings.openapi.target-absent" => explained.hints.push(hints.check()),
+            "openbindings.openapi.document-retrieval-unimplemented" => {
+                if let Some(url) = url {
+                    explained
+                        .hints
+                        .push(embedding_hint(&text::hint_url(url), |opts| {
+                            hints.retry_add(opts)
+                        }));
+                }
+            }
+            _ => {}
+        },
+        SourceFinding::Loss {
+            code: "openbindings.openapi.operation-id-not-used",
+            bindings,
+        } => {
+            explained.sentence = Some(format!(
+                "{bindings} bindings use a key other than the operationId"
+            ));
+        }
+        SourceFinding::Loss { .. } => {}
+        SourceFinding::ReAdd { check } => {
+            let hint = if let Some(url) = url {
+                let url = text::hint_url(url);
+                if check {
+                    let add = hints.add(&format!(" --from {url} --replace --dry-run"));
+                    format!(
+                        "to see whether the description at its location now changes the source, re-add it from there with --dry-run:\n    {add}"
+                    )
+                } else {
+                    let add = hints.add(&format!(" --from {url} --replace --pull"));
+                    format!(
+                        "the pull read {}'s description as the document holds it; to take the one at its location now, re-add it from there with --pull:\n    {add}",
+                        text::visible(hints.source())
+                    )
+                }
+            } else if check && data.and_then(|d| d.get("document")).is_some() {
+                let base = location
+                    .map(|uri| format!(" --location {}", text::hint_url(uri)))
+                    .unwrap_or_default();
+                let add = hints.add(&format!(" --from '<file>'{base} --replace --dry-run"));
+                format!(
+                    "to compare a newer copy of the description, re-add it from its file with --dry-run:\n    {add}"
+                )
+            } else {
+                return explained;
+            };
+            explained.hints.push(hint);
+        }
+        SourceFinding::Pull { report, can_add } => {
+            let prior = bundle(location, |opts| hints.add(opts));
+            let files = unread(report, hints.prior_details(&prior));
+            let n = files.len();
+            if n == 0 {
+                return explained;
+            }
+            let count = format!("{n} file{}", if n == 1 { "" } else { "s" });
+            explained.sentence = Some(format!(
+                "the description refers to {count} ob was not given, so what {} is left out",
+                if n == 1 { "it holds" } else { "they hold" }
+            ));
+            let hint = bundle(url.filter(|_| can_add), |opts| hints.add(opts));
+            if prior == hint && !hints.prior_details(&prior).is_empty() {
+                explained.replaces_hint = Some(prior);
+            }
+            explained.warning = Some(SourceNote {
+                message: format!(
+                    "{}: {count} the description refers to {} not given to ob",
+                    text::visible(hints.source()),
+                    if n == 1 { "was" } else { "were" }
+                ),
+                details: files,
+                hints: vec![hint],
+            });
+        }
+    }
+    explained
+}
+
+fn unread(report: &PullReport, prior: &[String]) -> Vec<String> {
+    let mut files: BTreeSet<_> = prior.iter().cloned().collect();
+    let mut collect = |details: Option<JsonValue>| {
+        let Some(details) = details else { return };
+        let resources = details
+            .get("inventory")
+            .and_then(|i| i.get("requiredResources"))
+            .and_then(|r| r.elements());
+        for uri in resources.into_iter().flatten().filter_map(|v| v.as_str()) {
+            files.insert(text::public_url(uri).into_owned());
+        }
+    };
+    collect(
+        report
+            .limitation()
+            .filter(|l| l.code().as_str() == Some("openbindings.openapi.inventory-incomplete"))
+            .and_then(|l| l.details()),
+    );
+    for entry in report.added() {
+        for loss in entry.lossy().into_iter().flatten() {
+            collect(loss.details());
+        }
+    }
+    for entry in report.omitted().into_iter().flatten() {
+        collect(entry.details());
+    }
+    files.into_iter().collect()
+}
+
+#[test]
+fn a_pull_counts_required_resources_from_the_inventory_losses_and_omissions() {
+    use serde_json::json;
+    let inventory = |files: &[&str]| json!({"inventory":{"requiredResources":files}});
+    let added = json!({"binding":"n.s","operation":"n","lossy":[{
+        "reasonCode":"openbindings.openapi.schema-not-projected","message":"Output schema unavailable.",
+        "details":inventory(&["schemas.json?secret=1#Output","paths.json#items"])
+    }]});
+    let omitted = json!({"status":"implementation-unsupported","item":"operations/missing",
+        "reasonCode":"openbindings.openapi.operation-description-unavailable","message":"Missing path item.",
+        "details":inventory(&["other.json","paths.json?secret=2#Item"])});
+    let mut report = json!({"added":[added],"omitted":[omitted],"exhaustive":false,
+        "existing":[{"binding":"b","status":"current"}],"limitation":{
+        "code":"openbindings.openapi.inventory-incomplete","message":"Partial inventory.",
+        "details":inventory(&["paths.json"])
+    }});
+    let files = |report: &serde_json::Value| {
+        let report = PullReport::from_json(JsonValue::from_serializable(report).unwrap()).unwrap();
+        unread(&report, &[])
+    };
+    assert_eq!(files(&report), ["other.json", "paths.json", "schemas.json"]);
+    // Message text remains prose even when it looks like the pinned adapter's link list.
+    let loss = &mut report["added"][0]["lossy"][0];
+    loss.as_object_mut().unwrap().remove("details");
+    loss["message"] = json!(
+        "Its references name resources this implementation was not given, and it fetches none (OA31-016, OA31-020): https://example.test/prose.json."
+    );
+    report["omitted"] = json!([]);
+    assert_eq!(files(&report), ["paths.json"]);
+}

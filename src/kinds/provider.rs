@@ -216,7 +216,8 @@ pub struct Provider {
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
     explain: Option<Explain>,
-    reader: Option<&'static dyn super::DescriptionReader>,
+    explain_finding: Option<super::ExplainFinding>,
+    reader: Option<Rc<dyn super::DescriptionReader>>,
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
     unrouted: Option<Unrouted>,
@@ -325,6 +326,7 @@ impl Provider {
             preflight: None,
             binding_check: None,
             explain: None,
+            explain_finding: None,
             reader: None,
             target_input: None,
             carrier: None,
@@ -371,16 +373,31 @@ impl Provider {
     }
 
     #[must_use]
-    pub fn with_description_reader(
-        mut self,
-        reader: &'static dyn super::DescriptionReader,
-    ) -> Self {
+    pub fn with_finding_explanation(mut self, explain: super::ExplainFinding) -> Self {
+        self.explain_finding = Some(explain);
+        self
+    }
+
+    pub fn explain_finding(
+        &self,
+        finding: super::SourceFinding<'_>,
+        data: Option<JsonRef<'_>>,
+        hints: &dyn super::SourceHints,
+    ) -> super::FindingExplanation {
+        self.explain_finding
+            .filter(|_| self.origin == "built-in")
+            .map(|f| f(finding, data, hints))
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn with_description_reader(mut self, reader: Rc<dyn super::DescriptionReader>) -> Self {
         self.reader = Some(reader);
         self
     }
 
-    pub fn description_reader(&self) -> Option<&'static dyn super::DescriptionReader> {
-        self.reader.filter(|_| self.origin == "built-in")
+    pub fn description_reader(&self) -> Option<&Rc<dyn super::DescriptionReader>> {
+        self.reader.as_ref().filter(|_| self.origin == "built-in")
     }
 
     /// Changing source data cannot redirect a credential from its bound destination.

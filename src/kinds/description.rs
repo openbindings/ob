@@ -2,7 +2,7 @@
 use openbindings::JsonValue;
 
 /// The HTTP response and byte limit a kind accepts when reading a description.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Retrieval {
     pub accept: Option<&'static str>,
     pub status: u16,
@@ -103,7 +103,7 @@ impl DescriptionError {
 pub trait DescriptionReader {
     fn recognise(&self, json: &str) -> Option<Recognised>;
     fn ingest(&self, input: &DescriptionInput<'_>) -> Result<Option<Ingested>, DescriptionError>;
-    fn retrieval(&self) -> Retrieval;
+    fn retrieval(&self) -> &'static Retrieval;
     fn check_location(&self, from: &str, location: &str) -> Result<(), String>;
     fn sign_in(&self, url: &str, hints: &dyn DescriptionHints) -> String;
     fn add_hint(&self, command: &str) -> String;

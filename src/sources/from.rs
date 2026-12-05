@@ -24,16 +24,15 @@ struct Bytes {
     bytes: Vec<u8>,
     size: Option<u64>,
     location: Option<String>,
+    moved: Option<String>,
 }
 
 pub(super) fn ingest(
     m: &ArgMatches,
+    from: &str,
     warnings: &Warnings,
     builtins: &Registry,
-) -> Result<Option<Ingested>> {
-    let Some(from) = arg(m, "from") else {
-        return Ok(None);
-    };
+) -> Result<Ingested> {
     let named = arg(m, "kind");
     let readers = builtins.description_readers(named);
     let shown = shown(from);
@@ -74,50 +73,60 @@ pub(super) fn ingest(
             .unwrap_or_default();
         Some(local(from, limit)?)
     };
-    let mut fetched = Vec::new();
+    let mut fetched = std::collections::HashMap::new();
     let mut first_error = None;
     let mut redirect = None;
     for reader in readers {
         let policy = reader.retrieval();
-        let (bytes, moved) = if let Some(bytes) = &local {
-            (bytes, None)
+        let bytes = if let Some(bytes) = &local {
+            bytes
         } else {
-            let index = fetched.iter().position(|(p, _)| *p == policy);
-            let read = match index {
-                Some(i) => &fetched[i],
-                None => {
-                    let read = fetch(from, policy, || reader.sign_in(from, &hints))?;
-                    fetched.push((policy, read));
-                    fetched.last().expect("just added")
+            match fetched
+                .entry(policy)
+                .or_insert_with(|| fetch(from, policy, || reader.sign_in(from, &hints)))
+            {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    first_error.get_or_insert_with(|| error.clone());
+                    continue;
                 }
-            };
-            (&read.1.0, read.1.1.as_deref())
+            }
         };
-        redirect = moved.map(str::to_owned);
+        redirect = bytes.moved.clone();
+        if let Some(location) = arg(m, "location")
+            && let Err(reason) = reader.check_location(from, location)
+        {
+            first_error.get_or_insert_with(|| Error::usage(reason));
+            continue;
+        }
         let input = DescriptionInput {
             from,
             shown: &shown,
             bytes: &bytes.bytes,
             size: bytes.size,
             location: bytes.location.as_deref().or(arg(m, "location")),
-            moved,
+            moved: bytes.moved.as_deref(),
             key: one(m, "key"),
             named,
             hints: &hints,
         };
         match reader.ingest(&input) {
-            Ok(Some(ingested)) => return Ok(Some(ingested)),
+            Ok(Some(ingested)) => return Ok(ingested),
             Ok(None) => {}
             Err(error) => {
-                first_error.get_or_insert(error);
+                first_error.get_or_insert_with(|| error.into());
             }
         }
     }
     if let Some(moved) = redirect {
         warnings.warn(moved);
     }
-    Err(match first_error {
-        Some(e) => Error {
+    Err(first_error.unwrap_or_else(unrecognised))
+}
+
+impl From<crate::kinds::DescriptionError> for Error {
+    fn from(e: crate::kinds::DescriptionError) -> Self {
+        Self {
             status: if e.refused {
                 Status::Refused
             } else {
@@ -127,10 +136,10 @@ pub(super) fn ingest(
             message: e.message,
             hints: e.hints,
             details: vec![],
-        },
-        None => unrecognised(),
-    })
+        }
+    }
 }
+
 /// How messages name what `--from` gives (STYLE S4): a URL without its
 /// query or fragment, which can hold a secret, a file by its name, and
 /// standard input.
@@ -144,15 +153,8 @@ fn shown(from: &str) -> String {
     }
 }
 
-/// A description by URL, read with the kind's retrieval policy, and the warning that another host or port served it, which
-/// waits for the description: its servers say what that moves. One behind
-/// sign-in is fetched by a tool that can sign in and given on standard
-/// input with its URL as its location.
-fn fetch(
-    url: &str,
-    policy: Retrieval,
-    sign_in: impl FnOnce() -> String,
-) -> Result<(Bytes, Option<String>)> {
+/// Read a URL with the response policy and sign-in hint supplied by its reader.
+fn fetch(url: &str, policy: &'static Retrieval, sign_in: impl FnOnce() -> String) -> Result<Bytes> {
     let read = network::Session::default()
         .description(url, policy)
         .map_err(|failure| match &failure.reason {
@@ -161,12 +163,12 @@ fn fetch(
             }
             _ => Error::from(obi::Problem::from(failure)),
         })?;
-    let bytes = Bytes {
+    Ok(Bytes {
+        moved: read.moved,
         bytes: read.fetched.bytes,
         size: read.length,
         location: Some(read.fetched.uri),
-    };
-    Ok((bytes, read.moved))
+    })
 }
 
 /// A description in a file, or on standard input, read to one byte past the
@@ -199,62 +201,8 @@ fn local(from: &str, limit: usize) -> Result<Bytes> {
         bytes,
         size,
         location: None,
+        moved: None,
     })
-}
-
-/// The code the built-in OpenAPI kinds refuse a source with whose data holds
-/// a `location` and no `document`: the kinds read such a source by
-/// dereferencing the location (OA31-011), which the adapter never does.
-const UNFETCHED: &str = "openbindings.openapi.document-retrieval-unimplemented";
-
-/// The way on after the OpenAPI kinds refuse a source that holds only a
-/// location: `--from` fetches the description there and embeds it, with
-/// the URL that served it as its location. `add` makes the `ob source add`
-/// command from the `--from` it is given. None for another kind or
-/// failure, or a location `--from` would not fetch.
-pub(crate) fn unfetched(
-    kind: &str,
-    code: &str,
-    data: Option<JsonRef<'_>>,
-    add: impl FnOnce(&str) -> String,
-) -> Option<String> {
-    if crate::installed_kinds::builtins()
-        .description_readers(Some(kind))
-        .is_empty()
-        || code != UNFETCHED
-    {
-        return None;
-    }
-    let location = data?.get("location")?.as_str()?;
-    if !obi::is_url(location) {
-        return None;
-    }
-    Some(crate::kinds::openapi_embedding_hint(
-        &text::hint_url(location),
-        add,
-    ))
-}
-
-/// The hint after a description that refers to files a source does not
-/// hold, which the OpenAPI kinds leave out and the adapter never fetches
-/// (OA31-021): bundle them into one file with a widely used OpenAPI tool,
-/// Redocly CLI, which publishers of split descriptions bundle them with
-/// (Lichess's, in the adoption round), then add that file with the same
-/// location, where relative servers still resolve. The location is shown
-/// as a hint repeats a URL.
-pub(super) fn bundle(obi: &str, key: &str, location: Option<&str>) -> String {
-    let (same, location) = match location {
-        Some(location) => (
-            " with the same location",
-            format!(" --location {}", text::hint_url(location)),
-        ),
-        None => ("", String::new()),
-    };
-    format!(
-        "bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file{same}:\n    ob source add {} {} --from '<file>'{location} --replace",
-        hint_document(obi),
-        text::shell(key)
-    )
 }
 
 #[cfg(test)]
@@ -292,7 +240,10 @@ mod tests {
             named: None,
             hints: &Hints(m),
         };
-        let reader = crate::installed_kinds::builtins().description_readers(None)[0];
+        let reader = crate::installed_kinds::builtins()
+            .description_readers(None)
+            .pop()
+            .unwrap();
         reader
             .ingest(&input)
             .unwrap()
@@ -308,11 +259,39 @@ mod tests {
     fn from_without_a_builtin_reader_refuses_before_reading() {
         let m = add(&["doc", "s", "--from", "missing"]);
         let registry = crate::source_cases::test_registry();
-        let error = ingest(&m, &Warnings::default(), &registry).err().unwrap();
+        let error = ingest(&m, "missing", &Warnings::default(), &registry)
+            .err()
+            .unwrap();
         assert_eq!(
             error.message,
             "no built-in kind recognises missing as a source description; nothing was written"
         );
+    }
+    #[test]
+    fn unrelated_documents_get_a_kind_neutral_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("service.yaml");
+        let name = path.to_str().unwrap();
+        let m = add(&["doc", "s", "--from", name]);
+        for contents in [r#"{"asyncapi":"3.0.0"}"#, "asyncapi: 3.0.0\n"] {
+            std::fs::write(&path, contents).unwrap();
+            let error = ingest(
+                &m,
+                name,
+                &Warnings::default(),
+                &crate::installed_kinds::builtins(),
+            )
+            .err()
+            .unwrap();
+            assert_eq!(error.status, Status::Refused);
+            assert_eq!(
+                error.message,
+                format!(
+                    "no built-in kind recognises {} as a source description; nothing was written",
+                    text::name(name)
+                )
+            );
+        }
     }
     /// A description served by another origin moves the base its relative
     /// servers resolve against: the warning names the origin calls and

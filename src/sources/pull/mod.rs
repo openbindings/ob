@@ -24,17 +24,27 @@ fn word(s: JsonStringRef<'_>) -> String {
         .map(str::to_owned)
         .unwrap_or_else(|| s.json().text().to_owned())
 }
-struct Row {
+struct Row<'a> {
     key: String,
     kind: String,
     /// What supplies pull support for the kind: built-in, or a delegate's
     /// registration ID, as ob validate --kinds names it.
-    provider: Option<String>,
+    provider: Option<&'a Provider>,
+    data: Option<JsonValue>,
     pulled: Option<Pulled>,
     prefix_changed: bool,
     records: kept::Records,
     skipped: Option<(&'static str, Error)>,
 }
+impl Row<'_> {
+    fn explain(&self, finding: SourceFinding<'_>, hints: &dyn SourceHints) -> FindingExplanation {
+        self.provider
+            .as_ref()
+            .map(|p| p.explain_finding(finding, self.data.as_ref().map(JsonValue::view), hints))
+            .unwrap_or_default()
+    }
+}
+
 struct Pulled {
     /// Original binding proposals with a keep record, by entry label and whether it matches.
     kept: BTreeMap<String, Comparison>,
@@ -54,7 +64,7 @@ struct Pulled {
     /// How a passing --check offers to re-add the source with other data,
     /// when it does: the document holds data for it, and this ob runs the
     /// kind's check, which ob source add needs.
-    re_add: Option<ReAdd>,
+    re_add: bool,
     /// The pull run again once the proposals a conflict waited on were applied.
     after: Option<After>,
     /// For each entry the latest report omits, in its order, what a conflict
@@ -66,13 +76,6 @@ struct Pulled {
     meets: Vec<bool>,
     /// The kind's schemas of the data the run may write.
     schemas: data::Schemas,
-}
-/// How a passing check re-adds a source: fetch its description by URL,
-/// read a file supplied by the caller, or supply kind data directly.
-enum ReAdd {
-    From(String),
-    File(Option<String>),
-    Data,
 }
 /// A titled alternative of the kind's source-data schema: its title, as
 /// the kind wrote it.
@@ -99,7 +102,7 @@ struct Observed {
     acquired: Option<Context>,
     used: Option<Context>,
     form: Option<Form>,
-    re_add: Option<ReAdd>,
+    re_add: bool,
     schemas: data::Schemas,
 }
 /// Why a source was not pulled: the reason a skipped row's JSON gives, and
@@ -292,15 +295,15 @@ struct Pull<'a> {
 }
 /// What a pull made of the document: a row for each source, the plan with
 /// its changes, and the exit status.
-struct Pulling {
-    rows: Vec<Row>,
+struct Pulling<'a> {
+    rows: Vec<Row<'a>>,
     plan: Plan,
     status: Status,
 }
 /// Pull the sources into `plan`, whose document is the one `loaded` reads,
 /// and apply what the options ask for, recording in `result` the context
 /// the run forgets or stores.
-fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pulling> {
+fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pulling<'a>> {
     let Pull {
         loaded,
         keys,
@@ -346,17 +349,18 @@ fn pulling(pull: Pull<'_>, mut plan: Plan, result: &mut Finish) -> Result<Pullin
         let mut row = Row {
             key: key.into(),
             kind: kind.into(),
-            provider: registry
-                .get(kind)
-                .filter(|p| p.puller().is_some())
-                .map(|p| p.origin().to_owned()),
+            provider: registry.get(kind).filter(|p| p.puller().is_some()),
+            data: source.get("data").map(|v| v.to_owned()),
             pulled: None,
             skipped: None,
             prefix_changed: false,
             records: kept::Records::read(source, key, &doc)?,
         };
         if explicit.is_some()
-            && let Some(id) = row.provider.as_deref().filter(|id| *id != "built-in")
+            && let Some(id) = row
+                .provider
+                .map(Provider::origin)
+                .filter(|id| *id != "built-in")
             && unsent.insert(id.to_owned())
         {
             warnings.warn(crate::install::bridge::context_unsent(id));
@@ -498,32 +502,16 @@ pub(super) fn after_add(
         result,
     )?;
     let mut rendered = Output::default();
-    let location = doc
-        .value()
-        .get("sources")
-        .and_then(|s| s.get(key))
-        .and_then(|s| s.get("data"))
-        .and_then(|d| d.get("location"))
-        .and_then(JsonRef::as_str);
-    let bundle = from::bundle(one(m, "obi"), key, location);
-    let add_files = result
-        .warnings
-        .iter()
-        .find_map(|w| w.details_for_hint(&bundle))
-        .unwrap_or_default();
     let (fields, mut notes, summary) =
-        report::render(&rows, &plan.doc, m, &mut rendered, Some(add_files))?;
+        report::render(&rows, &plan.doc, m, &mut rendered, Some(&result.warnings))?;
     unreferenced::warn(&doc, &plan.doc, &rows, m, &mut notes);
     data::warn(&rows, &plan.doc, &added, m, &mut notes);
-    if notes
-        .warnings
-        .iter()
-        .any(|w| w.details_for_hint(&bundle).is_some())
-    {
-        result
-            .warnings
-            .retain(|w| w.details_for_hint(&bundle).is_none());
-    }
+    result.warnings.retain(|w| {
+        !notes
+            .replaces
+            .iter()
+            .any(|hint| w.details_for_hint(hint).is_some())
+    });
     Ok(AfterAdd {
         plan,
         rendered,
@@ -627,7 +615,7 @@ fn stage(
     reserve(remaining, schemas.bytes())?;
     let report = result.report();
     if flag(m, "prune") && !can_prune(&report) {
-        let error = prune_refusal(row, &report);
+        let error = prune_refusal(row, &report, m);
         // The hint describes the command with --prune omitted. Only a pull
         // without --add can name several sources.
         let mut without_prune = m.clone();
@@ -889,22 +877,7 @@ impl Command<'_> {
         // ob source add refuses a kind whose description, from the provider
         // pull uses too, has no check.
         let data = source.value().get("data");
-        let re_add = data
-            .filter(|_| kind_description.check().is_some())
-            .map(|data| {
-                let location = data.get("location").and_then(JsonRef::as_str);
-                match location {
-                    Some(url) if provider.description_reader().is_some() && obi::is_url(url) => {
-                        ReAdd::From(url.to_owned())
-                    }
-                    _ if provider.description_reader().is_some()
-                        && data.get("document").is_some() =>
-                    {
-                        ReAdd::File(location.map(str::to_owned))
-                    }
-                    _ => ReAdd::Data,
-                }
-            });
+        let re_add = data.is_some() && kind_description.check().is_some();
         // A check reads the form the source's data takes; a run that writes
         // keeps the schemas of what it writes.
         let (form, schemas) = if flag(m, "check") {
@@ -998,27 +971,31 @@ impl Command<'_> {
                     if let Some(error) = unasked(&e, provider) {
                         return Err(Skip::new("delegate-unavailable", error));
                     }
+                    let subject = format!(
+                        "{} could not read source {}",
+                        text::visible(kind),
+                        text::visible(key)
+                    );
                     let mut error = failed(
-                        format!(
-                            "{} could not read source {}",
-                            text::visible(kind),
-                            text::visible(key)
-                        ),
+                        subject.clone(),
                         &e,
                         provider,
                         openbindings_source_pull::PULL_SOURCE,
                     );
-                    // A source that holds only a location gets the way to
-                    // embed its description, in place of what the kind reads.
                     let code = crate::kinds::kind_code(&e).unwrap_or_default();
-                    if let Some(fetch) = from::unfetched(kind, code, data, |from| {
-                        format!(
-                            "ob source add {} {}{from} --replace",
-                            hint_document(path),
-                            text::shell(key)
-                        )
-                    }) {
-                        error.hints = vec![fetch];
+                    let explained = provider.explain_finding(
+                        SourceFinding::Check {
+                            code,
+                            message: &e.to_string(),
+                        },
+                        data,
+                        &SourceCommands::new(path, key),
+                    );
+                    if let Some(sentence) = explained.sentence {
+                        error.message = format!("{subject}: {}", text::visible(&sentence));
+                    }
+                    if !explained.hints.is_empty() {
+                        error.hints = explained.hints;
                     }
                     return Err(unreadable(error));
                 }
@@ -1243,7 +1220,7 @@ fn can_prune(report: &PullReport) -> bool {
             .flatten()
             .all(|loss| loss.status() != OmittedStatus::ImplementationUnsupported)
 }
-fn prune_refusal(row: &Row, report: &PullReport) -> Error {
+fn prune_refusal(row: &Row, report: &PullReport, m: &ArgMatches) -> Error {
     let mut error = Error::refuse(format!(
         "cannot prune {}: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written",
         text::visible(&row.key)
@@ -1252,7 +1229,15 @@ fn prune_refusal(row: &Row, report: &PullReport) -> Error {
         error = error.detail(report::completeness(
             report,
             "",
-            report::unread(&row.kind, report, &[]).len(),
+            row.explain(
+                SourceFinding::Pull {
+                    report,
+                    can_add: false,
+                },
+                &SourceCommands::new(one(m, "obi"), &row.key),
+            )
+            .sentence
+            .as_deref(),
         ));
     }
     for loss in report.omitted().into_iter().flatten() {

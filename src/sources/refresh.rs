@@ -108,18 +108,16 @@ pub(super) fn report(
     let local = crate::install::resolve::built_in_invocation_is_known();
     let rt = runtime().ok();
     let before = loaded.validation.conformant();
+    let source_entries = after.value().get("sources");
     let after = after.validate().ok().and_then(|v| v.conformant());
     let path = one(m, "obi");
     let mut changes = Vec::new();
     for (source, bindings) in sources {
         // A delegate acquires its own context. A refresh never asks it to preflight.
-        if let Some(kind) = after
-            .as_ref()
-            .and_then(|d| d.source(source))
-            .map(|s| s.kind().to_owned())
+        if let Some(kind) = source_entries.and_then(|s| s.get(source)?.get("kind")?.as_str())
             && registry
-                .for_invoke(&kind)
-                .or_else(|| registry.get(&kind))
+                .for_invoke(kind)
+                .or_else(|| registry.get(kind))
                 .is_some_and(|p| p.origin() != "built-in")
         {
             continue;

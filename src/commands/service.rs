@@ -171,8 +171,8 @@ original of a copy still has the entry, so its record stays. ob source add
 and otherwise removes it. If the kind stays the same and new data cannot
 redirect a credential from its bound destination, --keep-context or a yes
 at a terminal keeps the record, choices included. For example, the built-in
-OpenAPI kinds bind each credential to its origin. A
-replace that removes it names --keep-context in a hint. ob source pull
+OpenAPI kinds bind each credential to its origin. A replacement that removes
+the record names --keep-context in a hint. ob source pull
 --apply drops it when it changes the source entry. A document's URL names
 its records, query included, in listings and commands, so keep a secret
 out of it.

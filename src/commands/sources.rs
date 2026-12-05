@@ -117,7 +117,8 @@ Options:
                                description read from a file or -
       --replace                Replace a source already under <key>
       --keep-context           Keep stored context for the same kind if
-                               new data cannot redirect a credential
+                               new data cannot redirect a credential,
+                               as with the built-in OpenAPI kinds
       --pull                   Pull what the source offers in the same
                                write
       --prefix <prefix>        With --pull, store the prefix for later pulls

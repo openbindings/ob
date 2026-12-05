@@ -25,7 +25,6 @@ use openbindings_openapi::{KIND_30, KIND_31};
 use text::quoted;
 type Result<T> = std::result::Result<T, Error>;
 pub(super) struct Reader;
-pub(super) static READER: Reader = Reader;
 
 impl DescriptionReader for Reader {
     fn recognise(&self, json: &str) -> Option<Recognised> {
@@ -41,14 +40,15 @@ impl DescriptionReader for Reader {
         )
     }
 
-    fn retrieval(&self) -> Retrieval {
-        Retrieval {
+    fn retrieval(&self) -> &'static Retrieval {
+        static POLICY: std::sync::LazyLock<Retrieval> = std::sync::LazyLock::new(|| Retrieval {
             limit: super::options().limits.document_bytes,
             accept: None,
             status: 200,
             status_hint: "; ob reads a description only from a complete 200 response",
             sign_in: "fetch the description with a tool that can sign in, and give it to --from - with its URL as --location",
-        }
+        });
+        &POLICY
     }
 
     fn check_location(&self, from: &str, location: &str) -> std::result::Result<(), String> {

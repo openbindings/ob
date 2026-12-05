@@ -22,13 +22,10 @@ pub(super) fn run(
     if pull && let Some(refusal) = unpulled(loaded, one(m, "obi")) {
         return Err(refusal);
     }
-    // A description --from gives is read first: its edition names the kind,
-    // the one kind the registry is asked about.
-    let from = if arg(m, "from").is_some() {
-        from::ingest(m, warnings, &crate::installed_kinds::builtins())?
-    } else {
-        None
-    };
+    // A built-in reader identifies the kind before ob asks for its provider.
+    let from = arg(m, "from")
+        .map(|from| from::ingest(m, from, warnings, &crate::installed_kinds::builtins()))
+        .transpose()?;
     let named = from.as_ref().map(|from| from.kind).or(arg(m, "kind"));
     let registry = &installed(named.map(|kind| vec![kind.to_owned()]).as_deref())?;
     let rt = runtime()?;
@@ -496,8 +493,7 @@ fn unprompted(option: &str, m: &ArgMatches, kind: Option<&str>) -> Error {
         ),
     };
     let add = with_context(attempt(m, kind.unwrap_or("<kind>"), data), m);
-    // With no data given, an OpenAPI description, whose edition chooses the
-    // kind, is the other way to add one, and the first named.
+    // Name the descriptions that built-in readers accept before the explicit kind.
     if option == "--kind" && arg(m, "data").is_none() {
         let from = with_context(command(m, None, " --from '<file-or-url>'"), m);
         let mut error = Error::usage("--from or --kind is required without a terminal");
@@ -544,11 +540,7 @@ fn proposed_data(
         }
     })
 }
-/// The attempt again with its data embedded, as the hint of data that is an
-/// OpenAPI description itself, where a built-in OpenAPI kind takes it
-/// embedded: the route ob gives for such a document wherever it reads one.
-/// An OpenAPI 3.0 or 3.1 description is read with --from, from the file
-/// given, standard input again, or `<file>` where neither was.
+/// The recognising kind's hint for giving this data as a description.
 fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<String> {
     let recognised = provider.description_reader()?.recognise(data.text())?;
     let file = arg(m, "data").and_then(|data| data.strip_prefix('@'));
@@ -562,6 +554,9 @@ fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<St
 }
 /// The attempt with the --context it was given, a file for standard input,
 /// which the attempt's data or document may need.
+pub(super) fn retry(m: &ArgMatches, options: &str) -> String {
+    with_context(command(m, None, options), m)
+}
 fn with_context(mut add: String, m: &ArgMatches) -> String {
     match arg(m, "context") {
         Some("-") => add.push_str(&format!(" --context {}", text::shell("@FILE"))),
@@ -1130,22 +1125,32 @@ fn checked(
             // code closes the line (STYLE S4).
             Ok(CheckResult::Rejected(r)) => {
                 let message = r.message();
-                let reason = message
-                    .as_str()
-                    .filter(|m| !m.trim().is_empty())
-                    .map(|m| format!(": {}", text::visible(m)))
-                    .unwrap_or_default();
                 let code = r.code().as_str().unwrap_or("rejected").to_owned();
-                let fetch =
-                    from::unfetched(kind, &code, data.as_ref().map(JsonValue::view), |from| {
-                        with_context(command(m, None, from), m)
-                    });
+                let message = message.as_str().unwrap_or_default();
+                let hints = SourceCommands {
+                    attempt: Some(m),
+                    ..SourceCommands::new(one(m, "obi"), key)
+                };
+                let explained = provider.explain_finding(
+                    SourceFinding::Check {
+                        code: &code,
+                        message,
+                    },
+                    data.as_ref().map(JsonValue::view),
+                    &hints,
+                );
+                let reason = explained.sentence.as_deref().unwrap_or(message);
+                let reason = if reason.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", text::visible(reason))
+                };
                 let mut error = Error::usage(format!(
                     "{} rejected the source{reason}",
                     text::visible(kind)
                 ))
                 .coded(code);
-                error.hints.extend(fetch);
+                error.hints.extend(explained.hints);
                 return Err(error);
             }
             Err(KindError::Provider(CheckFailure::Operational(e))) => {

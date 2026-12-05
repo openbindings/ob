@@ -1,5 +1,6 @@
 use super::*;
-use crate::kinds::{BindingCheck, Registry, Unchecked};
+use crate::kinds::{BindingCheck, Registry, SourceFinding, Unchecked};
+use crate::sources::SourceCommands;
 use openbindings::{JsonRef, ValueOutcome, ValueProblem};
 use openbindings_kind_description::{
     CancellationToken, DESCRIBE_KIND, DescribeKindRequest, KindDescriptorExt,
@@ -238,19 +239,30 @@ impl Checks {
                         // what the kind left unchecked or of an input no
                         // call can take; the plain check counts what fails.
                         if let BindingCheck::Problem(problem) = check {
+                            let mut message = problem.message;
                             if listing.is_some()
                                 && loaded.within.is_none()
-                                && let Some((source, _)) = &source_data
-                                && let Some(hint) = crate::sources::absent_target_hint(
-                                    &problem.code,
-                                    argument,
-                                    source,
-                                )
-                                && !checks.hints.contains(&hint)
+                                && let (Some(provider), Some((source, held))) =
+                                    (provider, &source_data)
                             {
-                                checks.hints.push(hint);
+                                let explained = provider.explain_finding(
+                                    SourceFinding::Check {
+                                        code: &problem.code,
+                                        message: &message,
+                                    },
+                                    held.as_ref().map(openbindings::JsonValue::view),
+                                    &SourceCommands::new(argument, source),
+                                );
+                                if let Some(sentence) = explained.sentence {
+                                    message = sentence;
+                                }
+                                for hint in explained.hints {
+                                    if !checks.hints.contains(&hint) {
+                                        checks.hints.push(hint);
+                                    }
+                                }
                             }
-                            issues.push((at(problem.at), problem.message));
+                            issues.push((at(problem.at), message));
                         } else if listing.is_some()
                             && let BindingCheck::Uncallable(uncallable) = &check
                         {
@@ -290,30 +302,27 @@ impl Checks {
                             // add that embeds its description, as ob source
                             // add and pull give it, where ob can write it.
                             let writes = loaded.within.is_none() && !obi::is_url(argument);
-                            let fetch =
-                                (unchecked.code.as_deref())
-                                    .filter(|_| writes)
-                                    .and_then(|code| {
-                                        crate::sources::unfetched(
-                                            &kind,
+                            let hints = match (writes, provider, unchecked.code.as_deref()) {
+                                (true, Some(p), Some(code)) => {
+                                    p.explain_finding(
+                                        SourceFinding::Check {
                                             code,
-                                            held.as_ref().map(openbindings::JsonValue::view),
-                                            |from| {
-                                                format!(
-                                                    "ob source add {} {}{from} --replace",
-                                                    text::hint_document(argument),
-                                                    text::shell(source)
-                                                )
-                                            },
-                                        )
-                                    });
+                                            message: &unchecked.why,
+                                        },
+                                        held.as_ref().map(openbindings::JsonValue::view),
+                                        &SourceCommands::new(argument, source),
+                                    )
+                                    .hints
+                                }
+                                _ => vec![],
+                            };
                             match unread.iter_mut().find(|u| u.source == *source) {
                                 Some(group) => group.bindings.push((key.to_owned(), pointer)),
                                 None => unread.push(Unread {
                                     source: source.clone(),
                                     unchecked,
                                     pulls,
-                                    fetch,
+                                    hints,
                                     bindings: vec![(key.to_owned(), pointer)],
                                 }),
                             }
@@ -528,7 +537,7 @@ struct Unread {
     pulls: bool,
     /// The add that embeds the source's description, for one that holds
     /// only a location.
-    fetch: Option<String>,
+    hints: Vec<String>,
     bindings: Vec<(String, String)>,
 }
 
@@ -550,7 +559,7 @@ impl Unread {
                 warning.detail(format!("binding {} (at {pointer})", text::visible(key)));
             }
         }
-        warning.hints(self.fetch.iter().cloned().collect())
+        warning.hints(self.hints.clone())
     }
 }
 

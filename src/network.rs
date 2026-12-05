@@ -18,8 +18,8 @@
 //! - a body is read to one byte past the SDK's default admission limit, as a
 //!   file is: the SDK judges a document fetched as given, and finds a longer
 //!   one undetermined; a longer schema is refused, as is a longer document
-//!   at an origin, of which the SDK's discovery keeps nothing; an OpenAPI
-//!   description is read to one byte past the OpenAPI kinds' document limit,
+//!   at an origin, of which the SDK's discovery keeps nothing; a source
+//!   description is read to one byte past the limit its kind supplies,
 //!   for its reader to refuse a longer one;
 //! - messages name a URL without its userinfo, query or fragment, which can
 //!   hold a secret, and say where a redirect led; a document served by
@@ -82,7 +82,7 @@ pub(crate) enum Purpose {
     Document,
     Schema,
     /// A built-in reader supplies the HTTP response it accepts.
-    Description(DescriptionPolicy),
+    Description(&'static DescriptionPolicy),
 }
 impl Purpose {
     fn accept(self) -> Option<&'static str> {
@@ -273,7 +273,7 @@ pub(crate) fn unanswered(place: &str, limit: Duration) -> String {
     format!("cannot read {place}: it did not answer within {n} {unit}{plural}")
 }
 /// A document ob could not read is ERR_DOCUMENT_UNREADABLE, or an origin
-/// ERR_NO_OBI_PUBLISHED (R7). A schema ob bundle fetches and an OpenAPI
+/// ERR_NO_OBI_PUBLISHED (R7). A schema ob bundle fetches and a source
 /// description ob source add --from reads are no document, so their
 /// failures have no code, as their other failures have none: a script
 /// tells an unreadable <obi> from them by the code.
@@ -436,9 +436,8 @@ async fn retrieve(
     .await
 }
 
-/// An OpenAPI description read by URL: its bytes, to one past the OpenAPI
-/// kinds' document limit, and the URI that served them; the size its
-/// response gave, and the warning that another host or port served it.
+/// The bytes and final URI of a description, its declared length, and any
+/// warning that another host or port served it.
 pub(crate) struct Description {
     pub(crate) fetched: Fetched,
     pub(crate) length: Option<u64>,
@@ -468,11 +467,11 @@ impl Session {
         let (runtime, client) = self.started()?;
         runtime.block_on(get(client, uri, purpose, DEADLINE))
     }
-    /// An OpenAPI description at `url`, as the OpenAPI kinds retrieve one.
+    /// Read a description using the HTTP policy its reader supplied.
     pub(crate) fn description(
         &mut self,
         url: &str,
-        policy: DescriptionPolicy,
+        policy: &'static DescriptionPolicy,
     ) -> Result<Description, Failure> {
         let (runtime, client) = self.started()?;
         let retrieval = runtime.block_on(retrieve(
@@ -1397,7 +1396,7 @@ mod tests {
         assert!(status(200).is_ok());
     }
 
-    fn description_policy() -> DescriptionPolicy {
+    fn description_policy() -> &'static DescriptionPolicy {
         crate::installed_kinds::builtins().description_readers(None)[0].retrieval()
     }
 

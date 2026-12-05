@@ -1,7 +1,7 @@
 //! The private OpenAPI editions, over the adapter's shared SDK roles.
 mod description;
 mod explanation;
-pub use explanation::embedding_hint;
+mod findings;
 mod validation;
 
 use super::{Exchange, KindFailure, Provider, ProviderError, Registry, Takes};
@@ -182,6 +182,7 @@ pub fn checks_written_data(provider: &Provider) -> bool {
 pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transport: T) {
     let api = Rc::new(adapter().with_transport(transport));
     let check = validation::rule();
+    let reader = Rc::new(description::Reader);
     let base_url = options().caller_base_url;
     for kind in [KIND_31, KIND_30] {
         let explain = api.clone();
@@ -189,7 +190,8 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_checker(api.clone())
             .with_puller(api.clone(), 0)
             .with_invoker(Rc::new(Observed(api.clone())), 0)
-            .with_description_reader(&description::READER)
+            .with_finding_explanation(findings::explain)
+            .with_description_reader(reader.clone())
             .marked_preview()
             .marked_one_value()
             // OA31-128 binds credentials to their origin. The adapter's preflight
