@@ -318,7 +318,7 @@ fn check_rules(
     // The route adds the whole file as a source, so an OBI inside one gets
     // none.
     if loaded.within.is_none()
-        && let Some(route) = crate::documents::openapi_hint(loaded, argument)
+        && let Some(route) = crate::documents::description_hint(loaded, argument)
     {
         output.note("hint", &route)?;
     }

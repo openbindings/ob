@@ -262,41 +262,32 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
     Ok(())
 }
 
-/// ob source add reads the source's data from --data or a description from
-/// --from, never both; --location is the location of what --from reads from
-/// a file or standard input, an absolute URI with no fragment and no
-/// userinfo (OA31-010). A URL --from reads has the URI that served it.
+/// Check the two input flags before asking the built-in readers about a location.
 fn source_add(m: &ArgMatches) -> Result<(), String> {
     let from = values(m, "from").first().copied();
     if from.is_some() && present(m, "data") {
-        return Err("--from and --data both give the source's data; give one of them".to_owned());
+        return Err("--from and --data both give the source's data; give one of them".into());
     }
     let Some(location) = values(m, "location").first().copied() else {
         return Ok(());
     };
-    match from {
-        None => {
-            return Err(
-                "--location needs --from: it names where the description --from reads is served"
-                    .to_owned(),
-            );
+    let Some(from) = from else {
+        return Err(
+            "--location needs --from: it names where the description --from reads is served".into(),
+        );
+    };
+    let readers =
+        crate::installed_kinds::builtins().description_readers(values(m, "kind").first().copied());
+    let mut rejected = None;
+    for reader in readers {
+        match reader.check_location(from, location) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                rejected.get_or_insert(error);
+            }
         }
-        Some(url) if crate::obi::is_url(url) => {
-            return Err(
-                "--location is for a description read from a file or standard input; one --from reads by URL takes the URL that served it"
-                    .to_owned(),
-            );
-        }
-        Some(_) => {}
     }
-    let absolute = fluent_uri::Uri::parse(location).is_ok_and(|uri| {
-        uri.fragment().is_none() && uri.authority().is_none_or(|a| a.userinfo().is_none())
-    });
-    if absolute {
-        Ok(())
-    } else {
-        Err("--location takes an absolute URI without a fragment or credentials, such as https://api.example.com/openapi.yaml".to_owned())
-    }
+    rejected.map_or(Ok(()), Err)
 }
 
 /// Recognize Go-style duration syntax retained by the designed --timeout flag.

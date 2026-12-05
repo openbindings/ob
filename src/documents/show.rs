@@ -35,7 +35,7 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         }
         overview(&input, doc, &links, &mut output::stdout())?;
     }
-    if let Some(route) = openapi_hint(&input, path) {
+    if let Some(route) = description_hint(&input, path) {
         warnings.print(&mut output::stderr())?;
         output::diagnostic(&mut output::stderr(), "hint", route)?;
     }

@@ -1,118 +1,13 @@
 //! Small text conversions for what ob prints: shell quoting for commands it
 //! suggests (spine, R7), visible control characters, character columns.
 use openbindings::{Pointer, SourceLocation};
-use std::{borrow::Cow, fmt::Write};
+#[cfg(test)]
+use openbindings_cli::text::{posix, powershell};
+use std::borrow::Cow;
 
-pub(crate) use openbindings_cli::text::{escape, needs_escape, uncredentialed};
-
-/// Display a URL as every message and hint ob prints gives it:
-/// [uncredentialed], with control characters escaped.
-pub(crate) fn public_url(url: &str) -> Cow<'_, str> {
-    match uncredentialed(url) {
-        Cow::Borrowed(url) => visible(url),
-        Cow::Owned(url) => Cow::Owned(visible(&url).into_owned()),
-    }
-}
-
-/// A URL in a command a hint gives: quoted for the shell, or the
-/// placeholder `'<url>'` for one whose query or fragment messages hide, as
-/// every hint that repeats a URL has it.
-pub(crate) fn hint_url(url: &str) -> Cow<'_, str> {
-    if public_url(url) == url {
-        shell(url)
-    } else {
-        Cow::Borrowed("'<url>'")
-    }
-}
-
-/// An argument quoted where it needs it, for the shell a person types ob's
-/// suggestions into: a POSIX shell, and on Windows PowerShell, the shell
-/// it opens and one `ob completion` serves.
-pub(crate) fn shell(argument: &str) -> Cow<'_, str> {
-    if cfg!(windows) {
-        powershell(argument)
-    } else {
-        posix(argument)
-    }
-}
-
-/// An argument quoted for a POSIX shell where it needs it.
-fn posix(argument: &str) -> Cow<'_, str> {
-    if argument.chars().any(needs_escape) {
-        // POSIX dollar-single-quotes keep control bytes out of the command
-        // text, including a trailing newline in the argument.
-        let mut word = String::from("$'");
-        for byte in argument.bytes() {
-            match byte {
-                b'\'' | b'\\' => {
-                    word.push('\\');
-                    word.push(byte as char);
-                }
-                0x20..=0x7e => word.push(byte as char),
-                _ => {
-                    let _ = write!(word, "\\{byte:03o}");
-                }
-            }
-        }
-        word.push('\'');
-        return Cow::Owned(word);
-    }
-    let plain = !argument.is_empty()
-        && argument
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-./:@%+=,".contains(&b));
-    if plain {
-        Cow::Borrowed(argument)
-    } else {
-        Cow::Owned(format!("'{}'", argument.replace('\'', r"'\''")))
-    }
-}
-
-/// An argument quoted for PowerShell where it needs it. A backslash is a
-/// path's separator there and plain, as is the tilde of a short name such
-/// as `RUNNER~1`; a leading `@` would splat a variable, a leading `~` name a
-/// home directory and a comma make a list, so they are quoted. Single quotes
-/// keep the rest as it is, a quote doubled, and PowerShell reads the
-/// typographic single quotes as quotes too.
-fn powershell(argument: &str) -> Cow<'_, str> {
-    if argument.chars().any(needs_escape) {
-        // Double quotes, in which a subexpression gives each UTF-16 unit of a
-        // control character, in every PowerShell version; a backtick escapes
-        // what would otherwise end or expand the string.
-        let mut word = String::from("\"");
-        for c in argument.chars() {
-            if needs_escape(c) {
-                for unit in c.encode_utf16(&mut [0; 2]) {
-                    let _ = write!(word, "$([char]0x{unit:04x})");
-                }
-                continue;
-            }
-            if matches!(c, '`' | '$' | '"' | '\u{201c}' | '\u{201d}' | '\u{201e}') {
-                word.push('`');
-            }
-            word.push(c);
-        }
-        word.push('"');
-        return Cow::Owned(word);
-    }
-    let plain = !argument.is_empty()
-        && !argument.starts_with(['@', '~'])
-        && argument
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-./:\\@~%+=".contains(&b));
-    if plain {
-        return Cow::Borrowed(argument);
-    }
-    let mut word = String::from("'");
-    for c in argument.chars() {
-        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
-            word.push(c);
-        }
-        word.push(c);
-    }
-    word.push('\'');
-    Cow::Owned(word)
-}
+pub(crate) use openbindings_cli::text::{
+    escape, hint_url, needs_escape, public_url, shell, uncredentialed, visible,
+};
 
 /// Names joined as prose with `conjunction`: `a`, `a and b`, `a, b and c`.
 pub(crate) fn series<S: AsRef<str>>(names: &[S], conjunction: &str) -> String {
@@ -143,23 +38,6 @@ pub(crate) fn hint_document(argument: &str) -> Cow<'_, str> {
     } else {
         document_argument(argument)
     }
-}
-
-/// Text from a document, with control characters escaped so one finding stays
-/// one line and nothing reaches the terminal raw.
-pub(crate) fn visible(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(needs_escape) {
-        return Cow::Borrowed(text);
-    }
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if needs_escape(c) {
-            escape(&mut out, c);
-        } else {
-            out.push(c);
-        }
-    }
-    Cow::Owned(out)
 }
 
 /// JSON text, or a diff of it, as a terminal shows it: what [needs_escape]

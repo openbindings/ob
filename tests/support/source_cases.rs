@@ -14,6 +14,10 @@ use tempfile::TempDir;
 const DRAFT: &str = include_str!("../fixtures/validate/draft.obi.json");
 const EMPTY: &str = "{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {}\n}\n";
 
+pub(crate) fn test_registry() -> crate::kinds::Registry {
+    kinds::registry()
+}
+
 #[test]
 fn fixture_cli() {
     let Some(args) = std::env::var_os("OB_SOURCE_FIXTURE_ARGS") else {

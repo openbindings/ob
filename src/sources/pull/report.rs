@@ -582,7 +582,11 @@ pub(super) fn unread(kind: &str, report: &PullReport, add_files: &[String]) -> V
     let inventory = report
         .limitation()
         .filter(|l| l.code().as_str() == Some("openbindings.openapi.inventory-incomplete"));
-    if inventory.is_none() && !from::KINDS.contains(&kind) {
+    if inventory.is_none()
+        && crate::installed_kinds::builtins()
+            .description_readers(Some(kind))
+            .is_empty()
+    {
         return vec![];
     }
 

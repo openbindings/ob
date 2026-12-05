@@ -894,10 +894,12 @@ impl Command<'_> {
             .map(|data| {
                 let location = data.get("location").and_then(JsonRef::as_str);
                 match location {
-                    Some(url) if from::KINDS.contains(&kind) && obi::is_url(url) => {
+                    Some(url) if provider.description_reader().is_some() && obi::is_url(url) => {
                         ReAdd::From(url.to_owned())
                     }
-                    _ if from::KINDS.contains(&kind) && data.get("document").is_some() => {
+                    _ if provider.description_reader().is_some()
+                        && data.get("document").is_some() =>
+                    {
                         ReAdd::File(location.map(str::to_owned))
                     }
                     _ => ReAdd::Data,

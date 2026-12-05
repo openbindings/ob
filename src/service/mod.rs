@@ -6,7 +6,6 @@ mod entry;
 mod evaluator;
 pub(crate) use entry::proposal_digest;
 mod fetch;
-pub(crate) use fetch::{openapi_r3_route, openapi_route};
 mod input;
 mod invoke;
 pub(crate) use invoke::{ContextNeed, confirm_call, has_deadline, refresh_preflight};

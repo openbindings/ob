@@ -72,7 +72,7 @@ const FETCHABLE: &str = "ob fetches only http and https URLs without credentials
 /// Why ob does not fetch a text that is not a URL at all (STYLE S4).
 const NOT_A_URL: &str = "it is not a valid URL; percent-encode the characters a URL cannot hold";
 const SCHEMA_SIGN_IN: &str = "fetch the schema with a tool that can sign in and embed it under schemas with its URI as its $id";
-const DESCRIPTION_SIGN_IN: &str = "fetch the description with a tool that can sign in, and give it to --from - with its URL as --location";
+use crate::kinds::Retrieval as DescriptionPolicy;
 
 /// What a read is for: it decides the `Accept` header, which responses give
 /// what was asked for, what a 404 means, how much of a body is read and
@@ -81,18 +81,15 @@ const DESCRIPTION_SIGN_IN: &str = "fetch the description with a tool that can si
 pub(crate) enum Purpose {
     Document,
     Schema,
-    /// An OpenAPI description, read as the OpenAPI kinds retrieve one
-    /// (OA31-014, OA31-015): no `Accept` of ob's own, and only a complete
-    /// final `200` gives it. The client's default `Accept: */*` may go out,
-    /// which RFC 9110 §12.5.1 reads as no preference.
-    Description,
+    /// A built-in reader supplies the HTTP response it accepts.
+    Description(DescriptionPolicy),
 }
 impl Purpose {
     fn accept(self) -> Option<&'static str> {
         match self {
             Self::Document => Some(discovery::ACCEPT),
             Self::Schema => Some(SCHEMA_ACCEPT),
-            Self::Description => None,
+            Self::Description(policy) => policy.accept,
         }
     }
     /// The most of a body a read keeps: past it, a document or a
@@ -101,16 +98,10 @@ impl Purpose {
     fn limit(self) -> usize {
         match self {
             Self::Document | Self::Schema => JsonLimits::default().max_bytes,
-            Self::Description => description_limit(),
+            Self::Description(policy) => policy.limit,
         }
     }
 }
-/// The size of the largest OpenAPI description the OpenAPI kinds read: the
-/// document limit ob gives them.
-pub(crate) fn description_limit() -> usize {
-    crate::kinds::openapi_options().limits.document_bytes
-}
-
 /// A retrieved resource and the URI that served it, after any redirects: the
 /// base for the body's relative references (RFC 3986 §5.1.3).
 #[derive(Debug)]
@@ -292,8 +283,8 @@ impl From<Failure> for obi::Problem {
             Reason::Gated { status, place, .. } => match failure.purpose {
                 Purpose::Document => obi::gated(&place, status),
                 Purpose::Schema => obi::gated_with_hint(&place, status, SCHEMA_SIGN_IN.to_owned()),
-                Purpose::Description => {
-                    obi::gated_with_hint(&place, status, DESCRIPTION_SIGN_IN.to_owned())
+                Purpose::Description(policy) => {
+                    obi::gated_with_hint(&place, status, policy.sign_in.to_owned())
                 }
             },
             Reason::NotPublished => {
@@ -304,7 +295,7 @@ impl From<Failure> for obi::Problem {
         };
         match failure.purpose {
             Purpose::Document => problem,
-            Purpose::Schema | Purpose::Description => obi::Problem {
+            Purpose::Schema | Purpose::Description(_) => obi::Problem {
                 code: "",
                 ..problem
             },
@@ -478,9 +469,18 @@ impl Session {
         runtime.block_on(get(client, uri, purpose, DEADLINE))
     }
     /// An OpenAPI description at `url`, as the OpenAPI kinds retrieve one.
-    pub(crate) fn description(&mut self, url: &str) -> Result<Description, Failure> {
+    pub(crate) fn description(
+        &mut self,
+        url: &str,
+        policy: DescriptionPolicy,
+    ) -> Result<Description, Failure> {
         let (runtime, client) = self.started()?;
-        let retrieval = runtime.block_on(retrieve(client, url, Purpose::Description, DEADLINE))?;
+        let retrieval = runtime.block_on(retrieve(
+            client,
+            url,
+            Purpose::Description(policy),
+            DEADLINE,
+        ))?;
         Ok(Description {
             moved: retrieval.moved_from(url),
             length: retrieval.length,
@@ -720,11 +720,11 @@ fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failur
             format!("{} does not exist", hops.place()),
         ));
     }
-    // A description is the content of a complete final 200 response
-    // (OA31-014): a 206 holds part of it and a 204 none.
-    if purpose == Purpose::Description && status != 200 {
+    if let Purpose::Description(policy) = purpose
+        && status != policy.status
+    {
         let why = if (200..300).contains(&status) {
-            "; ob reads a description only from a complete 200 response"
+            policy.status_hint
         } else {
             ""
         };
@@ -776,7 +776,7 @@ async fn body(
         bytes.extend_from_slice(&read[..n.min(limit + 1 - bytes.len())]);
         if bytes.len() > limit {
             return match purpose {
-                Purpose::Document | Purpose::Description => Ok(bytes),
+                Purpose::Document | Purpose::Description(_) => Ok(bytes),
                 Purpose::Schema => Err(too_large(place, purpose)),
             };
         }
@@ -1397,6 +1397,10 @@ mod tests {
         assert!(status(200).is_ok());
     }
 
+    fn description_policy() -> DescriptionPolicy {
+        crate::installed_kinds::builtins().description_readers(None)[0].retrieval()
+    }
+
     /// A description is read as the OpenAPI kinds retrieve one (OA31-014,
     /// OA31-015): no Accept, and only a complete final 200 gives it.
     #[test]
@@ -1405,7 +1409,7 @@ mod tests {
             let mut accepts = vec![];
             let result = runtime().block_on(timed(
                 "https://test/openapi.yaml",
-                Purpose::Description,
+                Purpose::Description(description_policy()),
                 DEADLINE,
                 |_, accept| {
                     accepts.push(accept);
@@ -1435,7 +1439,7 @@ mod tests {
         for status in [401, 403] {
             let problem = obi::Problem::from(read(status).unwrap_err());
             assert!(problem.message.contains("asks for sign-in"));
-            assert_eq!(problem.hints, [DESCRIPTION_SIGN_IN]);
+            assert_eq!(problem.hints, [description_policy().sign_in]);
         }
     }
 
@@ -1443,12 +1447,12 @@ mod tests {
     /// with the size its response gave, for its reader to refuse.
     #[test]
     fn a_description_is_read_to_one_byte_past_the_kinds_limit() {
-        let limit = description_limit();
+        let limit = description_policy().limit;
         let big = vec![b' '; limit + 4096];
         let retrieval = runtime()
             .block_on(timed(
                 "https://test/openapi.json",
-                Purpose::Description,
+                Purpose::Description(description_policy()),
                 DEADLINE,
                 |_, _| {
                     let mut answer = response(200, None, &big);

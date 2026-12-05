@@ -83,6 +83,10 @@ and is not kept.
 
 ### Changed
 
+- `ob source add --from`, `ob show`, `ob validate` and `--data` use the
+  built-in kinds to recognise a source description. When no kind recognises
+  a document, `--from` says so.
+
 - OpenAPI pull selects a success media type for a 3.0 operation with several
   representations. For a sole wildcard that admits JSON, it selects JSON
   when every contributing schema has a qualifying non-string type.

@@ -216,6 +216,7 @@ pub struct Provider {
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
     explain: Option<Explain>,
+    reader: Option<&'static dyn super::DescriptionReader>,
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
     unrouted: Option<Unrouted>,
@@ -324,6 +325,7 @@ impl Provider {
             preflight: None,
             binding_check: None,
             explain: None,
+            reader: None,
             target_input: None,
             carrier: None,
             unrouted: None,
@@ -366,6 +368,19 @@ impl Provider {
     /// for a delegate's kind ob cannot judge it.
     pub fn one_value_per_call(&self) -> bool {
         self.one_value
+    }
+
+    #[must_use]
+    pub fn with_description_reader(
+        mut self,
+        reader: &'static dyn super::DescriptionReader,
+    ) -> Self {
+        self.reader = Some(reader);
+        self
+    }
+
+    pub fn description_reader(&self) -> Option<&'static dyn super::DescriptionReader> {
+        self.reader.filter(|_| self.origin == "built-in")
     }
 
     /// Changing source data cannot redirect a credential from its bound destination.

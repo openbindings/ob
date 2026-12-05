@@ -24,7 +24,11 @@ pub(super) fn run(
     }
     // A description --from gives is read first: its edition names the kind,
     // the one kind the registry is asked about.
-    let from = from::ingest(m, warnings)?;
+    let from = if arg(m, "from").is_some() {
+        from::ingest(m, warnings, &crate::installed_kinds::builtins())?
+    } else {
+        None
+    };
     let named = from.as_ref().map(|from| from.kind).or(arg(m, "kind"));
     let registry = &installed(named.map(|kind| vec![kind.to_owned()]).as_deref())?;
     let rt = runtime()?;
@@ -50,7 +54,10 @@ pub(super) fn run(
                 let prepared = prompt::prepare(provider, schema)?;
                 prompt::validate(provider, &prepared, &from.data, None)?;
             }
-            (Some(from.data), from.warnings)
+            (
+                Some(from.data),
+                from.warnings.into_iter().map(Warning::from).collect(),
+            )
         }
         None => (proposed_data(provider, desc.source_data(), m)?, vec![]),
     };
@@ -493,10 +500,11 @@ fn unprompted(option: &str, m: &ArgMatches, kind: Option<&str>) -> Error {
     // kind, is the other way to add one, and the first named.
     if option == "--kind" && arg(m, "data").is_none() {
         let from = with_context(command(m, None, " --from '<file-or-url>'"), m);
-        return Error::usage("--from or --kind is required without a terminal")
-            .hint(format!(
-                "{from} adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects"
-            ))
+        let mut error = Error::usage("--from or --kind is required without a terminal");
+        for reader in crate::installed_kinds::builtins().description_readers(None) {
+            error.hints.push(reader.add_hint(&from));
+        }
+        return error
             .hint(format!("{add} runs without a terminal{qualifier}"))
             .hint(shows);
     }
@@ -542,10 +550,7 @@ fn proposed_data(
 /// An OpenAPI 3.0 or 3.1 description is read with --from, from the file
 /// given, standard input again, or `<file>` where neither was.
 fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<String> {
-    if !crate::kinds::checks_written_data(provider) {
-        return None;
-    }
-    openbindings_openapi::kind_for(data.text())?;
+    let recognised = provider.description_reader()?.recognise(data.text())?;
     let file = arg(m, "data").and_then(|data| data.strip_prefix('@'));
     let from = match (arg(m, "data"), file) {
         (_, Some(file)) => text::document_argument(file),
@@ -553,7 +558,7 @@ fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<St
         _ => "'<file>'".into(),
     };
     let add = with_context(command(m, None, &format!(" --from {from}")), m);
-    Some(crate::service::openapi_r3_route(&add))
+    Some(recognised.hint(&add))
 }
 /// The attempt with the --context it was given, a file for standard input,
 /// which the attempt's data or document may need.

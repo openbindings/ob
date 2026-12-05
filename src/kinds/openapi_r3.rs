@@ -1,4 +1,5 @@
 //! The private OpenAPI editions, over the adapter's shared SDK roles.
+mod description;
 mod explanation;
 pub use explanation::embedding_hint;
 mod validation;
@@ -188,6 +189,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_checker(api.clone())
             .with_puller(api.clone(), 0)
             .with_invoker(Rc::new(Observed(api.clone())), 0)
+            .with_description_reader(&description::READER)
             .marked_preview()
             .marked_one_value()
             // OA31-128 binds credentials to their origin. The adapter's preflight

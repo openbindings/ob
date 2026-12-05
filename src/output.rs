@@ -293,6 +293,16 @@ impl Warning {
         ])
     }
 }
+impl From<crate::kinds::SourceNote> for Warning {
+    fn from(note: crate::kinds::SourceNote) -> Self {
+        Self {
+            message: note.message,
+            details: note.details,
+            hints: note.hints,
+            capped: false,
+        }
+    }
+}
 impl From<String> for Warning {
     fn from(message: String) -> Self {
         Self::new(message)

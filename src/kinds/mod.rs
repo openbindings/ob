@@ -32,6 +32,8 @@
 //! ([Provider::check_binding]), what a binding's target takes as input, the
 //! kind's explanation of an ended call ([Provider::explain]).
 
+mod description;
+pub use description::*;
 mod diagnosed;
 mod exchange;
 mod input;
@@ -147,6 +149,28 @@ pub fn registry_with_openapi<T: openbindings_openapi::Transport + 'static>(
 }
 
 impl Registry {
+    /// Built-in readers, visiting a reader shared by several editions only once.
+    pub fn description_readers(&self, named: Option<&str>) -> Vec<&'static dyn DescriptionReader> {
+        let mut readers: Vec<&dyn DescriptionReader> = Vec::new();
+        for p in self
+            .iter()
+            .filter(|p| named.is_none_or(|kind| p.kind() == kind))
+        {
+            if let Some(reader) = p.description_reader()
+                && !readers.iter().any(|&r| std::ptr::eq(r, reader))
+            {
+                readers.push(reader);
+            }
+        }
+        readers
+    }
+
+    pub fn recognise(&self, json: &str) -> Option<Recognised> {
+        self.description_readers(None)
+            .iter()
+            .find_map(|r| r.recognise(json))
+    }
+
     pub fn register(&mut self, provider: Provider) {
         self.providers.push(provider);
     }
