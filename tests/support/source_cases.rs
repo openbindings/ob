@@ -3548,7 +3548,7 @@ fn an_apply_of_an_entry_the_report_finds_current_is_no_change() {
         ),
         (
             "bindings/gone",
-            "; the pull has 1 proposal\n  bindings/existing\n",
+            "; the pull has 1 proposal\n  bindings/existing\nhint: if the target moved, edit the data of bindings/gone to name its new target, then run ob source pull doc s --check\n",
         ),
         (
             "bindings/existin",

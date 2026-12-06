@@ -178,8 +178,28 @@ pub(super) fn render(
                 )?;
             }
             totals.add(p, mode, bare_apply);
+            if mode == Mode::Check {
+                let repairs = prefixed_binding_hints(
+                    doc,
+                    &row.key,
+                    &explained.ambiguous_schemas,
+                    &mut prefix_reach,
+                    &hints,
+                );
+                if !repairs.is_empty() && p.re_add {
+                    steps.repair_refresh.extend(
+                        row.explain(SourceFinding::ReAdd { check: true }, &hints)
+                            .hints,
+                    );
+                }
+                for hint in repairs {
+                    notes.hint(hint);
+                }
+            }
             warnings(&mut notes, row, p, explained.warning, &mut contests, m);
-            rename_hints(doc, row, p, m, mode, &mut notes);
+            for hint in rename_hints(doc, row, p, m, mode, None) {
+                notes.hint(hint);
+            }
             steps.collect(row, p, m, mode);
             if many(m, "apply").is_empty() && many(m, "add").is_empty() && !flag(m, "prune") {
                 let mut bindings = p
@@ -295,6 +315,37 @@ pub(super) fn render(
     }
     Ok((Json::Array(sources), notes, summary))
 }
+/// Remedies for an explicitly named binding that has no proposal.
+pub(super) fn unmatched_remedies(
+    doc: &Document,
+    row: &Row,
+    p: &Pulled,
+    m: &ArgMatches,
+    key: &str,
+) -> Vec<String> {
+    let unmatched = p.report.existing().into_iter().flatten().any(|e| {
+        e.status() == ExistingStatus::Unmatched
+            && matches!(e.target(),
+            openbindings_source_pull::ExistingTarget::Binding(b) if b.as_str() == Some(key))
+    });
+    if !unmatched {
+        return vec![];
+    }
+    let commands = SourceCommands::new(one(m, "obi"), &row.key);
+    let mut hints = row
+        .explain(SourceFinding::UnmatchedBinding { key }, &commands)
+        .hints;
+    if hints.is_empty() {
+        hints.push(format!(
+            "if the target moved, edit the data of bindings/{} to name its new target, then run {}",
+            text::visible(key),
+            commands.pull(" --check")
+        ));
+    }
+    hints.extend(rename_hints(doc, row, p, m, Mode::Check, Some(key)));
+    hints
+}
+
 /// Each candidate names an added binding. Its addition supplies the published
 /// operation key, which need not be the key of the unmatched operation.
 fn rename_hints(
@@ -303,8 +354,9 @@ fn rename_hints(
     p: &Pulled,
     m: &ArgMatches,
     mode: Mode,
-    notes: &mut Notes,
-) {
+    only: Option<&str>,
+) -> Vec<String> {
+    let mut hints = Vec::new();
     let mut pull = format!(
         "ob source pull {} {}",
         hint_document(one(m, "obi")),
@@ -337,6 +389,9 @@ fn rename_hints(
             let openbindings_source_pull::ExistingTarget::Binding(key) = e.target() else {
                 continue;
             };
+            if only.is_some_and(|wanted| key.as_str() != Some(wanted)) {
+                continue;
+            }
             let Some(details) = e.details() else { continue };
             let Some(candidates) = details.get("renameCandidates").and_then(JsonRef::elements)
             else {
@@ -344,7 +399,7 @@ fn rename_hints(
             };
             let Some(old) = doc
                 .value()
-                .at(&format!("/bindings/{}/operation", word(key)))
+                .at(&format!("{}/operation", label("bindings", &word(key))))
                 .and_then(JsonRef::as_str)
             else {
                 continue;
@@ -356,7 +411,7 @@ fn rename_hints(
                 if let Some(binding) = label.strip_prefix("bindings/")
                     && let Some(new) = offers.get(binding)
                 {
-                    notes.hint(rename_hint(
+                    hints.push(rename_hint(
                         &pull,
                         mode.written().then_some(doc),
                         *prunable,
@@ -368,6 +423,7 @@ fn rename_hints(
             }
         }
     }
+    hints
 }
 
 /// Give the edit and command that work on the document the reader now has.
@@ -405,6 +461,59 @@ fn rename_hint(
     format!(
         "the source may have renamed {old} to {new}. If so, in your editor {edit}add {new} to the aliases of {old}, then run {finish}. An alias means others may rely on the operation. Plain --apply holds breaking or dangerous proposals that carry its input or output. Take one with --apply=<entry>."
     )
+}
+
+/// A source pulled with a prefix can still have an older binding through
+/// an unprefixed operation. Name it only when the pull could not distinguish
+/// the prefixed and unprefixed schemas and that operation reaches the latter.
+fn prefixed_binding_hints(
+    doc: &Document,
+    source: &str,
+    schemas: &[String],
+    reach: &mut Option<Reach>,
+    commands: &SourceCommands<'_>,
+) -> Vec<String> {
+    let root = doc.value().view();
+    let Some(prefix) = root
+        .get("sources")
+        .and_then(|s| s.get(source)?.get(PULL_SETTINGS)?.get("prefix")?.as_str())
+        .filter(|p| !p.is_empty())
+    else {
+        return vec![];
+    };
+    let ambiguous: BTreeSet<_> = schemas.iter().map(String::as_str).collect();
+    let old: Vec<_> = schemas
+        .iter()
+        .filter(|key| ambiguous.contains(format!("{prefix}{key}").as_str()))
+        .map(|key| label("schemas", key))
+        .collect();
+    if old.is_empty() {
+        return vec![];
+    }
+    if reach.is_none() {
+        *reach = Reach::of(doc).ok();
+    }
+    let Some(reach) = reach else {
+        return vec![];
+    };
+    let ops: BTreeSet<_> = reach
+        .operations(&old.iter().map(String::as_str).collect::<Vec<_>>())
+        .into_iter()
+        .map(|(op, _)| op)
+        .collect();
+    let mut hints = Vec::new();
+    for (binding, entry) in super::entries(root, "bindings") {
+        if entry.get("source").and_then(JsonRef::as_str) == Some(source)
+            && entry
+                .get("operation")
+                .and_then(JsonRef::as_str)
+                .is_some_and(|op| !op.starts_with(prefix) && ops.contains(op))
+        {
+            hints.push(format!("to use the prefixed schemas of source {}, remove bindings/{} in your editor and run {} to pull its prefixed binding",
+                text::visible(source), text::visible(binding), commands.pull("")));
+        }
+    }
+    hints
 }
 
 /// Attribute a conflicting entry to the sources whose bindings reach it.
@@ -1179,6 +1288,7 @@ struct Steps {
     proposals: Vec<String>,
     prune: Vec<String>,
     compared: Vec<String>,
+    repair_refresh: Vec<String>,
     /// Whether a pull that writes says how to take the description at a
     /// source's location (ob source pull's own run).
     refresh: bool,
@@ -1540,7 +1650,12 @@ impl Steps {
                 command(&self.prune, "--prune")
             ));
         }
-        for compared in self.compared {
+        let compared = if self.repair_refresh.is_empty() {
+            self.compared
+        } else {
+            self.repair_refresh
+        };
+        for compared in compared {
             notes.hint(compared);
         }
     }

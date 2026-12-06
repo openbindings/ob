@@ -329,6 +329,9 @@ and is not kept.
 
 ### Fixed
 
+- A prefix check names the old binding to remove and gives the refresh command for its source.
+- Applying an unmatched binding names the edit that keeps its public input and shows any rename candidates the puller supplied.
+
 - A redirected OpenAPI description names the explicit location used by relative references and servers.
 - Adding a split OpenAPI description warns about missing schema files, including when it replaces a bundle.
 

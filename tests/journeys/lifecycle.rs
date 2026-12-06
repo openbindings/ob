@@ -351,6 +351,12 @@ fn renamed_operation_alias() {
             "hint: the source may have renamed \"stock\" to \"{name}\". If so, in your editor add \"{name}\" to the aliases of \"stock\", then run {command}. An alias means others may rely on the operation. Plain --apply holds breaking or dangerous proposals that carry its input or output. Take one with --apply=<entry>."
         )), "{}", report.err);
     }
+    pull(&["--apply=bindings/count.kiln"], 2).says(&[
+        "no proposal named",
+        "edit the path and method",
+        "--add inventoryCount.kiln --prune",
+        "--add reservedCount.kiln --prune",
+    ]);
     let data = &report.json()["sources"][0]["report"];
     assert_eq!(
         data["existing"][0]["details"]["renameCandidates"],
