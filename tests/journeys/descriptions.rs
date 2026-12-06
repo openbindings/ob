@@ -162,7 +162,13 @@ fn acquire_and_repair() {
     ]);
     assert_eq!(j.obi()["sources"]["kiln"]["data"]["location"], url);
     j.run(&["source", "pull", DOC, "kiln", "--prune"], 3)
-        .says(&["pruning needs an exhaustive pull", "1 file"]);
+        .says(&[
+            "pruning needs an exhaustive pull",
+            "1 file",
+            &format!("{}/specs/parts/pots.yaml", host.url),
+            "redocly bundle",
+            &format!("--location {url} --replace --pull"),
+        ]);
     doc["paths"]["/pots"] = json!({"get":empty("pots")});
     host.expect(description_request(path), json_reply(&doc));
     j.run(&[&args[..], &["--replace", "--pull"]].concat(), 0);
@@ -212,6 +218,12 @@ fn check_names_the_missing_path_item_file_without_a_location() {
             .iter()
             .any(|w| w["details"] == json!(["parts/paths.yaml"]))
     );
+    let prune = j.run(&["source", "pull", DOC, "kiln", "--prune"], 3);
+    prune.says(&[
+        "parts/paths.yaml",
+        "redocly bundle",
+        &format!("ob source add {DOC} kiln --from '<file>' --replace --pull"),
+    ]);
     assert_eq!(j.obi(), before);
     j.finish();
 }

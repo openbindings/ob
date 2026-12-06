@@ -359,6 +359,8 @@ and is not kept.
 
 ### Fixed
 
+- A prune refusal lists the missing description files and gives the command to add the bundle.
+
 - A partial pull names missing files even when a local OpenAPI description has no recorded location.
 
 - A check of sources contesting one schema names the unprefixed binding to remove and the prefixed source to pull.
