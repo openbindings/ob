@@ -71,7 +71,8 @@ and a value problem's within the value, while an example value's line,
 column and offset give its place in the document. Text shows a pointer
 after at, and the root of a document or value as /, where JSON gives the
 pointer "". Text numbers the values of a run from 1 (input 1, input 2);
-JSON gives their index from 0.
+JSON gives their index from 0 in validation reports. Invoke errors give
+the value's position from 1.
 
 Successful edit reports from ob merge, ob bundle, ob source add and
 ob source pull include the RFC 6902 patch and the fields each command

@@ -112,7 +112,10 @@ With -F json, a failure ends standard error with one JSON error object.
 It gives the call's code, or ob's own code for an error such as malformed
 input. challenge gives the binding's message and schema. contextRejected is true
 when the binding asks for context again after the call supplied it.
-Value-check failures give problems with a location, code and message.
+A selected binding is named with its source. On a value-check failure,
+value gives the side and one-based position. Problems give a location,
+code and message. For failed alternatives, JSON lists each retained
+branch, closest first. Text shows the closest branch.
 candidates lists the binding keys ob suggests, and suggestion gives a close
 name. The kind can add a diagnostic block labelled with its kind. These
 details stay on standard error with --frames. A success with a kind's

@@ -570,6 +570,29 @@ fn a_withheld_output_discloses_the_explanation_cap() {
     );
     let mut doc = j.obi();
     let strings = json!({"items":{"type":"string"}});
+    // Two nested failing choices on input. The text remains on the one
+    // closest path, while a program can distinguish every retained leaf.
+    doc["operations"]["values"]["input"] =
+        json!({"oneOf":[{"anyOf":[{"type":"string"},{"type":"boolean"}]},{"type":"null"}]});
+    j.file(DOC, doc.to_string());
+    let invalid_input = call(&j, "values", &["--input", "17", "-Fjson"], 3);
+    let error: serde_json::Value =
+        serde_json::from_str(invalid_input.err.lines().last().unwrap()).unwrap();
+    let problems = error["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 3);
+    assert_eq!(
+        problems[0]["alternatives"],
+        json!([
+            {"schema":"/operations/values/input/oneOf","index":0},
+            {"schema":"/operations/values/input/oneOf/0/anyOf","index":0}
+        ])
+    );
+    assert_eq!(problems[1]["alternatives"][1]["index"], 1);
+    assert_eq!(problems[2]["alternatives"][0]["index"], 1);
+    doc["operations"]["values"]
+        .as_object_mut()
+        .unwrap()
+        .remove("input");
     let counts = [
         (strings.clone(), 100, false),
         (strings.clone(), 101, true),
@@ -604,7 +627,9 @@ fn a_withheld_output_discloses_the_explanation_cap() {
         }
         let problems = error["problems"].as_array().unwrap();
         if alternatives {
-            assert!(problems.len() < count);
+            assert_eq!(problems.len(), 99);
+            assert_eq!(problems[0]["alternatives"][0]["index"], 0);
+            assert_eq!(problems.last().unwrap()["alternatives"][0]["index"], 1);
         } else {
             assert_eq!(problems.len(), 100);
         }
@@ -1162,10 +1187,24 @@ fn incomplete_union_branches_do_not_win_by_showing_fewer_problems() {
                 error.get("problemsComplete").and_then(|v| v.as_bool()),
                 (!complete).then_some(false)
             );
+            let problems = error["problems"].as_array().unwrap();
+            assert_eq!(problems.len(), if complete { 3 } else { 99 });
             assert_eq!(
-                error["problems"].as_array().unwrap().len(),
-                if complete { 1 } else { 2 }
+                problems[0]["alternatives"],
+                json!([{"schema":format!("/operations/read/output/{keyword}"),"index":nearest}])
             );
+            let indexes = problems
+                .iter()
+                .map(|p| p["alternatives"][0]["index"].as_u64().unwrap())
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(indexes.len(), if complete { 2 } else { 64 });
+            host.expect(
+                Wire::new("GET", "/items", JSON),
+                json_reply(&json!({"a":-1,"b":-1})),
+            );
+            let text = call(&j, "read", &[], 1);
+            assert!(!text.err.contains(&format!("{keyword}/{}", 1 - nearest)));
+            text.says(&[&format!("{keyword}/{nearest}")]);
         }
     }
     j.finish();

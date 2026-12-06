@@ -344,6 +344,9 @@ pub(crate) struct Problem {
     /// The one scalar type the schema takes for the whole value, when the
     /// evaluator reports that type problem at the root of an object.
     scalar: Option<&'static str>,
+    /// Failed alternatives from the outermost to the innermost keyword.
+    alternatives: Vec<(Pointer, usize)>,
+    pub(crate) secondary: bool,
 }
 
 impl Problem {
@@ -353,11 +356,25 @@ impl Problem {
             Some(place) => crate::validate::location(place),
             None => Json::Line(vec![("pointer", Json::Pointer(self.pointer.clone()))]),
         };
-        Json::Object(vec![
+        let mut members = vec![
             ("location", location),
             ("code", Json::string(&self.code)),
             ("message", Json::string(&self.message)),
-        ])
+        ];
+        if !self.alternatives.is_empty() {
+            let path = self
+                .alternatives
+                .iter()
+                .map(|(schema, index)| {
+                    Json::Line(vec![
+                        ("schema", Json::Pointer(schema.clone())),
+                        ("index", Json::Number(*index)),
+                    ])
+                })
+                .collect();
+            members.push(("alternatives", Json::Array(path)));
+        }
+        Json::Object(members)
     }
 
     /// The problem's line, at a JSON Pointer into the value (J6); for a
@@ -402,10 +419,18 @@ impl Side {
     }
 
     pub(crate) fn check(&self, value: &JsonValue, document: &ConformantDocument) -> Outcome {
+        self.evaluate(value).map_or_else(
+            |outcome| outcome,
+            |result| judged(&result, Some(value), document),
+        )
+    }
+
+    /// Preserve the evaluator's evidence until the caller has selected the report.
+    pub(crate) fn evaluate(&self, value: &JsonValue) -> Result<ValueOutcome, Outcome> {
         match &self.0 {
-            None => Outcome::NoSchema,
-            Some(Err(failure)) => unprepared(failure),
-            Some(Ok(prepared)) => judged(&prepared.explain(value), Some(value), document),
+            None => Err(Outcome::NoSchema),
+            Some(Err(failure)) => Err(unprepared(failure)),
+            Some(Ok(prepared)) => Ok(prepared.explain(value)),
         }
     }
 
@@ -428,24 +453,22 @@ pub(crate) fn judged(
     value: Option<&JsonValue>,
     document: &ConformantDocument,
 ) -> Outcome {
-    judged_with(outcome, value, document, false)
+    judged_with(outcome, value, document, ProblemView::Closest)
 }
 
-/// Invocation output enum messages already include the masked failing
-/// value from ob's evaluator, before the SDK withheld it.
-pub(crate) fn judged_output(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProblemView {
+    Closest,
+    InvokeInput,
+    /// Output enum messages already include the masked failing value.
+    InvokeOutput,
+}
+
+pub(crate) fn judged_with(
     outcome: &ValueOutcome,
     value: Option<&JsonValue>,
     document: &ConformantDocument,
-) -> Outcome {
-    judged_with(outcome, value, document, true)
-}
-
-fn judged_with(
-    outcome: &ValueOutcome,
-    value: Option<&JsonValue>,
-    document: &ConformantDocument,
-    output_messages: bool,
+    view: ProblemView,
 ) -> Outcome {
     match outcome {
         ValueOutcome::Satisfies => Outcome::Satisfies,
@@ -459,6 +482,7 @@ fn judged_with(
                 document,
                 value,
                 references: Default::default(),
+                view,
             };
             for p in problems {
                 reached(
@@ -472,14 +496,14 @@ fn judged_with(
             let mut problems: Vec<Problem> = leaves
                 .iter()
                 .map(|(p, through)| {
-                    let mut worded = match value.filter(|_| !output_messages) {
+                    let mut worded = match value.filter(|_| view != ProblemView::InvokeOutput) {
                         Some(value) => problem(p, value, document),
                         None => Problem {
                             pointer: p.instance.clone(),
                             place: None,
                             code: p.code.clone(),
                             keyword: keyword(p).to_owned(),
-                            message: if output_messages && p.code == "enum" {
+                            message: if view == ProblemView::InvokeOutput && p.code == "enum" {
                                 p.message.clone()
                             } else {
                                 described(p, "the value".to_owned(), schemas(p, document))
@@ -487,6 +511,8 @@ fn judged_with(
                             },
                             // The value is not at hand to tell an object.
                             scalar: None,
+                            secondary: false,
+                            alternatives: vec![],
                         },
                     };
                     worded
@@ -496,12 +522,23 @@ fn judged_with(
                     // must be, which the hint after a scalar says.
                     if !through.is_empty() {
                         worded.scalar = None;
+                        if view != ProblemView::Closest {
+                            worded.secondary = through.iter().any(|t| !t.closest);
+                            worded.alternatives = through
+                                .iter()
+                                .map(|t| (t.applicator.schema.pointer.clone(), t.index))
+                                .collect();
+                        }
                     }
                     worded
                 })
                 .collect();
             // Stable, so problems at one place keep the SDK's order.
-            problems.sort_by(|a, b| pointer_order(&a.pointer, &b.pointer));
+            problems.sort_by(|a, b| match (a.secondary, b.secondary) {
+                (false, false) => pointer_order(&a.pointer, &b.pointer),
+                // Keep the remaining alternatives grouped in their ranked order.
+                _ => a.secondary.cmp(&b.secondary),
+            });
             Outcome::Fails(problems)
         }
         ValueOutcome::Undefined { detail } => undefined(detail.clone()),
@@ -516,10 +553,12 @@ struct Through<'a> {
     applicator: &'a ValueProblem,
     index: usize,
     of: usize,
+    closest: bool,
 }
 
 /// Schema and value evidence used only to break a tie between branches.
 struct Branches<'a> {
+    view: ProblemView,
     document: &'a ConformantDocument,
     value: Option<&'a JsonValue>,
     references: std::cell::OnceCell<std::collections::HashMap<Pointer, Pointer>>,
@@ -605,12 +644,9 @@ fn contained_refs(document: &ConformantDocument) -> std::collections::HashMap<Po
         .collect()
 }
 
-/// The problems `problem` comes down to (AL-006), each with the
-/// alternatives it was reached through, outermost first, added to `out`: a
-/// failed `anyOf`, or a `oneOf` no alternative satisfied, whose
-/// alternatives the evaluator gave, comes down to the problems of the one
-/// that came closest ([closest]), each followed the same way; any other
-/// problem comes down to itself. The evaluator nests at most 30 lists.
+/// Follow failing alternatives outermost first. Text uses the closest
+/// branch at each level. Invoke reports can also retain the other branches.
+/// The evaluator nests at most 30 lists.
 fn reached<'a>(
     problem: &'a ValueProblem,
     branches: &Branches<'_>,
@@ -618,48 +654,50 @@ fn reached<'a>(
     through: &mut Vec<Through<'a>>,
     out: &mut Vec<(&'a ValueProblem, Vec<Through<'a>>)>,
 ) {
-    if let Some(ValueProblemDetails::Alternatives { problems }) = &problem.details
-        && let Some(index) = closest(problems, complete, |i| branches.matches_member(problem, i))
-    {
-        through.push(Through {
-            applicator: problem,
-            index,
-            of: problems.len(),
-        });
-        for nested in &problems[index] {
-            reached(nested, branches, complete, through, out);
-        }
-        through.pop();
-    } else {
-        out.push((problem, through.clone()));
-    }
-}
-
-/// The alternative that came closest, by a simple rule: the one whose
-/// problems, nested ones included, reach the deepest location in the value
-/// ([reach]); if the evidence is complete, the one with the fewest problems
-/// of its own; then a matching fixed member for oneOf, then the first. Skip
-/// alternatives with no listed problems.
-fn closest(
-    alternatives: &[Vec<ValueProblem>],
-    complete: bool,
-    matches_member: impl Fn(usize) -> bool,
-) -> Option<usize> {
-    (alternatives.iter().enumerate())
-        .filter(|(_, problems)| !problems.is_empty())
-        .max_by(|(i, a), (j, b)| {
-            (reach(a).cmp(&reach(b)))
+    if let Some(ValueProblemDetails::Alternatives { problems }) = &problem.details {
+        // Only ties need the schema lookup for a matching fixed member.
+        // Stable sorting leaves equally close alternatives in declaration order.
+        let mut ranked: Vec<_> = problems
+            .iter()
+            .enumerate()
+            .filter(|(_, list)| !list.is_empty())
+            .collect();
+        ranked.sort_by(|(i, a), (j, b)| {
+            reach(b)
+                .cmp(&reach(a))
                 .then_with(|| {
                     if complete {
-                        b.len().cmp(&a.len())
+                        a.len().cmp(&b.len())
                     } else {
                         std::cmp::Ordering::Equal
                     }
                 })
-                .then_with(|| matches_member(*i).cmp(&matches_member(*j)))
-                .then(j.cmp(i))
-        })
-        .map(|(index, _)| index)
+                .then_with(|| {
+                    branches
+                        .matches_member(problem, *j)
+                        .cmp(&branches.matches_member(problem, *i))
+                })
+        });
+        if !ranked.is_empty() {
+            if branches.view == ProblemView::Closest {
+                ranked.truncate(1);
+            }
+            for (rank, (index, list)) in ranked.into_iter().enumerate() {
+                through.push(Through {
+                    applicator: problem,
+                    index,
+                    of: problems.len(),
+                    closest: rank == 0,
+                });
+                for nested in list {
+                    reached(nested, branches, complete, through, out);
+                }
+                through.pop();
+            }
+            return;
+        }
+    }
+    out.push((problem, through.clone()));
 }
 
 /// How deep in the value `problems` and the problems nested in their
@@ -696,7 +734,8 @@ fn within(problem: &ValueProblem, through: &[Through<'_>], complete: bool) -> St
         .map(|t| {
             let which = match t.of {
                 1 => "its only alternative".to_owned(),
-                of => format!("the closest of {of} failing alternatives"),
+                of if t.closest => format!("the closest of {of} failing alternatives"),
+                of => format!("one of {of} failing alternatives"),
             };
             format!(
                 "in {}/{} at {}, {which}",
@@ -778,6 +817,8 @@ fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocum
             .and_then(|at| explanation(problem, at, schemas(problem, document)))
             .unwrap_or_else(|| problem.message.clone()),
         scalar: at.and_then(|at| scalar_in_place_of(problem, at)),
+        secondary: false,
+        alternatives: vec![],
     }
 }
 

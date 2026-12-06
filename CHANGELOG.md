@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Invoke JSON value problems include the retained evidence for every failing alternative, with the closest first.
+
 - Document admission refusals point to the limits. When reading a source description, ob also explains how to reduce it.
 
 - OpenAPI context challenges report why context is needed in diagnostic.reason.

@@ -2701,15 +2701,33 @@ fn invalid_value(
         argument: None,
     });
     let mut outcome = match failure.evidence() {
-        ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => opts
-            .output_problems
-            .take()
-            .unwrap_or_else(|| crate::values::judged_output(outcome, None, op.document())),
-        ValidationEvidence::Evaluation(outcome) => {
-            crate::values::judged(outcome, value, op.document())
+        ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => {
+            opts.output_problems.take().unwrap_or_else(|| {
+                crate::values::judged_with(
+                    outcome,
+                    None,
+                    op.document(),
+                    crate::values::ProblemView::InvokeOutput,
+                )
+            })
         }
+        ValidationEvidence::Evaluation(outcome) => crate::values::judged_with(
+            outcome,
+            value,
+            op.document(),
+            crate::values::ProblemView::InvokeInput,
+        ),
         ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
     };
+    if matches!(
+        failure.evidence(),
+        ValidationEvidence::Evaluation(openbindings::ValueOutcome::Fails {
+            problems_complete: false,
+            ..
+        })
+    ) {
+        error.report.problems_complete = Some(false);
+    }
     if failure.direction() == Direction::Input {
         advice
             .call
@@ -2725,7 +2743,6 @@ fn invalid_value(
                 ..
             }) = failure.evidence()
             {
-                error.report.problems_complete = Some(false);
                 // The SDK reports incomplete evidence for other reasons too.
                 let message = if explanation_size(problems) >= SDK_EXPLANATION_PROBLEM_LIMIT {
                     "the problem list stopped at the evaluator's limit"

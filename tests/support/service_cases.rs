@@ -2675,6 +2675,12 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
         "0\n1\n",
         "using binding b\nerror: input 3 fails the input schema of echo and was not sent; the call had opened, so it may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n",
     );
+    let late = echo(&["--input", "0", "--input", "-", "-Fjson"], r#"1 "x" 3"#);
+    let report: serde_json::Value = serde_json::from_str(late.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        report["value"],
+        serde_json::json!({"side":"input","position":3})
+    );
     // newcomer C8: ob wrote the streamed value, so the problem is worded
     // from it, as for the same value given inline, which is refused first;
     // later in a stream too, past the values the SDK had already checked.
@@ -3029,6 +3035,13 @@ fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
         3,
         "",
         &format!("error: input 3 {fails}"),
+    );
+    let after_stream = echo(&["--input", "-", "--input", "@bad.json", "-Fjson"], "1 2 3");
+    let report: serde_json::Value =
+        serde_json::from_str(after_stream.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        report["value"],
+        serde_json::json!({"side":"input","position":2,"argument":2})
     );
     // After standard input, the value is named by its place in the file.
     echo(&["--input", "-", "--input", "@bad.json"], "1").exact(
