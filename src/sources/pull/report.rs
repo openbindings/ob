@@ -343,8 +343,14 @@ pub(super) fn unmatched_remedies(
         return vec![];
     }
     let commands = SourceCommands::new(one(m, "obi"), &row.key);
+    let mut hints = retarget_hints(row, key, &commands);
+    hints.extend(rename_hints(doc, row, p, m, Mode::Check, Some(key)));
+    hints
+}
+
+pub(super) fn retarget_hints(row: &Row, key: &str, commands: &SourceCommands) -> Vec<String> {
     let mut hints = row
-        .explain(SourceFinding::UnmatchedBinding { key }, &commands)
+        .explain(SourceFinding::UnmatchedBinding { key }, commands)
         .hints;
     if hints.is_empty() {
         hints.push(format!(
@@ -353,7 +359,6 @@ pub(super) fn unmatched_remedies(
             commands.pull(" --check")
         ));
     }
-    hints.extend(rename_hints(doc, row, p, m, Mode::Check, Some(key)));
     hints
 }
 

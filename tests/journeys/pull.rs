@@ -356,6 +356,13 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
         &format!("ob source pull {DOC} kiln --check"),
     ]);
     assert_eq!(doc, j.obi());
+    j.run(&["source", "pull", DOC, "kiln", "--keep=getItem.kiln"], 3)
+        .says(&[
+            "edit the path and method in the data of bindings/getItem.kiln",
+            &format!("ob source pull {DOC} kiln --check"),
+            &format!("ob source pull {DOC} kiln --prune"),
+        ]);
+    assert_eq!(doc, j.obi());
     let input = doc["operations"]["getItem"]["input"].clone();
     doc["bindings"]["getItem.kiln"]["data"]["path"] = json!("/inventory");
     j.file(DOC, doc.to_string());

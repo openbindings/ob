@@ -85,12 +85,12 @@ struct KeepProblem {
     cause: KeepCause,
 }
 enum KeepCause {
-    MissingTarget,
+    MissingTarget { hints: Vec<String> },
     UnusableBinding { apply: Option<String> },
 }
 impl KeepProblem {
     fn missing_target(&self) -> bool {
-        matches!(self.cause, KeepCause::MissingTarget)
+        matches!(self.cause, KeepCause::MissingTarget { .. })
     }
     fn refusal(&self, label: &str) -> Error {
         let error = Error::refuse(format!(
@@ -99,6 +99,7 @@ impl KeepProblem {
         ))
         .coded(self.code.clone());
         match &self.cause {
+            KeepCause::MissingTarget { hints } => hints.iter().cloned().fold(error, Error::hint),
             KeepCause::UnusableBinding {
                 apply: Some(command),
             } => error.hint(format!("apply the proposal with {command}")),
@@ -731,6 +732,16 @@ fn keep_problems(
                 return None;
             };
             let label = format!("bindings/{key}");
+            let missing = || {
+                let mut remedies = report::retarget_hints(row, &key, &hints);
+                if entry.status() == ExistingStatus::Unmatched && can_prune(report) {
+                    remedies.push(format!(
+                        "to remove unmatched bindings, run {}",
+                        hints.pull(" --prune")
+                    ));
+                }
+                KeepCause::MissingTarget { hints: remedies }
+            };
             let unusable = || KeepCause::UnusableBinding {
                 apply: entry
                     .proposal()
@@ -751,7 +762,7 @@ fn keep_problems(
                     if !report.exhaustive() {
                         return None;
                     }
-                    KeepCause::MissingTarget
+                    missing()
                 } else {
                     unusable()
                 };
@@ -762,7 +773,7 @@ fn keep_problems(
                 if !report.exhaustive() || !absent(&code, &message) {
                     return None;
                 }
-                (code, message, KeepCause::MissingTarget)
+                (code, message, missing())
             };
             Some((
                 label,

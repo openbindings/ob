@@ -359,6 +359,8 @@ and is not kept.
 
 ### Fixed
 
+- A keep refusal for a missing target explains how to retarget the binding or prune it when eligible.
+
 - Pull refuses to keep a binding that fails its kind check and reports the failure in `--check`.
 
 - `ob source pull --keep` refuses an OpenAPI binding whose selected response
