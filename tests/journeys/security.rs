@@ -203,8 +203,42 @@ fn redirected_operations() {
                 moved(status, format!("{}/new", other.url)),
             );
             if matches!(status, 307 | 308) {
-                call(&j, "write", &["--yes", "--input", r#"{"body":8}"#], 1)
-                    .says(&["confirmation at a terminal"]);
+                #[cfg(unix)]
+                if status == 307 {
+                    let cancelled = j.terminal(
+                        &["invoke", DOC, "write", "--input", r#"{"body":8}"#, "-Fjson"],
+                        &[(" [y/N] ", "<Ctrl-C>")],
+                        130,
+                    );
+                    let report: serde_json::Value =
+                        serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
+                    assert_eq!(report["mayHaveTakenEffect"], true);
+                    assert_eq!(report["code"], "ERR_CANCELLED");
+                    start.expect(
+                        bearer(Wire::new("POST", "/items", "*/*").body(JSON, "8")),
+                        moved(status, format!("{}/new", other.url)),
+                    );
+                }
+                let args = ["--yes", "--input", r#"{"body":8}"#];
+                let text = call(&j, "write", &args, 1);
+                text.says(&["confirmation at a terminal"]);
+                assert!(!text.err.contains("TransportFailure"));
+                start.expect(
+                    bearer(Wire::new("POST", "/items", "*/*").body(JSON, "8")),
+                    moved(status, format!("{}/new", other.url)),
+                );
+                let json = call(&j, "write", &[&args[..], &["-Fjson"]].concat(), 1);
+                let error: serde_json::Value =
+                    serde_json::from_str(json.err.lines().last().unwrap()).unwrap();
+                let headline = error["message"].as_str().unwrap();
+                assert!(
+                    text.err
+                        .contains(&format!("error: {headline} (ERR_EXECUTION_FAILED)"))
+                );
+                assert_eq!(
+                    error["diagnostic"]["clientCause"]["reason"],
+                    "body-resend-needs-confirmation"
+                );
             } else {
                 other.expect(Wire::new("GET", "/new", "*/*"), Reply::new(204, ""));
                 let report = call(&j, "write", &["--input", r#"{"body":8}"#], 0);

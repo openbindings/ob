@@ -96,7 +96,8 @@ Exit status:
   1    call failed and may have taken effect, or no document is
        published at the origin given
   2    nothing sent: bad arguments, an unreadable document or input,
-       no usable binding, or a service the binding could not reach
+       no usable binding, a service the binding could not reach, or a
+       deadline or binding that cancelled the call before dispatch
   3    refused: the document or initial input failed a check, a
        binding choice or approval is needed, or the binding refused
        the call or needs context

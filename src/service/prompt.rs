@@ -95,6 +95,17 @@ impl TerminalInput {
 pub(super) async fn terminal_chunk() -> Result<Vec<u8>> {
     TERMINAL.lock().await.next().await
 }
+/// Finish a visible prompt line if its read ends before the terminal echoes
+/// a newline. A hidden prompt already does this when it restores echo.
+struct OpenPrompt(bool);
+impl Drop for OpenPrompt {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = writeln!(crate::output::stderr());
+        }
+    }
+}
+
 pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
     // Concurrent calls, such as a delegate's queries, may each ask. Holding
     // the terminal from the question to its answer keeps every answer with
@@ -128,6 +139,7 @@ pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
         write!(err, "{question}")?;
         err.flush()?;
     }
+    let mut open = OpenPrompt(!hide && !question.ends_with('\n'));
     let mut line = vec![];
     loop {
         let mut chunk = reader.next().await?;
@@ -136,6 +148,7 @@ pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
         }
         let complete = chunk.is_empty() || chunk.contains(&b'\n');
         if let Some(n) = chunk.iter().position(|b| *b == b'\n') {
+            open.0 = false;
             reader.remaining = chunk.split_off(n + 1);
         }
         if line.len() + chunk.len() > openbindings::JsonLimits::default().max_bytes {
@@ -734,16 +747,26 @@ impl<'a> Walk<'a> {
     /// What the schema says of a member, as `from`'s words, on a line of its
     /// own.
     fn describe(&self, name: &str, spec: JsonRef<'_>) -> Result<()> {
-        let description = (spec.get("description").and_then(JsonRef::as_str))
-            .unwrap_or("")
-            .trim_end_matches('.');
+        let description = spec
+            .get("description")
+            .and_then(JsonRef::as_str)
+            .unwrap_or("");
         if !description.is_empty() {
             writeln!(
                 crate::output::stderr(),
                 "  {} says of {}: {}",
                 text::visible(self.from),
                 text::visible(name),
-                text::visible(description)
+                description
+                    .split('\n')
+                    .map(text::visible)
+                    .enumerate()
+                    .map(|(n, line)| match (n, line.is_empty()) {
+                        (0, _) | (_, true) => line.into_owned(),
+                        _ => format!("    {line}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
             )?;
         }
         Ok(())

@@ -412,6 +412,7 @@ pub(super) fn document_name(name: &str) -> Result<String> {
         .into_string()
         .map_err(|_| Error::usage("the absolute document path is not UTF-8"))
 }
+const LOCK_NOTICE: std::time::Duration = std::time::Duration::from_millis(250);
 const READ: &str = "read";
 const WRITE: &str = "write";
 /// A failure to read or write the store at `path`, in STYLE S4's form, with
@@ -458,9 +459,39 @@ impl Store {
         let file = self.lock_file(create)?;
         if let Some(file) = &file {
             let access = if create { WRITE } else { READ };
-            file.lock().map_err(failed(&self.dir, access))?;
+            self.wait_for_lock(file, access)?;
         }
         Ok(file)
+    }
+
+    fn wait_for_lock(&self, file: &File, access: &'static str) -> Result<()> {
+        use std::time::{Duration, Instant};
+        let acquired = || match file.try_lock() {
+            Ok(()) => Ok(true),
+            Err(fs::TryLockError::WouldBlock) => Ok(false),
+            Err(fs::TryLockError::Error(e)) => Err(failed(&self.dir, access)(e)),
+        };
+        if acquired()? {
+            return Ok(());
+        }
+        let started = Instant::now();
+        let mut announced = false;
+        let mut remaining = invoke::lock_time_left()?;
+        loop {
+            if !announced && started.elapsed() >= LOCK_NOTICE {
+                writeln!(output::stderr(), "waiting for the context store lock")?;
+                announced = true;
+                if remaining.is_none() {
+                    return file.lock().map_err(failed(&self.dir, access));
+                }
+            }
+            let retry = Duration::from_millis(10);
+            std::thread::sleep(remaining.map_or(retry, |left| left.min(retry)));
+            remaining = invoke::lock_time_left()?;
+            if acquired()? {
+                return Ok(());
+            }
+        }
     }
 
     fn lock_file(&self, create: bool) -> Result<Option<File>> {
@@ -679,7 +710,7 @@ impl Store {
                 tokio::pin!(lock);
                 let result = tokio::select! { biased;
                     result = &mut lock => result,
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
+                    _ = tokio::time::sleep(LOCK_NOTICE) => {
                         writeln!(output::stderr(), "waiting for the context store lock")?;
                         lock.await
                     }
@@ -745,17 +776,16 @@ impl Store {
         })
     }
 
-    /// An advisory comparison must not wait for a writer or ask the user
-    /// to unlock a credential. An unavailable record leaves the prediction unknown.
+    /// An advisory comparison never asks the user to unlock a credential.
+    /// An unavailable record leaves the prediction unknown.
     pub fn lookup_for_refresh(
         &self,
         before: &Key,
         after: &Key,
     ) -> Option<(Option<Found>, Option<Found>)> {
-        let Some(lock) = self.lock_file(false).ok()? else {
+        let Some(_lock) = self.lock(false).ok()? else {
             return Some((None, None));
         };
-        lock.try_lock().ok()?;
         let id = record_id(&before.document, &before.source);
         let Some((record, at)) = self.read_with(&id, Backend::read_without_prompt).ok()? else {
             return Some((None, None));
@@ -1068,7 +1098,7 @@ impl Store {
             // take time, and other calls must still be able to use the store.
             lock.unlock().map_err(failed(&self.dir, READ))?;
             let row = project(key, context, choices);
-            lock.lock().map_err(failed(&self.dir, READ))?;
+            self.wait_for_lock(lock, READ)?;
             Ok(row)
         })
     }

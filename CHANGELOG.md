@@ -274,6 +274,21 @@ and is not kept.
 
 ### Fixed
 
+- Invoke counts a call as dispatched when its first request leaves, not when
+  it starts, so a cancellation at a credential prompt says nothing was sent.
+  A deadline or binding that cancels before dispatch exits 2; Ctrl-C and
+  SIGTERM keep 130 and 143.
+- Invoke uses the same error headline in JSON and text. The built-in OpenAPI
+  kinds explain a redirect that stops before resending a body and a connection
+  that drops before a response. Output checks and rejected credentials include
+  the masked request, origin, status and cross-origin redirect when available.
+- A withheld output suggests comparing the live description. An unusable
+  OpenAPI member map suggests checking the binding, and an unreachable
+  destination suggests setting context for the source.
+- On a tie between failing `oneOf` alternatives, ob prefers a matching
+  `const` or single-value `enum` property. Credential prompts preserve
+  paragraph breaks and punctuation. A context dry run says “would store”.
+
 - An invocation that returns a value outside an enum shows the masked,
   bounded value and caps a long list of choices.
 
@@ -283,8 +298,8 @@ and is not kept.
 - On Unix, SIGTERM ends an invocation with a final cancellation frame and
   exit 143. SIGINT and SIGTERM say whether the call may have taken effect.
 
-- Invoke reports a wait for the context store lock. A deadline during that
-  wait reports that nothing was sent (exit 2, `ERR_CONTEXT_LOCKED`).
+- Context store readers and writers report a contended lock after 250 ms.
+  Invoke bounds the wait by its call deadline (`ERR_CONTEXT_LOCKED`).
 
 - A security re-election names schemes declared by an embedded YAML
   description as it does for JSON.

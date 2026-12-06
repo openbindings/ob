@@ -1,6 +1,6 @@
 //! The SDK withholds a rejected output at the operation boundary. Word
-//! its enum problems while the default evaluator still has the value.
-//! Only the masked message survives in the invocation's local evidence.
+//! its enum problems and choose the closest alternative while the value is
+//! available. Retain only the display facts for the failed output.
 use crate::{json::quoted, kinds::field_display, output};
 use openbindings::{
     Detail, EvaluationRequest, JsonRef, JsonValue, Operation, PreparationFailure,
@@ -9,13 +9,19 @@ use openbindings::{
 };
 use openbindings_json_schema_evaluator::{DefaultEvaluator, DefaultValidator};
 
+use std::{cell::Cell, rc::Rc};
+
+pub(super) type OutputProblems = Rc<Cell<Option<crate::values::Outcome>>>;
+
 pub(super) struct Evaluator {
+    problems: OutputProblems,
     output: Option<SchemaOrigin>,
 }
 
 impl Evaluator {
-    pub fn new(op: &Operation) -> Self {
+    pub fn new(op: &Operation, problems: OutputProblems) -> Self {
         Self {
+            problems,
             output: op.output().map(|schema| schema.location()),
         }
     }
@@ -29,7 +35,12 @@ impl SchemaEvaluator for Evaluator {
         limits: &PreparationLimits,
         control: &dyn WorkControl,
     ) -> Result<Validator, PreparationFailure> {
-        let output = matches!(request.root, SchemaRoot::Contained(schema) if Some(schema.location()) == self.output);
+        let output = match request.root {
+            SchemaRoot::Contained(schema) if Some(schema.location()) == self.output => {
+                Some((schema.document().clone(), self.problems.clone()))
+            }
+            _ => None,
+        };
         Ok(Validator {
             inner: DefaultEvaluator::new().prepare(request, limits, control)?,
             output,
@@ -39,7 +50,7 @@ impl SchemaEvaluator for Evaluator {
 
 pub(super) struct Validator {
     inner: DefaultValidator,
-    output: bool,
+    output: Option<(openbindings::ConformantDocument, OutputProblems)>,
 }
 
 impl SchemaValidator for Validator {
@@ -53,11 +64,16 @@ impl SchemaValidator for Validator {
         control: &dyn WorkControl,
     ) -> ValueOutcome {
         let mut result = self.inner.evaluate(value, detail, control);
-        if self.output
+        if let Some((document, display)) = &self.output
             && let ValueOutcome::Fails { problems, .. } = &mut result
         {
             let show = std::cell::OnceCell::new();
             describe_enums(problems, value, &|s| show.get_or_init(field_display)(s));
+            display.set(Some(crate::values::judged_output(
+                &result,
+                Some(value),
+                document,
+            )));
         }
         result
     }

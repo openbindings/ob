@@ -3,6 +3,7 @@ import json
 import os
 import pty
 import select
+import signal
 import subprocess
 import sys
 import termios
@@ -59,7 +60,10 @@ try:
         time.sleep(pause)
         if paste and termios.tcgetattr(slave)[3] & termios.ECHO:
             raise RuntimeError("terminal echo was not disabled")
-        os.write(master, answer.encode() + (b"\n\x04" if paste else b"\n"))
+        if answer == "<Ctrl-C>":
+            child.send_signal(signal.SIGINT)
+        else:
+            os.write(master, answer.encode() + (b"\n\x04" if paste else b"\n"))
     while True:
         if time.monotonic() >= deadline:
             raise RuntimeError("terminal did not close")

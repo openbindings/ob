@@ -19,12 +19,55 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     let mut spec = api("3.1.2", &host.url, json!({"/read":{"get":empty("read")}}));
     spec["components"] =
         json!({"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}});
+    spec["components"]["securitySchemes"]["key"]["description"] =
+        json!("First paragraph.\n\nSecond paragraph!\tEnd.");
     spec["security"] = json!([{"key":[]}]);
     add(&j, &spec);
     j.file(
         "ctx",
         json!({"credentials":{(&host.url):{"key":SECRET}}}).to_string(),
     );
+    #[cfg(unix)]
+    {
+        let cancelled = j.terminal(
+            &["invoke", DOC, "read", "-Fjson"],
+            &[("key (not echoed):", "<Ctrl-C>")],
+            130,
+        );
+        cancelled.says(&["First paragraph.\n\n    Second paragraph!\\u0009End."]);
+        let report: serde_json::Value =
+            serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "ERR_CANCELLED");
+        assert_eq!(report["message"], "cancelled; nothing was sent");
+        assert_eq!(report["mayHaveTakenEffect"], false);
+    }
+    let wire = || Wire::new("GET", "/read", "*/*").field("x-key", SECRET);
+    host.expect(wire(), Reply::new(401, "expired"));
+    let rejected = call(&j, "read", &["--context", "@ctx", "-Fjson"], 3);
+    let error: serde_json::Value =
+        serde_json::from_str(rejected.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["code"], "CONTEXT_REQUIRED");
+    let d = &error["diagnostic"];
+    assert_eq!(d["kind"], KIND31);
+    assert_eq!(d["request"], "GET /read");
+    assert_eq!(d["origin"], host.url);
+    assert_eq!(d["status"], 401);
+
+    host.expect(wire(), Reply::disconnect());
+    let dropped = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(dropped.err.lines().last().unwrap()).unwrap();
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("got no response: request dispatch failed")
+    );
+    assert_eq!(
+        error["diagnostic"]["clientCause"]["reason"],
+        "request-dispatch-failed"
+    );
+
     let content = format!("{}{}", "x".repeat(1020), SECRET);
     let mut text_frames = String::new();
     for args in [
@@ -99,6 +142,8 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     let report: serde_json::Value =
         serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["mayHaveTakenEffect"], false);
+    result.says(&[&format!("ob context set {DOC} kiln -")]);
+    assert!(!result.err.contains("--operation"));
     assert_eq!(report["diagnostic"]["origin"], offline);
     assert_eq!(
         report["diagnostic"]["clientCause"]["code"],
@@ -316,5 +361,105 @@ fn exchange_failures() {
     let wrong = call(&j, "read", &[], 1);
     assert!(wrong.out.is_empty());
     wrong.says(&["object"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires two loopback origins for a redirected output"]
+fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
+    let mut j = Journey::new("compare a redirected response with its description", 2);
+    let label = "private-query";
+    j.protect(&[label]);
+    let (start, end) = (&j.servers[0], &j.servers[1]);
+    let spec = api(
+        "3.1.1",
+        &start.url,
+        json!({"/read":{"get":output("read",JSON,json!({"type":"object"}))}}),
+    );
+    j.file("service.json", spec.to_string());
+    let location = format!("{}/description", start.url);
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--location",
+            &location,
+            "--pull",
+        ],
+        0,
+    );
+    start.expect(
+        Wire::new("GET", "/read", JSON),
+        Reply::new(302, "").field("Location", format!("{}/changed?label={label}", end.url)),
+    );
+    end.expect(
+        Wire::new("GET", format!("/changed?label={label}"), JSON),
+        json_reply(&json!(false)),
+    );
+    let report = call(&j, "read", &["-Fjson"], 1);
+    report.says(&[&format!(
+        "ob source add {DOC} kiln --from {location} --replace --dry-run"
+    )]);
+    let error: serde_json::Value =
+        serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+    let d = &error["diagnostic"];
+    assert_eq!(error["code"], "ERR_OPERATION_VALIDATION_FAILED");
+    assert_eq!(d["kind"], KIND31);
+    assert_eq!(d["origin"], end.url);
+    assert_eq!(d["redirectedFrom"], start.url);
+    assert_eq!(d["status"], 200);
+    assert_eq!(d["request"], "GET /changed?label=<masked>");
+    assert!(report.out.is_empty());
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback origin for a withheld output"]
+fn a_oneof_tie_follows_a_matching_fixed_member() {
+    let j = Journey::new("locate a problem in the matching alert variant", 1);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.0.3",
+        &host.url,
+        json!({"/alerts":{"post":output("alert", JSON, json!({"type":"object"}))}}),
+    );
+    body(
+        &mut spec["paths"]["/alerts"]["post"],
+        JSON,
+        json!({"type":"object"}),
+    );
+    add(&j, &spec);
+    let mut doc = j.obi();
+    let alternatives =
+        json!({"oneOf":[{"$ref":"#/schemas/Threshold"},{"$ref":"#/schemas/Anomaly"}]});
+    doc["schemas"] = json!({
+        "Threshold": {"properties":{"kind":{"enum":["threshold"]}},"required":["kind","limit"]},
+        "Anomaly": {"properties":{"kind":{"enum":["anomaly"]}},"required":["kind","sigma"]}
+    });
+    doc["operations"]["alert"]["input"]["properties"]["body"] = alternatives.clone();
+    doc["operations"]["alert"]["output"] = alternatives;
+    let value = json!({"kind":"anomaly","limit":3});
+    for fixed in [json!({"enum":["anomaly"]}), json!({"const":"anomaly"})] {
+        doc["schemas"]["Anomaly"]["properties"]["kind"] = fixed;
+        j.file(DOC, doc.to_string());
+        let input = json!({"body":value}).to_string();
+        call(&j, "alert", &["--input", &input], 3).says(&["oneOf/1", r#""sigma" is missing"#]);
+        let good = json!({"kind":"anomaly","sigma":3});
+        host.expect(
+            Wire::new("POST", "/alerts", JSON).body(JSON, good.to_string()),
+            json_reply(&value),
+        );
+        call(
+            &j,
+            "alert",
+            &["--input", &json!({"body":good}).to_string()],
+            1,
+        )
+        .says(&["oneOf/1", r#""sigma" is missing"#]);
+    }
     j.finish();
 }

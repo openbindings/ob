@@ -569,7 +569,7 @@ fn j18_j21_terminal_challenge_never_echoes_the_answer() {
             ("[Y/n] ", "y"),
         ],
     );
-    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
+    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
     d.invoke(&["listTasks"])
         .exact(0, LIST, "using binding listTasks.http\n");
 }
@@ -639,7 +639,7 @@ fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
         ("not echoed):", "private-fixture-key"),
         ("[Y/n] ", "n"),
     ];
-    let asked = "listTasks.http needs context; fixture.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  fixture.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] n\n";
+    let asked = "listTasks.http needs context; fixture.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  fixture.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] n\n";
     let warning = "warning: the answer for source httpApi was not stored, so the next call needs it again\nhint: ob context set tasks.obi.json httpApi - stores it\n";
     terminal(
         &d,
@@ -1203,13 +1203,14 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
         closed.out,
         "{\"kind\":\"input_closed\",\"binding\":\"b\"}\n{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"complete\"}\n"
     );
-    d.echo("echo", "fixture.echo", "");
-    // The call opened before the input proved unreadable: it may have taken effect.
+    d.echo("wait-before-dispatch", "fixture.echo", "");
+    // The input reader encounters malformed JSON before a request can leave.
     let invalid_stream = d.run(
         &["invoke", "echo", "echo", "--input", "-", "--frames"],
         "1 [",
     );
-    assert_eq!(invalid_stream.code, 1);
+    assert_eq!(invalid_stream.code, 2);
+    assert!(invalid_stream.err.contains("nothing was sent"));
     let frames: Vec<serde_json::Value> = invalid_stream
         .out
         .lines()
@@ -1803,7 +1804,9 @@ fn verification_occurs_on_the_side_that_actually_delivers_a_value() {
     d.run(&[&args[..], &["--input", "-"]].concat(), exact)
         .exact(0, &format!("{exact}\n"), "using binding b\n");
     d.echo("cancelled", "fixture.echo", "");
-    assert_eq!(d.run(&args, "").code, 1);
+    let cancelled = d.run(&args, "");
+    assert_eq!(cancelled.code, 2);
+    assert!(cancelled.err.contains("nothing was sent"));
     d.echo("preflight-cancelled", "fixture.echo", "");
     assert_eq!(d.run(&[&args[..], &["--preflight"]].concat(), "").code, 4);
 }
@@ -1837,7 +1840,7 @@ fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
     // The delegate's words are its own, and the answer goes to it once.
     assert!(
         run.err.contains(
-            "\nb needs context; delegate d_91c2 says: The Tasks API needs an access token or an API key.\n  what you enter for source s goes to delegate d_91c2, for this attempt only\n  1) Access token   2) API key\n> 2\n  delegate d_91c2 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\n"
+            "\nb needs context; delegate d_91c2 says: The Tasks API needs an access token or an API key.\n  what you enter for source s goes to delegate d_91c2, for this attempt only\n  1) Access token   2) API key\n> 2\n  delegate d_91c2 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\n"
         ),
         "{}",
         run.err
@@ -1967,7 +1970,7 @@ fn j18_invocation_succeeds_after_the_referenced_schema_was_embedded() {
             ("[Y/n] ", "y"),
         ],
     );
-    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
+    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
 }
 
 #[cfg(unix)]
@@ -2188,7 +2191,7 @@ fn only_a_write_only_value_is_typed_without_echo() {
     r.exact(
         0,
         "\"eu-west\"\n",
-        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in\n  region: eu-west\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in.\n  region: eu-west\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
 }
 /// A prompt names a member as its schema does: by the member's title, or
@@ -2223,7 +2226,7 @@ fn a_prompt_names_a_member_by_its_schema_title() {
     .exact(
         0,
         "[\"token\",\"region\"]\n",
-        "using binding b\nb needs context; fixture.echo says: Sign in to the service.\n  fixture.echo says of token: The token alone, without the Bearer prefix\n  Personal token (token; not echoed):\n  region: eu\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+        "using binding b\nb needs context; fixture.echo says: Sign in to the service.\n  fixture.echo says of token: The token alone, without the Bearer prefix.\n  Personal token (token; not echoed):\n  region: eu\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
 }
 /// An answer that fails the schema its challenge gives it, here an empty or
@@ -2295,7 +2298,7 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     terminal(&d, &["invoke", "echo", "echo"], &region).exact(
         0,
         "\"eu-west\"\n",
-        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in\n  region: eu-west\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; added 1 member: region; kept 1 member: apiKey\n",
+        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in.\n  region: eu-west\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; added 1 member: region; kept 1 member: apiKey\n",
     );
     assert_eq!(
         reveal(&d),
@@ -2360,7 +2363,7 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     terminal(&d, &["invoke", "echo", "echo"], &region).exact(
         0,
         "\"eu-west\"\n",
-        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in\n  region: eu-west\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; replaced the context stored when s had a different kind or data\n",
+        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in.\n  region: eu-west\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; replaced the context stored when s had a different kind or data\n",
     );
     assert_eq!(reveal(&d), serde_json::json!({"region": "eu-west"}));
     terminal(&d, &["invoke", "echo", "echo"], &[]).exact(0, "\"eu-west\"\n", "using binding b\n");
@@ -2539,7 +2542,7 @@ fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
         1,
         "",
         &format!(
-            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}hint: if the description has changed, ob source pull echo --check lists differences from the document\n",
+            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}hint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
             lines(13, "value")
         ),
     );
@@ -2610,7 +2613,7 @@ fn a_withheld_output_is_named_at_its_deepest_failing_location() {
         r#""output":{"anyOf":[{"type":"object","properties":{"satellites":{"type":"array","items":{"properties":{"orbit":{"properties":{"planet":{"type":"object"}}}}}}}},{"type":"string"}]}"#,
     );
     let galaxy = r#"{"satellites":[{"orbit":{"planet":null}}]}"#;
-    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: the value is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: if the description has changed, ob source pull echo --check lists differences from the document\n";
+    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: the value is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n";
     d.run(&["invoke", "echo", "echo", "--input", galaxy], "")
         .exact(1, "", failed);
     d.run(
@@ -2680,7 +2683,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&[], "").exact(
         1,
         "1\n",
-        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\nhint: if the description has changed, ob source pull echo --check lists differences from the document\n",
+        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
     );
 }
 /// The first value from -, a pipe or a device is read and checked before the
@@ -2735,11 +2738,16 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
         "1\n2\n3\n",
         "using binding b\n",
     );
+    d.echo(
+        "wait-before-dispatch",
+        "fixture.echo",
+        r#""input":{"type":"integer"}"#,
+    );
     let later = echo(&["--input", "-"], &format!("{spaces}1 {{x"));
-    assert_eq!(later.code, 1);
+    assert_eq!(later.code, 2);
     assert_eq!(
         later.err,
-        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 30003; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
+        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 30003; ob cancelled the call; nothing was sent (ERR_CANCELLED)\n"
     );
     // A value too long for one read is found whole.
     let long = format!("\"{}\"", "x".repeat(30_000));
@@ -2757,9 +2765,9 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
         .unwrap();
     let held = child.stdin.take();
     Run::from_output(child.wait_with_output().unwrap()).exact(
-        1,
+        2,
         "",
-        "error: the 1s deadline for the call passed (ERR_CANCELLED)\n",
+        "error: the 1s deadline for the call passed; nothing was sent (ERR_CANCELLED)\n",
     );
     drop(held);
     // Before the binding is asked what it needs: the value's failure is the
@@ -3186,7 +3194,7 @@ hint: if the service is elsewhere, give its host as the context member host: ";
         2,
         "",
         &format!(
-            "{failed}ob context set far api - stores it in place of the stored object, which holds token, {one_call}"
+            "{failed}ob context set far api - stores it in place of the stored object, which holds token (include the members you want to keep), {one_call}"
         ),
     );
     fs::write(d.path("ctx.json"), "{}").unwrap();
@@ -3331,7 +3339,10 @@ fn a_queue_explains_its_failure_and_sets_aside_an_expired_lease() {
         report["diagnostic"],
         serde_json::json!({"kind":"fixture.queue","queue":"inbox"})
     );
-    assert_eq!(report["message"], "The inbox is closed.");
+    assert_eq!(
+        report["message"],
+        "b could not reach its service: The inbox is closed."
+    );
     assert_eq!(report["mayHaveTakenEffect"], false);
 
     // The challenge can supply its constant once the expired lease is set aside.
@@ -3413,7 +3424,7 @@ fn an_empty_answer_is_asked_again_once_and_never_sent() {
     r.exact(
         3,
         "",
-        "using binding b\nb needs context; fixture.echo says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  fixture.echo says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\n  API key needs a value; enter it, or press Enter again to stop\n  API key (apiKey; not echoed):\nerror: b needs context that is not stored for s: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n  no value was given for API key\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it\n",
+        "using binding b\nb needs context; fixture.echo says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  fixture.echo says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\n  API key needs a value; enter it, or press Enter again to stop\n  API key (apiKey; not echoed):\nerror: b needs context that is not stored for s: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n  no value was given for API key\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it\n",
     );
     assert_eq!(d.stored("echo", "s"), None);
 }

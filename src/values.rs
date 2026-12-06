@@ -420,8 +420,12 @@ pub(crate) fn judged(
 
 /// Invocation output enum messages already include the masked failing
 /// value from ob's evaluator, before the SDK withheld it.
-pub(crate) fn judged_output(outcome: &ValueOutcome, document: &ConformantDocument) -> Outcome {
-    judged_with(outcome, None, document, true)
+pub(crate) fn judged_output(
+    outcome: &ValueOutcome,
+    value: Option<&JsonValue>,
+    document: &ConformantDocument,
+) -> Outcome {
+    judged_with(outcome, value, document, true)
 }
 
 fn judged_with(
@@ -438,13 +442,18 @@ fn judged_with(
             ..
         } => {
             let mut leaves = Vec::new();
+            let branches = Branches {
+                document,
+                value,
+                references: Default::default(),
+            };
             for p in problems {
-                reached(p, &mut Vec::new(), &mut leaves);
+                reached(p, &branches, &mut Vec::new(), &mut leaves);
             }
             let mut problems: Vec<Problem> = leaves
                 .iter()
                 .map(|(p, through)| {
-                    let mut worded = match value {
+                    let mut worded = match value.filter(|_| !output_messages) {
                         Some(value) => problem(p, value, document),
                         None => Problem {
                             pointer: p.instance.clone(),
@@ -490,6 +499,93 @@ struct Through<'a> {
     of: usize,
 }
 
+/// Schema and value evidence used only to break a tie between branches.
+struct Branches<'a> {
+    document: &'a ConformantDocument,
+    value: Option<&'a JsonValue>,
+    references: std::cell::OnceCell<std::collections::HashMap<Pointer, Pointer>>,
+}
+
+impl Branches<'_> {
+    fn matches_member(&self, problem: &ValueProblem, index: usize) -> bool {
+        if problem.code != "oneOf" {
+            return false;
+        }
+        let Some(value) = self.value.and_then(|v| v.at_pointer(&problem.instance)) else {
+            return false;
+        };
+        let Some(mut branch) = operand(problem, schemas(problem, self.document))
+            .and_then(|branches| branches.element(index))
+        else {
+            return false;
+        };
+        let mut visited = std::collections::HashSet::new();
+        loop {
+            if branch
+                .get("properties")
+                .and_then(JsonRef::members)
+                .is_some_and(|mut properties| {
+                    properties.any(|p| {
+                        p.name
+                            .as_str()
+                            .and_then(|name| value.get(name))
+                            .is_some_and(|actual| matches_fixed(p.value, actual))
+                    })
+                })
+            {
+                return true;
+            }
+            let Some(site) = branch.get("$ref").and_then(|r| r.location().pointer) else {
+                return false;
+            };
+            let refs = self
+                .references
+                .get_or_init(|| contained_refs(self.document));
+            if !visited.insert(site.clone()) {
+                return false;
+            }
+            let Some(target) = refs
+                .get(&site)
+                .and_then(|at| self.document.document().value().at_pointer(at))
+            else {
+                return false;
+            };
+            branch = target;
+        }
+    }
+}
+
+fn matches_fixed(schema: JsonRef<'_>, actual: JsonRef<'_>) -> bool {
+    let fixed = schema.get("const").or_else(|| {
+        let mut choices = schema.get("enum")?.elements()?;
+        if choices.len() == 1 {
+            choices.next()
+        } else {
+            None
+        }
+    });
+    fixed.is_some_and(|fixed| actual.to_owned().semantic_eq(&fixed.to_owned()) == Some(true))
+}
+
+/// Follow the SDK's resolved references, including resource bases and anchors.
+fn contained_refs(document: &ConformantDocument) -> std::collections::HashMap<Pointer, Pointer> {
+    use openbindings::{ReferenceReport, ReferenceResolution};
+    let refs = match document.document().references() {
+        ReferenceReport::Complete { references } => references,
+        ReferenceReport::Incomplete { retained, .. } => retained,
+    };
+    refs.into_iter()
+        .filter_map(|r| match r.resolution {
+            ReferenceResolution::Located { target, .. }
+                if r.location.retrieval_uri.is_none() && target.retrieval_uri.is_none() =>
+            {
+                Some((r.location.pointer, target.pointer))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The problems `problem` comes down to (AL-006), each with the
 /// alternatives it was reached through, outermost first, added to `out`: a
 /// failed `anyOf`, or a `oneOf` no alternative satisfied, whose
@@ -498,11 +594,12 @@ struct Through<'a> {
 /// problem comes down to itself. The evaluator nests at most 30 lists.
 fn reached<'a>(
     problem: &'a ValueProblem,
+    branches: &Branches<'_>,
     through: &mut Vec<Through<'a>>,
     out: &mut Vec<(&'a ValueProblem, Vec<Through<'a>>)>,
 ) {
     if let Some(ValueProblemDetails::Alternatives { problems }) = &problem.details
-        && let Some(index) = closest(problems)
+        && let Some(index) = closest(problems, |i| branches.matches_member(problem, i))
     {
         through.push(Through {
             applicator: problem,
@@ -510,7 +607,7 @@ fn reached<'a>(
             of: problems.len(),
         });
         for nested in &problems[index] {
-            reached(nested, through, out);
+            reached(nested, branches, through, out);
         }
         through.pop();
     } else {
@@ -521,14 +618,18 @@ fn reached<'a>(
 /// The alternative that came closest, by a simple rule: the one whose
 /// problems, nested ones included, reach the deepest location in the value
 /// ([reach]); of those, the one with the fewest problems of its own; of
-/// those, the first. One with no problems listed, whose evidence the
+/// those, a matching fixed member for oneOf, then the first. One with no problems listed, whose evidence the
 /// evaluator could not keep, is never chosen; None when none has any.
-fn closest(alternatives: &[Vec<ValueProblem>]) -> Option<usize> {
+fn closest(
+    alternatives: &[Vec<ValueProblem>],
+    matches_member: impl Fn(usize) -> bool,
+) -> Option<usize> {
     (alternatives.iter().enumerate())
         .filter(|(_, problems)| !problems.is_empty())
         .max_by(|(i, a), (j, b)| {
             (reach(a).cmp(&reach(b)))
                 .then(b.len().cmp(&a.len()))
+                .then_with(|| matches_member(*i).cmp(&matches_member(*j)))
                 .then(j.cmp(i))
         })
         .map(|(index, _)| index)

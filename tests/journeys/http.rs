@@ -135,7 +135,7 @@ fn preview(body: &[u8], secrets: &[String]) -> String {
 }
 
 pub struct Reply {
-    status: u16,
+    status: Option<u16>,
     headers: Vec<(&'static str, String)>,
     bytes: Vec<u8>,
     delay: Duration,
@@ -144,10 +144,16 @@ pub struct Reply {
 impl Reply {
     pub fn new(status: u16, bytes: impl Into<Vec<u8>>) -> Self {
         Self {
-            status,
+            status: Some(status),
             headers: vec![],
             bytes: bytes.into(),
             delay: Duration::ZERO,
+        }
+    }
+    pub fn disconnect() -> Self {
+        Self {
+            status: None,
+            ..Self::new(200, "")
         }
     }
     pub fn field(mut self, name: &'static str, value: impl Into<String>) -> Self {
@@ -161,7 +167,10 @@ impl Reply {
 
     fn send(self, mut stream: TcpStream) -> std::io::Result<()> {
         thread::sleep(self.delay);
-        let mut head = format!("HTTP/1.1 {} Test\r\n", self.status);
+        let Some(status) = self.status else {
+            return Ok(());
+        };
+        let mut head = format!("HTTP/1.1 {status} Test\r\n");
         for (name, value) in self.headers {
             head.push_str(&format!("{name}: {value}\r\n"));
         }

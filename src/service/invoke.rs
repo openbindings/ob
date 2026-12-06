@@ -21,6 +21,7 @@ use std::{
 };
 
 struct Options<'a> {
+    output_problems: super::evaluator::OutputProblems,
     doc: &'a str,
     operation: &'a str,
     bindings: Vec<String>,
@@ -47,6 +48,7 @@ impl<'a> Options<'a> {
                 .collect()
         };
         Self {
+            output_problems: Default::default(),
             doc: arg(m, "obi"),
             operation: arg(m, "operation"),
             bindings: many("binding"),
@@ -198,10 +200,13 @@ pub(super) fn run(
                 signal = cancellation_signal() => {
                     let status = signal?;
                     control.cancel();
-                    let message = if cfg!(unix) {
-                        if deadline.opened.get() { "cancelled; the call may have taken effect" }
-                        else { "cancelled; nothing was sent" }
-                    } else { "cancelled" };
+                    // The signal's own status (130, 143), as shells expect, whether or not
+                    // a request left; the message says which.
+                    let message = if deadline.dispatches.any() {
+                        "cancelled; the call may have taken effect"
+                    } else {
+                        "cancelled; nothing was sent"
+                    };
                     Err(Error::new(status, "ERR_CANCELLED", message))
                 }
                 _ = deadline.passed() => {
@@ -224,7 +229,7 @@ pub(super) fn run(
             error.frame.binding = opts.first_binding.take();
             error.report.binding = opts.selected_binding.take();
             error.report.may_have_taken_effect.get_or_insert(
-                deadline.opened.get()
+                deadline.dispatches.any()
                     && !opts.preflight
                     && !matches!(error.code.as_str(), "ERR_REFUSED" | "CONTEXT_REQUIRED"),
             );
@@ -275,7 +280,7 @@ async fn call(
         let registry = kinds(wanted).await?;
         let invoker = DefaultOperationInvoker::new(
             &registry,
-            Evaluator::new(&op),
+            Evaluator::new(&op, opts.output_problems.clone()),
             ExternalSchemas::default(),
         )
         .with_validation_detail(Detail::Explain);
@@ -474,13 +479,15 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
             ),
         );
     }
-    let effect = if deadline.opened.get() && !opts.preflight {
-        TAKEN_EFFECT
+    let (status, effect) = if opts.preflight {
+        (4, "")
+    } else if !deadline.dispatches.any() {
+        (2, "; nothing was sent")
     } else {
-        ""
+        (1, TAKEN_EFFECT)
     };
     Error::new(
-        if opts.preflight { 4 } else { 1 },
+        status,
         "ERR_CANCELLED",
         format!("the {given}deadline for the call passed{effect}"),
     )
@@ -499,6 +506,28 @@ pub(crate) async fn confirm_call(question: &str) -> Result<bool> {
     let deadline = INVOKE_DEADLINE.try_with(Rc::clone).ok();
     let _hold = deadline.as_deref().map(Deadline::hold);
     prompt::confirm(question, false).await
+}
+
+/// A synchronous store operation inside invoke shares the call's clock.
+pub(super) fn lock_time_left() -> Result<Option<Duration>> {
+    INVOKE_DEADLINE
+        .try_with(|deadline| {
+            let left = deadline.remaining();
+            if left == Some(Duration::ZERO) {
+                let (status, effect) = if !deadline.dispatches.any() {
+                    (2, "; nothing was sent")
+                } else {
+                    (1, TAKEN_EFFECT)
+                };
+                return Err(Error::new(
+                    status,
+                    "ERR_CONTEXT_LOCKED",
+                    format!("the deadline passed while waiting for the context store lock{effect}"),
+                ));
+            }
+            Ok(left)
+        })
+        .unwrap_or(Ok(None))
 }
 
 /// Whether the caller supplied a deadline with --timeout.
@@ -520,9 +549,8 @@ struct Deadline {
     /// passes now is a read failure, not a call that may have taken effect.
     reading: Cell<bool>,
     waiting_for_lock: Cell<bool>,
-    /// The call has opened, so a deadline that passes now may leave it
-    /// having taken effect.
-    opened: Cell<bool>,
+    /// Requests the operation dispatched or whose transport is still running.
+    dispatches: kinds::Dispatches,
 }
 impl Deadline {
     fn new(duration: Option<Duration>) -> Self {
@@ -533,7 +561,7 @@ impl Deadline {
             changed: tokio::sync::Notify::new(),
             reading: Cell::new(false),
             waiting_for_lock: Cell::new(false),
-            opened: Cell::new(false),
+            dispatches: Default::default(),
         }
     }
     /// What is left of the deadline, for a network read that takes one.
@@ -643,7 +671,6 @@ async fn execute(
     control: &CancellationToken,
 ) -> Result<u8> {
     let opts = call.opts;
-    let warnings = call.warnings;
     let mut held = call.held(context.as_ref());
     // Preflight is advisory: the live call's challenge decides. Ask it first
     // only for --preflight, or at a terminal before streamed input is sent,
@@ -672,27 +699,30 @@ async fn execute(
         .map_err(|e| Error::usage(e.to_string()))?;
         let sent = input::Sent::new();
         let observed = invocation.control();
-        call.deadline.opened.set(true);
         let (outcome, explanation) = kinds::observe_call(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
             async {
+                let advice = Advice {
+                    call,
+                    context: context.as_ref(),
+                };
                 let outcome = crate::install::answer::run(
                     answer,
-                    drive(invocation, &mut inputs, opts, op, warnings, &sent),
+                    call.deadline.dispatches.observe(drive(
+                        invocation,
+                        &mut inputs,
+                        &advice,
+                        op,
+                        &sent,
+                    )),
                 )
                 .await?;
                 let end = kinds::CallEnd::Invocation {
                     error: outcome.as_ref(),
                     control: &observed,
                 };
-                let explanation = call.provider.explain(
-                    end,
-                    Some(&Advice {
-                        call,
-                        context: context.as_ref(),
-                    }),
-                );
+                let explanation = call.provider.explain(end, Some(&advice));
                 Ok::<_, Error>((outcome, explanation))
             },
         )
@@ -714,10 +744,9 @@ async fn execute(
                     let next = call.acquire(&challenge, context.as_ref(), rejected, &mut held);
                     context = Some(next.await.map_err(|mut e| {
                         if e.code == error.code() {
-                            e.report.message = explanation.message;
                             e.report.diagnostic = explanation.diagnostic;
                             e.hints.extend(explanation.hints);
-                            e.report.kind_details.extend(
+                            e.details.extend(
                                 explanation
                                     .details
                                     .iter()
@@ -1196,10 +1225,6 @@ impl Call<'_> {
         let how = match self.one_call() {
             Some(given) => format!("add it to {given}"),
             None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-            None if self.provider.destination_is_choice() => format!(
-                "{} stores the choice, or --context @FILE gives it for one call",
-                self.choice_set()
-            ),
             None => {
                 let held: Vec<String> = (self.stored.get().map(context::members))
                     .unwrap_or_default()
@@ -1209,7 +1234,7 @@ impl Call<'_> {
                 let replaced = match held.is_empty() {
                     true => String::new(),
                     false => format!(
-                        " in place of the stored object, which holds {}",
+                        " in place of the stored object, which holds {} (include the members you want to keep)",
                         text::series(&held, "and")
                     ),
                 };
@@ -1805,6 +1830,7 @@ impl Call<'_> {
             }
             answer => answer?,
         };
+        drop(_asking);
         if answer.acquired
             && let Some(key) = self.key()?
         {
@@ -1814,14 +1840,18 @@ impl Call<'_> {
                 text::visible(&key.source),
                 store.destination(&key)?
             );
-            if prompt::confirm(&question, true).await? {
+            let store_answer = {
+                let _asking = self.deadline.hold();
+                prompt::confirm(&question, true).await?
+            };
+            if store_answer {
                 // What the person chose among the operation's alternatives
                 // is stored for the operation; the rest, credentials
                 // included, for the source.
                 let (rest, choice) = context::split(&answer.value, self.provider.choices())?;
                 let choice = choice.as_ref().map(|c| (self.operation.as_str(), c));
                 let stored = store.merge(&key, &rest, &answer.open, choice)?;
-                context::stored_message(&stored, self.opts.doc, &key.source)?;
+                context::stored_message(&stored, self.opts.doc, &key.source, false)?;
             } else {
                 self.unstored(&store, &key, ch, &answer)?;
             }
@@ -2095,6 +2125,9 @@ fn terminal(
         }
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
+        "ERR_CANCELLED" if !preflight && !call.deadline.dispatches.any() => {
+            (2, format!("{b} cancelled the call; nothing was sent"))
+        }
         "ERR_CANCELLED" => (
             if preflight { 4 } else { 1 },
             format!("{b} cancelled the call"),
@@ -2134,7 +2167,6 @@ fn terminal(
     if let Some(why) = explanation
         && carrier.is_none()
     {
-        error.report.message.clone_from(&why.message);
         error.report.diagnostic.clone_from(&why.diagnostic);
         error.hints.extend(why.hints.iter().cloned());
     }
@@ -2142,7 +2174,7 @@ fn terminal(
     error.frame.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     if let Some(why) = explanation {
-        error.report.kind_details.extend(
+        error.details.extend(
             why.details
                 .iter()
                 .map(|line| text::visible(line).into_owned()),
@@ -2154,11 +2186,11 @@ fn terminal(
 async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     invocation: Invocation<F>,
     inputs: &mut [input::Input],
-    opts: &Options<'_>,
+    advice: &Advice<'_>,
     op: &Operation,
-    warnings: &Warnings,
     sent: &input::Sent,
 ) -> Result<Option<InvocationError>> {
+    let opts = advice.call.opts;
     let frames = opts.frames;
     let control = invocation.control();
     let (input, mut output) = invocation.split();
@@ -2175,10 +2207,14 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     // Input ob cannot read ends the live exchange, which may
                     // already have taken effect.
                     control.cancel();
-                    error.status = 1;
                     error.code = "ERR_CANCELLED".into();
-                    error.message
-                        .push_str("; ob cancelled the call, which may have taken effect");
+                    if advice.call.deadline.dispatches.any() {
+                        error.status = 1;
+                        error.message.push_str("; ob cancelled the call, which may have taken effect");
+                    } else {
+                        error.status = 2;
+                        error.message.push_str("; ob cancelled the call; nothing was sent");
+                    }
                     error
                 })?;
                 done = true;
@@ -2197,7 +2233,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 } else {
                     value + "\n"
                 };
-                display(&mut out, line, warnings).map_err(Error::undelivered)?;
+                display(&mut out, line, advice.call.warnings).map_err(Error::undelivered)?;
             }
             Some(OutputEvent::Complete) => {
                 if frames {
@@ -2229,7 +2265,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                         }
                         Direction::Output => (outputs + 1, None),
                     };
-                    return Err(invalid_value(&e, &failure, (n, value.as_ref()), op, opts));
+                    return Err(invalid_value(&e, &failure, (n, value.as_ref()), op, advice));
                 }
                 return Ok(Some(e));
             }
@@ -2251,8 +2287,9 @@ fn invalid_value(
     failure: &ValidationFailure,
     (n, value): (usize, Option<&JsonValue>),
     op: &Operation,
-    opts: &Options<'_>,
+    advice: &Advice<'_>,
 ) -> Error {
+    let opts = advice.call.opts;
     let side = failure.direction().as_str();
     let problem = match e.code() {
         "ERR_OPERATION_VALIDATION_FAILED" => "fails",
@@ -2273,9 +2310,10 @@ fn invalid_value(
         ),
     );
     let details = input::details(match failure.evidence() {
-        ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => {
-            crate::values::judged_output(outcome, op.document())
-        }
+        ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => opts
+            .output_problems
+            .take()
+            .unwrap_or_else(|| crate::values::judged_output(outcome, None, op.document())),
         ValidationEvidence::Evaluation(outcome) => {
             crate::values::judged(outcome, value, op.document())
         }
@@ -2284,11 +2322,18 @@ fn invalid_value(
     match failure.direction() {
         Direction::Input => error.details = listed_input(opts, op, details),
         Direction::Output => {
+            let why = advice
+                .call
+                .provider
+                .explain(kinds::CallEnd::WithheldOutput, Some(advice));
+            error.report.diagnostic = why.diagnostic;
             error.details = details;
-            error.hints.push(format!(
-                "if the description has changed, ob source pull {} --check lists differences from the document",
-                copyable(opts.doc)
-            ));
+            error.details.extend(why.details);
+            error.details.extend(why.note);
+            error.hints = why.hints;
+            if error.hints.is_empty() {
+                error.hints.push("if the service no longer matches its description, compare its current description with the one used for this binding".into());
+            }
         }
     }
     error
@@ -2498,7 +2543,7 @@ mod tests {
             include_str!("../../tests/fixtures/validate/tasks.obi.json"),
         )
         .unwrap();
-        for (preflight, status) in [(false, 1), (true, 4)] {
+        for (preflight, status) in [(false, 2), (true, 4)] {
             let mut args = vec!["ob", "invoke", path.to_str().unwrap(), "listTasks"];
             // Room to read the document, which a deadline that passes
             // first reports instead, on the slowest runner too.

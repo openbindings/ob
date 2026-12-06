@@ -30,6 +30,7 @@ pub enum CallEnd<'a> {
         error: Option<&'a InvocationError>,
         control: &'a openbindings_invocation::InvocationControl,
     },
+    WithheldOutput,
     Preflight(&'a BindingRequest, &'a CancellationToken),
 }
 
@@ -86,8 +87,6 @@ pub struct Rejected {
 /// its diagnostic and decides which observations matter to the caller.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Explanation {
-    /// The diagnostic's display message, when the kind supplied one.
-    pub message: Option<String>,
     /// Extra words after ob's description of the outcome.
     pub words: Option<String>,
     /// A complete description when the kind knows how the call ended.
@@ -508,13 +507,12 @@ impl Provider {
             .as_ref()
             .map(|f| f(end, hints))
             .unwrap_or_default();
-        if explanation.message.is_none()
-            && let CallEnd::Invocation { control, .. } = end
+        if let CallEnd::Invocation { control, .. } = end
             && let Some(diagnostic) = control.diagnostic()
         {
-            let message = diagnostic.to_string();
-            explanation.words.get_or_insert_with(|| message.clone());
-            explanation.message = Some(message);
+            explanation
+                .words
+                .get_or_insert_with(|| diagnostic.to_string());
             explanation.diagnostic.get_or_insert_with(Default::default);
         }
         if let Some(block) = &mut explanation.diagnostic {
@@ -536,14 +534,6 @@ impl Provider {
     /// it gave any ([Provider::with_destination]).
     pub fn destination(&self) -> Option<&'static str> {
         self.destination.map(|(words, _)| words)
-    }
-
-    pub fn destination_is_choice(&self) -> bool {
-        self.destination.is_some_and(|(_, at)| {
-            self.choices()
-                .iter()
-                .any(|name| at.split('/').nth(1) == Some(*name))
-        })
     }
 
     /// Whether `context` already holds the member that sends a call

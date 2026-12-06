@@ -109,9 +109,7 @@ struct ErrorFrame {
 /// Local facts for ob's stderr report, independent of the portable frame.
 #[derive(Default)]
 struct ReportFacts {
-    kind_details: Vec<String>,
     code: Option<&'static str>,
-    message: Option<String>,
     binding: Option<String>,
     may_have_taken_effect: Option<bool>,
     diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
@@ -219,15 +217,11 @@ impl Error {
                 format_version: 1,
                 details: &details,
                 code,
-                message: self
-                    .report
-                    .message
-                    .as_deref()
-                    .unwrap_or(if self.message.is_empty() {
-                        "The call's output could not be delivered."
-                    } else {
-                        &self.message
-                    }),
+                message: if self.message.is_empty() {
+                    "The call's output could not be delivered."
+                } else {
+                    &self.message
+                },
                 binding: self.report.binding.as_deref(),
                 may_have_taken_effect: self.report.may_have_taken_effect.unwrap_or(false),
                 diagnostic: self.report.diagnostic.as_ref(),
@@ -235,7 +229,6 @@ impl Error {
             let line = serde_json::to_string(&report)?;
             writeln!(err, "{}", text::displayed(&line).0)?;
         } else if !self.message.is_empty() {
-            details.extend(self.report.kind_details);
             let line = output::error_line(&self.message, &self.code);
             output::message(&mut err, "error", line, &details, &self.hints)?;
         }

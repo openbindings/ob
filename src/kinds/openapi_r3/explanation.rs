@@ -37,6 +37,31 @@ pub(super) fn explain<T: Transport>(
             let mut explanation = exchange.explanation(error, unmapped, hints);
             if let Some(d) = diagnostic {
                 describe(d, &exchange, hints, &mut explanation);
+            } else if explanation.rejected.is_some() {
+                explanation.diagnostic = Some(exchange_fields(&exchange));
+            }
+            if explanation.rejected.is_some() {
+                explanation.details.extend(explanation.note.clone());
+            }
+            explanation
+        }
+        CallEnd::WithheldOutput => {
+            let exchange = Exchange::current().unwrap_or_default();
+            let mut explanation = Explanation {
+                details: exchange.said().into_iter().collect(),
+                note: exchange.redirected_content(),
+                diagnostic: exchange.hops.last().map(|_| exchange_fields(&exchange)),
+                ..Default::default()
+            };
+            if let Some(hints) = hints
+                && let Some(command) = hints.add_source()
+            {
+                let location = hints
+                    .source_location("location")
+                    .unwrap_or_else(|| "DESCRIPTION".into());
+                explanation.hints.push(format!(
+                    "if the service no longer matches its description, {command} --from {location} --replace --dry-run compares the current description with the stored copy"
+                ));
             }
             explanation
         }
@@ -55,14 +80,12 @@ pub(super) fn explain<T: Transport>(
     }
 }
 
-fn describe(
-    diagnostic: &OpenApiDiagnostic,
-    exchange: &Exchange,
-    hints: Option<&dyn CallHints>,
-    explanation: &mut Explanation,
-) {
+fn exchange_fields(exchange: &Exchange) -> Map<String, serde_json::Value> {
     let mut fields = Map::new();
     if let Some(hop) = exchange.hops.last() {
+        if let Some(status) = hop.status {
+            fields.insert("status".into(), status.into());
+        }
         fields.insert("origin".into(), hop.origin.clone().into());
         if let Some(request) = &exchange.request {
             fields.insert("request".into(), request.clone().into());
@@ -77,6 +100,16 @@ fn describe(
             fields.insert("hostLimit".into(), bound.words(hop.status.is_some()).into());
         }
     }
+    fields
+}
+
+fn describe(
+    diagnostic: &OpenApiDiagnostic,
+    exchange: &Exchange,
+    hints: Option<&dyn CallHints>,
+    explanation: &mut Explanation,
+) {
+    let mut fields = exchange_fields(exchange);
     let message = diagnostic.to_string();
     let mut words = message.clone();
     if let Some(refusal) = diagnostic.refusal() {
@@ -91,7 +124,9 @@ fn describe(
         }
         if let Some(hints) = hints {
             match code {
-                "target-absent" => explanation.hints.push(hints.check_source()),
+                "target-absent" | "member-map-unusable" => {
+                    explanation.hints.push(hints.check_source())
+                }
                 "document-retrieval-unimplemented" => {
                     if let (Some(command), Some(location)) =
                         (hints.add_source(), hints.source_location("location"))
@@ -122,11 +157,12 @@ fn describe(
         // The native client supplies these fixed categories beside its error.
         // Other host detail can contain arbitrary text.
         let reason = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
+            Some("request dispatch failed") => Some("request-dispatch-failed"),
             Some(crate::kinds::CONNECT_FAILED) => Some("connection-or-tls"),
             Some("request deadline exceeded") => Some("request-deadline"),
             Some("response body deadline exceeded") => Some("response-body-deadline"),
             Some("response body delivery failed") => Some("response-body-delivery"),
-            _ => None,
+            _ => exchange.stop_reason,
         };
         if let Some(reason) = reason {
             client["reason"] = reason.into();
@@ -164,11 +200,11 @@ fn describe(
     }
     // Keep the host's request, route and dispatch evidence beside the kind's words.
     match &explanation.words {
+        Some(_) if exchange.stop_reason.is_some() => {}
         Some(_) if exchange.diagnosed.is_none() => explanation.details.insert(0, words),
         None => explanation.words = Some(words),
         _ => {}
     }
-    explanation.message = Some(message);
     explanation.diagnostic = Some(fields);
 }
 

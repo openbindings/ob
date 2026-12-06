@@ -5,7 +5,8 @@ Exit status
        found, the operation failed or a reader closed its output early, no OBI
        is published there
   2    ob could not do what was asked as given: bad arguments, a name or
-       file that does not exist, input it cannot read
+       file that does not exist, input it cannot read, or an invocation
+       its deadline or binding cancelled before dispatch
   3    refused: ob understood the request and declined it. A refused
        edit leaves that document as it was. Output a binding printed
        before ERR_REFUSED stays printed. A call that ends with
