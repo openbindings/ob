@@ -40,6 +40,7 @@ pub(crate) struct SourceCommands<'a> {
     key: &'a str,
     attempt: Option<&'a ArgMatches>,
     prior: &'a [Warning],
+    keep_context: bool,
 }
 impl<'a> SourceCommands<'a> {
     pub(crate) fn new(document: &'a str, key: &'a str) -> Self {
@@ -48,6 +49,7 @@ impl<'a> SourceCommands<'a> {
             key,
             attempt: None,
             prior: &[],
+            keep_context: false,
         }
     }
 }
@@ -64,6 +66,21 @@ impl SourceHints for SourceCommands<'_> {
             hint_document(self.document),
             text::shell(self.key)
         )
+    }
+    fn readd(&self, options: &str) -> String {
+        let keep = if self.keep_context {
+            " --keep-context"
+        } else {
+            ""
+        };
+        self.add(&format!("{options}{keep}"))
+    }
+    fn readd_note(&self) -> &'static str {
+        if self.keep_context {
+            "\n    --keep-context carries the stored context to the new source entry. Replacing the entry without it removes the record unless you confirm keeping it at a terminal."
+        } else {
+            ""
+        }
     }
     fn retry_add(&self, options: &str) -> String {
         match self.attempt {

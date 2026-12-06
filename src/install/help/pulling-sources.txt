@@ -19,10 +19,10 @@ What pull writes, and what it leaves to you:
     alias identifies an operation the document has, by its key or an alias,
     is bound to that operation when their input and output schemas are equal
     (reused); otherwise it is left out as a conflict: its row names the entry
-    it meets and which schemas differ, and a hint the remedy: the proposal
-    that writes that entry, after which the run pulls again and reports the
-    binding or the next conflict; or, in your editor, schemas made equal, or
-    another key for an operation that is not the source's. --add applies only
+    and schemas it meets. Apply the proposal and run a second pull for
+    additions, make the schemas equal in your editor, or rename your own
+    operation. Plain --apply applies proposals and additions in one run.
+    --add applies only
     the addition it names, by its added binding's key, with or without
     bindings/ (createTask.httpApi), with the operation and schemas it needs, and
     lists the rest as what a pull would add; it takes one <key>. With
@@ -85,16 +85,16 @@ own schema rejects gets a warning, not a refusal.
 
 Keeping a binding
 
-Use --keep=bindings/<key> or --keep=<key> to record the proposal under
-the source's x-ob-pull/kept setting and leave your binding and operation
-as written. The record stays with the source, as does its stored context.
-Repeat --keep for several bindings, and use --dry-run to preview the edit.
+If the publisher's description of an output is wrong, edit the operation's
+output and record the proposal with --keep=bindings/<key> or --keep=<key>.
+The record stays under the source's x-ob-pull/kept. --keep takes binding keys
+only. A shared named schema adapted by hand stays stale in --check while
+it differs from the source. Repeat --keep or preview with --dry-run.
 A current binding needs no record. For an unassessed binding, ob records the
-pull's observation. --check says "kept, not assessed" on a match. --keep
-refuses a binding with a confirmed missing target (exit 3). Other unmatched
-bindings, missing bindings and invalid names give exit 2. Combining --keep
-with --check also gives exit 2. Name a given binding with only one of --keep,
---apply=<entry> or --add in a run.
+observation. --check says "kept, not assessed" on a match. A confirmed missing
+target gives exit 3. Other unmatched or missing bindings, invalid names and
+--keep with --check give exit 2. Name a binding with only one of --keep,
+--apply=<entry> or --add per run.
 
 Plain --apply leaves a kept binding in place even when its proposal
 changes. The report says left as kept and counts it in the closing line.

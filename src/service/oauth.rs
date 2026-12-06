@@ -7,7 +7,12 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Response, Url};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::process::{Command, Stdio};
+use std::{
+    fs::{self, OpenOptions},
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -85,6 +90,7 @@ struct Server {
     authorization: Url,
     token: Url,
     scope: String,
+    registration: Option<PathBuf>,
 }
 impl Server {
     async fn resolve(annotation: &Value, client: &Client) -> Result<Self> {
@@ -138,10 +144,13 @@ impl Server {
             .and_then(Value::as_object)
             .map(|m| m.keys().cloned().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
+        let token = endpoint(token)?;
+        let registration = auth.and_then(|auth| registration_path(auth, &token));
         Ok(Self {
             authorization,
-            token: endpoint(token)?,
+            token,
             scope,
+            registration,
         })
     }
 }
@@ -184,6 +193,51 @@ async fn response_json(mut response: Response) -> Result<Value> {
     }
     serde_json::from_slice(&bytes).map_err(|_| refused("the OAuth response is not readable JSON"))
 }
+/// Key the registration by the exact authorization endpoint and the origin
+/// that receives the authorization code. Store only the public client ID.
+fn registration_path(authorization: &str, token: &Url) -> Option<PathBuf> {
+    let (root, _) = crate::install::state_dir().ok()?;
+    let mut key = Sha256::new();
+    key.update(authorization.as_bytes());
+    key.update([0]);
+    key.update(token.origin().ascii_serialization().as_bytes());
+    Some(
+        root.join("oauth-client-ids")
+            .join(format!("{:x}", key.finalize())),
+    )
+}
+
+fn private_registration_dir(dir: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(dir)?;
+    store::exposure(&meta, crate::storage::Part::Named(dir), true)
+        .map_err(|_| io::Error::other("the OAuth client ID directory is not private"))
+}
+
+fn remembered_client_id(path: &Path) -> Option<String> {
+    private_registration_dir(path.parent()?).ok()?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    store::unfollowed(&mut options);
+    let file = options.open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    store::exposure(&metadata, crate::storage::Part::Open(&file), false).ok()?;
+    let limit = openbindings::JsonLimits::default().max_bytes;
+    let mut id = String::new();
+    file.take(limit as u64 + 1).read_to_string(&mut id).ok()?;
+    (!id.is_empty() && id.len() <= limit).then_some(id)
+}
+
+fn remember_client_id(path: &Path, id: &str) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .expect("client IDs are stored in a subdirectory");
+    crate::storage::private_dir(dir)?;
+    private_registration_dir(dir)?;
+    let file = crate::storage::temporary(dir, true)?;
+    file.as_file().write_all(id.as_bytes())?;
+    file.persist(path).map_err(|e| e.error)
+}
+
 fn random() -> Result<String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(|_| refused("cannot generate a private OAuth verifier"))?;
@@ -257,11 +311,21 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<String>> {
         server.authorization.origin().ascii_serialization(),
         server.token.origin().ascii_serialization()
     )?;
-    let client_id = prompt::line(
-        "Public OAuth client ID registered with this service (Enter to cancel): ",
-        false,
-    )
-    .await?;
+    let remembered = server
+        .registration
+        .as_deref()
+        .and_then(remembered_client_id);
+    let default = match &remembered {
+        Some(id) => format!("Enter to use {}", quoted(id)),
+        None => "Enter to cancel".into(),
+    };
+    let question = format!("Public OAuth client ID registered with this service ({default}): ");
+    let entered = prompt::line(&question, false).await?;
+    let client_id = if entered.is_empty() {
+        remembered.clone().unwrap_or_default()
+    } else {
+        entered
+    };
     if client_id.is_empty() {
         return Err(refused("browser sign-in was cancelled"));
     }
@@ -288,7 +352,17 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<String>> {
         )?;
         return Ok(None);
     };
-    grant.redeem(&code, &client, &server.token).await.map(Some)
+    let token = grant.redeem(&code, &client, &server.token).await?;
+    if remembered.as_ref() != Some(&grant.client_id)
+        && let Some(path) = &server.registration
+        && remember_client_id(path, &grant.client_id).is_err()
+    {
+        writeln!(
+            crate::output::stderr(),
+            "ob could not remember the OAuth client ID in its per-user config"
+        )?;
+    }
+    Ok(Some(token))
 }
 async fn wait(
     listener: &TcpListener,
@@ -661,6 +735,7 @@ mod tests {
     fn public_authorization_uses_s256_and_keeps_the_verifier_private() {
         let grant = example();
         let server = Server {
+            registration: None,
             authorization: Url::parse("https://example.com/authorize?tenant=demo").unwrap(),
             token: Url::parse("https://example.com/token").unwrap(),
             scope: "read write".into(),

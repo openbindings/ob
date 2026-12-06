@@ -4492,6 +4492,7 @@ fn the_output_topic_names_where_the_report_schemas_are() {
             "delegate.json",
             "fmt.json",
             "invoke-error.json",
+            "invoke-note.json",
             "kind.json",
             "merge.json",
             "source-add.json",

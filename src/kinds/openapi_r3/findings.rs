@@ -35,17 +35,13 @@ pub(super) fn explain(
         },
         SourceFinding::Loss {
             code: "openbindings.openapi.operation-id-not-used",
-            bindings,
         } => {
-            explained.sentence = Some(format!(
-                "{bindings} bindings use a key other than the operationId"
-            ));
+            explained.sentence = Some("use a key other than the operationId".into());
         }
         SourceFinding::Loss {
             code: "openbindings.openapi.form-member-octets",
-            bindings,
         } => {
-            explained.sentence = Some(format!("{bindings} form members take canonical Base64"));
+            explained.sentence = Some("have form members that take canonical Base64".into());
         }
         SourceFinding::Loss { .. } => {}
         SourceFinding::Omission(loss) => {
@@ -120,7 +116,8 @@ pub(super) fn explain(
 fn readd(location: Option<&str>, check: bool, hints: &dyn SourceHints) -> Option<String> {
     let option = if check { "--dry-run" } else { "--pull" };
     let add =
-        |from: &str, base: &str| hints.add(&format!(" --from {from}{base} --replace {option}"));
+        |from: &str, base: &str| hints.readd(&format!(" --from {from}{base} --replace {option}"));
+    let note = hints.readd_note();
     let purpose = if check {
         "compare a newer copy of the description"
     } else {
@@ -139,7 +136,7 @@ fn readd(location: Option<&str>, check: bool, hints: &dyn SourceHints) -> Option
                 None => (String::new(), ""),
             };
             format!(
-                "to {purpose}, {setup}re-add it from its file with {option}:\n    {}",
+                "to {purpose}, {setup}re-add it from its file with {option}:\n    {}{note}",
                 add("'<file>'", &base)
             )
         });
@@ -148,7 +145,7 @@ fn readd(location: Option<&str>, check: bool, hints: &dyn SourceHints) -> Option
         let from = shell_variable("DESCRIPTION_URL");
         let base = format!(" --location {}", shell_variable("LOCATION"));
         return Some(format!(
-            "set DESCRIPTION_URL to a fresh URL for the description and LOCATION to a URL without a query, then run:\n    {}",
+            "set DESCRIPTION_URL to a fresh URL for the description and LOCATION to a URL without a query, then run:\n    {}{note}",
             add(&from, &base)
         ));
     }
@@ -157,7 +154,7 @@ fn readd(location: Option<&str>, check: bool, hints: &dyn SourceHints) -> Option
     let command = add(&url, &base);
     let file = add("'<file>'", &base);
     Some(format!(
-        "to {purpose} with {option}:\n    {command}\n    If you added a local copy, the location may hold a different description. Re-add the file instead:\n    {file}"
+        "to {purpose} with {option}:\n    {command}\n    If you added a local copy, the location may hold a different description. Re-add the file instead:\n    {file}{note}"
     ))
 }
 

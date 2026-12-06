@@ -87,9 +87,8 @@ fn ledger_finding(
     match finding {
         crate::kinds::SourceFinding::Loss {
             code: "ledger.field",
-            bindings,
         } => {
-            explained.sentence = Some(format!("{bindings} entries lost a field"));
+            explained.sentence = Some("lost a field".into());
             explained.hints.push(hints.check());
         }
         crate::kinds::SourceFinding::Check {

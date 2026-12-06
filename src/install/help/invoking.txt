@@ -62,14 +62,19 @@ context holds secrets. A document read from standard input has no stored
 context: give --context. A binding that lacks something answers
 CONTEXT_REQUIRED, with a message and the schema of what to supply. A
 binding can ask for new context after the call starts. At a terminal
-ob asks for it, offers to store the answer, and tries again.
+ob asks for it, offers to store the answer once used, and tries again.
+ob stores it on the first output or when the attempt ends without a new
+challenge. If the binding asks again, ob leaves that answer out of the store.
 Otherwise, or with --no-input, it stops (exit 3) and gives the
 ob context set command or --context for one call.
 Since set replaces what is stored, the hint names the members the stored
 object lacks and those it holds that the challenge does not ask for.
 
+See the kind's help for how sign-in uses remembered client IDs.
+
 If a kind would run something the source or binding names, ob describes it
-and asks. --yes grants that approval even with --no-input.
+and asks. --yes grants that approval even with --no-input. A kind may ask
+for approvals --yes does not give. Its help says which.
 
 --timeout covers the whole call, including document reads and delegates.
 The clock pauses for a person answering a challenge, confirming execution
@@ -110,7 +115,8 @@ when the binding asks for context again after the call supplied it.
 Value-check failures give problems with a location, code and message.
 candidates lists the binding keys ob suggests, and suggestion gives a close
 name. The kind can add a diagnostic block labelled with its kind. These
-details stay on standard error with --frames. See 'ob help output'.
+details stay on standard error with --frames. A success with a kind's
+note report also ends standard error with a JSON object. See 'ob help output'.
 
 --preflight leaves the operation uncalled. It prints one line of JSON with
 binding and source, the keys the answer is about, and challenge, what the

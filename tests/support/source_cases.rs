@@ -4856,8 +4856,8 @@ fn one_command_is_hinted_once_whatever_asks_for_it() {
     assert_eq!(
         r.stderr,
         format!(
-            "{PREFIX_HINT}hint: ob source pull doc s --apply=schemas/Held applies this dangerous change to op, which operations/v, operations/w, operations/x and 2 more need, then pulls again\n\
-         hint: ob source pull doc s --apply=schemas/Free applies the proposal operations/p and operations/q need, then pulls again\n\
+            "{PREFIX_HINT}hint: ob source pull doc s --apply=schemas/Held applies this dangerous change to op, which operations/v, operations/w, operations/x and 2 more need; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)\n\
+         hint: ob source pull doc s --apply=schemas/Free applies the proposal operations/p and operations/q need; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)\n\
          hint: ob source pull doc s --check -F json shows the schemas the source offers, as offered\n\
          hint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
         )
@@ -4964,8 +4964,11 @@ fn a_kind_explains_its_findings_and_a_delegate_groups_by_code() {
     s.put_result(report, additions);
     let mut doc = s.doc();
     for (kind, heading) in [
-        ("ledger@1", "2 entries lost a field (ledger.field)"),
-        ("delegate@1", "2 notices, including: first (ledger.field)"),
+        ("ledger@1", "2 bindings lost a field (ledger.field)"),
+        (
+            "delegate@1",
+            "2 bindings have notices, including: first (ledger.field)",
+        ),
     ] {
         doc["sources"]["s"]["kind"] = json!(kind);
         s.put("doc", &doc.to_string());

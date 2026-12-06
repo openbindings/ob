@@ -26,11 +26,14 @@ ob invoke --preflight prints its answer before the error that gives its
 exit status. Otherwise, with -F json, standard output is exactly one
 JSON value.
 
-With ob invoke -F json, read the last line of standard error on failure.
-It is one object with formatVersion, code, message, mayHaveTakenEffect
-and binding when selected. details holds ob's detail lines when present.
-A kind may add a diagnostic block labelled with its kind. Warnings,
-progress and hints before the object stay text.
+With ob invoke -F json, read the last line of standard error for the
+failure report or, on success, a kind's note report when it gives one.
+A failure has formatVersion, code, message, mayHaveTakenEffect and
+binding when selected. details holds ob's detail lines when present.
+A note report has formatVersion, binding and diagnostic. The diagnostic
+holds the note sentence and its facts, labelled with the kind. Warnings,
+progress and hints before the object stay text. See invoke-error.json
+and invoke-note.json under schemas/reports/1/.
 
 -F text (the default) is for people and may change between versions.
 

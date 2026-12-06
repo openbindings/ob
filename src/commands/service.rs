@@ -50,9 +50,9 @@ Browser sign-in needs an HTTPS or loopback HTTP authorization URL or, if
 none is supplied, a usable metadata URL under the same rule. When ob asks
 for a token directly, it names the token endpoint if the kind gives one.
 
-With -F json, a failure ends standard error with one JSON object. It gives
-formatVersion, code, message, mayHaveTakenEffect and the selected binding
-when known. A kind may add a diagnostic block labelled with its kind.
+With -F json, a failure or a reported success note ends standard error with
+one JSON object. A kind's note and facts appear in its diagnostic block.
+See 'ob help output' for the report fields.
 Output values, frames and preflight answers stay on standard output.
 
 See 'ob help invoking' for checks, binding choice, limits and errors.
@@ -71,9 +71,10 @@ Options:
                               list, read before the call (not failover)
       --context <@FILE|->     Context for this call, a JSON object, in
                               place of the stored context
-      --yes                   Run a call that executes without asking
+      --yes                   Approve running what the source or binding
+                              names, without asking
       --no-input              Ask nothing, even at a terminal
-  -F, --format <format>       Failure report: text (default) or json
+  -F, --format <format>       Failure or note report: text (default) or json
       --frames                Print every frame of the call
       --preflight             Print the binding's challenge, acquire what
                               is missing at a terminal, call nothing
@@ -138,15 +139,16 @@ knows from those endpoints. When browser sign-in is unavailable, ob explains
 why, names any token endpoint and asks for the token directly. What the kind
 says of a challenge or a value follows the kind's name; ob does not know
 where a kind sends a call, and names no host for it. It offers to store the
-answer for the source, beside what is already stored for it: the members it
-acquired are added, and only those it asked for again are replaced, as its
-summary says. A choice among an operation's alternatives, such as the
-security alternative and the server the OpenAPI kinds elect, is stored for
+answer once used, beside what the source already has. A new challenge
+leaves the answer out of the store. --preflight stores it at once.
+The summary names the members ob added or replaced. A choice among an
+operation's alternatives, such as the server the OpenAPI kinds elect, is
+stored for
 that operation; ob gives it to another operation only where that one offers
 it and no other stored choice fits, and ob context set --operation stores
 one from a script. An answer you decline to store serves that run alone,
-and a warning says so, with the ob context set command that stores it. Then
-it tries the call again. Without a terminal it stops (exit 3) and gives the
+and a warning gives the ob context set command. ob then tries the call
+again. Without a terminal it stops (exit 3) and gives the
 ob context set command, or --context for one call, and the ob invoke
 --preflight command that prints the schema.
 
@@ -191,8 +193,8 @@ files 0600 and no access list. ob refuses the store, or a file in it, that
 another user owns or that its mode or an access list opens to others,
 with the chmod that repairs it; the directories above it are not checked.
 OB_CONFIG_DIR points ob at another directory for all its per-user state
-(stored context and delegate registrations), kept there as plain files,
-so a CI job can use a throwaway store.
+(stored context, delegate registrations and client IDs a kind's sign-in
+remembers), so a CI job can use a throwaway store.
 
 Stored context and --context are never sent to a delegate, which
 acquires its own context (ob help delegation), so context stored for a

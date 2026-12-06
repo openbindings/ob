@@ -286,6 +286,9 @@ fn a_refresh_through_a_signed_redirect_keeps_the_explicit_location() {
     let default = j.run(&args, 0);
     default.says(&[
         "holds a query",
+        "ob recorded that URL as source kiln's location, which refresh hints read from",
+        "relative servers resolve against it",
+        "to record a different URL",
         &format!("--from {from} --location {from} --replace"),
     ]);
     assert!(!default.err.contains("private-query"));
@@ -604,6 +607,39 @@ fn same_origin_redirect_and_split_replacement() {
         0,
     );
     let bundled = j.obi();
+    for verb in ["add", "pull"] {
+        assert!(
+            j.run(&["source", verb, "--help"], 0)
+                .out
+                .contains("# For a local bundle, see ob help adding-sources.")
+        );
+    }
+    assert!(
+        j.run(&["help", "adding-sources"], 0)
+            .out
+            .contains("compare it with --from <bundle>")
+    );
+    let bundled_check = j
+        .run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "shop",
+                "--from",
+                "bundled.json",
+                "--location",
+                &base,
+                "--replace",
+                "--dry-run",
+                "-Fjson",
+            ],
+            0,
+        )
+        .json();
+    assert_eq!(bundled_check["change"], "no-change");
+    j.run(&["source", "pull", DOC, "shop", "--check"], 0);
+
     spec["paths"]["/item"]["get"]["responses"]["200"]["content"][JSON]["schema"] =
         json!({"type":"object", "properties":{"price":{"$ref":"common/money.json#/$defs/Money"}}});
     spec["x-example"] = json!({"$ref":"secret-example.json"});
@@ -615,15 +651,22 @@ fn same_origin_redirect_and_split_replacement() {
         host.expect(description_request("/static/spec.json"), json_reply(&spec));
         let flags = if dry { &["--dry-run"][..] } else { &[] };
         let report = j.run(&[&add[..], flags, &["-F", "json"]].concat(), 0);
+        let record = if dry {
+            "ob would record"
+        } else {
+            "ob recorded"
+        };
         report.says(&[
             "was served by",
             "/static/spec.json",
             "relative references resolve against the location given with --location",
+            &format!("{record} {base} as source shop's location, which refresh hints read from"),
             "refers to a resource it does not hold",
             "properties/price/$ref",
             &format!("{}/common/money.json", host.url),
         ]);
         assert!(!report.err.contains("secret-example.json"));
+        assert!(!report.err.contains("relative servers"));
         if dry {
             assert_eq!(j.obi(), bundled);
         }

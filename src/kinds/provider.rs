@@ -32,6 +32,7 @@ pub enum CallEnd<'a> {
         control: &'a openbindings_invocation::InvocationControl,
     },
     WithheldOutput,
+    Challenge(&'a ContextChallenge),
     Preflight(&'a BindingRequest, &'a CancellationToken),
 }
 
@@ -41,6 +42,9 @@ pub trait CallHints {
         None
     }
     fn destination(&self) -> Option<String>;
+    fn supplied_destination(&self) -> Option<String>;
+    fn compare_source(&self, options: &str) -> String;
+    fn keep_binding(&self) -> String;
     fn check_source(&self) -> String;
     fn add_source(&self) -> Option<String>;
     fn source_location(&self, member: &str) -> Option<String>;
@@ -117,7 +121,11 @@ pub struct Explanation {
     /// The kind's words for a challenge after a request it established was rejected.
     pub request_rejected: Option<&'static str>,
     pub rejected: Option<Rejected>,
+    /// The kind asked for a replacement for a value the context supplied.
+    pub context_refused: bool,
     pub note: Option<String>,
+    /// A successful outcome worth reporting with the kind's facts.
+    pub success_note: Option<serde_json::Map<String, serde_json::Value>>,
     /// Kind-specific facts. The provider labels these with its kind.
     pub diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
 }
@@ -556,7 +564,10 @@ impl Provider {
                 .get_or_insert_with(|| diagnostic.to_string());
             explanation.diagnostic.get_or_insert_with(Default::default);
         }
-        if let Some(block) = &mut explanation.diagnostic {
+        for block in [&mut explanation.diagnostic, &mut explanation.success_note]
+            .into_iter()
+            .flatten()
+        {
             block.insert("kind".into(), self.kind().into());
         }
         explanation
@@ -580,11 +591,19 @@ impl Provider {
     /// Whether `context` already holds the member that sends a call
     /// elsewhere ([Provider::with_destination]).
     pub fn destination_given(&self, context: Option<&openbindings_context::Context>) -> bool {
-        let (Some((_, at)), Some(context)) = (self.destination, context) else {
-            return false;
-        };
-        let at = at.parse::<openbindings::Pointer>().ok();
-        at.is_some_and(|at| context.value().value().at_pointer(&at).is_some())
+        self.destination_value(context).is_some()
+    }
+
+    pub fn destination_value<'a>(
+        &self,
+        context: Option<&'a openbindings_context::Context>,
+    ) -> Option<JsonRef<'a>> {
+        let (_, at) = self.destination?;
+        context?.value().value().at_pointer(&at.parse().ok()?)
+    }
+
+    pub fn destination_pointer(&self) -> Option<&'static str> {
+        self.destination.map(|(_, at)| at)
     }
 
     /// Attach what says, in a built-in kind's words, which choice of the

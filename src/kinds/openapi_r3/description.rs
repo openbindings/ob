@@ -182,38 +182,45 @@ fn piped(url: &str, header: &str, hints: &dyn DescriptionHints) -> String {
     format!("{curl} -fsSL{header} {url} |\n      {add}")
 }
 
-/// Relative servers use the recorded location as their base (OA31-011,
-/// OA31-090). Name a different base even for a redirect on the same host.
+/// After a redirect, name the location and what the kind reads against it.
 fn redirected(
     input: &DescriptionInput<'_>,
     description: &OpenApi,
     relative_refs: bool,
 ) -> Option<Warning> {
+    let served = input.moved.or(input.redirected)?;
+    let location = input.location?;
     let changed = input.location != input.served;
-    let servers = input.redirected.is_some() && offers_relative(description);
-    let relative = servers || relative_refs;
-    let moved = input
-        .moved
-        .or(input.redirected.filter(|_| changed && relative))?;
-    let mut message = moved.to_owned();
-    if relative && let Some(location) = input.location {
-        if changed {
-            let subjects = match (servers, relative_refs) {
-                (true, true) => "relative references and servers",
-                (false, true) => "relative references",
-                _ => "relative servers",
-            };
-            message.push_str(&format!(
-                "; {subjects} resolve against the location given with --location ({})",
-                text::public_url(location)
-            ));
-        } else if servers && let Ok(url) = reqwest::Url::parse(location) {
-            message.push_str(&format!(
-                "; that URL is source {}'s location, which its relative servers resolve against, so calls through them, and their credentials, go to {}",
-                text::visible(input.key),
-                text::visible(&url.origin().ascii_serialization())
-            ));
-        }
+    let servers = offers_relative(description);
+    let key = text::visible(input.key);
+    let record = if input.dry_run {
+        "ob would record"
+    } else {
+        "ob recorded"
+    };
+    let mut message = if changed {
+        format!(
+            "{served}; {record} {} as source {key}'s location",
+            text::public_url(location)
+        )
+    } else {
+        format!("{served}; {record} that URL as source {key}'s location")
+    };
+    message.push_str(", which refresh hints read from");
+    if changed && (servers || relative_refs) {
+        let subjects = match (servers, relative_refs) {
+            (true, true) => "relative references and servers",
+            (false, true) => "relative references",
+            _ => "relative servers",
+        };
+        message.push_str(&format!(
+            "; {subjects} resolve against the location given with --location"
+        ));
+    } else if servers && let Ok(url) = reqwest::Url::parse(location) {
+        message.push_str(&format!(
+            "; relative servers resolve against it, so calls through them, and their credentials, go to {}",
+            text::visible(&url.origin().ascii_serialization())
+        ));
     }
     let warning = Warning::new(message);
     Some(if changed {
@@ -236,7 +243,7 @@ fn location_remedy(input: &DescriptionInput<'_>) -> String {
         (
             text::shell(input.from).into_owned(),
             shell_variable("LOCATION"),
-            "set LOCATION to a URL without a query, then ",
+            "set LOCATION to the URL to record, without a query, then ",
         )
     } else if text::public_url(input.from) == input.from {
         let url = text::shell(input.from).into_owned();
@@ -245,15 +252,13 @@ fn location_remedy(input: &DescriptionInput<'_>) -> String {
         (
             shell_variable("DESCRIPTION_URL"),
             shell_variable("LOCATION"),
-            "set DESCRIPTION_URL to the URL to read and LOCATION to a URL without a query, then ",
+            "set DESCRIPTION_URL to the URL to read and LOCATION to the URL to record, without a query, then ",
         )
     };
     let add = input
         .hints
         .add(&format!(" --from {from} --location {location} --replace"));
-    format!(
-        "{setup}use --location to choose the recorded URL and the base for relative servers:\n    {add}"
-    )
+    format!("to record a different URL, {setup}use --location:\n    {add}")
 }
 
 /// A description past the kinds' document limit, refused before it is

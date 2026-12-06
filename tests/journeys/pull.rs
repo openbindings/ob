@@ -438,7 +438,7 @@ fn new_secured_bindings_and_form_losses_are_grouped() {
     );
     report.says(&[
         "2 new bindings of source kiln need context",
-        "2 form members take canonical Base64 (openbindings.openapi.form-member-octets)",
+        "2 bindings have form members that take canonical Base64 (openbindings.openapi.form-member-octets)",
     ]);
     assert!(!report.err.contains("unknown whether context"));
     let data = report.json();
@@ -449,5 +449,41 @@ fn new_secured_bindings_and_form_losses_are_grouped() {
             .iter()
             .all(|v| v["status"] == "newly-required" && v["command"].is_string())
     );
+    j.finish();
+}
+
+#[test]
+fn several_passing_sources_share_one_readd_hint() {
+    let j = Journey::new("check three embedded sources", 0);
+    for (key, name) in [("first", "one"), ("second", "two"), ("third", "three")] {
+        j.file(
+            "input.json",
+            api(
+                "3.1.1",
+                "http://127.0.0.1",
+                json!({(format!("/{name}")):{"get":output(name, JSON, json!({"type":"integer"}))}}),
+            )
+            .to_string(),
+        );
+        j.run(
+            &["source", "add", DOC, key, "--from", "input.json", "--pull"],
+            0,
+        );
+    }
+    let mut doc = j.obi();
+    doc["operations"]["two"]["output"]["minimum"] = json!(5);
+    j.file(DOC, doc.to_string());
+    let result = j.run(&["source", "pull", DOC, "--check"], 1);
+    result.says(&[
+        "the check passed for first and third",
+        &format!(
+            "ob source pull {DOC} '<source>' --check prints the re-add command for one source"
+        ),
+    ]);
+    assert!(!result.err.contains("ob source add"));
+    let one = j.run(&["source", "pull", DOC, "third", "--check"], 0);
+    one.says(&[&format!(
+        "ob source add {DOC} third --from '<file>' --replace --dry-run"
+    )]);
     j.finish();
 }

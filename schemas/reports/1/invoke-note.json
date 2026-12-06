@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob invoke note, format version 1",
+  "type": "object",
+  "required": ["formatVersion", "binding", "diagnostic"],
+  "properties": {
+    "formatVersion": { "const": 1 },
+    "binding": { "type": "string" },
+    "diagnostic": {
+      "description": "The kind's note and any facts it reports with it.",
+      "type": "object",
+      "required": ["kind", "note"],
+      "properties": {
+        "kind": { "type": "string" },
+        "note": { "type": "string" }
+      }
+    }
+  },
+  "additionalProperties": false
+}

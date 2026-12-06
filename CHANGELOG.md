@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- `ob invoke -F json` reports an unexpected empty OpenAPI success in a versioned note on standard error.
+
 - The OpenAPI kinds explain a 403 Bearer challenge with
   `error="insufficient_scope"` and name the operation's declared scopes for
   the selected alternative.
@@ -106,6 +108,17 @@ and is not kept.
   on its own line, with no POSIX loop.
 
 ### Changed
+
+- Withheld OpenAPI output names the embedded comparison, the live comparison and how to keep an adapted binding.
+- Invoke offers transport recovery hints when a request receives no usable response, response content fails, context names a refused destination, or the context store is busy.
+- Invoke saves an approved terminal answer after an attempt uses it or ends without a fresh challenge. Preflight still saves immediately.
+- Browser sign-in offers the last successful public OAuth client ID for the same authorization endpoint and token server origin.
+- Invoke and preflight distinguish missing context from rejected values, explain when a stored choice can be lent, and clarify what `--yes` approves.
+
+- Source refresh hints include `--keep-context` when the kind can carry an existing context record safely.
+- A redirect warning names the recorded source location and how it is used for refreshes and any relative servers.
+- Source help explains how to check a bundled description in CI and why a shared named schema cannot be kept with `--keep`.
+- Pull hints distinguish a named apply from applying additions, group passing sources in one hint, and count affected bindings in grouped warnings.
 
 - The `ob show` overview includes the first line of each operation's
   description when it fits beside the operation.
