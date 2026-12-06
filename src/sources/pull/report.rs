@@ -1381,10 +1381,9 @@ impl Steps {
         // that moved passes it (panel g16, Opus 2). Whether the data follows
         // the service or holds a copy is the kind's to say, and the Kind
         // Descriptor says it only in words, so the route is a purpose the
-        // reader takes or leaves. A source of a kind --from adds under that
-        // holds a location is re-added from the description there, which
-        // --from fetches again; otherwise <data> stands for the data, since
-        // ob reads no URL from it. The hint is the re-add's, so it is given
+        // reader takes or leaves. The kind can use what ob recorded when it
+        // read the description to give the command. Otherwise <data> stands
+        // for the data. The hint is the re-add's, so it is given
         // only where ob source add can run, for a kind whose check this ob
         // runs (e2e8-ci F3).
         if mode == Mode::Check && super::verdict(p) == Status::Done && p.re_add {
@@ -1400,7 +1399,13 @@ impl Steps {
             }
             let commands = SourceCommands::new(one(m, "obi"), &row.key);
             let mut hints = row
-                .explain(SourceFinding::ReAdd { check: true }, &commands)
+                .explain(
+                    SourceFinding::ReAdd {
+                        check: true,
+                        from: row.description_from.as_deref(),
+                    },
+                    &commands,
+                )
                 .hints;
             if hints.is_empty() {
                 let add = commands.add(&format!(
@@ -1414,8 +1419,14 @@ impl Steps {
         if mode != Mode::Check && self.refresh && p.re_add {
             let commands = SourceCommands::new(one(m, "obi"), &row.key);
             self.compared.extend(
-                row.explain(SourceFinding::ReAdd { check: false }, &commands)
-                    .hints,
+                row.explain(
+                    SourceFinding::ReAdd {
+                        check: false,
+                        from: row.description_from.as_deref(),
+                    },
+                    &commands,
+                )
+                .hints,
             );
         }
     }

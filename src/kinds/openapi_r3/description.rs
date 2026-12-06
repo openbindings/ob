@@ -20,8 +20,9 @@ use dynamic_openapi_client::{
     graph::{DocumentBuilder, ResourceInput, YamlKeys},
     inspect::{Edition, ServerDescription},
 };
-use openbindings::JsonValue;
+use openbindings::{JsonRef, JsonValue};
 use openbindings_openapi::{KIND_30, KIND_31};
+use std::collections::HashMap;
 use text::quoted;
 type Result<T> = std::result::Result<T, Error>;
 pub(super) struct Reader;
@@ -60,10 +61,7 @@ impl DescriptionReader for Reader {
         &POLICY
     }
 
-    fn check_location(&self, from: &str, location: &str) -> std::result::Result<(), String> {
-        if text::is_url(from) {
-            return Err("--location is for a description read from a file or standard input; one --from reads by URL takes the URL that served it".into());
-        }
+    fn check_location(&self, location: &str) -> std::result::Result<(), String> {
         let absolute = fluent_uri::Uri::parse(location).is_ok_and(|uri| {
             uri.fragment().is_none() && uri.authority().is_none_or(|a| a.userinfo().is_none())
         });
@@ -76,6 +74,10 @@ impl DescriptionReader for Reader {
 
     fn sign_in(&self, url: &str, hints: &dyn DescriptionHints) -> String {
         signed_in(url, hints)
+    }
+
+    fn replacement_note(&self, old: JsonRef<'_>, new: JsonRef<'_>) -> Option<String> {
+        server_change(old, new)
     }
 
     fn ingest(&self, input: &DescriptionInput<'_>) -> Result<Option<Ingested>> {
@@ -114,21 +116,8 @@ impl DescriptionReader for Reader {
         }
         let data = data(&description, input.location)?;
         let key = input.key;
-        let mut notes: Vec<_> = input
-            .moved
-            .map(|moved| {
-                redirected(
-                    moved,
-                    input.from,
-                    input.location,
-                    &description,
-                    key,
-                    input.hints,
-                )
-            })
-            .into_iter()
-            .collect();
-        notes.extend(query(key, input.location));
+        let mut notes: Vec<_> = redirected(input, &description).into_iter().collect();
+        notes.extend(query(input));
         if input.location.is_none() && needs_base(&description) {
             notes.push(relative(key));
         }
@@ -172,40 +161,68 @@ fn piped(url: &str, header: &str, hints: &dyn DescriptionHints) -> String {
     format!("{curl} -fsSL{header} {url} |\n      {add}")
 }
 
-/// The warning that another host or port served the description `asked`
-/// for, `moved` as ob's network policy words it. The URL that served it is
-/// the source's location (OA31-018), which relative servers resolve
-/// against (OA31-090), so calls through them go to its origin, and so do
-/// the credentials ob holds for that origin, the destination's own
-/// (OA31-128): no redirect happens during those calls, so OA31-115 keeps
-/// nothing from it. A source with only a location would keep the origin
-/// as written (OA31-094); the embedded description has no such guard, so
-/// the warning names the origin, and the hint keeps the URL asked for as
-/// the location: --location, with the description on standard input.
-fn redirected(
-    moved: &str,
-    asked: &str,
-    location: Option<&str>,
-    description: &OpenApi,
-    key: &str,
-    hints: &dyn DescriptionHints,
-) -> Warning {
-    let origin = location
-        .filter(|_| offers_relative(description))
-        .and_then(|location| reqwest::Url::parse(location).ok())
-        .map(|url| url.origin().ascii_serialization());
-    let Some(origin) = origin else {
-        return Warning::new(moved);
+/// Relative servers use the recorded location as their base (OA31-011,
+/// OA31-090). Name a different base even for a redirect on the same host.
+fn redirected(input: &DescriptionInput<'_>, description: &OpenApi) -> Option<Warning> {
+    let changed = input.location != input.served;
+    let relative = input.redirected.is_some() && offers_relative(description);
+    let moved = input
+        .moved
+        .or(input.redirected.filter(|_| changed && relative))?;
+    let mut message = moved.to_owned();
+    if relative && let Some(location) = input.location {
+        if changed {
+            message.push_str(&format!(
+                "; relative servers resolve against the location given with --location ({})",
+                text::public_url(location)
+            ));
+        } else if let Ok(url) = reqwest::Url::parse(location) {
+            message.push_str(&format!(
+                "; that URL is source {}'s location, which its relative servers resolve against, so calls through them, and their credentials, go to {}",
+                text::visible(input.key),
+                text::visible(&url.origin().ascii_serialization())
+            ));
+        }
+    }
+    let warning = Warning::new(message);
+    Some(if changed {
+        warning
+    } else {
+        warning.hints(vec![location_remedy(input)])
+    })
+}
+
+pub(super) fn shell_variable(name: &str) -> String {
+    if cfg!(windows) {
+        format!("\"$env:{name}\"")
+    } else {
+        format!("\"${name}\"")
+    }
+}
+
+fn location_remedy(input: &DescriptionInput<'_>) -> String {
+    let (from, location, setup) = if input.served.is_none() {
+        (
+            text::shell(input.from).into_owned(),
+            shell_variable("LOCATION"),
+            "set LOCATION to a URL without a query, then ",
+        )
+    } else if text::public_url(input.from) == input.from {
+        let url = text::shell(input.from).into_owned();
+        (url.clone(), url, "")
+    } else {
+        (
+            shell_variable("DESCRIPTION_URL"),
+            shell_variable("LOCATION"),
+            "set DESCRIPTION_URL to the URL to read and LOCATION to a URL without a query, then ",
+        )
     };
-    Warning::new(format!(
-        "{moved}; that URL is source {}'s location, which its relative servers resolve against, so calls through them, and their credentials, go to {}",
-        text::visible(key),
-        text::visible(&origin)
-    ))
-    .hints(vec![format!(
-        "to keep the URL given as the location, give the description on standard input with it as --location:\n    {}",
-        piped(asked, "", hints)
-    )])
+    let add = input
+        .hints
+        .add(&format!(" --from {from} --location {location} --replace"));
+    format!(
+        "{setup}use --location to choose the recorded URL and the base for relative servers:\n    {add}"
+    )
 }
 
 /// A description past the kinds' document limit, refused before it is
@@ -241,6 +258,83 @@ fn parse(
     let mut builder = DocumentBuilder::new(options.limits.clone(), options.graph_limits.clone());
     let entry = builder.add(input)?;
     builder.build(entry)
+}
+
+fn server_change(old: JsonRef<'_>, new: JsonRef<'_>) -> Option<String> {
+    let options = super::options();
+    let location = |data: JsonRef<'_>| {
+        data.get("location")
+            .and_then(JsonRef::as_str)
+            .map(str::to_owned)
+    };
+    let read = |data: JsonRef<'_>, base: Option<&str>| {
+        let document = data.get("document")?;
+        parse(document.text().as_bytes(), base, &options).ok()
+    };
+    let old_base = location(old);
+    let new_base = location(new);
+    let before = read(old, old_base.as_deref())?;
+    let after = read(new, new_base.as_deref())?;
+    let operations = before
+        .operations()
+        .map(|op| ((op.path().to_owned(), op.method()), op))
+        .collect::<HashMap<_, _>>();
+    // Compare effective choices on operations present in both descriptions.
+    // Adding or removing an operation does not change its peers' servers.
+    for op in after.operations() {
+        let Some(prior) = operations.get(&(op.path().to_owned(), op.method())) else {
+            continue;
+        };
+        let (Ok(prior), Ok(now)) = (prior.servers(), op.servers()) else {
+            continue;
+        };
+        let effective = |server: &ServerDescription, base: Option<&str>| {
+            base.and_then(|base| reqwest::Url::parse(base).ok()?.join(&server.url).ok())
+                .map(|url| url.to_string())
+                .unwrap_or_else(|| server.url.clone())
+        };
+        let changed = |a: &ServerDescription, b: &ServerDescription| {
+            let a_variables = a.variables.as_ref().map(|v| v.raw());
+            let b_variables = b.variables.as_ref().map(|v| v.raw());
+            let same_variables = a_variables == b_variables
+                || match (a_variables, b_variables) {
+                    (Some(a), Some(b)) => same_json(a, b),
+                    _ => false,
+                };
+            effective(a, old_base.as_deref()) != effective(b, new_base.as_deref())
+                || !same_variables
+        };
+        if let ([a], [b]) = (prior.as_slice(), now.as_slice())
+            && changed(a, b)
+        {
+            let a = effective(a, old_base.as_deref());
+            let b = effective(b, new_base.as_deref());
+            if a != b && text::public_url(&a) != text::public_url(&b) {
+                return Some(format!(
+                    "server would change from {} to {}",
+                    text::public_url(&a),
+                    text::public_url(&b)
+                ));
+            }
+            return Some("server choices would change".into());
+        }
+        if prior.len() != now.len() || prior.iter().zip(&now).any(|(a, b)| changed(a, b)) {
+            return Some("server choices would change".into());
+        }
+    }
+    let declared = |data: JsonRef<'_>| data.get("document")?.get("servers").map(|v| v.to_owned());
+    match (declared(old), declared(new)) {
+        (None, None) => None,
+        (Some(a), Some(b)) if a.semantic_eq(&b) == Some(true) => None,
+        _ => Some("server declarations would change".into()),
+    }
+}
+
+fn same_json(a: &str, b: &str) -> bool {
+    match (JsonValue::parse(a), JsonValue::parse(b)) {
+        (Ok(a), Ok(b)) => a.semantic_eq(&b) == Some(true),
+        _ => false,
+    }
 }
 
 /// Why the loader could not read the description, in ob's words (STYLE
@@ -435,14 +529,14 @@ fn data(description: &OpenApi, location: Option<&str>) -> Result<JsonValue> {
 /// stores: a query can hold a secret (Decision 4). The location is shown
 /// as messages show a URL, without its query, and `?...` marks where the
 /// query was left out, so the URL shown is not taken for the whole.
-fn query(key: &str, location: Option<&str>) -> Option<Warning> {
-    let location = location?;
+fn query(input: &DescriptionInput<'_>) -> Option<Warning> {
+    let location = input.location?;
     fluent_uri::Uri::parse(location).ok()?.query()?;
     Some(Warning::new(format!(
         "the location of source {}, {}?..., holds a query, which the document stores with it; a query can hold a secret such as a key",
-        text::visible(key),
+        text::visible(input.key),
         text::public_url(location)
-    )))
+    )).hints(vec![location_remedy(input)]))
 }
 
 /// The warning for a source with no location whose description has relative
@@ -562,7 +656,7 @@ pub(super) fn bundle(location: Option<&str>, add: impl FnOnce(&str) -> String) -
         ),
         None => ("", String::new()),
     };
-    let command = add(&format!(" --from '<file>'{location} --replace"));
+    let command = add(&format!(" --from '<file>'{location} --replace --pull"));
     format!(
         "bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file{same}:\n    {command}"
     )

@@ -271,16 +271,16 @@ fn source_add(m: &ArgMatches) -> Result<(), String> {
     let Some(location) = values(m, "location").first().copied() else {
         return Ok(());
     };
-    let Some(from) = from else {
+    if from.is_none() {
         return Err(
             "--location needs --from: it names where the description --from reads is served".into(),
         );
-    };
+    }
     let readers =
         crate::installed_kinds::builtins().description_readers(values(m, "kind").first().copied());
     let mut rejected = None;
     for reader in readers {
-        match reader.check_location(from, location) {
+        match reader.check_location(location) {
             Ok(()) => return Ok(()),
             Err(error) => {
                 rejected.get_or_insert(error);

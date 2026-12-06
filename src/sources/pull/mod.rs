@@ -31,6 +31,7 @@ struct Row<'a> {
     /// registration ID, as ob validate --kinds names it.
     provider: Option<&'a Provider>,
     data: Option<JsonValue>,
+    description_from: Option<String>,
     pulled: Option<Pulled>,
     prefix_changed: bool,
     records: kept::Records,
@@ -356,6 +357,10 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             kind: kind.into(),
             provider: registry.get(kind).filter(|p| p.puller().is_some()),
             data: source.get("data").map(|v| v.to_owned()),
+            description_from: source
+                .get(from::FROM)
+                .and_then(JsonRef::as_str)
+                .map(str::to_owned),
             pulled: None,
             skipped: None,
             prefix_changed: false,

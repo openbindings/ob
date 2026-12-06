@@ -1,6 +1,8 @@
 Exit status
 
   0    done, or yes; a change that is already true is "no change"
+       A pull can exit 0 with a "read in part" warning. In JSON,
+       .sources[].report.exhaustive is false for a partial read.
   1    a definite no: non-conformant, a value fails, incompatible, drift
        found, the operation failed or a reader closed its output early, no OBI
        is published there

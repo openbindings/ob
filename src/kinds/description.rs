@@ -1,5 +1,5 @@
 //! Optional description ingestion supplied by built-in kinds.
-use openbindings::JsonValue;
+use openbindings::{JsonRef, JsonValue};
 
 /// The HTTP response and byte limit a kind accepts when reading a description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,7 +22,9 @@ pub struct DescriptionInput<'a> {
     pub bytes: &'a [u8],
     pub size: Option<u64>,
     pub location: Option<&'a str>,
+    pub served: Option<&'a str>,
     pub moved: Option<&'a str>,
+    pub redirected: Option<&'a str>,
     pub key: &'a str,
     pub named: Option<&'a str>,
     pub hints: &'a dyn DescriptionHints,
@@ -110,7 +112,10 @@ pub trait DescriptionReader {
     fn recognise(&self, text: DescriptionText<'_>) -> Option<Recognised>;
     fn ingest(&self, input: &DescriptionInput<'_>) -> Result<Option<Ingested>, DescriptionError>;
     fn retrieval(&self) -> &'static Retrieval;
-    fn check_location(&self, from: &str, location: &str) -> Result<(), String>;
+    fn check_location(&self, location: &str) -> Result<(), String>;
     fn sign_in(&self, url: &str, hints: &dyn DescriptionHints) -> String;
     fn add_hint(&self, command: &str) -> String;
+    fn replacement_note(&self, _old: JsonRef<'_>, _new: JsonRef<'_>) -> Option<String> {
+        None
+    }
 }

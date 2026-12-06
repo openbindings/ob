@@ -1,4 +1,7 @@
-use super::{description::bundle, explanation::embedding_hint};
+use super::{
+    description::{bundle, shell_variable},
+    explanation::embedding_hint,
+};
 use crate::kinds::{FindingExplanation, SourceFinding, SourceHints, SourceNote};
 use crate::text;
 use openbindings::{JsonRef, JsonValue};
@@ -53,33 +56,10 @@ pub(super) fn explain(
                 ));
             }
         }
-        SourceFinding::ReAdd { check } => {
-            let hint = if let Some(url) = url {
-                let url = text::hint_url(url);
-                if check {
-                    let add = hints.add(&format!(" --from {url} --replace --dry-run"));
-                    format!(
-                        "to see whether the description at its location now changes the source, re-add it from there with --dry-run:\n    {add}"
-                    )
-                } else {
-                    let add = hints.add(&format!(" --from {url} --replace --pull"));
-                    format!(
-                        "the pull read {}'s description as the document holds it; to take the one at its location now, re-add it from there with --pull:\n    {add}",
-                        text::visible(hints.source())
-                    )
-                }
-            } else if check && data.and_then(|d| d.get("document")).is_some() {
-                let base = location
-                    .map(|uri| format!(" --location {}", text::hint_url(uri)))
-                    .unwrap_or_default();
-                let add = hints.add(&format!(" --from '<file>'{base} --replace --dry-run"));
-                format!(
-                    "to compare a newer copy of the description, re-add it from its file with --dry-run:\n    {add}"
-                )
-            } else {
-                return explained;
-            };
-            explained.hints.push(hint);
+        SourceFinding::ReAdd { check, from } => {
+            if data.and_then(|d| d.get("document")).is_some() {
+                explained.hints.extend(readd(location, from, check, hints));
+            }
         }
         SourceFinding::Pull { report, can_add } => {
             let prior = bundle(location, |opts| hints.add(opts));
@@ -109,6 +89,101 @@ pub(super) fn explain(
         }
     }
     explained
+}
+
+fn readd(
+    location: Option<&str>,
+    from: Option<&str>,
+    check: bool,
+    hints: &dyn SourceHints,
+) -> Option<String> {
+    let option = if check { "--dry-run" } else { "--pull" };
+    let add = |from: &str, location: &str| {
+        hints.add(&format!(" --from {from}{location} --replace {option}"))
+    };
+    let purpose = if check {
+        "compare a newer copy of the description"
+    } else {
+        "refresh the embedded description"
+    };
+    let Some(location) = location else {
+        return check.then(|| {
+            format!(
+                "to {purpose}, re-add it from its file with {option}:\n    {}",
+                add("'<file>'", "")
+            )
+        });
+    };
+    let public = text::public_url(location) == location;
+    if from == Some("file") || !text::is_url(location) && from.is_none() {
+        let located = text::is_url(location);
+        if !check && !located {
+            return None;
+        }
+        let (base, setup) = if public {
+            (text::shell(location).into_owned(), "")
+        } else {
+            (
+                shell_variable("LOCATION"),
+                "set LOCATION to the stored location, then ",
+            )
+        };
+        let caution = if located {
+            "the location may hold a different description, such as the unbundled copy. To "
+        } else {
+            "to "
+        };
+        return Some(format!(
+            "{caution}{purpose}, {setup}re-add it from its file with {option}:\n    {}",
+            add("'<file>'", &format!(" --location {base}"))
+        ));
+    }
+
+    let fetch = from.filter(|uri| text::is_url(uri) && text::public_url(uri) == *uri);
+    let (url, base, setup) = match (fetch, public, from) {
+        (Some(url), false, _) => {
+            let url = text::shell(url).into_owned();
+            (
+                url.clone(),
+                url,
+                "the stored location holds a query. To use the original URL as the recorded location, run:\n    ",
+            )
+        }
+        (Some(url), true, _) => (
+            text::shell(url).into_owned(),
+            text::shell(location).into_owned(),
+            "",
+        ),
+        (None, true, Some("private-url")) => (
+            shell_variable("DESCRIPTION_URL"),
+            text::shell(location).into_owned(),
+            "set DESCRIPTION_URL to the URL to read, then run:\n    ",
+        ),
+        (None, false, _) => (
+            shell_variable("DESCRIPTION_URL"),
+            shell_variable("LOCATION"),
+            "set DESCRIPTION_URL to a fresh URL for the description and LOCATION to a URL without a query, then run:\n    ",
+        ),
+        (None, true, _) => {
+            let url = text::shell(location).into_owned();
+            (url.clone(), url, "")
+        }
+    };
+    let command = add(&url, &format!(" --location {base}"));
+    if !setup.is_empty() {
+        return Some(format!("{setup}{command}"));
+    }
+    let caution = if from.is_none() {
+        format!(
+            "\n    If you added a local copy, the location may hold a different description. Re-add the file instead:\n    {}",
+            add("'<file>'", &format!(" --location {base}"))
+        )
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "to {purpose} with {option}:\n    {command}{caution}"
+    ))
 }
 
 fn unread(report: &PullReport, prior: &[String]) -> Vec<String> {

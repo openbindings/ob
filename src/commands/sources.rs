@@ -94,7 +94,8 @@ Use --from when a built-in kind can read the description. For example,
 the built-in OpenAPI kinds recognise 3.0 and 3.1 descriptions in JSON or
 YAML and embed them under the matching kind. Bundle any definitions you
 need from other files into the OpenAPI description first. For these kinds,
---location gives a file or standard input the URL it is served from.
+--location sets the recorded location. For a URL, the default is the URL
+that served the description after redirects.
 
 Use --kind and --data for other kinds, or answer the prompts at a terminal.
 Use --replace to refresh a source and --dry-run to preview the change.
@@ -114,7 +115,7 @@ Options:
       --from <URL|FILE|->      A description a built-in kind can read
                                in place of --data
       --location <URI>         The location to give the kind for a
-                               description read from a file or -
+                               description read by --from
       --replace                Replace a source already under <key>
       --keep-context           Keep stored context for the same kind if
                                new data cannot redirect a credential,
@@ -155,10 +156,16 @@ Examples:
   ob source add tasks.obi.json httpApi \
       --from https://api.example.com/openapi.yaml --replace --pull
 
+  # In CI: fail when an embedded source's description has changed
+  ob source add tasks.obi.json httpApi \
+      --from https://api.example.com/openapi.json --replace --dry-run \
+      -F json | jq -e '.change == "no-change"' > /dev/null &&
+    ob source pull tasks.obi.json httpApi --check
+
 Exit status:
   0    added, replaced, or already present
-  2    bad arguments, an unreadable document or description, or a failed
-       source check
+  2    bad arguments (such as an invalid --location), an unreadable
+       document or description, or a failed source check
   3    refused, nothing written: the source already exists, the kind
        cannot be used, context or confirmation is needed, or the edit
        cannot be applied to the document
@@ -206,8 +213,8 @@ source cannot assess, ob records the pull's observation. The check passes
 with "kept, not assessed" while that observation matches. A binding with a
 confirmed missing target fails the check and cannot be kept.
 
---check writes nothing. A check can pass when you bind only part of
-a source. See 'ob help pulling-sources' for check results and proposals.
+--check shows what a pull would do without writing. A check can pass when
+you bind only part of a source. See 'ob help pulling-sources' for its verdicts.
 
 Arguments:
   <obi>    The document to change: a path, or - for standard input
