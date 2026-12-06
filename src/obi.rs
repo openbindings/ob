@@ -22,6 +22,17 @@ pub(crate) struct Loaded {
     pub(crate) within: Option<crate::findings::Within>,
 }
 
+impl Loaded {
+    pub(crate) fn limit_hint(&self) -> Option<&'static str> {
+        self.validation
+            .report()
+            .findings
+            .iter()
+            .any(|f| crate::findings::admission_limit(f.code).is_some())
+            .then_some(openbindings_cli::text::DOCUMENT_LIMIT_HINT)
+    }
+}
+
 /// Why ob could not read a document, as a JSON error's `reason` says it
 /// (section 5, choice 77): told by what failed, never by its sentence.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

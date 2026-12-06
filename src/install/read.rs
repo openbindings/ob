@@ -36,7 +36,7 @@ pub(super) fn document(
             .filter_map(|(rule, e)| (*e == status).then_some(*rule))
             .collect::<Vec<_>>()
             .join(", ");
-        Problem::new(
+        let mut problem = Problem::new(
             Status::Refused,
             code,
             format!(
@@ -48,7 +48,9 @@ pub(super) fn document(
             "save the document locally and run ob validate on the file".into()
         } else {
             format!("{} lists the findings", validate(argument, placeholder))
-        })
+        });
+        problem.hints.extend(loaded.limit_hint().map(str::to_owned));
+        problem
     })?;
     Ok((document, loaded))
 }

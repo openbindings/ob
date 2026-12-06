@@ -41,9 +41,6 @@ pub(super) fn explain<T: Transport>(
             }
             let unmapped = error.is_some_and(|e| e.code() == "openbindings.openapi.status");
             let mut explanation = exchange.explanation(error, unmapped, hints);
-            explanation.context_refused = error
-                .and_then(|e| e.context_required())
-                .is_some_and(|challenge| context_refused(&challenge));
             if completed_without_output {
                 let facts = Exchange::response_facts();
                 if let Some(note) = facts.empty_note {
@@ -72,11 +69,21 @@ pub(super) fn explain<T: Transport>(
             } else if explanation.rejected.is_some() {
                 explanation.diagnostic = Some(exchange_fields(&exchange));
             }
-            if error.is_some_and(|e| e.context_required().is_some())
-                && let [hop] = exchange.hops.as_slice()
-                && hop.status == Some(401)
-            {
-                explain_unauthorized(&mut explanation, &mut exchange);
+            if let Some(challenge) = error.and_then(|e| e.context_required()) {
+                let reason = if let [hop] = exchange.hops.as_slice()
+                    && hop.status == Some(401)
+                {
+                    let anonymous = hop.credentials.is_empty();
+                    explain_unauthorized(&mut explanation, &mut exchange);
+                    if anonymous {
+                        "anonymous-unauthorized"
+                    } else {
+                        "rejected"
+                    }
+                } else {
+                    challenge_reason(&challenge, hints.and_then(CallHints::context))
+                };
+                set_challenge_reason(&mut explanation, reason);
             }
             if explanation.rejected.is_some() {
                 if let (Some(fields), Some(hop)) =
@@ -122,10 +129,14 @@ pub(super) fn explain<T: Transport>(
             }
             explanation
         }
-        CallEnd::Challenge(challenge) => Explanation {
-            context_refused: context_refused(challenge),
-            ..Default::default()
-        },
+        CallEnd::Challenge(challenge) => {
+            let mut explanation = Explanation::default();
+            set_challenge_reason(
+                &mut explanation,
+                challenge_reason(challenge, hints.and_then(CallHints::context)),
+            );
+            explanation
+        }
         CallEnd::Preflight(request, control) => {
             let mut explanation = Explanation::default();
             if let Ok(Preflight::Refused(reason)) = api.preflight_details(request, control) {
@@ -141,14 +152,114 @@ pub(super) fn explain<T: Transport>(
     }
 }
 
-// The adapter's challenge carries a sentence and schema. Its two messages
-// for a supplied security alternative distinguish refusal from a request
-// to choose among several alternatives that already have credentials.
-fn context_refused(challenge: &openbindings_context::ContextChallenge) -> bool {
-    challenge.message().as_str().is_some_and(|message| {
-        message.starts_with("The supplied security set names none of the operation's usable security alternatives for ")
-            || message.starts_with("The chosen security alternative is unusable because ")
-    })
+fn set_challenge_reason(explanation: &mut Explanation, reason: &'static str) {
+    explanation.context_refused = matches!(reason, "security-not-offered" | "rejected");
+    explanation
+        .diagnostic
+        .get_or_insert_with(Map::new)
+        .insert("reason".into(), qualified(reason).into());
+}
+
+/// The pinned adapter offers either a server or usable security sets. Its
+/// credential schemas key the required schemes by the elected origin.
+fn challenge_reason(
+    challenge: &openbindings_context::ContextChallenge,
+    context: Option<&openbindings::JsonValue>,
+) -> &'static str {
+    use openbindings::JsonRef;
+    use std::collections::BTreeSet;
+    let schema = challenge.schema();
+    let root = schema.value().view();
+    if let Some(server) = root.get("properties").and_then(|p| p.get("server"))
+        && server.get("const").is_none()
+    {
+        return if server
+            .get("properties")
+            .and_then(|p| p.get("baseUrl"))
+            .is_some()
+        {
+            "server-base-url"
+        } else {
+            "server-choice"
+        };
+    }
+    let Some(context) = context else {
+        return "missing";
+    };
+    let selected = context
+        .get("security")
+        .and_then(JsonRef::elements)
+        .map(|names| names.filter_map(JsonRef::as_str).collect::<BTreeSet<_>>());
+    let credentials = context.get("credentials");
+    let branches = root.get("oneOf").and_then(JsonRef::elements);
+    let mut offered = false;
+    let mut satisfied = 0;
+    let mut missing_schemes = BTreeSet::new();
+    for branch in branches
+        .into_iter()
+        .flatten()
+        .chain(root.get("oneOf").is_none().then_some(root))
+    {
+        let Some(props) = branch.get("properties") else {
+            continue;
+        };
+        let Some(security) = props.get("security") else {
+            continue;
+        };
+        let names: BTreeSet<_> = security
+            .get("items")
+            .and_then(|items| items.get("enum"))
+            .and_then(JsonRef::elements)
+            .into_iter()
+            .flatten()
+            .filter_map(JsonRef::as_str)
+            .collect();
+        if selected.as_ref().is_some_and(|choice| choice != &names) {
+            continue;
+        }
+        offered = true;
+        let Some(origin) = props
+            .get("credentials")
+            .and_then(|c| c.get("required"))
+            .and_then(|r| r.element(0))
+            .and_then(JsonRef::as_str)
+        else {
+            continue;
+        };
+        let entry = credentials.and_then(|c| c.get(origin));
+        let mut missing = names
+            .into_iter()
+            .filter(|name| entry.and_then(|e| e.get(name)).is_none())
+            .peekable();
+        if missing.peek().is_none() {
+            satisfied += 1;
+        } else {
+            missing_schemes.extend(missing);
+        }
+    }
+    if selected.is_some() && !offered {
+        "security-not-offered"
+    } else if satisfied > 1 {
+        "security-choice"
+    } else if !missing_schemes.is_empty()
+        && credentials
+            .and_then(JsonRef::members)
+            .into_iter()
+            .flatten()
+            .any(|origin| {
+                origin.value.members().into_iter().flatten().any(|scheme| {
+                    scheme
+                        .name
+                        .as_str()
+                        .is_some_and(|name| missing_schemes.contains(name))
+                })
+            })
+    {
+        // A missing scheme was supplied, but outside the elected origin.
+        "credential-origin"
+    } else {
+        "missing"
+    }
 }
 
 fn transport_hint(
@@ -157,10 +268,17 @@ fn transport_hint(
     explanation: &mut Explanation,
 ) {
     let hint = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
-        Some("request dispatch failed") => Some("no usable response arrived and the request may have reached the service. An idempotent method can be sent again. Otherwise check the service's state first (RFC 9110 §9.2.2)".into()),
-        Some("response body delivery failed") if Exchange::response_facts().safe_method => Some("the status arrived and reading the content failed. A safe read can be repeated".into()),
-        Some("response body delivery failed") => Some("the status arrived and reading the content failed, so the operation may have taken effect. A safe read can be repeated".into()),
-        Some("connection refused") if exchange.hops.len() == 1 && exchange.hops[0].proxy.is_none() => {
+        Some("request dispatch failed") => Some(format!(
+            "no usable response arrived. {}",
+            Exchange::response_facts().repeat_hint
+        )),
+        Some("response body delivery failed") => Some(format!(
+            "the status arrived and reading the content failed. {}",
+            Exchange::response_facts().repeat_hint
+        )),
+        Some("connection refused")
+            if exchange.hops.len() == 1 && exchange.hops[0].proxy.is_none() =>
+        {
             hints.and_then(CallHints::supplied_destination)
         }
         _ => None,
@@ -169,7 +287,7 @@ fn transport_hint(
 }
 
 fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) {
-    explanation.request_rejected = Some("needs credentials after the service answered 401");
+    explanation.request_rejected = true;
     let facts = Exchange::response_facts();
     let fields = explanation
         .diagnostic
@@ -373,6 +491,15 @@ fn describe(
         }
         fields.insert("status".into(), response.status().into());
         fields.insert("origin".into(), response.origin().into());
+        // The pinned adapter ends a stopped redirect's diagnostic with its rule,
+        // including when Location has no origin that can be displayed.
+        if message.ends_with("(OA31-115).") {
+            explanation.hints.push("if the publisher confirms the service moved there, refresh the source or set server.baseUrl to its new base URL. Credentials in context are specific to that origin".into());
+        } else if message.ends_with("(OA31-113).") {
+            explanation
+                .hints
+                .push("the service needs to correct the redirect it sent".into());
+        }
         if let Some(origin) = response.redirect_origin() {
             fields.insert("redirectOrigin".into(), origin.into());
             explanation

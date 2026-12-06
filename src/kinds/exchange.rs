@@ -24,12 +24,19 @@ tokio::task_local! {
 #[derive(Default)]
 pub struct Dispatches(Rc<DispatchState>);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InFlight {
+    pub origin: String,
+    pub request: MaskedRequest,
+    pub repeat_hint: Option<&'static str>,
+}
+
 #[derive(Default)]
 struct DispatchState {
     count: Cell<usize>,
     effects: Cell<usize>,
     last_may_have_taken_effect: Cell<bool>,
-    in_flight: RefCell<Option<(String, MaskedRequest)>>,
+    in_flight: RefCell<Option<InFlight>>,
 }
 
 impl Dispatches {
@@ -47,7 +54,7 @@ impl Dispatches {
         }
     }
 
-    pub fn in_flight(&self) -> Option<(String, MaskedRequest)> {
+    pub fn in_flight(&self) -> Option<InFlight> {
         self.0.in_flight.borrow().clone()
     }
 
@@ -64,6 +71,7 @@ pub fn dispatch_started(
     path: &str,
     credentials: &str,
     safe: bool,
+    repeat_hint: Option<&'static str>,
 ) -> impl FnOnce(bool) + use<> {
     let state = DISPATCHES.try_with(Rc::clone).ok();
     if let Some(state) = &state {
@@ -71,7 +79,11 @@ pub fn dispatch_started(
         state.effects.set(state.effects.get() + usize::from(!safe));
         state.last_may_have_taken_effect.set(!safe);
         let request = Exchange::masked_request(method, path, credentials);
-        state.in_flight.replace(Some((origin.to_owned(), request)));
+        state.in_flight.replace(Some(InFlight {
+            origin: origin.to_owned(),
+            request,
+            repeat_hint,
+        }));
     }
     move |sent| {
         if let Some(state) = state {
@@ -111,6 +123,7 @@ struct Record {
     /// The context the call carried, which a request's credentials came
     /// from ([Carried::context]). Never part of the [Exchange] ob reads.
     held: RefCell<Option<JsonValue>>,
+    unconfigured_source: RefCell<Option<String>>,
     credential_location: Cell<&'static str>,
     /// What the call's requests carried as credentials beyond what the
     /// context held, such as a header's whole value. Never part of the
@@ -394,12 +407,27 @@ impl Exchange {
                 response: RefCell::default(),
                 may_ask,
                 held: RefCell::new(held),
+                unconfigured_source: RefCell::default(),
                 credential_location: Cell::default(),
                 withheld: RefCell::default(),
                 sent: RefCell::default(),
             },
             call,
         )
+    }
+
+    /// Name the source for the first request of this attempt when the caller
+    /// has neither stored nor supplied context for it.
+    pub fn unconfigured_source(source: &str) {
+        let _ =
+            CURRENT.try_with(|record| record.unconfigured_source.replace(Some(source.to_owned())));
+    }
+
+    pub fn take_unconfigured_source() -> Option<String> {
+        CURRENT
+            .try_with(|record| record.unconfigured_source.take())
+            .ok()
+            .flatten()
     }
 
     /// Hold the context the call carries, where its requests' credentials
@@ -773,17 +801,18 @@ mod tests {
         dispatches
             .observe(async {
                 let start =
-                    || dispatch_started("https://service.test", "POST", "/items", "", false);
+                    || dispatch_started("https://service.test", "POST", "/items", "", false, None);
                 let finish = start();
                 assert_eq!(
                     dispatches.in_flight(),
-                    Some((
-                        "https://service.test".into(),
-                        MaskedRequest {
+                    Some(InFlight {
+                        origin: "https://service.test".into(),
+                        request: MaskedRequest {
                             full: "POST /items".into(),
                             preview: None
-                        }
-                    ))
+                        },
+                        repeat_hint: None,
+                    })
                 );
                 finish(false);
                 assert!(!dispatches.any());
@@ -796,7 +825,8 @@ mod tests {
                 assert!(!dispatches.may_have_taken_effect());
 
                 start()(true);
-                let safe = dispatch_started("https://service.test", "GET", "/items", "", true);
+                let safe =
+                    dispatch_started("https://service.test", "GET", "/items", "", true, None);
                 assert!(dispatches.any());
                 assert!(dispatches.may_have_taken_effect());
                 safe(true);

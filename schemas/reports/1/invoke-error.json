@@ -3,11 +3,23 @@
   "title": "ob invoke error, format version 1",
   "type": "object",
   "required": ["formatVersion", "code", "message", "mayHaveTakenEffect"],
+  "dependentRequired": { "binding": ["source"], "source": ["binding"] },
   "properties": {
     "formatVersion": { "const": 1 },
     "code": { "type": "string", "minLength": 1 },
     "message": { "type": "string" },
     "binding": { "type": "string" },
+    "source": { "type": "string", "description": "Source key of the selected binding." },
+    "value": {
+      "type": "object",
+      "required": ["side", "position"],
+      "properties": {
+        "side": { "enum": ["input", "output"] },
+        "position": { "type": "integer", "minimum": 1, "description": "One-based position on this side, or within argument when given." },
+        "argument": { "type": "integer", "minimum": 1, "description": "One-based input argument when an earlier stream's length is still unknown." }
+      },
+      "additionalProperties": false
+    },
     "mayHaveTakenEffect": { "type": "boolean" },
     "details": { "type": "array", "items": { "type": "string" } },
     "contextRejected": { "const": true, "description": "The binding asked for context again after the call supplied context." },
@@ -17,6 +29,7 @@
       "properties": { "message": { "type": "string" }, "schema": { "type": "object" } }
     },
     "problems": {
+      "description": "Problems retained by the evaluator. Failed alternatives are marked by their path through the schema, closest first. Each alternative describes a separate way to satisfy the schema.",
       "type": "array",
       "items": {
         "type": "object",
@@ -36,13 +49,22 @@
             ],
             "additionalProperties": false
           },
+          "alternatives": {
+            "type": "array", "minItems": 1,
+            "description": "Outermost first. Each entry identifies the keyword by its schema pointer and the alternative by its zero-based index.",
+            "items": {
+              "type": "object", "required": ["schema", "index"],
+              "properties": { "schema": { "type": "string" }, "index": { "type": "integer", "minimum": 0 } },
+              "additionalProperties": false
+            }
+          },
           "code": { "type": "string" },
           "message": { "type": "string" }
         },
         "additionalProperties": false
       }
     },
-    "problemsComplete": { "const": false, "description": "The evaluator's explanation of the withheld output is incomplete." },
+    "problemsComplete": { "const": false, "description": "The evaluator's explanation of the value is incomplete." },
     "candidates": { "type": "array", "items": { "type": "string" } },
     "suggestion": { "type": "string" },
     "diagnostic": {

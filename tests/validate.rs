@@ -954,6 +954,7 @@ fn every_document_status_and_the_most_serious_wins() {
         "error: missing.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)
 error: v03.obi.json declares OpenBindings 0.3.0, outside the 0.2 line this ob reads, so it is not checked (ERR_UNSUPPORTED_VERSION)
 hint: ob help documents says which versions this ob reads
+hint: ob help documents gives the limits
 "
     );
     assert!(run.stdout.ends_with(

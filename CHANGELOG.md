@@ -16,6 +16,22 @@ and is not kept.
 
 ### Added
 
+- Invoke JSON value problems include the retained evidence for every failing alternative, with the closest first.
+
+- Document admission refusals point to the limits. When reading a source description, ob also explains how to reduce it.
+
+- OpenAPI context challenges report why context is needed in diagnostic.reason.
+
+- Before an unsafe OpenAPI call with no stored or supplied context, ob prints the request method and the description's server origin.
+
+- Invoke failures in JSON name the selected binding's source. Value checks identify the input or output and its one-based position.
+
+- Stopped OpenAPI redirects name the next step for a credential-origin stop or a Location the service needs to correct.
+
+- OpenAPI transport failures and in-flight deadlines give a next step for the request method. A deadline also names --timeout.
+
+- OpenAPI help shows how to select the top-level servers from the embedded description.
+
 - `ob invoke -F json` reports an unexpected empty OpenAPI success in a versioned note on standard error.
 
 - The OpenAPI kinds explain a 403 Bearer challenge with

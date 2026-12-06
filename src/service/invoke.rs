@@ -31,7 +31,7 @@ struct Options<'a> {
     json: bool,
     /// Selected binding until the first caller-visible frame, including across retries.
     first_binding: Cell<Option<String>>,
-    selected_binding: Cell<Option<String>>,
+    selected_binding: Cell<Option<(String, String)>>,
     preflight: bool,
     yes: bool,
     /// Ask nothing, even at a terminal (choice 79).
@@ -157,7 +157,7 @@ async fn conformant(
         Conformance::NonConformant => ("ERR_DOCUMENT_NON_CONFORMANT", "non-conformant"),
         _ => ("ERR_DOCUMENT_UNDETERMINED", "of undetermined conformance"),
     };
-    Err(Error::new(
+    let mut error = Error::new(
         3,
         code,
         format!(
@@ -166,7 +166,9 @@ async fn conformant(
             rules(&loaded.validation)
         ),
     )
-    .hint(format!("ob validate {} lists the findings", copyable(name))))
+    .hint(format!("ob validate {} lists the findings", copyable(name)));
+    error.hints.extend(loaded.limit_hint().map(str::to_owned));
+    Err(error)
 }
 /// `kinds` gives the registry the call selects from, for the kinds of the
 /// operation's bindings; asking delegates for it is part of what the
@@ -211,7 +213,7 @@ pub(super) fn run(
                     };
                     let mut error = Error::new(status, "ERR_CANCELLED", message);
                     error.report.diagnostic = deadline.reprompt_diagnostic.take();
-                    deadline.describe_in_flight(&mut error);
+                    deadline.describe_in_flight(&mut error, false);
                     Err(error)
                 }
                 _ = deadline.passed() => {
@@ -232,7 +234,10 @@ pub(super) fn run(
         })
         .map_err(|mut error| {
             error.frame.binding = opts.first_binding.take();
-            error.report.binding = opts.selected_binding.take();
+            if let Some((binding, source)) = opts.selected_binding.take() {
+                error.report.binding = Some(binding);
+                error.report.source = Some(source);
+            }
             error.report.may_have_taken_effect.get_or_insert(
                 deadline.dispatches.may_have_taken_effect()
                     && !opts.preflight
@@ -494,7 +499,7 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
         "ERR_CANCELLED",
         format!("the {given}deadline for the call passed{effect}"),
     );
-    deadline.describe_in_flight(&mut error);
+    deadline.describe_in_flight(&mut error, true);
     error
 }
 fn context_locked(deadline: &Deadline, given: &str) -> Error {
@@ -572,18 +577,26 @@ struct Deadline {
     dispatches: kinds::Dispatches,
 }
 impl Deadline {
-    fn describe_in_flight(&self, error: &mut Error) {
-        if let (Some(kind), Some((origin, request))) =
-            (self.kind.borrow().as_ref(), self.dispatches.in_flight())
-        {
+    fn describe_in_flight(&self, error: &mut Error, timed_out: bool) {
+        let kind = self.kind.borrow();
+        let (Some(kind), Some(flight)) = (kind.as_ref(), self.dispatches.in_flight()) else {
+            return;
+        };
+        let origin = flight.origin;
+        let request = flight.request;
+        error
+            .details
+            .push(format!("{} to {origin}", request.line()));
+        error.report.diagnostic = Some(serde_json::Map::from_iter([
+            ("kind".into(), kind.clone().into()),
+            ("origin".into(), origin.into()),
+            ("request".into(), request.full.into()),
+        ]));
+        if timed_out {
             error
-                .details
-                .push(format!("{} to {origin}", request.line()));
-            error.report.diagnostic = Some(serde_json::Map::from_iter([
-                ("kind".into(), kind.clone().into()),
-                ("origin".into(), origin.into()),
-                ("request".into(), request.full.into()),
-            ]));
+                .hints
+                .push("a longer --timeout gives the service more time".into());
+            error.hints.extend(flight.repeat_hint.map(str::to_owned));
         }
     }
 
@@ -668,7 +681,10 @@ fn select<'a>(
             }
             error
         })?;
-    opts.selected_binding.set(Some(binding.key().to_owned()));
+    opts.selected_binding.set(Some((
+        binding.key().to_owned(),
+        binding.source_key().to_owned(),
+    )));
     if opts.frames {
         opts.first_binding.set(Some(binding.key().to_owned()));
     }
@@ -742,6 +758,9 @@ async fn execute(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
             async {
+                if context.is_none() && opts.context.is_none() && call.stored.get().is_none() {
+                    kinds::Exchange::unconfigured_source(call.binding.source_key());
+                }
                 let advice = Advice {
                     call,
                     context: context.as_ref(),
@@ -799,14 +818,14 @@ async fn execute(
                 let carrier = call.provider.carrier(&error);
                 let challenge = error.context_required().filter(|_| carrier.is_none());
                 if let Some(challenge) = challenge {
-                    if explanation.request_rejected.is_some() {
+                    if explanation.request_rejected {
                         call.deadline.dispatches.rejected_last();
                         call.deadline
                             .reprompt_diagnostic
                             .set(explanation.diagnostic.clone());
                     }
                     let next = call
-                        .acquire(&challenge, context.as_ref(), Some(&explanation), &mut held)
+                        .acquire(&challenge, context.as_ref(), &explanation, &mut held)
                         .await;
                     call.deadline.reprompt_diagnostic.take();
                     context = Some(next.map_err(|mut e| {
@@ -1709,7 +1728,19 @@ impl Call<'_> {
                             None
                         }
                         _ if self.opts.may_ask() => {
-                            Some(self.acquire(ch, context.as_ref(), None, held).await?)
+                            let why = self.explain_challenge(ch, context.as_ref());
+                            Some(
+                                self.acquire(ch, context.as_ref(), &why, held)
+                                    .await
+                                    .map_err(|mut error| {
+                                        if error.code == "CONTEXT_REQUIRED" {
+                                            error.report.diagnostic = why.diagnostic;
+                                            error.report.challenge =
+                                                Some(ch.value().value().clone());
+                                        }
+                                        error
+                                    })?,
+                            )
                         }
                         _ => None,
                     },
@@ -1738,13 +1769,11 @@ impl Call<'_> {
                 let written = crate::output::result(answer, self.warnings);
                 crate::output::unless_gone(written).map_err(Error::output)?;
                 if let Some(ch) = &challenge {
-                    let refused = unchosen.is_some()
-                        || self
-                            .provider
-                            .explain(kinds::CallEnd::Challenge(ch), None)
-                            .context_refused;
+                    let why = self.explain_challenge(ch, context.as_ref());
+                    let refused = unchosen.is_some() || why.context_refused;
                     let mut err = self.unmet(ch, context.as_ref(), refused);
                     err.report.challenge = Some(ch.value().value().clone());
+                    err.report.diagnostic = why.diagnostic;
                     err.details.splice(0..0, unchosen);
                     return Err(err);
                 }
@@ -1753,6 +1782,21 @@ impl Call<'_> {
             return Ok(None);
         }
     }
+    fn explain_challenge(
+        &self,
+        ch: &ContextChallenge,
+        context: Option<&Context>,
+    ) -> kinds::Explanation {
+        self.provider.explain(
+            kinds::CallEnd::Challenge(ch),
+            Some(&Advice {
+                call: self,
+                context,
+                initial_context: None,
+            }),
+        )
+    }
+
     /// The object --context gave this call, when it gave one.
     fn one_call(&self) -> Option<String> {
         self.opts.context.map(|arg| match arg.strip_prefix('@') {
@@ -1828,7 +1872,7 @@ impl Call<'_> {
         ch: &ContextChallenge,
         context: Option<&Context>,
         rejected: Option<String>,
-        rejection: Option<&str>,
+        rejection: bool,
         refused: bool,
     ) -> Error {
         let provided = context.is_some();
@@ -1851,12 +1895,12 @@ impl Call<'_> {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
                     None if !refused && self.choice_only(ch) => self.choice_hint(),
-                    None => self.set_stores(replaced, rejection.is_some()),
+                    None => self.set_stores(replaced, rejection),
                 };
                 // Preflight answers from the context the call would get, so
                 // after the service rejected it, preflight finds nothing
                 // missing: the detail line says what to replace instead.
-                if rejection.is_some() || rejected.is_some() {
+                if rejection || rejected.is_some() {
                     supply
                 } else {
                     let no_input = if self.opts.no_input {
@@ -1948,19 +1992,12 @@ impl Call<'_> {
         &self,
         ch: &ContextChallenge,
         context: Option<&Context>,
-        explanation: Option<&kinds::Explanation>,
+        explanation: &kinds::Explanation,
         held: &mut Held,
     ) -> Result<Context> {
-        let rejection = explanation.and_then(|e| e.request_rejected);
-        let refused = explanation.map_or_else(
-            || {
-                self.provider
-                    .explain(kinds::CallEnd::Challenge(ch), None)
-                    .context_refused
-            },
-            |e| e.context_refused || e.rejected.is_some(),
-        );
-        let rejected = match explanation.and_then(|e| e.rejected.as_ref()) {
+        let rejection = explanation.request_rejected;
+        let refused = explanation.context_refused || explanation.rejected.is_some();
+        let rejected = match &explanation.rejected {
             Some(Rejected { said, held: places }) => {
                 held.withhold(places)?;
                 Some(text::visible(said).into_owned())
@@ -2013,10 +2050,8 @@ impl Call<'_> {
         if let Some(rejected) = &rejected {
             writeln!(crate::output::stderr(), "  {rejected}")?;
         }
-        if let Some(explanation) = explanation {
-            for line in &explanation.details {
-                writeln!(crate::output::stderr(), "  {}", text::visible(line))?;
-            }
+        for line in &explanation.details {
+            writeln!(crate::output::stderr(), "  {}", text::visible(line))?;
         }
         // A delegate gets the answer itself, and once (ob delegate --help).
         if self.provider.origin() != "built-in" {
@@ -2655,16 +2690,39 @@ fn invalid_value(
             text::visible(op.key())
         ),
     );
+    error.report.value = Some(ValuePosition {
+        side,
+        position: n,
+        argument: None,
+    });
     let mut outcome = match failure.evidence() {
-        ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => opts
-            .output_problems
-            .take()
-            .unwrap_or_else(|| crate::values::judged_output(outcome, None, op.document())),
-        ValidationEvidence::Evaluation(outcome) => {
-            crate::values::judged(outcome, value, op.document())
+        ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => {
+            opts.output_problems.take().unwrap_or_else(|| {
+                crate::values::judged_with(
+                    outcome,
+                    None,
+                    op.document(),
+                    crate::values::ProblemView::InvokeOutput,
+                )
+            })
         }
+        ValidationEvidence::Evaluation(outcome) => crate::values::judged_with(
+            outcome,
+            value,
+            op.document(),
+            crate::values::ProblemView::InvokeInput,
+        ),
         ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
     };
+    if matches!(
+        failure.evidence(),
+        ValidationEvidence::Evaluation(openbindings::ValueOutcome::Fails {
+            problems_complete: false,
+            ..
+        })
+    ) {
+        error.report.problems_complete = Some(false);
+    }
     if failure.direction() == Direction::Input {
         advice
             .call
@@ -2680,7 +2738,6 @@ fn invalid_value(
                 ..
             }) = failure.evidence()
             {
-                error.report.problems_complete = Some(false);
                 // The SDK reports incomplete evidence for other reasons too.
                 let message = if explanation_size(problems) >= SDK_EXPLANATION_PROBLEM_LIMIT {
                     "the problem list stopped at the evaluator's limit"
@@ -2745,7 +2802,7 @@ mod tests {
         runtime().ok().unwrap().block_on(INVOKE_DEADLINE.scope(
             deadline.clone(),
             deadline.dispatches.observe(async {
-                let sent = kinds::dispatch_started("fixture", "write", "/value", "", false);
+                let sent = kinds::dispatch_started("fixture", "write", "/value", "", false, None);
                 sent(true);
                 let error = lock_time_left().unwrap_err();
                 assert_eq!(error.code, "ERR_CONTEXT_LOCKED");

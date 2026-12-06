@@ -50,7 +50,10 @@ Server choice
 When the operation offers several servers, set server.url to the URL of
 the chosen server as written in the description. With one server, ob uses
 its variable defaults and asks nothing. Use server.variables to change
-them. ob show DOC sources/SRC shows the servers and their variables.
+them. ob show DOC sources/SRC prints the source with its embedded description.
+To see its top-level servers, use:
+  ob show DOC sources/SRC -F json | jq .data.document.servers
+A path or operation can declare its own servers.
 Set server.baseUrl alone to an absolute http or https URL without userinfo,
 query or fragment. It replaces the whole server URL, including its path.
 
@@ -118,6 +121,13 @@ that carried the call. On refusal, reason is the qualified reason code and
 class is its OA31-135 class when known. For a response failure, reason can be
 openbindings.openapi.malformed-json or
 openbindings.openapi.response-media-mismatch.
+On CONTEXT_REQUIRED, reason has the prefix openbindings.openapi. followed by
+missing (credentials needed), credential-origin (a needed credential was given
+under another origin), security-choice (choose among satisfied alternatives),
+security-not-offered (the supplied set is unavailable), server-choice (choose
+a server or its variables), server-base-url (supply a base URL), rejected
+(the service refused credentials) or anonymous-unauthorized (an anonymous 401).
+The challenge schema describes the context to supply.
 limit names a setting that stopped the call. For a request deadline, limit
 is request-deadline and limitSeconds gives its duration. clientCause gives
 the client's code and message, and reason for a known native failure.

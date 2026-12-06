@@ -110,11 +110,16 @@ impl DescriptionReader for Reader {
         let options = super::options();
         openbindings_openapi::check_description_yaml(input.bytes, &options.limits).map_err(
             |error| {
-                Error::usage(format!(
+                let problem = Error::usage(format!(
                     "cannot read {what}: {}",
                     text::visible(&error.to_string())
                 ))
-                .coded(format!("openbindings.openapi.{}", error.code()))
+                .coded(format!("openbindings.openapi.{}", error.code()));
+                if error.code() == "document-limit" {
+                    description_limit(problem)
+                } else {
+                    problem
+                }
             },
         )?;
         let description = parse(input.bytes, input.location, &options)
@@ -264,6 +269,11 @@ fn location_remedy(input: &DescriptionInput<'_>) -> String {
     format!("to record a different URL, {setup}use --location:\n    {add}")
 }
 
+fn description_limit(error: Error) -> Error {
+    error.hint(text::DOCUMENT_LIMIT_HINT)
+        .hint("to reduce the description's size, use another tool to extract the operations you need with their references and components")
+}
+
 /// A description past the kinds' document limit, refused before it is
 /// parsed, naming its size where the file or the response gave it.
 fn too_large(what: &str, size: Option<u64>, limit: usize) -> Error {
@@ -274,10 +284,10 @@ fn too_large(what: &str, size: Option<u64>, limit: usize) -> Error {
         ),
         None => format!("more than {} bytes", text::grouped(limit)),
     };
-    Error::usage(format!(
+    description_limit(Error::usage(format!(
         "{what} is {size}, over the {} bytes the OpenAPI kinds read; nothing was written",
         text::grouped(limit)
-    ))
+    )))
 }
 
 /// The description read as the kind reads it (OA31-012): JSON as JSON, else
@@ -461,7 +471,21 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         }
         _ => "it is not an OpenAPI description ob can read".into(),
     };
-    Error::usage(format!("cannot read {what}: {}{why}", at(diagnostic, read)))
+    let error = Error::usage(format!("cannot read {what}: {}{why}", at(diagnostic, read)));
+    if matches!(
+        diagnostic.reason(),
+        Some(DiagnosticReason::Limit {
+            kind: LimitKind::Nodes
+                | LimitKind::Depth
+                | LimitKind::DocumentBytes
+                | LimitKind::NormalizedBytes,
+            ..
+        })
+    ) {
+        description_limit(error)
+    } else {
+        error
+    }
 }
 
 /// Where the loader found what it reports, before what it found: `at line
@@ -568,7 +592,14 @@ fn data(description: &OpenApi, location: Option<&str>) -> Result<JsonValue> {
     }
     text.push('}');
     JsonValue::parse_owned_with_limits(text.into_bytes(), openbindings::JsonLimits::default())
-        .map_err(|e| Error::usage(format!("cannot hold the description as source data: {e}")))
+        .map_err(|e| {
+            let error = Error::usage(format!("cannot hold the description as source data: {e}"));
+            if matches!(e.code(), "node-limit" | "byte-limit" | "depth-limit") {
+                description_limit(error)
+            } else {
+                error
+            }
+        })
 }
 
 /// The warning for a location that holds a query, which the document

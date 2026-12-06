@@ -149,6 +149,11 @@ impl Native {
         let (outcome, dispatched) = match client {
             Ok(client) => {
                 let method = request.method();
+                if let Some(line) = crate::kinds::openapi_sending_notice(method.as_str(), &origin) {
+                    use std::io::Write;
+                    // Proceed with the call even when the diagnostic stream has closed.
+                    let _ = writeln!(crate::output::stderr(), "{line}");
+                }
                 let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
                 let dispatched = crate::kinds::dispatch_started(
                     &origin,
@@ -156,6 +161,7 @@ impl Native {
                     path,
                     CREDENTIALS,
                     crate::kinds::safe_openapi_method(method.as_str()),
+                    Some(crate::kinds::openapi_repeat_hint(method.as_str())),
                 );
                 let outcome = advanced::execute(&client, &request, cancellation).await;
                 (outcome, Some(dispatched))

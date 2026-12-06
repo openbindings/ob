@@ -86,6 +86,13 @@ fn context_and_schemes() {
         Some(&context.to_string()),
         0,
     );
+    let choice = call(&j, "choose", &["--preflight", "-Fjson"], 3);
+    let report: serde_json::Value =
+        serde_json::from_str(choice.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "openbindings.openapi.security-choice"
+    );
     let list = j.run(&["context", "list", DOC, "-F", "json"], 0).json();
     assert_eq!(
         list["contexts"][0]["context"]["credentials"][&service.url]["bear"],
@@ -419,7 +426,7 @@ fn elect_servers() {
     let help = j.run(&["help", "openapi"], 0);
     assert!(
         help.out
-            .contains("ob show DOC sources/SRC shows the servers and their variables")
+            .contains("ob show DOC sources/SRC -F json | jq .data.document.servers")
     );
     assert!(
         help.out
@@ -429,6 +436,11 @@ fn elect_servers() {
     let mut single = original.clone();
     single["sources"]["kiln"]["data"]["document"]["servers"] = json!([spec["servers"][0]]);
     j.file(DOC, single.to_string());
+    let source = j.run(&["show", DOC, "sources/kiln", "-Fjson"], 0).json();
+    assert_eq!(
+        source["data"]["document"]["servers"],
+        json!([spec["servers"][0]])
+    );
     let shown = j.run(&["show", DOC, "sources/kiln"], 0);
     assert!(
         shown.out.contains("variables") && shown.out.contains("red"),
@@ -439,7 +451,13 @@ fn elect_servers() {
     host.expect(Wire::new("GET", "/red/read", "*/*"), Reply::new(204, ""));
     call(&j, "read", &[], 0);
     j.file(DOC, original.to_string());
-    let pre = call(&j, "read", &["--preflight"], 3);
+    let pre = call(&j, "read", &["--preflight", "-Fjson"], 3);
+    let server_error: serde_json::Value =
+        serde_json::from_str(pre.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        server_error["diagnostic"]["reason"],
+        "openbindings.openapi.server-choice"
+    );
     pre.says(&[
         &format!("ob context set {DOC} kiln --operation read - stores the choice"),
         "lend it to other operations of this source that offer it",
@@ -513,6 +531,56 @@ fn elect_servers() {
 }
 
 #[test]
+#[ignore = "requires loopback origins for context-bound destinations"]
+fn a_copy_names_its_own_destination_before_an_unsafe_call() {
+    let j = Journey::new("call a copy without borrowing its source context", 2);
+    let declared = &j.servers[0];
+    let chosen = &j.servers[1];
+    add(
+        &j,
+        &api(
+            "3.1.0",
+            &declared.url,
+            json!({"/items":{"post":empty("write"),"get":empty("read")}}),
+        ),
+    );
+    let ctx = json!({"server":{"baseUrl":chosen.url}}).to_string();
+    j.input(&["context", "set", DOC, "kiln", "-"], Some(&ctx), 0);
+    j.file("copy.obi.json", j.obi().to_string());
+    j.file("context.json", &ctx);
+    let notice = format!(
+        "sending POST to {}, the description's server. No context is stored or given for source kiln in this document",
+        declared.url
+    );
+    declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+    let copied = j.run(&["invoke", "copy.obi.json", "write", "--no-input"], 0);
+    copied.says(&[&format!("using binding write.kiln\n{notice}")]);
+    declared.expect(Wire::new("GET", "/items", "*/*"), Reply::new(204, ""));
+    assert!(
+        !j.run(&["invoke", "copy.obi.json", "read"], 0)
+            .err
+            .contains("sending GET")
+    );
+    for args in [
+        vec![DOC, "write"],
+        vec!["copy.obi.json", "write", "--context", "@context.json"],
+    ] {
+        chosen.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+        assert!(
+            !j.run(&[&["invoke"][..], &args].concat(), 0)
+                .err
+                .contains("sending POST")
+        );
+    }
+    assert!(
+        !j.run(&["invoke", "copy.obi.json", "write", "--preflight"], 0)
+            .err
+            .contains("sending POST")
+    );
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires loopback sockets for credential redirects"]
 fn combined_credentials() {
     let mut j = Journey::new("follow redirects with a compound security requirement", 2);
@@ -562,6 +630,21 @@ fn combined_credentials() {
         serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["diagnostic"]["status"], 302);
     assert_eq!(report["diagnostic"]["redirectOrigin"], archive.url);
+    refused.says(&[
+        "if the publisher confirms the service moved there, refresh the source",
+        "set server.baseUrl to its new base URL",
+        "Credentials in context are specific to that origin",
+    ]);
+    api_host.expect(
+        start(),
+        Reply::new(307, "").field("Location", "mailto:user@example.com"),
+    );
+    let malformed = call(&j, "press", &[], 1);
+    malformed.says(&[
+        "OA31-113",
+        "the service needs to correct the redirect it sent",
+    ]);
+    assert!(!malformed.err.contains("set server.baseUrl"));
     assert!(
         report["message"]
             .as_str()

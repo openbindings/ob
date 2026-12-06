@@ -4095,7 +4095,8 @@ fn registration_refusals_and_usage_errors_read_as_every_command_does() {
         undetermined.starts_with("error: <stdin> is undetermined (OBI-01, ")
             && undetermined.ends_with(
                 "), so it cannot be registered (ERR_DOCUMENT_UNDETERMINED)\n\
-                 hint: ob validate '<delegate-obi>' lists the findings\n"
+                 hint: ob validate '<delegate-obi>' lists the findings\n\
+                 hint: ob help documents gives the limits\n"
             ),
         "{undetermined}"
     );

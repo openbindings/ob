@@ -1,6 +1,9 @@
 //! Text used in reports by both the CLI and its kind providers.
 use std::{borrow::Cow, fmt::Write};
 
+/// The help topic that gives ob's document admission limits.
+pub const DOCUMENT_LIMIT_HINT: &str = "ob help documents gives the limits";
+
 /// A URL without the parts that can hold a secret, as the fetcher gives a
 /// URL it refuses: its userinfo (`user:password@`), its query and its
 /// fragment, unescaped, for a report's exact string.

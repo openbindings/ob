@@ -243,6 +243,7 @@ pub(crate) enum Reason {
     },
     /// The origin's well-known path answered 404.
     NotPublished,
+    DocumentLimit,
     TimedOut,
     Other(Unread),
 }
@@ -298,6 +299,10 @@ impl From<Failure> for obi::Problem {
             },
             Reason::NotPublished => {
                 obi::Problem::new(Status::No, "ERR_NO_OBI_PUBLISHED", failure.message)
+            }
+            Reason::DocumentLimit => {
+                obi::unread(Unread::NotReadable, failure.status, failure.message)
+                    .hint(openbindings_cli::text::DOCUMENT_LIMIT_HINT.to_owned())
             }
             Reason::TimedOut => obi::unread(Unread::Deadline, failure.status, failure.message),
             Reason::Other(why) => obi::unread(why, failure.status, failure.message),
@@ -805,9 +810,13 @@ async fn body(
 /// words (STYLE S4).
 fn too_large(place: &str, purpose: Purpose) -> Failure {
     let passed = crate::findings::admission_limit("byte-limit").expect("the byte limit's code");
-    Failure::other(
+    Failure::new(
         purpose,
-        Unread::NotReadable,
+        if matches!(purpose, Purpose::Document) {
+            Reason::DocumentLimit
+        } else {
+            Reason::Other(Unread::NotReadable)
+        },
         format!("cannot read {place}: it {} {}", passed.passes, passed.limit),
     )
 }

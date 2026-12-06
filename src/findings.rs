@@ -286,6 +286,7 @@ pub(crate) fn unreadable(loaded: &Loaded, operand: &str) -> Problem {
         ),
     )
     .hint(format!("ob validate {operand} lists the findings"));
+    problem.hints.extend(loaded.limit_hint().map(str::to_owned));
     let shown = shown(loaded);
     for (line, _) in lines(&shown, &text::name(&loaded.name)).into_iter().take(3) {
         problem.details.push(line);

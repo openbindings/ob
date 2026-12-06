@@ -143,12 +143,12 @@ fn proof(
             ),
         ),
     };
-    Err(obi::Problem::new(status, code, message)
-        .hint(format!(
-            "ob validate {} lists the findings",
-            validate::operand(argument, operand.placeholder)
-        ))
-        .into())
+    let mut problem = obi::Problem::new(status, code, message).hint(format!(
+        "ob validate {} lists the findings",
+        validate::operand(argument, operand.placeholder)
+    ));
+    problem.hints.extend(loaded.limit_hint().map(str::to_owned));
+    Err(problem.into())
 }
 fn selected(args: &ArgMatches, side: &profile::Side) -> Result<BTreeSet<String>> {
     let (doc, file) = (&side.doc, side.argument.as_str());

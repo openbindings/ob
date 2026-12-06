@@ -120,8 +120,8 @@ pub struct Explanation {
     pub hints: Vec<String>,
     pub unreached: bool,
     pub service_answered: bool,
-    /// The kind's words for a challenge after a request it established was rejected.
-    pub request_rejected: Option<&'static str>,
+    /// The kind established that the request was rejected before this challenge.
+    pub request_rejected: bool,
     pub rejected: Option<Rejected>,
     /// The kind asked for a replacement for a value the context supplied.
     pub context_refused: bool,

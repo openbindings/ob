@@ -29,7 +29,7 @@ JSON value.
 With ob invoke -F json, read the last line of standard error for the
 failure report or, on success, a kind's note report when it gives one.
 A failure has formatVersion, code, message, mayHaveTakenEffect and
-binding when selected. details holds ob's detail lines when present.
+binding and source when selected. details holds ob's detail lines when present.
 A note report has formatVersion, binding and diagnostic. The diagnostic
 holds the note sentence and its facts, labelled with the kind. Warnings,
 progress and hints before the object stay text. See invoke-error.json
@@ -71,7 +71,8 @@ and a value problem's within the value, while an example value's line,
 column and offset give its place in the document. Text shows a pointer
 after at, and the root of a document or value as /, where JSON gives the
 pointer "". Text numbers the values of a run from 1 (input 1, input 2);
-JSON gives their index from 0.
+JSON gives their index from 0 in validation reports. Invoke errors give
+the value's position from 1.
 
 Successful edit reports from ob merge, ob bundle, ob source add and
 ob source pull include the RFC 6902 patch and the fields each command

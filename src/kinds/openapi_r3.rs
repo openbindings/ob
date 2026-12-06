@@ -6,7 +6,7 @@ mod input;
 mod response;
 pub(super) use response::ResponseFacts;
 pub use response::observe_openapi_response;
-pub use response::safe_method;
+pub use response::{repeat_hint, safe_method};
 mod validation;
 
 use super::{Exchange, KindFailure, Provider, ProviderError, Registry, Takes};
@@ -330,6 +330,16 @@ impl<T: BindingInvoker + 'static> BindingInvoker for Observed<T> {
     ) -> Self::Preflight<'_> {
         self.0.handle_preflight(request, control)
     }
+}
+
+/// Only the first request goes to the description's server. A redirect is a
+/// destination named by the responding service.
+pub fn sending_notice(method: &str, origin: &str) -> Option<String> {
+    let source = Exchange::take_unconfigured_source()?;
+    (!safe_method(method)).then(|| format!(
+        "sending {method} to {origin}, the description's server. No context is stored or given for source {} in this document",
+        crate::text::visible(&source)
+    ))
 }
 
 fn qualified(code: &str) -> String {

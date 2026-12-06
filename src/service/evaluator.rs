@@ -69,10 +69,11 @@ impl SchemaValidator for Validator {
         {
             let show = std::cell::OnceCell::new();
             describe_enums(problems, value, &|s| show.get_or_init(field_display)(s));
-            display.set(Some(crate::values::judged_output(
+            display.set(Some(crate::values::judged_with(
                 &result,
                 Some(value),
                 document,
+                crate::values::ProblemView::InvokeOutput,
             )));
         }
         result

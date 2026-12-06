@@ -881,7 +881,7 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         "with -F json one for each document it\ncould not check, carrying the error",
         "Otherwise, with -F json, standard output is exactly one\nJSON value.",
         "the root of a document or value as /, where JSON gives the\npointer \"\"",
-        "Text numbers the values of a run from 1 (input 1, input 2);\nJSON gives their index from 0.",
+        "Text numbers the values of a run from 1 (input 1, input 2);\nJSON gives their index from 0 in validation reports. Invoke errors give\nthe value's position from 1.",
     ] {
         assert!(output.contains(said), "{said}");
     }

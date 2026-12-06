@@ -50,6 +50,27 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         assert_eq!(report["mayHaveTakenEffect"], false);
         assert!(report.get("diagnostic").is_none());
     }
+    let mut relative = spec.clone();
+    relative["servers"] = json!([{"url":"/base"}]);
+    let mut doc = j.obi();
+    doc["sources"]["kiln"]["data"]["document"] = relative;
+    j.file("relative.obi.json", doc.to_string());
+    let base = j.run(
+        &[
+            "invoke",
+            "relative.obi.json",
+            "read",
+            "--preflight",
+            "-Fjson",
+            "--no-input",
+        ],
+        3,
+    );
+    let report: serde_json::Value = serde_json::from_str(base.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "openbindings.openapi.server-base-url"
+    );
     let wire = || Wire::new("GET", "/read", "*/*").field("x-key", SECRET);
     let missing = call(&j, "read", &["--frames", "-Fjson"], 3);
     let report: serde_json::Value =
@@ -59,7 +80,39 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert_eq!(report["challenge"], frame["error"]["data"]);
     assert!(report["challenge"]["schema"].is_object());
     assert!(report.get("contextRejected").is_none());
-    assert!(report.get("diagnostic").is_none());
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "openbindings.openapi.missing"
+    );
+    for (ctx, reason, lead) in [
+        (
+            json!({"security":["not-offered"]}),
+            "security-not-offered",
+            "needs different context",
+        ),
+        (
+            json!({"credentials":{"https://elsewhere.test":{"key":SECRET}}}),
+            "credential-origin",
+            "needs more context",
+        ),
+    ] {
+        j.file("other", ctx.to_string());
+        for preflight in [false, true] {
+            let mut args = vec!["-Fjson", "--context", "@other"];
+            if preflight {
+                args.push("--preflight");
+            }
+            let result = call(&j, "read", &args, 3);
+            let report: serde_json::Value =
+                serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+            assert_eq!(
+                report["diagnostic"]["reason"],
+                format!("openbindings.openapi.{reason}")
+            );
+            assert!(report["message"].as_str().unwrap().contains(lead));
+            assert!(report["challenge"].get("reason").is_none());
+        }
+    }
     let expired = || {
         Reply::new(401, format!("expired {SECRET}"))
             .field(
@@ -88,6 +141,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         ])
     );
     assert_eq!(d["bearerError"], "invalid_token");
+    assert_eq!(d["reason"], "openbindings.openapi.rejected");
     assert_eq!(error["contextRejected"], true);
     assert!(error["challenge"]["schema"].is_object());
     assert_eq!(error["mayHaveTakenEffect"], false);
@@ -100,7 +154,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     };
     host.expect(anonymous(), challenged());
     call(&j, "anonymous", &[], 3).says(&[
-        "needs more context",
+        "anonymous.kiln needs more context for kiln: The request was not authorized",
         "status 401",
         "WWW-Authenticate",
         "sign in",
@@ -112,6 +166,10 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert_eq!(report["diagnostic"]["status"], 401);
     assert_eq!(report["diagnostic"]["origin"], host.url);
     assert_eq!(report["diagnostic"]["request"], "GET /anonymous");
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "openbindings.openapi.anonymous-unauthorized"
+    );
     assert_eq!(
         report["diagnostic"]["wwwAuthenticate"],
         json!([r#"Bearer realm="kiln""#])
@@ -158,9 +216,8 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     host.expect(wire(), Reply::disconnect());
     let dropped = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
     dropped.says(&[
-        "no usable response arrived and the request may have reached the service",
-        "An idempotent method can be sent again",
-        "check the service's state first (RFC 9110 §9.2.2)",
+        "no usable response arrived",
+        "The request asked for no change and can be sent again.",
     ]);
     let error: serde_json::Value =
         serde_json::from_str(dropped.err.lines().last().unwrap()).unwrap();
@@ -181,7 +238,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     let cut = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
     cut.says(&[
         "the status arrived and reading the content failed",
-        "A safe read can be repeated",
+        "The request asked for no change and can be sent again.",
     ]);
     assert!(!cut.err.contains("may have taken effect"));
     let error: serde_json::Value = serde_json::from_str(cut.err.lines().last().unwrap()).unwrap();
@@ -211,6 +268,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             assert_eq!(report["formatVersion"], 1);
             assert_eq!(report["code"], "openbindings.openapi.status");
             assert_eq!(report["binding"], "read.kiln");
+            assert_eq!(report["source"], "kiln");
             assert!(report.get("status").is_none());
             let d = &report["diagnostic"];
             assert_eq!(d["kind"], KIND31);
@@ -475,7 +533,43 @@ fn respond_to_a_call() {
     assert_eq!(error["diagnostic"]["request"], "GET /kiln?label=<masked>");
     assert_eq!(error["mayHaveTakenEffect"], false);
     assert!(!timed.err.contains("may have taken effect"));
-    timed.says(&["nothing took effect"]);
+    timed.says(&[
+        "nothing took effect",
+        "a longer --timeout",
+        "The request asked for no change and can be sent again.",
+    ]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for uncertain requests"]
+fn repeat_advice_follows_the_request_method() {
+    let j = Journey::new("explain repeating an uncertain call", 1);
+    let host = &j.servers[0];
+    let methods = ["put", "delete", "post", "patch"];
+    let paths: serde_json::Map<_, _> = methods
+        .iter()
+        .map(|m| (format!("/{m}"), json!({(*m):empty(m)})))
+        .collect();
+    add(&j, &api("3.1.1", &host.url, paths.into()));
+    for method in methods {
+        for reply in [
+            Reply::disconnect(),
+            Reply::new(200, "x").advertised_length(12),
+        ] {
+            host.expect(
+                Wire::new(method.to_uppercase().as_str(), format!("/{method}"), "*/*"),
+                reply,
+            );
+            let result = call(&j, method, &[], 1);
+            result.says(&["may have taken effect"]);
+            if matches!(method, "put" | "delete") {
+                result.says(&["the same intended effect as sending it once"]);
+            } else {
+                result.says(&["Check the service's state before sending it again"]);
+            }
+        }
+    }
     j.finish();
 }
 
@@ -497,6 +591,29 @@ fn a_withheld_output_discloses_the_explanation_cap() {
     );
     let mut doc = j.obi();
     let strings = json!({"items":{"type":"string"}});
+    // Two nested failing choices on input. The text remains on the one
+    // closest path, while a program can distinguish every retained leaf.
+    doc["operations"]["values"]["input"] =
+        json!({"oneOf":[{"anyOf":[{"type":"string"},{"type":"boolean"}]},{"type":"null"}]});
+    j.file(DOC, doc.to_string());
+    let invalid_input = call(&j, "values", &["--input", "17", "-Fjson"], 3);
+    let error: serde_json::Value =
+        serde_json::from_str(invalid_input.err.lines().last().unwrap()).unwrap();
+    let problems = error["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 3);
+    assert_eq!(
+        problems[0]["alternatives"],
+        json!([
+            {"schema":"/operations/values/input/oneOf","index":0},
+            {"schema":"/operations/values/input/oneOf/0/anyOf","index":0}
+        ])
+    );
+    assert_eq!(problems[1]["alternatives"][1]["index"], 1);
+    assert_eq!(problems[2]["alternatives"][0]["index"], 1);
+    doc["operations"]["values"]
+        .as_object_mut()
+        .unwrap()
+        .remove("input");
     let counts = [
         (strings.clone(), 100, false),
         (strings.clone(), 101, true),
@@ -517,6 +634,7 @@ fn a_withheld_output_discloses_the_explanation_cap() {
         let result = call(&j, "values", &["-Fjson"], 1);
         let error: serde_json::Value =
             serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(error["value"], json!({"side":"output","position":1}));
         if incomplete {
             result.says(&["the problem list stopped at the evaluator's limit"]);
             assert_eq!(error["problemsComplete"], false);
@@ -530,7 +648,9 @@ fn a_withheld_output_discloses_the_explanation_cap() {
         }
         let problems = error["problems"].as_array().unwrap();
         if alternatives {
-            assert!(problems.len() < count);
+            assert_eq!(problems.len(), 99);
+            assert_eq!(problems[0]["alternatives"][0]["index"], 0);
+            assert_eq!(problems.last().unwrap()["alternatives"][0]["index"], 1);
         } else {
             assert_eq!(problems.len(), 100);
         }
@@ -589,6 +709,10 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
         ),
     ] {
         let report = call(&j, op, &["--input", input, "-Fjson"], 3);
+        let error: serde_json::Value =
+            serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+        assert_eq!(error["value"], json!({"side":"input","position":1}));
+        assert_eq!(error["source"], "kiln");
         report.says(&["nothing was sent", location, rule, "input leaves it out"]);
         assert!(!report.err.contains("did you mean id?"));
     }
@@ -1084,10 +1208,24 @@ fn incomplete_union_branches_do_not_win_by_showing_fewer_problems() {
                 error.get("problemsComplete").and_then(|v| v.as_bool()),
                 (!complete).then_some(false)
             );
+            let problems = error["problems"].as_array().unwrap();
+            assert_eq!(problems.len(), if complete { 3 } else { 99 });
             assert_eq!(
-                error["problems"].as_array().unwrap().len(),
-                if complete { 1 } else { 2 }
+                problems[0]["alternatives"],
+                json!([{"schema":format!("/operations/read/output/{keyword}"),"index":nearest}])
             );
+            let indexes = problems
+                .iter()
+                .map(|p| p["alternatives"][0]["index"].as_u64().unwrap())
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(indexes.len(), if complete { 2 } else { 64 });
+            host.expect(
+                Wire::new("GET", "/items", JSON),
+                json_reply(&json!({"a":-1,"b":-1})),
+            );
+            let text = call(&j, "read", &[], 1);
+            assert!(!text.err.contains(&format!("{keyword}/{}", 1 - nearest)));
+            text.says(&[&format!("{keyword}/{nearest}")]);
         }
     }
     j.finish();
