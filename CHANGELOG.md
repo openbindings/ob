@@ -288,6 +288,20 @@ and is not kept.
 - On a tie between failing `oneOf` alternatives, ob prefers a matching
   `const` or single-value `enum` property. Credential prompts preserve
   paragraph breaks and punctuation. A context dry run says “would store”.
+- Source pull refuses to keep bindings with missing targets, and checks fail
+  on them even if a keep record already exists. Checks suggest reviewing and
+  keeping unassessed bindings whose targets may still be used.
+- Pull and check suggest `--prefix` for operation and schema key collisions.
+  An occupied binding key also explains how to rename the existing binding,
+  including when that omission prevents pruning.
+- Pull and check count repeated omissions with no item name in one warning
+  when their status, rule and message match. The JSON pull report lists each
+  omission.
+- `ob show` and `ob validate` suggest `ob source add --from` for recognised
+  YAML descriptions.
+- A refresh no longer says it is unknown whether context is newly required
+  for a binding preflight expects to need nothing, such as one it adds from a
+  source without security.
 
 - An invocation that returns a value outside an enum shows the masked,
   bounded value and caps a long list of choices.

@@ -476,7 +476,7 @@ fn invalid_keeps_and_orphaned_records_are_located_and_atomic() {
         .remove("x-ob-pull");
     doc["sources"]["stockroom"]["data"]["document"]["paths"] = json!({});
     s.put_json("doc", &doc);
-    assert!(pull(&[keep]).code(2).stderr.contains("unmatched"));
+    assert!(pull(&[keep]).code(3).stderr.contains("target-absent"));
     doc["sources"]["stockroom"]["x-ob-pull"] =
         json!({"kept":{"browseLocation.stockroom":"previous"}});
     s.put_json("doc", &doc);

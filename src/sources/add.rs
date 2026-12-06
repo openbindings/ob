@@ -542,7 +542,9 @@ fn proposed_data(
 }
 /// The recognising kind's hint for giving this data as a description.
 fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<String> {
-    let recognised = provider.description_reader()?.recognise(data.text())?;
+    let recognised = provider
+        .description_reader()?
+        .recognise(crate::kinds::DescriptionText::Json(data.text()))?;
     let file = arg(m, "data").and_then(|data| data.strip_prefix('@'));
     let from = match (arg(m, "data"), file) {
         (_, Some(file)) => text::document_argument(file),

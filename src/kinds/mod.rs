@@ -171,10 +171,10 @@ impl Registry {
         readers
     }
 
-    pub fn recognise(&self, json: &str) -> Option<Recognised> {
+    pub fn recognise(&self, text: DescriptionText<'_>) -> Option<Recognised> {
         self.description_readers(None)
             .iter()
-            .find_map(|r| r.recognise(json))
+            .find_map(|r| r.recognise(text))
     }
 
     pub fn register(&mut self, provider: Provider) {

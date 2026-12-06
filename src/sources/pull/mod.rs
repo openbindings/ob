@@ -48,6 +48,7 @@ impl Row<'_> {
 struct Pulled {
     /// Original binding proposals with a keep record, by entry label and whether it matches.
     kept: BTreeMap<String, Comparison>,
+    missing_targets: BTreeMap<String, MissingTarget>,
     report: PullReport,
     selective_snapshot: Option<ConformantDocument>,
     additions: Additions,
@@ -76,6 +77,10 @@ struct Pulled {
     meets: Vec<bool>,
     /// The kind's schemas of the data the run may write.
     schemas: data::Schemas,
+}
+struct MissingTarget {
+    code: String,
+    message: String,
 }
 /// A titled alternative of the kind's source-data schema: its title, as
 /// the kind wrote it.
@@ -638,9 +643,14 @@ fn stage(
     let mut additions = Additions::select(&result, full.document(), m)?;
     let proposals = proposal::offered(&report, full.document());
     additions.find_unneeded(&report, full.document(), &proposals);
-    let kept = row
-        .records
-        .compare(pending, &report, &proposals, full.document())?;
+    let missing_targets = missing_targets(row, &report, &full, m);
+    let kept = row.records.compare(
+        pending,
+        &report,
+        &proposals,
+        full.document(),
+        &missing_targets,
+    )?;
     let selective_snapshot =
         if !proposals.is_empty() && !many(m, "apply").is_empty() && additions.has_unselected() {
             reserve(remaining, full.document().as_bytes().len())?;
@@ -650,6 +660,7 @@ fn stage(
         };
     Ok(Pulled {
         kept,
+        missing_targets,
         report,
         selective_snapshot,
         additions,
@@ -666,6 +677,55 @@ fn stage(
         dropped: vec![],
         pruned: vec![],
     })
+}
+
+/// An exhaustive pull can leave a missing target unassessed if it finds a
+/// replacement for the target but cannot repair the binding. Ask the kind
+/// about the binding as written before letting a keep record cover it.
+fn missing_targets(
+    row: &Row,
+    report: &PullReport,
+    document: &ConformantDocument,
+    m: &ArgMatches,
+) -> BTreeMap<String, MissingTarget> {
+    let Some(provider) = row.provider.filter(|_| report.exhaustive()) else {
+        return BTreeMap::new();
+    };
+    let hints = SourceCommands::new(one(m, "obi"), &row.key);
+    let absent = |code: &str, message: &str| {
+        row.explain(SourceFinding::Check { code, message }, &hints)
+            .target_absent
+    };
+    report
+        .existing()
+        .into_iter()
+        .flatten()
+        .filter(|e| e.status() != ExistingStatus::Current)
+        .filter_map(|entry| {
+            let ("bindings", key) = proposal::target(&entry) else {
+                return None;
+            };
+            let missing = match provider.check_binding(document, &key) {
+                crate::kinds::BindingCheck::Problem(problem)
+                    if absent(&problem.code, &problem.message) =>
+                {
+                    MissingTarget {
+                        code: problem.code,
+                        message: problem.message,
+                    }
+                }
+                _ => {
+                    let code = word(entry.reason_code()?);
+                    let message = word(entry.message()?);
+                    if !absent(&code, &message) {
+                        return None;
+                    }
+                    MissingTarget { code, message }
+                }
+            };
+            Some((format!("bindings/{key}"), missing))
+        })
+        .collect()
 }
 /// For each entry `report` omits, in its order, which schemas of the
 /// operation a conflict meets (`existing`, `operations/<key>`) the item
@@ -1240,9 +1300,15 @@ fn prune_refusal(row: &Row, report: &PullReport, m: &ArgMatches) -> Error {
             .as_deref(),
         ));
     }
+    let commands = SourceCommands::new(one(m, "obi"), &row.key);
     for loss in report.omitted().into_iter().flatten() {
         if loss.status() == OmittedStatus::ImplementationUnsupported {
             error = error.detail(report::omitted(&loss));
+            for hint in row.explain(SourceFinding::Omission(&loss), &commands).hints {
+                if !error.hints.contains(&hint) {
+                    error.hints.push(hint);
+                }
+            }
         }
     }
     error
@@ -1253,6 +1319,13 @@ fn kept_match<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a Comparison>
     } else {
         None
     }
+}
+fn missing_target<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a MissingTarget> {
+    let openbindings_source_pull::ExistingTarget::Binding(key) = e.target() else {
+        return None;
+    };
+    pull.missing_targets
+        .get(&format!("bindings/{}", key.as_str()?))
 }
 fn binding_judged_parts_current(entry: &ExistingEntry) -> bool {
     entry.judged_parts_current()
@@ -1276,6 +1349,9 @@ fn verdict(pull: &Pulled) -> Status {
     report.existing().into_iter().flatten().fold(
         if conflict { Status::No } else { Status::Done },
         |status, row| {
+            if missing_target(pull, &row).is_some() {
+                return status.and(Status::No);
+            }
             status.and(match row.status() {
                 ExistingStatus::Stale => match kept_match(pull, &row) {
                     Some(Comparison::Known(true)) => Status::Done,

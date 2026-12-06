@@ -177,11 +177,13 @@ fn hint(path: &str) -> String {
 
 /// The recognised description's hint when the input declares no OBI version.
 pub(crate) fn description_hint(input: &Loaded, argument: &str) -> Option<String> {
-    let doc = input.validation.document()?;
-    if declares_version(doc) {
-        return None;
-    }
-    let recognised = crate::installed_kinds::builtins().recognise(doc.value().text())?;
+    use crate::kinds::DescriptionText;
+    let text = match input.validation.document() {
+        Some(doc) if declares_version(doc) => return None,
+        Some(doc) => DescriptionText::Json(doc.value().text()),
+        None => DescriptionText::Unparsed(&input.text),
+    };
+    let recognised = crate::installed_kinds::builtins().recognise(text)?;
     let from = if crate::obi::is_url(argument) && text::public_url(argument) != argument {
         "'<url>'".into()
     } else {

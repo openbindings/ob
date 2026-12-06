@@ -19,7 +19,13 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         return Ok(Status::Done);
     }
     let input = source.loaded(path)?;
-    let doc = readable(&input, path)?;
+    let doc = readable(&input, path).map_err(|error| match error {
+        Error::Problem(mut problem) => {
+            problem.hints.extend(description_hint(&input, path));
+            Error::Problem(problem)
+        }
+        other => other,
+    })?;
     if let Some(warning) = diagnosis(&input, path) {
         warnings.warn(warning);
     }

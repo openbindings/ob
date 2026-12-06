@@ -186,7 +186,11 @@ pub(super) fn render(
                     .proposals
                     .iter()
                     .map(|q| q.label.as_str())
-                    .filter(|label| label.starts_with("bindings/") && !p.kept.contains_key(*label));
+                    .filter(|label| {
+                        label.starts_with("bindings/")
+                            && !p.kept.contains_key(*label)
+                            && !p.missing_targets.contains_key(*label)
+                    });
                 if let Some(first) = bindings.next() {
                     let entry = if bindings.next().is_some() {
                         "bindings/<key>"
@@ -199,6 +203,48 @@ pub(super) fn render(
                         text::shell(&row.key),
                     ));
                 }
+                let mut unassessed = p.report.existing().into_iter().flatten().filter_map(|e| {
+                    let (map, key) = proposal::target(&e);
+                    let needs_review = match kept_match(p, &e) {
+                        Some(Comparison::Observation(matches)) => !matches,
+                        _ => !binding_judged_parts_current(&e),
+                    };
+                    (e.status() == ExistingStatus::Unassessed
+                        && map == "bindings"
+                        && missing_target(p, &e).is_none()
+                        && needs_review)
+                        .then(|| format!("bindings/{key}"))
+                });
+                if let Some(first) = unassessed.next() {
+                    let entry = if unassessed.next().is_some() {
+                        "bindings/<key>"
+                    } else {
+                        &first
+                    };
+                    let command = hints.pull(&format!(" --keep={entry}"));
+                    notes.hint(format!(
+                        "after reviewing an unassessed binding, {command} records the pull's observation for later checks"
+                    ));
+                }
+            }
+            let mut key_collision = false;
+            for loss in latest(p).omitted().into_iter().flatten() {
+                for hint in row.explain(SourceFinding::Omission(&loss), &hints).hints {
+                    notes.hint(hint);
+                }
+                key_collision |= loss.status() == OmittedStatus::Conflict
+                    && loss
+                        .existing()
+                        .and_then(|name| name.as_str())
+                        .is_some_and(|label| {
+                            label.starts_with("operations/") || label.starts_with("schemas/")
+                        });
+            }
+            if key_collision {
+                let command = hints.pull(" --prefix '<prefix>'");
+                notes.hint(format!(
+                    "use --prefix to give source {key}'s new operations and schemas their own keys:\n    {command}"
+                ));
             }
             let shared: BTreeSet<_> = p
                 .proposals
@@ -208,7 +254,8 @@ pub(super) fn render(
                 .filter(|a| a.through.iter().any(|s| s != &row.key))
                 .map(|a| a.operation.as_str())
                 .collect();
-            if !shared.is_empty()
+            if !key_collision
+                && !shared.is_empty()
                 && added(p).iter().any(|(a, _)| {
                     a.reused() && a.operation().as_str().is_some_and(|op| shared.contains(op))
                 })
@@ -526,11 +573,25 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
             .existing()
             .into_iter()
             .flatten()
-            .filter(|e| binding_judged_parts_current(e) && kept_match(p, e).is_none())
+            .filter(|e| {
+                binding_judged_parts_current(e)
+                    && kept_match(p, e).is_none()
+                    && missing_target(p, e).is_none()
+            })
             .map(|entry| format!("bindings/{}", proposal::target(&entry).1))
             .collect();
         if !passed.is_empty() {
             fields.push(("passedUnassessed", strings(passed)));
+        }
+        if !p.missing_targets.is_empty() {
+            let missing = p.missing_targets.iter().map(|(entry, problem)| {
+                Json::Object(vec![
+                    ("entry", Json::string(entry)),
+                    ("code", Json::string(&problem.code)),
+                    ("message", Json::string(&problem.message)),
+                ])
+            });
+            fields.push(("missingTargets", Json::Array(missing.collect())));
         }
     }
     let kept: Vec<_> = kept_proposals(p)
@@ -794,7 +855,12 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
     {
         detail.push_str(&format!(" ({})", word(code)));
     }
-    if mode == Mode::Check && binding_judged_parts_current(e) && !p.kept.contains_key(&label) {
+    if let Some(problem) = p.missing_targets.get(&label) {
+        if e.reason_code().and_then(|code| code.as_str()) != Some(&problem.code) {
+            detail.push_str(&format!("; {} ({})", problem.message, problem.code));
+        }
+    } else if mode == Mode::Check && binding_judged_parts_current(e) && !p.kept.contains_key(&label)
+    {
         detail.push_str("; check passes for this binding");
     }
     let Some(matches) = p.kept.get(&label) else {
@@ -879,6 +945,7 @@ struct Totals {
     /// Whether an unmatched entry is something other than a binding.
     unmatched_other: bool,
     unassessed: usize,
+    unassessed_missing_targets: usize,
     conflicts: usize,
     /// For a check, the conflicts outside what the document binds, which
     /// fail nothing and are counted apart.
@@ -926,6 +993,11 @@ impl Totals {
                     self.unmatched += 1;
                     self.unmatched_other |= map != "bindings";
                 }
+                ExistingStatus::Unassessed
+                    if mode == Mode::Check && missing_target(p, &e).is_some() =>
+                {
+                    self.unassessed_missing_targets += 1;
+                }
                 ExistingStatus::Unassessed => match super::kept_match(p, &e) {
                     Some(Comparison::Observation(true)) => self.kept += 1,
                     Some(Comparison::Observation(false)) => self.stale += 1,
@@ -966,6 +1038,12 @@ impl Totals {
         let mut found = Vec::new();
         if mode == Mode::Check && self.stale > 0 {
             found.push(entries(self.stale, "stale"));
+        }
+        if mode == Mode::Check && self.unassessed_missing_targets > 0 {
+            found.push(format!(
+                "{} with a missing target",
+                count(self.unassessed_missing_targets, "binding")
+            ));
         }
         let unmatched = (self.unmatched > 0).then(|| {
             if self.unmatched_other {
@@ -1521,11 +1599,9 @@ fn warnings(
     let key = text::visible(&row.key);
     // What the pull left out, other than as a conflict, which is a row of
     // the report whose remedy is a next step; and what the additions lose.
-    // Each is one warning for each way it is said, in the order first met,
-    // naming each item below it: a large description says the same for
-    // hundreds of operations or bindings.
+    // Count omissions that say the same thing and list the items they name.
     let mut omissions = Alike::default();
-    for (i, loss) in latest(p).omitted().into_iter().flatten().enumerate() {
+    for loss in latest(p).omitted().into_iter().flatten() {
         if loss.status() == OmittedStatus::Conflict {
             continue;
         }
@@ -1534,20 +1610,18 @@ fn warnings(
             .map(|rule| format!(" under {}", text::visible(&word(rule))))
             .unwrap_or_default();
         let message = text::visible(&word(loss.message())).into_owned();
-        // One that names no item is said alone, in its place.
         let item = loss
             .item()
             .map(|item| text::visible(&word(item)).into_owned());
-        let alone = item.is_none().then_some(i);
-        omissions.add((loss.status().as_str(), rule, message, alone), item);
+        omissions.add((loss.status().as_str(), rule, message), item);
     }
-    for ((status, rule, message, _), items) in omissions.0 {
+    for ((status, rule, message), items) in omissions.0 {
         notes.warn(match items.as_slice() {
-            [] => Warning::new(format!("{key}: {status}{rule}: {message}")),
-            [item] => Warning::new(format!("{key}: {status} {item}{rule}: {message}")),
+            [None] => Warning::new(format!("{key}: {status}{rule}: {message}")),
+            [Some(item)] => Warning::new(format!("{key}: {status} {item}{rule}: {message}")),
             _ => alike(
                 format!("{key}: {status} {} items{rule}: {message}", items.len()),
-                items,
+                items.into_iter().flatten().collect(),
             ),
         });
     }
@@ -1667,21 +1741,21 @@ fn warnings(
 }
 /// Items a warning says the same of, by what it says, in the order first
 /// met: each way it is said, and the items in their order.
-struct Alike<S>(Vec<(S, Vec<String>)>);
+struct Alike<S>(Vec<(S, Vec<Option<String>>)>);
 impl<S> Default for Alike<S> {
     fn default() -> Self {
         Self(Vec::new())
     }
 }
 impl<S: PartialEq> Alike<S> {
-    fn add(&mut self, said: S, item: impl Into<Option<String>>) {
-        let item = item.into();
+    fn add(&mut self, said: S, item: Option<String>) {
         match self.0.iter_mut().find(|(alike, _)| *alike == said) {
-            Some((_, items)) => items.extend(item),
-            None => self.0.push((said, item.into_iter().collect())),
+            Some((_, items)) => items.push(item),
+            None => self.0.push((said, vec![item])),
         }
     }
 }
+
 /// One warning for items it says the same of: `message`, then each item,
 /// as many as text shows.
 fn alike(message: String, items: Vec<String>) -> Warning {

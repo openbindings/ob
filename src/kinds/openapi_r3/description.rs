@@ -9,8 +9,8 @@
 //! as `--data` gives it.
 use crate::{
     kinds::{
-        DescriptionError as Error, DescriptionHints, DescriptionInput, DescriptionReader, Ingested,
-        Recognised, Retrieval, SourceNote as Warning,
+        DescriptionError as Error, DescriptionHints, DescriptionInput, DescriptionReader,
+        DescriptionText, Ingested, Recognised, Retrieval, SourceNote as Warning,
     },
     text,
 };
@@ -27,9 +27,18 @@ type Result<T> = std::result::Result<T, Error>;
 pub(super) struct Reader;
 
 impl DescriptionReader for Reader {
-    fn recognise(&self, json: &str) -> Option<Recognised> {
+    fn recognise(&self, text: DescriptionText<'_>) -> Option<Recognised> {
+        let kind = match text {
+            DescriptionText::Json(json) => openbindings_openapi::kind_for(json),
+            DescriptionText::Unparsed(bytes) => {
+                let options = super::options();
+                openbindings_openapi::check_description_yaml(bytes, &options.limits).ok()?;
+                let description = parse(bytes, None, &options).ok()?;
+                openbindings_openapi::kind_for(description.root().raw())
+            }
+        }?;
         Some(Recognised {
-            kind: openbindings_openapi::kind_for(json)?,
+            kind,
             message: "it is an OpenAPI description, which a source of an OBI can stand for",
         })
     }
@@ -88,7 +97,7 @@ impl DescriptionReader for Reader {
         let description = parse(input.bytes, input.location, &options)
             .map_err(|d| unreadable(what, &d, input.bytes))?;
         let root = description.root();
-        let kind = match self.recognise(root.raw()) {
+        let kind = match self.recognise(DescriptionText::Json(root.raw())) {
             Some(recognised) => recognised.kind,
             None if root.get("openapi").is_none() && root.get("swagger").is_none() => {
                 return Ok(None);
