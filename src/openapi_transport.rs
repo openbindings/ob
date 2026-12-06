@@ -1,5 +1,5 @@
 use crate::{
-    kinds::{Bound, CONNECT_FAILED, Carried, Exchange, Hop, credential_parts, unconnected},
+    kinds::{Bound, CONNECT_FAILED, Carried, Exchange, Hop, credential_parts},
     network::{
         self,
         proxy::{self, Route},
@@ -146,30 +146,28 @@ impl Native {
             None => route.and_then(|route| self.client(route, limits, builder)),
         };
         let started = std::time::Instant::now();
-        let outcome = match client {
+        let (outcome, dispatched) = match client {
             Ok(client) => {
                 let method = request.method();
                 let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
-                let dispatched =
-                    crate::kinds::dispatch_started(&origin, method.as_str(), path, CREDENTIALS);
-                let safe = matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS" | "TRACE");
-                let outcome = advanced::execute(&client, &request, cancellation).await;
-                dispatched(
-                    outcome.dispatch() == DispatchEvidence::Dispatched
-                        && !unconnected(outcome.host_error_detail()),
-                    safe && outcome.status().is_some(),
+                let dispatched = crate::kinds::dispatch_started(
+                    &origin,
+                    method.as_str(),
+                    path,
+                    CREDENTIALS,
+                    crate::kinds::safe_openapi_method(method.as_str()),
                 );
-                outcome
+                let outcome = advanced::execute(&client, &request, cancellation).await;
+                (outcome, Some(dispatched))
             }
-            Err(failure) => unsent(failure, &cancellation),
+            Err(failure) => (unsent(failure, &cancellation), None),
         };
         let bound = limits.reached(&outcome, started.elapsed());
-        record_request(
-            &request,
-            &url,
-            hop(&request, origin, &outcome, bound, proxy),
-            &outcome,
-        );
+        let hop = hop(&request, origin, &outcome, bound, proxy);
+        if let Some(dispatched) = dispatched {
+            dispatched(hop.dispatched || hop.status.is_some());
+        }
+        record_request(&request, &url, hop, &outcome);
         outcome
     }
 }

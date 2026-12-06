@@ -158,6 +158,7 @@ fn transport_hint(
 ) {
     let hint = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
         Some("request dispatch failed") => Some("no usable response arrived and the request may have reached the service. An idempotent method can be sent again. Otherwise check the service's state first (RFC 9110 §9.2.2)".into()),
+        Some("response body delivery failed") if Exchange::response_facts().safe_method => Some("the status arrived and reading the content failed. A safe read can be repeated".into()),
         Some("response body delivery failed") => Some("the status arrived and reading the content failed, so the operation may have taken effect. A safe read can be repeated".into()),
         Some("connection refused") if exchange.hops.len() == 1 && exchange.hops[0].proxy.is_none() => {
             hints.and_then(CallHints::supplied_destination)
@@ -262,7 +263,7 @@ fn exchange_fields(exchange: &Exchange) -> Map<String, serde_json::Value> {
         }
         fields.insert("origin".into(), hop.origin.clone().into());
         if let Some(request) = &exchange.request {
-            fields.insert("request".into(), request.clone().into());
+            fields.insert("request".into(), request.full.clone().into());
         }
         if let Some(proxy) = &hop.proxy {
             fields.insert("proxy".into(), proxy.clone().into());

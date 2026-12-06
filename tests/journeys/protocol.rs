@@ -174,14 +174,16 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         error["diagnostic"]["clientCause"]["reason"],
         "request-dispatch-failed"
     );
+    assert_eq!(error["mayHaveTakenEffect"], false);
+    assert!(!dropped.err.contains("may have taken effect"));
 
     host.expect(wire(), Reply::new(200, "{}").advertised_length(20));
     let cut = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
     cut.says(&[
         "the status arrived and reading the content failed",
-        "the operation may have taken effect",
         "A safe read can be repeated",
     ]);
+    assert!(!cut.err.contains("may have taken effect"));
     let error: serde_json::Value = serde_json::from_str(cut.err.lines().last().unwrap()).unwrap();
     assert_eq!(
         error["diagnostic"]["clientCause"]["reason"],
@@ -471,7 +473,9 @@ fn respond_to_a_call() {
     assert_eq!(error["diagnostic"]["kind"], KIND31);
     assert_eq!(error["diagnostic"]["origin"], service.url);
     assert_eq!(error["diagnostic"]["request"], "GET /kiln?label=<masked>");
-    assert_eq!(error["mayHaveTakenEffect"], true);
+    assert_eq!(error["mayHaveTakenEffect"], false);
+    assert!(!timed.err.contains("may have taken effect"));
+    timed.says(&["nothing took effect"]);
     j.finish();
 }
 
@@ -908,6 +912,48 @@ fn only_an_unexpected_empty_success_gets_a_note() {
     j.finish();
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket and SIGTERM"]
+fn a_signal_reports_the_in_flight_request_and_its_origin() {
+    let mut j = Journey::new("terminate a call after the server receives it", 1);
+    let token = "private-request-value";
+    j.protect(&[token]);
+    let host = &j.servers[0];
+    let mut write = empty("write");
+    write["parameters"] = json!([{"in":"query","name":"label","schema":{"type":"string"}}]);
+    add(
+        &j,
+        &api("3.1.1", &host.url, json!({"/items":{"post":write}})),
+    );
+    host.expect(
+        Wire::new("POST", format!("/items?label={token}"), "*/*"),
+        Reply::new(204, "").delayed(Duration::from_secs(2)),
+    );
+    let input = json!({"label":token}).to_string();
+    let result = j.terminate_after(
+        &[
+            "invoke",
+            DOC,
+            "write",
+            "--no-input",
+            "--input",
+            &input,
+            "-Fjson",
+        ],
+        || host.has_received(),
+    );
+    result.says(&[&format!("POST /items?label=<masked> to {}", host.url)]);
+    let error: serde_json::Value =
+        serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["code"], "ERR_CANCELLED");
+    assert_eq!(error["mayHaveTakenEffect"], true);
+    assert_eq!(error["diagnostic"]["kind"], KIND31);
+    assert_eq!(error["diagnostic"]["origin"], host.url);
+    assert_eq!(error["diagnostic"]["request"], "POST /items?label=<masked>");
+    j.finish();
+}
+
 #[test]
 #[ignore = "requires loopback for the call that uses the binding's constant"]
 fn an_extra_input_member_names_the_constant_header() {
@@ -943,6 +989,52 @@ fn an_extra_input_member_names_the_constant_header() {
         Reply::new(204, ""),
     );
     call(&j, "read", &["--input", "{}"], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for an HTTP status diagnostic"]
+fn a_long_query_is_bounded_in_text_and_complete_in_json() {
+    let mut j = Journey::new("display a request with many query values", 1);
+    let value = "private-query-value";
+    j.protect(&[value]);
+    let host = &j.servers[0];
+    let names: Vec<_> = (0..40).map(|n| format!("member{n:02}")).collect();
+    let mut read = empty("read");
+    read["parameters"] = json!(
+        names
+            .iter()
+            .map(|name| { json!({"in":"query","name":name,"schema":{"type":"string"}}) })
+            .collect::<Vec<_>>()
+    );
+    add(&j, &api("3.1.1", &host.url, json!({"/items":{"get":read}})));
+    let input = serde_json::Value::Object(
+        names
+            .iter()
+            .map(|name| (name.clone(), json!(value)))
+            .collect(),
+    );
+    let query = |value| {
+        names
+            .iter()
+            .map(|n| format!("{n}={value}"))
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    host.expect(
+        Wire::new("GET", format!("/items?{}", query(value)), "*/*"),
+        Reply::new(404, ""),
+    );
+    let report = call(&j, "read", &["--input", &input.to_string(), "-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("member13=<masked>&... (26 query pairs omitted)"));
+    assert!(!message.contains("member14"));
+    assert_eq!(
+        error["diagnostic"]["request"],
+        format!("GET /items?{}", query("<masked>"))
+    );
     j.finish();
 }
 
@@ -998,5 +1090,41 @@ fn incomplete_union_branches_do_not_win_by_showing_fewer_problems() {
             );
         }
     }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback connection that ends during TLS setup"]
+fn a_completed_connection_failure_does_not_count_as_a_sent_write() {
+    use std::{io::Read, net::TcpListener, thread};
+
+    let j = Journey::new("use the client's completed connection evidence", 0);
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let origin = format!("https://{}", listener.local_addr().unwrap());
+    add(
+        &j,
+        &api("3.1.1", &origin, json!({"/items":{"post":empty("write")}})),
+    );
+    let worker = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut first = [0];
+        socket.read_exact(&mut first).unwrap();
+        assert_eq!(first[0], 22, "first byte of a TLS handshake");
+    });
+    let report = call(&j, "write", &["--timeout", "5s", "-Fjson"], 2);
+    worker.join().unwrap();
+    let error: serde_json::Value =
+        serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["mayHaveTakenEffect"], false);
+    assert_eq!(error["diagnostic"]["origin"], origin);
+    assert!(error["diagnostic"].get("request").is_none());
+    assert!(
+        error["diagnostic"]["clientCause"]["reason"]
+            .as_str()
+            .is_some_and(|reason| matches!(reason, "connection-or-tls" | "tls-establishment"))
+    );
     j.finish();
 }

@@ -211,6 +211,7 @@ pub(super) fn run(
                     };
                     let mut error = Error::new(status, "ERR_CANCELLED", message);
                     error.report.diagnostic = deadline.reprompt_diagnostic.take();
+                    deadline.describe_in_flight(&mut error);
                     Err(error)
                 }
                 _ = deadline.passed() => {
@@ -493,17 +494,7 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
         "ERR_CANCELLED",
         format!("the {given}deadline for the call passed{effect}"),
     );
-    if let (Some(kind), Some((origin, request))) = (
-        deadline.kind.borrow().as_ref(),
-        deadline.dispatches.in_flight(),
-    ) {
-        error.details.push(format!("{request} to {origin}"));
-        error.report.diagnostic = Some(serde_json::Map::from_iter([
-            ("kind".into(), kind.clone().into()),
-            ("origin".into(), origin.into()),
-            ("request".into(), request.into()),
-        ]));
-    }
+    deadline.describe_in_flight(&mut error);
     error
 }
 fn context_locked(deadline: &Deadline, given: &str) -> Error {
@@ -581,6 +572,21 @@ struct Deadline {
     dispatches: kinds::Dispatches,
 }
 impl Deadline {
+    fn describe_in_flight(&self, error: &mut Error) {
+        if let (Some(kind), Some((origin, request))) =
+            (self.kind.borrow().as_ref(), self.dispatches.in_flight())
+        {
+            error
+                .details
+                .push(format!("{} to {origin}", request.line()));
+            error.report.diagnostic = Some(serde_json::Map::from_iter([
+                ("kind".into(), kind.clone().into()),
+                ("origin".into(), origin.into()),
+                ("request".into(), request.full.into()),
+            ]));
+        }
+    }
+
     fn new(duration: Option<Duration>) -> Self {
         Self {
             end: Cell::new(duration.map(|d| Instant::now() + d)),
@@ -2507,7 +2513,12 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     error.code = "ERR_CANCELLED".into();
                     if advice.call.deadline.dispatches.any() {
                         error.status = 1;
-                        error.message.push_str("; ob cancelled the call, which may have taken effect");
+                        let effect = if advice.call.deadline.dispatches.may_have_taken_effect() {
+                            ", which may have taken effect"
+                        } else {
+                            "; nothing took effect"
+                        };
+                        error.message.push_str(&format!("; ob cancelled the call{effect}"));
                     } else {
                         error.status = 2;
                         error.message.push_str("; ob cancelled the call; nothing was sent");
@@ -2585,10 +2596,17 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 return Ok((Some(e), outputs));
             }
             _ => {
+                let effect = if advice.call.deadline.dispatches.any()
+                    && !advice.call.deadline.dispatches.may_have_taken_effect()
+                {
+                    ""
+                } else {
+                    TAKEN_EFFECT
+                };
                 return Err(Error::new(
                     1,
                     "ERR_TRANSPORT_CLOSED",
-                    format!("the call ended without a terminal frame{TAKEN_EFFECT}"),
+                    format!("the call ended without a terminal frame{effect}"),
                 ));
             }
         }
@@ -2614,6 +2632,12 @@ fn invalid_value(
     // The SDK withholds a failing input value, but the call had opened, and
     // what the binding did on opening is its kind's (help: Checks).
     let consequence = match failure.direction() {
+        Direction::Input
+            if advice.call.deadline.dispatches.any()
+                && !advice.call.deadline.dispatches.may_have_taken_effect() =>
+        {
+            " and was not sent"
+        }
         Direction::Input => " and was not sent; the call had opened, so it may have taken effect",
         Direction::Output
             if advice.call.deadline.dispatches.any()
@@ -2721,8 +2745,8 @@ mod tests {
         runtime().ok().unwrap().block_on(INVOKE_DEADLINE.scope(
             deadline.clone(),
             deadline.dispatches.observe(async {
-                let sent = kinds::dispatch_started("fixture", "write", "/value", "");
-                sent(true, false);
+                let sent = kinds::dispatch_started("fixture", "write", "/value", "", false);
+                sent(true);
                 let error = lock_time_left().unwrap_err();
                 assert_eq!(error.code, "ERR_CONTEXT_LOCKED");
                 assert_eq!(error.status, 1);

@@ -9,6 +9,7 @@ pub(in crate::kinds) struct ResponseFacts {
     pub(super) media_type: Option<String>,
     pub(super) unauthorized: Option<Unauthorized>,
     pub(super) authenticate: Vec<String>,
+    pub(super) safe_method: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
         authenticate: authenticate(outcome)
             .map(|value| shown(&String::from_utf8_lossy(value)))
             .collect(),
+        safe_method: safe_method(request.method().as_str()),
         media_type,
         empty_note: empty_note(request, outcome),
         insufficient_scope: (outcome.status() == Some(403)
@@ -79,6 +81,10 @@ fn unauthorized(outcome: &Outcome) -> Option<Unauthorized> {
         response: Box::new(response),
         invalid_token: bearer_error(authenticate(outcome), b"invalid_token"),
     })
+}
+
+pub fn safe_method(method: &str) -> bool {
+    matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE")
 }
 
 fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<EmptyNote> {

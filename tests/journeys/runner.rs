@@ -86,7 +86,7 @@ impl<S: LocalService> Journey<S> {
             .args(args)
             .env("COLUMNS", columns)
             .stdin(Stdio::null());
-        self.execute(command, args, 0, None)
+        self.execute(command, args, 0, None, |_| ())
     }
     pub fn input(&self, args: &[&str], input: Option<&str>, code: i32) -> Report {
         let mut command = Command::new(&self.binary);
@@ -95,7 +95,7 @@ impl<S: LocalService> Journey<S> {
         } else {
             Stdio::null()
         });
-        self.execute(command, args, code, input)
+        self.execute(command, args, code, input, |_| ())
     }
     #[cfg(unix)]
     pub fn terminal(&self, args: &[&str], steps: &[(&str, &str)], code: i32) -> Report {
@@ -122,7 +122,21 @@ impl<S: LocalService> Journey<S> {
                 "OB_SERVICE_TTY_STEPS",
                 serde_json::to_string(steps).unwrap(),
             );
-        self.execute(command, args, code, None)
+        self.execute(command, args, code, None, |_| ())
+    }
+
+    #[cfg(unix)]
+    pub fn terminate_after(&self, args: &[&str], ready: impl Fn() -> bool) -> Report {
+        let mut command = Command::new(&self.binary);
+        command.args(args).stdin(Stdio::null());
+        let mut signalled = false;
+        self.execute(command, args, 143, None, |child| {
+            if !signalled && ready() {
+                let pid = rustix::process::Pid::from_raw(child.id().try_into().unwrap()).unwrap();
+                rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+                signalled = true;
+            }
+        })
     }
 
     #[track_caller]
@@ -132,6 +146,7 @@ impl<S: LocalService> Journey<S> {
         args: &[&str],
         code: i32,
         input: Option<&str>,
+        mut while_running: impl FnMut(&std::process::Child),
     ) -> Report {
         let dir = self.work.path();
         command
@@ -182,6 +197,7 @@ impl<S: LocalService> Journey<S> {
                     masked(&format!("{args:?}"), &self.secrets)
                 );
             }
+            while_running(&child);
             thread::sleep(Duration::from_millis(5));
         };
         if let Some(writer) = writer

@@ -6,6 +6,7 @@ mod input;
 mod response;
 pub(super) use response::ResponseFacts;
 pub use response::observe_openapi_response;
+pub use response::safe_method;
 mod validation;
 
 use super::{Exchange, KindFailure, Provider, ProviderError, Registry, Takes};

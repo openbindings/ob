@@ -398,6 +398,17 @@ and is not kept.
 - Invoke names the OpenAPI rule that left a declared parameter out of the
   input when the caller supplies that member.
 - Withheld outputs report incomplete problem lists.
+- OpenAPI response diagnostics show masked `WWW-Authenticate` fields on every
+  reported response and preserve public security choices such as Basic and Bearer.
+- Invoke reports no possible effect for safe HTTP methods that lose a response
+  or are interrupted. Signal reports show the masked in-flight request and origin.
+- Invoke caps long masked HTTP queries in text and counts the omitted pairs.
+  The JSON diagnostic keeps the full masked request.
+- OpenAPI invoke and preflight refusals of class `unusable` point to the source
+  check. Input errors explain when the binding supplies a parameter as a constant.
+- The withheld-output comparison command keeps existing source context.
+- Invoke and validate use problem counts to rank union alternatives only when
+  the evaluator's problem list is complete.
 - Context listings put the member names last, without padding short rows
   to fit long ones. Storing OpenAPI context warns about non-canonical
   credentials keys, and invocation identifies a key it refuses.
