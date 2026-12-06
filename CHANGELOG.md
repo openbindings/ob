@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Stopped OpenAPI redirects name the next step for a credential-origin stop or a Location the service needs to correct.
+
 - OpenAPI transport failures and in-flight deadlines give a next step for the request method. A deadline also names --timeout.
 
 - OpenAPI help shows how to select the top-level servers from the embedded description.

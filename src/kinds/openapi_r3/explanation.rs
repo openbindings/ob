@@ -380,6 +380,15 @@ fn describe(
         }
         fields.insert("status".into(), response.status().into());
         fields.insert("origin".into(), response.origin().into());
+        // The pinned adapter ends a stopped redirect's diagnostic with its rule,
+        // including when Location has no origin that can be displayed.
+        if message.ends_with("(OA31-115).") {
+            explanation.hints.push("if the publisher confirms the service moved there, refresh the source or set server.baseUrl to its new base URL. Credentials in context are specific to that origin".into());
+        } else if message.ends_with("(OA31-113).") {
+            explanation
+                .hints
+                .push("the service needs to correct the redirect it sent".into());
+        }
         if let Some(origin) = response.redirect_origin() {
             fields.insert("redirectOrigin".into(), origin.into());
             explanation

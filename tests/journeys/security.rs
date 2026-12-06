@@ -567,6 +567,21 @@ fn combined_credentials() {
         serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["diagnostic"]["status"], 302);
     assert_eq!(report["diagnostic"]["redirectOrigin"], archive.url);
+    refused.says(&[
+        "if the publisher confirms the service moved there, refresh the source",
+        "set server.baseUrl to its new base URL",
+        "Credentials in context are specific to that origin",
+    ]);
+    api_host.expect(
+        start(),
+        Reply::new(307, "").field("Location", "mailto:user@example.com"),
+    );
+    let malformed = call(&j, "press", &[], 1);
+    malformed.says(&[
+        "OA31-113",
+        "the service needs to correct the redirect it sent",
+    ]);
+    assert!(!malformed.err.contains("set server.baseUrl"));
     assert!(
         report["message"]
             .as_str()
