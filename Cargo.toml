@@ -47,6 +47,7 @@ serde = { version = "1", features = ["derive"] }
 fluent-uri = "0.4.1"
 
 sha2 = "0.10.9"
+shlex = "2.0.1"
 
 base64 = "0.22"
 getrandom = "0.4"
