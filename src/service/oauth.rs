@@ -346,7 +346,10 @@ fn open_with(browser: Option<Command>, platform: Command) {
 }
 enum Reply {
     Ignore,
-    Denied,
+    Denied {
+        code: String,
+        description: Option<String>,
+    },
     Code(String),
 }
 fn read_callback(line: &str, grant: &Grant) -> Reply {
@@ -377,8 +380,11 @@ fn read_callback(line: &str, grant: &Grant) -> Reply {
     if single("state").as_deref() != Some(grant.state.as_str()) {
         return Reply::Ignore;
     }
-    if single("error").is_some() {
-        return Reply::Denied;
+    if let Some(code) = single("error") {
+        return Reply::Denied {
+            code,
+            description: single("error_description").filter(|text| !text.is_empty()),
+        };
     }
     single("code")
         .filter(|s| !s.is_empty())
@@ -466,7 +472,20 @@ async fn callback(listener: &TcpListener, grant: &Grant, authorization: Url) -> 
         let _ = socket.write_all(reply.as_bytes()).await;
         match outcome {
             Reply::Ignore => (),
-            Reply::Denied => return Err(refused("authorization was declined")),
+            Reply::Denied { code, description } => {
+                let shown = |text: &str| {
+                    super::quoted(
+                        &text
+                            .replace(&grant.state, "<masked>")
+                            .replace(&grant.verifier, "<masked>"),
+                    )
+                };
+                let mut message = format!("authorization was declined ({})", shown(&code));
+                if let Some(description) = description {
+                    message.push_str(&format!(": {}", shown(&description)));
+                }
+                return Err(refused(&message));
+            }
             Reply::Code(code) => return Ok(code),
         }
     }
@@ -675,10 +694,11 @@ mod tests {
         }
         assert!(matches!(
             read_callback(
-                "GET /callback?state=opaque-state&error=access_denied HTTP/1.1",
+                "GET /callback?state=opaque-state&error=access_denied&error_description=No%0Aconsent HTTP/1.1",
                 &grant
             ),
-            Reply::Denied
+            Reply::Denied { code, description: Some(description) }
+                if code == "access_denied" && description == "No\nconsent"
         ));
         assert!(
             matches!(read_callback("GET /callback?code=a%2Bb&state=opaque-state HTTP/1.1",&grant), Reply::Code(code) if code == "a+b")

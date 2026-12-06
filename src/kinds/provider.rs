@@ -9,7 +9,7 @@ use openbindings_kind_description::{
     KindDescription, KindDescriptor, KindSummary, SourceChecker,
 };
 use openbindings_source_pull::{PullFailure, PullOutcome, PullRequest, SourcePuller};
-use std::{borrow::Cow, future::Future, io, pin::Pin, rc::Rc};
+use std::{borrow::Cow, collections::BTreeMap, future::Future, io, pin::Pin, rc::Rc};
 
 // SDK roles have borrowed associated futures and cannot be made into trait
 // objects. Erase only the callables internally. The public boundary uses the
@@ -37,6 +37,9 @@ pub enum CallEnd<'a> {
 
 /// Commands available to the caller, rendered with the current document and context.
 pub trait CallHints {
+    fn context(&self) -> Option<&JsonValue> {
+        None
+    }
     fn destination(&self) -> Option<String>;
     fn check_source(&self) -> String;
     fn add_source(&self) -> Option<String>;
@@ -48,10 +51,22 @@ type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
 /// Given a binding's source data, the context an attempt carried and the
 /// answer ob gives the challenge after it, what the answer replaces.
 type Replaced = Rc<dyn Fn(Option<&JsonValue>, &JsonValue, &JsonValue) -> Option<String>>;
+type Narrowed = Rc<
+    dyn Fn(
+        Option<&JsonValue>,
+        &JsonValue,
+        &JsonValue,
+        &ContextChallenge,
+        Option<&JsonValue>,
+    ) -> Option<String>,
+>;
 /// Binding data a kind can explain regardless of its verdict. Each note
 /// identifies the value it describes within that data.
 type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
 type PublicChoice = fn(&str, JsonRef<'_>) -> Option<JsonValue>;
+type ContextWarnings = fn(&JsonValue) -> Vec<String>;
+type InputOmissions =
+    Rc<dyn Fn(&openbindings::Binding, &CancellationToken) -> BTreeMap<String, String>>;
 /// Why a delegate's operation cannot be called, None where it can.
 type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
 
@@ -99,6 +114,8 @@ pub struct Explanation {
     pub hints: Vec<String>,
     pub unreached: bool,
     pub service_answered: bool,
+    /// The kind's words for a challenge after a request it established was rejected.
+    pub request_rejected: Option<&'static str>,
     pub rejected: Option<Rejected>,
     pub note: Option<String>,
     /// Kind-specific facts. The provider labels these with its kind.
@@ -227,9 +244,11 @@ pub struct Provider {
     unrouted: Option<Unrouted>,
     destination: Option<(&'static str, &'static str)>,
     replaced: Option<Replaced>,
-    narrowed: Option<Replaced>,
+    narrowed: Option<Narrowed>,
     choices: &'static [&'static str],
     show_choice: Option<PublicChoice>,
+    context_warnings: Option<ContextWarnings>,
+    input_omissions: Option<InputOmissions>,
     preview: bool,
     one_value: bool,
     credentials_bound: bool,
@@ -342,6 +361,8 @@ impl Provider {
             narrowed: None,
             choices: &[],
             show_choice: None,
+            context_warnings: None,
+            input_omissions: None,
             preview: false,
             one_value: false,
             credentials_bound: false,
@@ -578,7 +599,7 @@ impl Provider {
 
     /// An explanation for an answer that narrows an election stored for the source.
     #[must_use]
-    pub(super) fn with_narrowed(mut self, narrowed: Replaced) -> Self {
+    pub(super) fn with_narrowed(mut self, narrowed: Narrowed) -> Self {
         self.narrowed = Some(narrowed);
         self
     }
@@ -588,8 +609,10 @@ impl Provider {
         source: Option<&JsonValue>,
         carried: &JsonValue,
         answer: &JsonValue,
+        challenge: &ContextChallenge,
+        operation_choice: Option<&JsonValue>,
     ) -> Option<String> {
-        self.narrowed.as_ref()?(source, carried, answer)
+        self.narrowed.as_ref()?(source, carried, answer, challenge, operation_choice)
     }
 
     /// The choice the context an attempt carried made, `carried`, that
@@ -745,6 +768,32 @@ impl Provider {
     pub fn origin(&self) -> &str {
         &self.origin
     }
+
+    pub(super) fn with_context_warnings(mut self, warnings: ContextWarnings) -> Self {
+        self.context_warnings = Some(warnings);
+        self
+    }
+
+    pub fn context_warnings(&self, value: &JsonValue) -> Vec<String> {
+        self.context_warnings
+            .map_or_else(Vec::new, |warnings| warnings(value))
+    }
+
+    pub(super) fn with_input_omissions(mut self, omissions: InputOmissions) -> Self {
+        self.input_omissions = Some(omissions);
+        self
+    }
+
+    pub fn input_omissions(
+        &self,
+        binding: &openbindings::Binding,
+        control: &CancellationToken,
+    ) -> BTreeMap<String, String> {
+        self.input_omissions
+            .as_ref()
+            .map_or_else(BTreeMap::new, |omissions| omissions(binding, control))
+    }
+
     pub fn descriptor(
         &self,
     ) -> &(impl KindDescriptor<Error = io::Error> + SourceChecker<Error = io::Error>) {

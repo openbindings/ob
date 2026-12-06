@@ -40,7 +40,7 @@
   },
   "$defs": {
     "context": {
-      "description": "Each member is masked unless its kind provides a public choice value. If the record cannot be matched to a source entry, every member is masked.",
+      "description": "Each member is masked unless its kind provides a public choice value. Member names whose URL userinfo was removed have a display label. If the record cannot be matched to a source entry, every member is masked.",
       "type": "object",
       "additionalProperties": {
         "anyOf": [
