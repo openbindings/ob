@@ -110,13 +110,21 @@ and is not kept.
 ### Changed
 
 - The built-in OpenAPI kinds use the round 6 SDK, adapter and client
-  (sdk#138, openapi#49 and openapi-client#108). Pull judges authored request
-  media and explains its choice among successful response media. A single
+  (sdk#138, openapi#49 and #50, and openapi-client#108). Pull judges authored
+  request media and explains its choice among successful response media. A single
   OA31-025 warning lists excluded webhooks by name, with the usual text
   limit. The JSON report keeps every named omission. Relative OAuth and
   OpenID Connect endpoints resolve against the elected API server. Invoke's
   JSON diagnostic gives the reason for malformed JSON and a response media
   mismatch.
+
+- Pull leaves `responseMedia` unset when one response offers several types
+  with the same projected output and reading. A broader authored selector
+  can match a declared type when their shared parameters agree. If a reply
+  differs only in its parameters, invoke suggests which constraints to keep.
+  Keys derived from a path use underscores between words separated by dots.
+  Keys taken from an operationId keep their dots. A shared schema reference
+  stays identifiable when another branch of the output was inlined.
 
 - Withheld OpenAPI output names the embedded comparison, the live comparison and how to keep an adapted binding.
 - Invoke offers transport recovery hints when a request receives no usable response, response content fails, context names a refused destination, or the context store is busy.

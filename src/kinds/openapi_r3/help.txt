@@ -60,6 +60,10 @@ to the source object. See 'ob help invoking' for how ob uses context.
 
 Requests
 
+Pull keeps dots in keys taken from an operationId, such as book.read.
+Dots separate words in keys built from the method and path. For example,
+GET /files/info.json gives get_files_info_json.
+
 These kinds take at most one input value and return at most one output
 value. The binding can take path, query, header, cookie and body from
 the input or map other input members to those parts.
@@ -82,6 +86,18 @@ a 10-second connection limit (including TLS) and a 32 MiB response body
 limit. ob names the request limit it detects in the error.
 
 Responses and invocation diagnostics
+
+When one success response offers several media types that produce the same
+output schema and are read the same way, pull leaves responseMedia unset.
+For example, an image binding can accept JPEG and PNG and return Base64.
+
+An authored responseMedia can be broader than a declared type. The
+declaration must cover its type and subtype, and parameters present in
+both must agree. For example, application/json can match a declaration of
+application/json; profile=v1. Pull proposes an output change if broadening
+the selector admits a different schema. If only the received parameters
+differ, the error suggests a selector that keeps the constraints the
+response met.
 
 By default, a 2xx response supplies its content as output. The binding's
 failure member can accept other statuses. A 401 can lead to a challenge
