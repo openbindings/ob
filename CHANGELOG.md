@@ -363,8 +363,7 @@ and is not kept.
   that the call may have taken effect.
 - Invoke names the OpenAPI rule that left a declared parameter out of the
   input when the caller supplies that member.
-- Withheld outputs report incomplete problem lists. The SDK shares the
-  explanation cap among failed alternatives.
+- Withheld outputs report incomplete problem lists.
 - Context listings put the member names last, without padding short rows
   to fit long ones. Storing OpenAPI context warns about non-canonical
   credentials keys, and invocation identifies a key it refuses.

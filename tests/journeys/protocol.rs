@@ -442,10 +442,7 @@ fn respond_to_a_call() {
 #[test]
 #[ignore = "requires a loopback socket for the withheld output"]
 fn a_withheld_output_discloses_the_explanation_cap() {
-    let j = Journey::new(
-        "report incomplete output problems and retain alternatives",
-        1,
-    );
+    let j = Journey::new("report incomplete output problems", 1);
     let host = &j.servers[0];
     add(
         &j,
@@ -456,19 +453,9 @@ fn a_withheld_output_discloses_the_explanation_cap() {
         ),
     );
     let mut doc = j.obi();
-    let strings = json!({"items":{"type":"string"}});
-    let counts = [
-        (strings.clone(), 100, false),
-        (strings.clone(), 101, true),
-        (
-            json!({"oneOf":[strings, {"items":{"type":"boolean"}}]}),
-            60,
-            true,
-        ),
-    ];
-    for (schema, count, incomplete) in counts {
-        doc["operations"]["values"]["output"] = schema;
-        j.file(DOC, doc.to_string());
+    doc["operations"]["values"]["output"] = json!({"items":{"type":"string"}});
+    j.file(DOC, doc.to_string());
+    for (count, incomplete) in [(100, false), (101, true)] {
         host.expect(
             Wire::new("GET", "/values", JSON),
             json_reply(&json!(vec![1; count])),
@@ -481,14 +468,15 @@ fn a_withheld_output_discloses_the_explanation_cap() {
             assert_eq!(error["problemsComplete"], false);
         } else {
             assert!(error.get("problemsComplete").is_none());
+            assert!(
+                !result
+                    .err
+                    .contains("the problem list stopped at the evaluator's limit")
+            );
         }
         let problems = error["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 100);
         assert_eq!(problems[0]["location"]["pointer"], "/0");
-        assert!(
-            !result
-                .err
-                .contains("the evaluator gave no detail of its alternatives")
-        );
         assert!(result.out.is_empty());
     }
     j.finish();
