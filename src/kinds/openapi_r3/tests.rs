@@ -203,11 +203,12 @@ fn a_replaced_election_names_only_what_the_description_declares() {
     );
     let answer = parse(r#"{"security":["bearer"],"credentials":{}}"#);
     let said = |source: &JsonValue, carried: &str, answer: &JsonValue| {
-        reelected(Some(source), &parse(carried), answer)
+        reelected(Some(source), &parse(carried), answer, false)
     };
     let named = "the security alternative bearer replaces key, which the context elected";
     let unnamed = "the security alternative bearer replaces the alternative the context elected";
     let key = r#"{"security":["key"]}"#;
+    assert!(reelected(Some(&embedded), &parse(key), &answer, true).is_none());
     assert_eq!(said(&embedded, key, &answer).as_deref(), Some(named));
     assert_eq!(said(&text, key, &answer).as_deref(), Some(named));
     assert_eq!(said(&yaml, key, &answer).as_deref(), Some(named));

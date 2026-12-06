@@ -116,6 +116,8 @@ and is not kept.
   which changes to a relied-on operation plain `--apply` holds.
 - Invoke and preflight say when the kind adapts a stored choice to an
   operation. The context help explains how a stored choice and an explicit
+- Invoke and preflight say when the kind narrows a stored security choice
+  for an operation. The context help explains how a stored choice and an explicit
   choice apply.
 
 - Browser sign-in uses the command in `BROWSER`. A `%s` argument placeholder

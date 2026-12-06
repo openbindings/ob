@@ -227,6 +227,7 @@ pub struct Provider {
     unrouted: Option<Unrouted>,
     destination: Option<(&'static str, &'static str)>,
     replaced: Option<Replaced>,
+    narrowed: Option<Replaced>,
     choices: &'static [&'static str],
     show_choice: Option<PublicChoice>,
     preview: bool,
@@ -338,6 +339,7 @@ impl Provider {
             unrouted: None,
             destination: None,
             replaced: None,
+            narrowed: None,
             choices: &[],
             show_choice: None,
             preview: false,
@@ -572,6 +574,22 @@ impl Provider {
     pub fn with_replaced(mut self, replaced: Replaced) -> Self {
         self.replaced = Some(replaced);
         self
+    }
+
+    /// An explanation for an answer that narrows an election stored for the source.
+    #[must_use]
+    pub(super) fn with_narrowed(mut self, narrowed: Replaced) -> Self {
+        self.narrowed = Some(narrowed);
+        self
+    }
+
+    pub fn narrowed(
+        &self,
+        source: Option<&JsonValue>,
+        carried: &JsonValue,
+        answer: &JsonValue,
+    ) -> Option<String> {
+        self.narrowed.as_ref()?(source, carried, answer)
     }
 
     /// The choice the context an attempt carried made, `carried`, that

@@ -157,10 +157,11 @@ key, its kind and its data, with absent data distinct from null. A
 source whose key, kind or data changes starts with no stored context,
 and its kind asks again for what it needs. A document read from standard
 input has no key and so no stored context. A binding gets only the context
-stored for its own source's entry. A stored choice adapts to the alternatives
-the operation offers, with an operation's own choice taking precedence; a kind reading a source for ob source
-add or ob source pull gets the source's. A source renamed, changed or
-removed in your editor leaves its record unused, never handed to another
+stored for its own source's entry. A stored choice can adapt to the
+alternatives an operation offers. A choice stored for that operation takes
+precedence. When ob checks or pulls the source, its kind gets the source
+object. A source renamed, changed or removed in your editor leaves its
+record unused, never handed to another
 entry: ob context list marks it stale, with the ob context remove command
 that removes it. When a document has nothing stored for a source, and one
 stale record for the same entry is kept under another path, as moving the
@@ -245,9 +246,10 @@ ob gives the source object to the kind when it checks or pulls the source.
 For a call, a choice stored for the operation takes precedence. A stored
 choice can adapt to the alternatives the operation offers. ob uses an
 explicit --context choice whole and refuses it if the operation does
-not offer it. Which members the object needs is what the last challenge's
-schema said: ob
-invoke --preflight prints it, ob source add and ob source pull print it
+not offer it.
+
+The last challenge's schema names the members to supply. ob invoke
+--preflight prints it, ob source add and ob source pull print it
 when they stop for want of context, and ob invoke, when it stops, gives
 the --preflight command and names what the stored object lacks. ob does
 not check the object against that schema here: the kind consumes it on the
@@ -258,8 +260,9 @@ With --operation, the object holds the choices for one operation of
 call, security and server for the built-in OpenAPI kinds, as an answer at
 a terminal stores them. It replaces the choices stored for that operation
 alone, and a binding of it gets them in place of the source object's; the
-source object stays available to every other operation's binding. Any other member, such as a credential, belongs to the source
-object, so ob refuses it (exit 2), as it refuses an empty object, a name
+source object stays available to every other operation's binding.
+Any other member, such as a credential, belongs to the source object, so
+ob refuses it (exit 2), as it refuses an empty object, a name
 that identifies no operation, an operation with no binding to <source>,
 and a kind that names no such choice.
 

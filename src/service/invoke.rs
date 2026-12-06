@@ -656,6 +656,7 @@ fn select<'a>(
         stored: Default::default(),
         candidates: Default::default(),
         replaced: Default::default(),
+        narrowed: Default::default(),
         asked: Default::default(),
         looked_elsewhere: Default::default(),
     })
@@ -1098,6 +1099,7 @@ struct Call<'a> {
     /// ob has said that an answer it gave from what it holds replaced a
     /// choice the context made.
     replaced: Cell<bool>,
+    narrowed: Cell<bool>,
     /// How many times ob has asked a person for context in this call.
     asked: Cell<usize>,
     /// ob has looked for context stored for this source's entry under
@@ -1553,7 +1555,7 @@ impl Call<'_> {
                     Some(moved) => Some(moved),
                     None => match self.unasked(ch, held) {
                         Unasked::Next(answer) => {
-                            self.say_replaced(context.as_ref(), &answer);
+                            self.say_replaced(context.as_ref(), &answer, false);
                             Some(held.answered(answer)?)
                         }
                         Unasked::Changes(place) => {
@@ -1737,18 +1739,31 @@ impl Call<'_> {
     }
     /// Say once when an answer ob gives without asking replaces a choice
     /// this attempt carried. The kind names the choice.
-    fn say_replaced(&self, carried: Option<&Context>, answer: &prompt::Answer) {
-        let Some(carried) = carried.filter(|_| !self.replaced.get()) else {
+    fn say_replaced(
+        &self,
+        carried: Option<&Context>,
+        answer: &prompt::Answer,
+        after_rejection: bool,
+    ) {
+        let said = if after_rejection {
+            &self.replaced
+        } else {
+            &self.narrowed
+        };
+        let Some(carried) = carried.filter(|_| !said.get()) else {
             return;
         };
         let source = self.binding.source().data();
-        let words = self.provider.replaced(
-            source.as_ref(),
-            carried.value().value(),
-            answer.value.value().value(),
-        );
+        let (was, now) = (carried.value().value(), answer.value.value().value());
+        let words = if after_rejection {
+            self.provider.replaced(source.as_ref(), was, now)
+        } else {
+            self.stored
+                .get()
+                .and_then(|_| self.provider.narrowed(source.as_ref(), was, now))
+        };
         if let Some(words) = words {
-            self.replaced.set(true);
+            said.set(true);
             self.warnings.warn(format!(
                 "ob answered the challenge of {} from the context it holds: {}",
                 text::visible(self.binding.key()),
@@ -1785,7 +1800,7 @@ impl Call<'_> {
         }
         let given = match self.unasked(ch, held) {
             Unasked::Next(answer) => {
-                self.say_replaced(context, &answer);
+                self.say_replaced(context, &answer, rejected.is_some());
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {

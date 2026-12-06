@@ -92,8 +92,8 @@ With ob invoke -F json, the diagnostic block's kind field names the kind
 that carried the call. On refusal, reason is the qualified reason code and
 class is its OA31-135 class when known. limit names a setting that stopped
 the call. For a request deadline, limit is request-deadline and limitSeconds
-gives its duration. clientCause gives the client's code and message, and reason for
-a known native failure.
+gives its duration. clientCause gives the client's code and message, and
+reason for a known native failure.
 
 origin names the last destination. request gives the method and masked
 path when sent. proxy, redirectedFrom and hostLimit identify the route
@@ -101,7 +101,7 @@ and any limit ob reached. A final response can give status, retryAfter
 as received, and redirectOrigin for a stopped redirect. content is the
 masked UTF-8 excerpt. mediaType gives its Content-Type when available.
 After credentials are rejected, status and schemes identify the response
-and the schemes the request carried. contentLength counts delivered bytes, including for
-non-text content. ob masks before cutting content at 1024 bytes and
-retryAfter at 64. When retryAfter is cut, retryAfterLength gives its
+and the schemes the request carried. contentLength counts delivered bytes,
+including for non-text content. ob masks before cutting content at 1024
+bytes and retryAfter at 64. When retryAfter is cut, retryAfterLength gives its
 original byte count.
