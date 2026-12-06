@@ -526,7 +526,7 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
             .existing()
             .into_iter()
             .flatten()
-            .filter(|e| only_unjudged_members(e) && kept_match(p, e).is_none())
+            .filter(|e| binding_judged_parts_current(e) && kept_match(p, e).is_none())
             .map(|entry| format!("bindings/{}", proposal::target(&entry).1))
             .collect();
         if !passed.is_empty() {
@@ -683,6 +683,12 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
         }
         for entry in existing.iter().filter(|e| e.status() == status) {
             rows.extend(existing_entry(p, entry, mode, bare_apply));
+            entry_notices(&mut rows, entry, "notice");
+        }
+    }
+    if let Some(after) = &p.after {
+        for entry in after.report.existing().into_iter().flatten() {
+            entry_notices(&mut rows, &entry, "notice after apply");
         }
     }
     let makes = if mode.written() { "added" } else { "would add" };
@@ -722,6 +728,18 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
         None => {}
     }
     rows
+}
+/// Keep notices with their source and entry, in the puller's words and order.
+fn entry_notices(rows: &mut Vec<Entry>, entry: &ExistingEntry, label: &'static str) {
+    let Some(notices) = entry.notices() else {
+        return;
+    };
+    let (map, key) = proposal::target(entry);
+    for notice in notices {
+        let message = word(notice.message());
+        let code = word(notice.code());
+        rows.push((label, format!("{map}/{key}: {message} ({code})")));
+    }
 }
 /// What a proposal changes: the kind's message for the entry when it gives
 /// one, otherwise what ob reads from the two values (describe).
@@ -776,7 +794,7 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
     {
         detail.push_str(&format!(" ({})", word(code)));
     }
-    if mode == Mode::Check && only_unjudged_members(e) && !p.kept.contains_key(&label) {
+    if mode == Mode::Check && binding_judged_parts_current(e) && !p.kept.contains_key(&label) {
         detail.push_str("; check passes for this binding");
     }
     let Some(matches) = p.kept.get(&label) else {

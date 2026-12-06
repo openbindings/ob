@@ -5,6 +5,60 @@ fn description(version: &str, paths: Value) -> Value {
 }
 
 #[test]
+fn built_in_pull_and_check_report_source_deprecation_without_editing() {
+    let s = Session::new();
+    let mut api = description(
+        "3.1.0",
+        json!({"/read":{"get":{"operationId":"read","responses":{"204":{"description":"Done"}}}}}),
+    );
+    s.put("doc", BASE);
+    s.put_json("api.json", &api);
+    s.ob(&[
+        "source", "add", "doc", "api", "--from", "api.json", "--pull",
+    ])
+    .code(0);
+    api["paths"]["/read"]["get"]["deprecated"] = json!(true);
+    s.put_json("api.json", &api);
+    s.ob(&[
+        "source",
+        "add",
+        "doc",
+        "api",
+        "--from",
+        "api.json",
+        "--replace",
+    ])
+    .code(0);
+    let before = s.text("doc");
+    for flags in [&[][..], &["--check"][..]] {
+        let args = [&["source", "pull", "doc", "api"][..], flags].concat();
+        let output = s.ob(&args).code(0);
+        let text = if flags.is_empty() {
+            output.stderr
+        } else {
+            output.stdout
+        };
+        assert!(text.contains("api   local.openapi-3.1.r3"));
+        assert!(text.contains("notice      bindings/read.api: The source marks GET /read deprecated. (openbindings.openapi.deprecated-operation)"), "{text}");
+        let reply = s.ob(&[args.as_slice(), &["-F", "json"]].concat()).code(0);
+        let report: Value = serde_json::from_str(&reply.stdout).unwrap();
+        let source = &report["sources"][0];
+        assert_eq!(source["source"], "api");
+        assert_eq!(
+            source["report"]["existing"],
+            json!([{
+                "binding":"read.api","status":"current","notices":[{
+                    "code":"openbindings.openapi.deprecated-operation",
+                    "message":"The source marks GET /read deprecated.",
+                    "details":{"path":"/read","method":"get"}
+                }]
+            }])
+        );
+        assert_eq!(s.text("doc"), before);
+    }
+}
+
+#[test]
 fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
     let s = Session::new();
     let first = json!({"url":"https://one.example.test"});

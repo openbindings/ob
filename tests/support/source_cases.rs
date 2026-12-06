@@ -1134,10 +1134,92 @@ fn a_check_that_reads_no_source_says_it_checked_nothing() {
     );
 }
 #[test]
+fn check_reads_the_delegates_assurance_on_an_unassessed_binding() {
+    let s = Session::new();
+    for (assured, reason, exit) in [
+        (true, "delegate.opaque-member", 0),
+        (false, "openbindings.openapi.only-unjudged-members", 4),
+    ] {
+        let mut entry = json!({"binding":"b","status":"unassessed","reasonCode":reason,"message":"One member is opaque."});
+        if assured {
+            entry["judgedPartsCurrent"] = json!(true);
+        }
+        s.put_result(
+            json!({"added":[],"exhaustive":true,"existing":[entry]}),
+            json!({}),
+        );
+        let mut doc = s.doc();
+        doc["sources"]["s"]["kind"] = json!("delegate@1");
+        s.put("doc", &doc.to_string());
+        let text = s.cmd(&["pull", "doc", "s", "--check"]).code(exit).stdout;
+        assert!(text.contains(reason));
+        assert_eq!(text.contains("check passes for this binding"), assured);
+        let json = s
+            .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+            .code(exit)
+            .json();
+        let source = &json["sources"][0];
+        assert_eq!(source["provider"], "d_test");
+        assert_eq!(source["report"]["existing"][0], entry);
+        assert_eq!(
+            source.get("passedUnassessed"),
+            assured.then_some(&json!(["bindings/b"]))
+        );
+    }
+}
+
+#[test]
+fn pull_and_check_print_each_delegate_notice_on_a_current_binding() {
+    let s = Session::new();
+    let notices = json!([
+        {"code":"delegate.fact","message":"First source fact.","details":{"target":"alpha"}},
+        {"code":"delegate.other","message":"Another source fact."}
+    ]);
+    let entry = json!({"binding":"b","status":"current","notices":notices});
+    s.put_result(
+        json!({"exhaustive":true,"added":[],"existing":[entry]}),
+        json!({}),
+    );
+    let mut doc = s.doc();
+    doc["sources"]["s"]["kind"] = json!("delegate@1");
+    s.put("doc", &doc.to_string());
+    for flags in [&[][..], &["--check"][..]] {
+        let args = [&["pull", "doc", "s"][..], flags].concat();
+        let output = s.cmd(&args).code(0);
+        let text = if flags.is_empty() {
+            output.stderr
+        } else {
+            output.stdout
+        };
+        assert!(text.contains("s   delegate@1   read in full, through delegate d_test"));
+        let lines: Vec<_> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("notice"))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "notice      bindings/b: First source fact. (delegate.fact)",
+                "notice      bindings/b: Another source fact. (delegate.other)",
+            ]
+        );
+        let json = s
+            .cmd(&[args.as_slice(), &["-F", "json"]].concat())
+            .code(0)
+            .json();
+        let source = &json["sources"][0];
+        assert_eq!(source["source"], "s");
+        assert_eq!(source["report"]["existing"], json!([entry]));
+        assert_eq!(source["appliedProposals"], json!([]));
+        assert_eq!(s.text("doc"), doc.to_string());
+    }
+}
+
+#[test]
 fn changed_observations_fail_a_kept_binding() {
     let s = Session::new();
-    let entry =
-        json!({"binding":"b","status":"unassessed","reasonCode":"limit","message":"not read"});
+    let entry = json!({"binding":"b","status":"unassessed","reasonCode":"limit","message":"not read","judgedPartsCurrent":true});
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[entry]}),
         json!({}),
