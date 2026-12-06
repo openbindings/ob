@@ -367,11 +367,35 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
         "using binding createTask.http\n",
     );
     d.invoke(&["createTask","--binding","createTask.htp","--input",input]).exact(2,"","error: createTask has no binding named \"createTask.htp\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean createTask.http?\n");
+    let json_error = |args: &[&str]| -> serde_json::Value {
+        let result = d.invoke(&[args, &["-Fjson"]].concat());
+        serde_json::from_str(result.err.lines().last().unwrap()).unwrap()
+    };
+    let invalid = json_error(&["createTask", "--input", r#"{"title":5}"#]);
+    assert_eq!(
+        invalid["problems"],
+        serde_json::json!([{
+            "location":{"pointer":"/title","line":1,"column":10,"offset":9},
+            "code":"type", "message":"5 is not a string"
+        }])
+    );
+    assert_eq!(invalid["problems"][0]["location"]["pointer"], "/title");
+    assert_eq!(
+        json_error(&["createTask", "--binding", "createTask.htp"])["suggestion"],
+        "createTask.http"
+    );
+    assert_eq!(json_error(&["creatTask"])["suggestion"], "createTask");
     // Several bindings through the source named: ob lists them and stops.
     let mut doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(d.path("tasks.obi.json")).unwrap()).unwrap();
     doc["bindings"]["createTask.http2"] = doc["bindings"]["createTask.http"].clone();
     fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    let candidates = serde_json::json!(["createTask.http", "createTask.http2"]);
+    assert_eq!(json_error(&["createTask"])["candidates"], candidates);
+    assert_eq!(
+        json_error(&["createTask", "--binding", "httpApi"])["candidates"],
+        candidates
+    );
     d.invoke(&["createTask", "--binding", "httpApi", "--input", input]).exact(
         3,
         "",

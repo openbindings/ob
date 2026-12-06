@@ -42,6 +42,15 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         assert_eq!(report["mayHaveTakenEffect"], false);
     }
     let wire = || Wire::new("GET", "/read", "*/*").field("x-key", SECRET);
+    let missing = call(&j, "read", &["--frames", "-Fjson"], 3);
+    let report: serde_json::Value =
+        serde_json::from_str(missing.err.lines().last().unwrap()).unwrap();
+    let frame: serde_json::Value =
+        serde_json::from_str(missing.out.lines().last().unwrap()).unwrap();
+    assert_eq!(report["challenge"], frame["error"]["data"]);
+    assert!(report["challenge"]["schema"].is_object());
+    assert!(report.get("rejected").is_none());
+    assert!(report.get("diagnostic").is_none());
     host.expect(wire(), Reply::new(401, "expired"));
     let rejected = call(&j, "read", &["--context", "@ctx", "-Fjson"], 3);
     let error: serde_json::Value =
@@ -52,6 +61,9 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert_eq!(d["request"], "GET /read");
     assert_eq!(d["origin"], host.url);
     assert_eq!(d["status"], 401);
+    assert_eq!(d["schemes"], json!(["key"]));
+    assert_eq!(error["rejected"], true);
+    assert!(error["challenge"]["schema"].is_object());
 
     host.expect(wire(), Reply::disconnect());
     let dropped = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
@@ -96,6 +108,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             assert_eq!(d["origin"], host.url);
             assert_eq!(d["status"], 503);
             assert_eq!(d["retryAfter"], "120");
+            assert!(d.get("mediaType").is_none());
             assert_eq!(d["content"], format!("{}<masked>", "x".repeat(1020)));
             assert_eq!(d["contentLength"], content.len());
         }
@@ -121,13 +134,16 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     }
     host.expect(
         Wire::new("GET", "/read", "*/*").field("x-key", SECRET),
-        Reply::new(503, "first\u{2028}last".as_bytes()).field("Retry-After", SECRET),
+        Reply::new(503, "first\u{2028}last".as_bytes())
+            .field("Retry-After", SECRET)
+            .field("Content-Type", "text/plain"),
     );
     let result = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
     assert!(!result.err.contains('\u{2028}'));
     let report: serde_json::Value =
         serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["diagnostic"]["retryAfter"], "<masked>");
+    assert_eq!(report["diagnostic"]["mediaType"], "text/plain");
     assert_eq!(report["diagnostic"]["content"], "first\u{2028}last");
 
     // An unused loopback port exercises the native client and ob's reachability decision.
@@ -413,6 +429,8 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
     let d = &error["diagnostic"];
     assert_eq!(error["code"], "ERR_OPERATION_VALIDATION_FAILED");
+    assert_eq!(error["problems"][0]["location"]["pointer"], "");
+    assert!(error["problems"][0]["code"].is_string());
     assert_eq!(d["kind"], KIND31);
     assert_eq!(d["origin"], end.url);
     assert_eq!(d["redirectedFrom"], start.url);

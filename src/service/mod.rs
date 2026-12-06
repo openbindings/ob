@@ -113,6 +113,11 @@ struct ReportFacts {
     binding: Option<String>,
     may_have_taken_effect: Option<bool>,
     diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
+    rejected: bool,
+    challenge: Option<openbindings::JsonValue>,
+    problems: Vec<crate::json::Json>,
+    candidates: Vec<String>,
+    suggestion: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -125,6 +130,16 @@ struct InvokeErrorReport<'a> {
     binding: Option<&'a str>,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     details: &'a [String],
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    rejected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    challenge: Option<Box<serde_json::value::RawValue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problems: Option<Box<serde_json::value::RawValue>>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    candidates: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suggestion: Option<&'a str>,
     may_have_taken_effect: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     diagnostic: Option<&'a serde_json::Map<String, serde_json::Value>>,
@@ -213,7 +228,27 @@ impl Error {
             } else {
                 &self.code
             };
+            let raw =
+                |text: &str| serde_json::value::RawValue::from_string(carrier(text).into_owned());
+            let problems = if self.report.problems.is_empty() {
+                None
+            } else {
+                let problems = crate::json::Json::Array(self.report.problems);
+                Some(serde_json::value::RawValue::from_string(
+                    problems.compact(),
+                )?)
+            };
             let report = InvokeErrorReport {
+                rejected: self.report.rejected,
+                challenge: self
+                    .report
+                    .challenge
+                    .as_ref()
+                    .map(|ch| raw(ch.text()))
+                    .transpose()?,
+                problems,
+                candidates: &self.report.candidates,
+                suggestion: self.report.suggestion.as_deref(),
                 format_version: 1,
                 details: &details,
                 code,
@@ -252,11 +287,13 @@ impl From<crate::error::Error> for Error {
 /// ERR_DOCUMENT_UNREADABLE there, as in validate's report.
 impl From<Problem> for Error {
     fn from(p: Problem) -> Self {
-        Self {
+        let mut error = Self {
             details: p.details,
             hints: p.hints,
             ..Self::new(p.status.code(), p.code, p.message)
-        }
+        };
+        error.report.suggestion = p.suggestion;
+        error
     }
 }
 impl From<crate::values::Unread> for Error {

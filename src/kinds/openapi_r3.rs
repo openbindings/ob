@@ -2,6 +2,9 @@
 mod description;
 mod explanation;
 mod findings;
+mod response;
+pub(super) use response::ResponseFacts;
+pub use response::observe_openapi_response;
 mod validation;
 
 use super::{Exchange, KindFailure, Provider, ProviderError, Registry, Takes};

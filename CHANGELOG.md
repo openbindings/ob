@@ -16,6 +16,11 @@ and is not kept.
 
 ### Added
 
+- Invoke's JSON error report carries the challenge, whether supplied context
+  was rejected, located value-check problems, candidate bindings and a
+  suggested name when available. The OpenAPI diagnostic identifies the request
+  deadline, the content's media type and the schemes of rejected credentials.
+
 - `ob validate --kinds` warns at each OpenAPI output map entry that names a
   header the response view always omits. The warning preserves the binding's
   verdict.

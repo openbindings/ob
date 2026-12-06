@@ -41,6 +41,14 @@ pub(super) fn explain<T: Transport>(
                 explanation.diagnostic = Some(exchange_fields(&exchange));
             }
             if explanation.rejected.is_some() {
+                if let (Some(fields), Some(hop)) =
+                    (&mut explanation.diagnostic, exchange.rejected())
+                {
+                    fields.insert(
+                        "schemes".into(),
+                        hop.credentials.iter().map(|c| c.scheme.as_str()).collect(),
+                    );
+                }
                 explanation.details.extend(explanation.note.clone());
             }
             explanation
@@ -97,6 +105,10 @@ fn exchange_fields(exchange: &Exchange) -> Map<String, serde_json::Value> {
             fields.insert("redirectedFrom".into(), first.origin.clone().into());
         }
         if let Some(bound) = hop.bound {
+            if let crate::kinds::Bound::Request(deadline) = bound {
+                fields.insert("limit".into(), "request-deadline".into());
+                fields.insert("limitSeconds".into(), deadline.as_secs_f64().into());
+            }
             fields.insert("hostLimit".into(), bound.words(hop.status.is_some()).into());
         }
     }
@@ -195,6 +207,9 @@ fn describe(
                 }
             }
             if let Some(content) = &d.content {
+                if let Some(media) = Exchange::response_facts().media_type {
+                    fields.insert("mediaType".into(), media.into());
+                }
                 if let Content::Text(shown) = content {
                     fields.insert("content".into(), shown.text.clone().into());
                 }
@@ -218,4 +233,38 @@ fn describe(
 pub fn embedding_hint(location: &str, add: impl FnOnce(&str) -> String) -> String {
     let command = add(&format!(" --from {location}"));
     format!("--from fetches the description at the location and embeds it:\n    {command}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kinds::{Bound, Hop};
+    use std::time::Duration;
+
+    #[test]
+    fn only_a_request_deadline_sets_the_host_deadline_fields() {
+        for bound in [None, Some(Bound::Request(Duration::from_secs(30)))] {
+            let exchange = Exchange {
+                hops: vec![Hop {
+                    origin: "https://api.test".into(),
+                    status: None,
+                    dispatched: true,
+                    failure: None,
+                    bound,
+                    credentials: vec![],
+                    proxy: None,
+                }],
+                ..Default::default()
+            };
+            let fields = exchange_fields(&exchange);
+            assert_eq!(
+                fields.get("limit"),
+                bound.map(|_| json!("request-deadline")).as_ref()
+            );
+            assert_eq!(
+                fields.get("limitSeconds"),
+                bound.map(|_| json!(30.0)).as_ref()
+            );
+        }
+    }
 }

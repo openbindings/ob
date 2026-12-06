@@ -158,24 +158,27 @@ fn check(schema: &Side, value: &JsonValue, name: &str, operation: &Operation) ->
     );
     err.hints
         .extend(values::scalar_hint(&outcome, "input", operation.key()));
-    err.details = details(outcome);
+    err.details = details(outcome, &mut err.report);
     Err(err)
 }
 /// The lines under a value's error: each problem at its place in the value,
 /// or why no verdict was given.
-pub(super) fn details(outcome: Outcome) -> Vec<String> {
+pub(super) fn details(outcome: Outcome, report: &mut ReportFacts) -> Vec<String> {
     match outcome {
-        Outcome::Fails(problems) => problems
-            .iter()
-            .map(|p| {
-                format!(
-                    "at {}: {}: {}",
-                    text::at(&p.pointer),
-                    text::visible(&p.keyword),
-                    text::visible(&p.message)
-                )
-            })
-            .collect(),
+        Outcome::Fails(problems) => {
+            report.problems = problems.iter().map(values::Problem::report).collect();
+            problems
+                .iter()
+                .map(|p| {
+                    format!(
+                        "at {}: {}: {}",
+                        text::at(&p.pointer),
+                        text::visible(&p.keyword),
+                        text::visible(&p.message)
+                    )
+                })
+                .collect()
+        }
         Outcome::Undefined { code, message } | Outcome::NoVerdict { code, message, .. } => {
             vec![format!(
                 "{}: {}",

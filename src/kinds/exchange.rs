@@ -68,6 +68,7 @@ pub fn field_display() -> impl Fn(&str) -> String {
 
 struct Record {
     exchange: RefCell<Exchange>,
+    response: RefCell<super::openapi_r3::ResponseFacts>,
     may_ask: bool,
     /// The context the call carried, which a request's credentials came
     /// from ([Carried::context]). Never part of the [Exchange] ob reads.
@@ -303,6 +304,7 @@ impl Exchange {
         CURRENT.scope(
             Record {
                 exchange: RefCell::default(),
+                response: RefCell::default(),
                 may_ask,
                 held: RefCell::new(held),
                 withheld: RefCell::default(),
@@ -487,6 +489,16 @@ impl Exchange {
 
     pub fn record(hop: Hop) {
         CURRENT.with(|record| record.exchange.borrow_mut().hops.push(hop));
+    }
+
+    pub(super) fn response_facts() -> super::openapi_r3::ResponseFacts {
+        CURRENT
+            .try_with(|r| r.response.borrow().clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_response(facts: super::openapi_r3::ResponseFacts) {
+        let _ = CURRENT.try_with(|r| r.response.replace(facts));
     }
 
     pub fn record_request(hop: Hop, method: &str, path: &str, credentials: &str) {

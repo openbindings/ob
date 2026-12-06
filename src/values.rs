@@ -347,6 +347,19 @@ pub(crate) struct Problem {
 }
 
 impl Problem {
+    pub(crate) fn report(&self) -> crate::json::Json {
+        use crate::json::Json;
+        let location = match &self.place {
+            Some(place) => crate::validate::location(place),
+            None => Json::Line(vec![("pointer", Json::Pointer(self.pointer.clone()))]),
+        };
+        Json::Object(vec![
+            ("location", location),
+            ("code", Json::string(&self.code)),
+            ("message", Json::string(&self.message)),
+        ])
+    }
+
     /// The problem's line, at a JSON Pointer into the value (J6); for a
     /// value `document` holds, such as an example, at its line and column
     /// there first, in the finding form (STYLE S3), so an editor or a CI

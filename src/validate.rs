@@ -758,9 +758,12 @@ pub(crate) fn identified(
     if let Some(operation) = document.operation_identified_by(name) {
         return Ok(operation);
     }
-    let problem = not_found(name, &obi::shown_name(argument));
+    let mut problem = not_found(name, &obi::shown_name(argument));
     Err(match suggestion(document, name) {
-        Some(suggestion) => problem.hint(format!("did you mean {suggestion}?")),
+        Some((words, name)) => {
+            problem.suggestion = name;
+            problem.hint(format!("did you mean {words}?"))
+        }
         None => problem,
     })
 }
@@ -826,7 +829,7 @@ pub(crate) fn suggest_key<'a>(name: &str, keys: impl Iterator<Item = &'a str>) -
         .map(|(_, key)| key)
 }
 
-fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
+fn suggestion(document: &ConformantDocument, name: &str) -> Option<(String, Option<String>)> {
     // Every identifier, key or alias, with the key an alias identifies.
     let operations: Vec<_> = document.operations().into_iter().collect();
     let identifiers: Vec<(&str, Option<&str>)> = operations
@@ -845,13 +848,15 @@ fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
         .filter_map(|s| s.value.get("x-ob-pull")?.get("prefix")?.as_str())
         .filter(|prefix| openbindings::is_valid_name(prefix))
         .filter_map(|prefix| document.operation(&format!("{prefix}{name}")))
-        .map(|op| text::visible(op.key()).into_owned())
+        .map(|op| op.key().to_owned())
         .collect();
     if !prefixed.is_empty() {
-        return Some(text::series(
-            &prefixed.into_iter().collect::<Vec<_>>(),
-            "or",
-        ));
+        let name = (prefixed.len() == 1).then(|| prefixed.first().unwrap().clone());
+        let words: Vec<_> = prefixed
+            .iter()
+            .map(|k| text::visible(k).into_owned())
+            .collect();
+        return Some((text::series(&words, "or"), name));
     }
     let ids = || identifiers.iter().map(|(id, _)| *id);
     // A name in a part's or a reference's shape means the operation it names
@@ -860,14 +865,15 @@ fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
         .and_then(|meant| ids().find(|id| *id == meant))
         .or_else(|| crate::names::closest(name, ids()))?;
     let (identifier, of) = identifiers.iter().find(|(id, _)| *id == close)?;
-    Some(match of {
+    let words = match of {
         None => text::visible(identifier).into_owned(),
         Some(key) => format!(
             "{}, an alias of {}",
             text::visible(identifier),
             text::visible(key)
         ),
-    })
+    };
+    Some((words, Some(close.to_owned())))
 }
 
 /// The edit distance names are suggested by (crate::names).
@@ -1288,20 +1294,7 @@ fn results<'a>(checked: impl Iterator<Item = &'a Checked>) -> Json {
                 members.push(("outcome", Json::string(c.outcome.word())));
                 match &c.outcome {
                     Outcome::Fails(problems) => {
-                        let problems = problems.iter().map(|problem| {
-                            let location = match &problem.place {
-                                Some(place) => location(place),
-                                None => Json::Line(vec![(
-                                    "pointer",
-                                    Json::Pointer(problem.pointer.clone()),
-                                )]),
-                            };
-                            Json::Object(vec![
-                                ("location", location),
-                                ("code", Json::string(&problem.code)),
-                                ("message", Json::string(&problem.message)),
-                            ])
-                        });
+                        let problems = problems.iter().map(crate::values::Problem::report);
                         members.push(("problems", Json::Array(problems.collect())));
                     }
                     Outcome::Undefined { code, message } => {
