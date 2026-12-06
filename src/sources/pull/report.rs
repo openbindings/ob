@@ -1752,6 +1752,7 @@ fn warnings(
 ) {
     let dry = flag(m, "dry-run");
     let key = text::visible(&row.key);
+    let commands = SourceCommands::new(one(m, "obi"), &row.key);
     // What the pull left out, other than as a conflict, which is a row of
     // the report whose remedy is a next step; and what the additions lose.
     // Count omissions that say the same thing and list the items they name.
@@ -1764,19 +1765,22 @@ fn warnings(
             .rule()
             .map(|rule| format!(" under {}", text::visible(&word(rule))))
             .unwrap_or_default();
-        let message = text::visible(&word(loss.message())).into_owned();
+        let explained = row.explain(SourceFinding::Omission(&loss), &commands);
+        let sentence = explained.sentence.unwrap_or_else(|| word(loss.message()));
+        let message = text::visible(&sentence).into_owned();
         let item = loss
             .item()
-            .map(|item| text::visible(&word(item)).into_owned());
-        omissions.add((loss.status().as_str(), rule, message), item);
+            .map(word)
+            .or(explained.omission_label)
+            .map(|label| text::visible(&label).into_owned());
+        omissions.add((loss.status().as_str(), rule, message), (loss, item));
     }
     for ((status, rule, message), items) in omissions.0 {
         notes.warn(match items.as_slice() {
-            [None] => Warning::new(format!("{key}: {status}{rule}: {message}")),
-            [Some(item)] => Warning::new(format!("{key}: {status} {item}{rule}: {message}")),
+            [(loss, _)] => Warning::new(format!("{key}: {}", omitted(loss))),
             _ => alike(
                 format!("{key}: {status} {} items{rule}: {message}", items.len()),
-                items.into_iter().flatten().collect(),
+                items.into_iter().filter_map(|(_, label)| label).collect(),
             ),
         });
     }
@@ -1797,7 +1801,6 @@ fn warnings(
             }
         }
     }
-    let commands = SourceCommands::new(one(m, "obi"), &row.key);
     for (code, items) in losses {
         let n = items
             .iter()
@@ -1902,14 +1905,14 @@ fn warnings(
 }
 /// Items a warning says the same of, by what it says, in the order first
 /// met: each way it is said, and the items in their order.
-struct Alike<S>(Vec<(S, Vec<Option<String>>)>);
-impl<S> Default for Alike<S> {
+struct Alike<S, T>(Vec<(S, Vec<T>)>);
+impl<S, T> Default for Alike<S, T> {
     fn default() -> Self {
         Self(Vec::new())
     }
 }
-impl<S: PartialEq> Alike<S> {
-    fn add(&mut self, said: S, item: Option<String>) {
+impl<S: PartialEq, T> Alike<S, T> {
+    fn add(&mut self, said: S, item: T) {
         match self.0.iter_mut().find(|(alike, _)| *alike == said) {
             Some((_, items)) => items.push(item),
             None => self.0.push((said, vec![item])),

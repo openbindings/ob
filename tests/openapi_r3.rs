@@ -1514,7 +1514,7 @@ fn an_occupied_generated_binding_key_has_a_remedy_even_when_prune_refuses() {
 }
 
 #[test]
-fn pull_names_each_excluded_webhook_and_shows_each_deprecation_notice() {
+fn pull_groups_webhook_omissions_and_shows_each_deprecation_notice() {
     let work = Work::new();
     let paths = (0..5)
         .map(|i| {
@@ -1525,9 +1525,12 @@ fn pull_names_each_excluded_webhook_and_shows_each_deprecation_notice() {
         })
         .collect();
     let mut spec = api("3.1.0", "http://127.0.0.1", Value::Object(paths));
+    let mut names: Vec<_> = (0..12).map(|i| format!("hook{i:02}")).collect();
+    names[0] = "hook00/a~1".into();
     spec["webhooks"] = Value::Object(
-        (0..5)
-            .map(|i| (format!("hook{i}"), json!({"post":get()})))
+        names
+            .iter()
+            .map(|name| (name.clone(), json!({"post":get()})))
             .collect(),
     );
     work.file("api.json", spec.to_string());
@@ -1540,20 +1543,15 @@ fn pull_names_each_excluded_webhook_and_shows_each_deprecation_notice() {
     );
     let args = ["source", "pull", "doc.obi", "--check"];
     let check = work.run(&args, 0);
-    let messages: Vec<_> = (0..5).map(|i| format!(
-        r#"api: excluded under OA31-025: The webhook "hook{i}" describes requests the API makes. No binding can call it (OA31-025)."#
-    )).collect();
+    let message = "api: excluded 12 items under OA31-025: A webhook describes requests the API makes, which are not targets of the kind.";
     let warnings: Vec<_> = notes(&check)
         .lines()
         .take_while(|line| !line.starts_with("hint:"))
         .collect();
-    assert_eq!(
-        warnings,
-        messages
-            .iter()
-            .map(|m| format!("warning: {m}"))
-            .collect::<Vec<_>>()
-    );
+    let mut expected = vec![format!("warning: {message}")];
+    expected.extend(names[..10].iter().map(|name| format!("  {name}")));
+    expected.push("  and 2 more; -F json lists them all".into());
+    assert_eq!(warnings, expected);
     let text = String::from_utf8(check.stdout).unwrap();
     let lines: Vec<_> = text.lines().map(str::trim).collect();
     assert_eq!(text.matches("deprecated-operation").count(), 5, "{text}");
@@ -1573,15 +1571,24 @@ fn pull_names_each_excluded_webhook_and_shows_each_deprecation_notice() {
     let json: Value = serde_json::from_slice(&raw.stdout).unwrap();
     assert_eq!(
         json["warnings"],
-        json!(
-            messages
-                .iter()
-                .map(|m| json!({"message":m,"details":[]}))
-                .collect::<Vec<_>>()
-        )
+        json!([{"message":message,"details":names}])
     );
     let report = &json["sources"][0]["report"];
-    assert_eq!(report["omitted"].as_array().unwrap().len(), 5);
+    let omissions = report["omitted"].as_array().unwrap();
+    assert_eq!(omissions.len(), names.len());
+    for (omission, name) in omissions.iter().zip(&names) {
+        let target = format!("/webhooks/{}", name.replace('~', "~0").replace('/', "~1"));
+        assert_eq!(
+            *omission,
+            json!({
+                "status":"excluded",
+                "reasonCode":"openbindings.openapi.webhook-excluded",
+                "rule":"OA31-025",
+                "message":format!(r#"The webhook "{name}" describes requests the API makes. No binding can call it (OA31-025)."#),
+                "details":{"target":target}
+            })
+        );
+    }
     assert_eq!(
         report["existing"]
             .as_array()

@@ -39,6 +39,8 @@ pub trait SourceHints {
 #[derive(Default)]
 pub struct FindingExplanation {
     pub sentence: Option<String>,
+    /// The part named by a grouped omission when it has no operation or schema key.
+    pub omission_label: Option<String>,
     pub hints: Vec<String>,
     pub warning: Option<SourceNote>,
     /// An earlier ingestion warning included in the pull warning.
