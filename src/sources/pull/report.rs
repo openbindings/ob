@@ -117,6 +117,14 @@ pub(super) fn render(
                 text::visible(key)
             ));
         }
+        if !mode.written() {
+            for key in &row.records.current {
+                notes.warn(format!(
+                    "bindings/{} is current. Its kept record for source {} is no longer needed. A writing pull clears it",
+                    text::visible(key), text::visible(&row.key)
+                ));
+            }
+        }
         totals.cleared += row.records.cleared;
         let mut fields = vec![
             ("source", Json::string(&row.key)),

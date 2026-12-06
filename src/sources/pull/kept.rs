@@ -15,6 +15,7 @@ pub(super) enum Comparison {
 pub(super) struct Records {
     saved: BTreeMap<String, String>,
     pub orphaned: Vec<String>,
+    pub current: Vec<String>,
     pub cleared: usize,
 }
 
@@ -82,6 +83,9 @@ impl Records {
                 continue;
             }
             if e.status() == ExistingStatus::Current {
+                if self.saved.contains_key(&name) {
+                    self.current.push(name);
+                }
                 continue;
             }
             let observed = self
