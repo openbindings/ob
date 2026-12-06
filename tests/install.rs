@@ -308,7 +308,7 @@ fn invoke_registrations_from_an_earlier_ob_are_listed_and_cannot_be_asked() {
 #[test]
 fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
     let closed = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to \
-         http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)";
+         http://127.0.0.1:9: connection refused (ERR_EXECUTION_FAILED)";
     let unbound = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob \
          invokes built in";
     let refused = |s: &Install, warnings: &str, who: &str| {
@@ -411,7 +411,7 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
             .join(format!("{unread}.obi"));
     fs::write(&damaged, b"damaged").unwrap();
     let call = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to \
-         http://127.0.0.1:9: connection or TLS establishment failed";
+         http://127.0.0.1:9: connection refused";
     let code = "ERR_EXECUTION_FAILED";
     let binding = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob \
          invokes built in";
@@ -2230,9 +2230,7 @@ fn a_delegate_that_exits_mid_call_is_not_said_to_be_unreachable() {
         assert_eq!(s.add(&doc.to_string(), "pull"), "d_0001");
         let out = s.call(&["kind"], 0);
         let words = if to == CLOSED {
-            format!(
-                "nothing was sent to {to}: connection or TLS establishment failed (ERR_EXECUTION_FAILED)"
-            )
+            format!("nothing was sent to {to}: connection refused (ERR_EXECUTION_FAILED)")
         } else {
             format!(
                 "POST /listKinds: the request to {to} got no response: request dispatch failed (ERR_EXECUTION_FAILED)"
@@ -2351,7 +2349,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
         text(&pull.stderr),
         "error: mini.text@1 could not read source t through delegate d_0001: its \
          openbindings.source-puller.pullSource call failed: nothing was sent to \
-         http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n\
+         http://127.0.0.1:9: connection refused (ERR_EXECUTION_FAILED)\n\
          hint: ob delegate list shows registration d_0001\n"
     );
 }
@@ -3200,10 +3198,7 @@ fn a_real_r3_binding_carries_delegate_queries_and_reports_connection_failure() {
     let message = text(&refused.stderr);
     assert!(message.contains("could not be asked"), "{message}");
     assert!(message.contains("nothing was sent"), "{message}");
-    assert!(
-        message.contains("connection or TLS establishment failed"),
-        "{message}"
-    );
+    assert!(message.contains("connection refused"), "{message}");
 }
 
 /// A kind a delegate supports for nothing has a cell and a row that say so

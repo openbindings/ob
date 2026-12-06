@@ -173,13 +173,24 @@ fn query_shapes() {
         host.expect(Wire::new("GET", target, "*/*"), Reply::new(204, ""));
         call(&j, id, &["--input", input], 0);
     }
-    call(&j, "array", &["--input", r#"{"q":["clay"]}"#], 3).says(&["deepObject"]);
-    // Pull leaves the unrepresentable optional parameter out. An author can
-    // still expose it through a hand-written input map; the invoker explains why.
+    // Pull leaves each unrepresentable optional parameter out: an array or an
+    // unexploded object under deepObject. An author can still expose one
+    // through a hand-written input map; the invoker explains why.
     let mut doc = j.obi();
+    for id in ["array", "unexploded"] {
+        assert!(
+            doc["operations"][id]["input"]["properties"]
+                .get("q")
+                .is_none()
+        );
+    }
+    doc["operations"]["array"]["input"]["properties"]["q"] =
+        json!({"type":"array","items":{"type":"string"}});
+    doc["bindings"]["array.kiln"]["data"]["input"]["query"]["q"] = json!("q");
     doc["operations"]["unexploded"]["input"]["properties"]["q"] = json!({"type":"object"});
     doc["bindings"]["unexploded.kiln"]["data"]["input"]["query"]["q"] = json!("q");
     j.file(DOC, doc.to_string());
+    call(&j, "array", &["--input", r#"{"q":["clay"]}"#], 3).says(&["deepObject"]);
     call(
         &j,
         "unexploded",
@@ -285,9 +296,10 @@ fn selected_success_media() {
     );
     let refused = call(&j, "stream", &[], 1);
     assert!(refused.out.is_empty());
+    let named = format!("its media type \"{ndjson}\" does not match the binding's responseMedia");
     refused.says(&[
         "answered with status 200",
-        "its media type does not match the binding's responseMedia",
+        named.as_str(),
         "openbindings.openapi.response",
     ]);
     j.finish();

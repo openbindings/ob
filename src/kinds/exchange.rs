@@ -132,8 +132,25 @@ fn strings(value: Option<JsonRef<'_>>, out: &mut Vec<String>) {
 }
 
 /// The native transport's words for a connection, TLS included, that could
-/// not be made, so nothing was sent.
+/// not be made, so nothing was sent, when it names no narrower cause. A
+/// missed connect deadline reads this way too.
 pub const CONNECT_FAILED: &str = "connection or TLS establishment failed";
+
+/// Every one of the native transport's words for a connection that could
+/// not be made, so nothing was sent: the narrower causes it names when it
+/// can tell them apart, and [CONNECT_FAILED].
+pub const CONNECT_FAILURES: [&str; 4] = [
+    "DNS resolution failed",
+    "connection refused",
+    "TLS establishment failed",
+    CONNECT_FAILED,
+];
+
+/// Whether the transport's words for a failure say that no connection
+/// could be made, so nothing was sent.
+pub fn unconnected(failure: Option<&str>) -> bool {
+    failure.is_some_and(|failure| CONNECT_FAILURES.contains(&failure))
+}
 
 /// One request of a call: the first, or one a redirect led to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,7 +164,7 @@ pub struct Hop {
     /// dispatched sent nothing, as when no connection could be made.
     pub dispatched: bool,
     /// The transport's words for why it failed, when it did, such as
-    /// `connection or TLS establishment failed`.
+    /// `connection refused`.
     pub failure: Option<String>,
     /// The limit of ob's own that ended it, when one did, which ob names in
     /// place of the transport's words.
@@ -164,8 +181,7 @@ impl Hop {
     /// Whether no connection to its origin could be made, TLS included: the
     /// service may be elsewhere.
     pub fn unconnected(&self) -> bool {
-        self.failure.as_deref() == Some(CONNECT_FAILED)
-            || matches!(self.bound, Some(Bound::Connect(_)))
+        unconnected(self.failure.as_deref()) || matches!(self.bound, Some(Bound::Connect(_)))
     }
 }
 

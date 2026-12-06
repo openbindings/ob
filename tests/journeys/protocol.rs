@@ -151,7 +151,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     );
     assert_eq!(
         report["diagnostic"]["clientCause"]["reason"],
-        "connection-or-tls"
+        "connection-refused"
     );
     assert!(
         report["message"]
@@ -358,9 +358,14 @@ fn exchange_failures() {
         Wire::new("GET", "/read", JSON),
         Reply::new(200, "<p>clay</p>").field("Content-Type", "text/html"),
     );
+    // Pull wrote the JSON it projected as the binding's responseMedia, so an
+    // HTML answer is refused before its content is read (round 4 decision 1 C).
     let wrong = call(&j, "read", &[], 1);
     assert!(wrong.out.is_empty());
-    wrong.says(&["object"]);
+    wrong.says(&[
+        "its media type \"text/html\" does not match the binding's responseMedia",
+        "openbindings.openapi.response",
+    ]);
     j.finish();
 }
 

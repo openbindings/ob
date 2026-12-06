@@ -209,7 +209,7 @@ impl Checks {
             | "request-media-excluded"
             | "request-media-unimplemented"
             | "response-media-key-unusable"
-            | "security-header-unusable"
+            | "security-alternative-unusable"
             | "security-scheme-excluded"
             | "security-unimplemented"
             | "server-profile-unimplemented"

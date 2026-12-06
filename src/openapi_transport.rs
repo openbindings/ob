@@ -1,5 +1,5 @@
 use crate::{
-    kinds::{Bound, CONNECT_FAILED, Carried, Exchange, Hop, credential_parts},
+    kinds::{Bound, CONNECT_FAILED, Carried, Exchange, Hop, credential_parts, unconnected},
     network::{
         self,
         proxy::{self, Route},
@@ -57,8 +57,9 @@ impl RequestLimits {
     /// The limit that ended a request whose outcome is `outcome`, as the
     /// client reports it, when one did: a connection that failed once the
     /// request had taken as long as the connection limit, which the client
-    /// reports as any other failure to connect, so one that failed sooner,
-    /// such as one refused at once, names no limit; a deadline the total
+    /// reports in its words for a cause it does not name, [CONNECT_FAILED],
+    /// so one that failed sooner, or with a cause the client names, such as
+    /// a refusal, names no limit; a deadline the total
     /// set, when there is one; and a body the client cut off at its limit
     /// on a response body, which names that limit. A deadline without a
     /// total is the network's own, and is not named.
@@ -151,7 +152,7 @@ impl Native {
                 let outcome = advanced::execute(&client, &request, cancellation).await;
                 dispatched(
                     outcome.dispatch() == DispatchEvidence::Dispatched
-                        && outcome.host_error_detail() != Some(CONNECT_FAILED),
+                        && !unconnected(outcome.host_error_detail()),
                 );
                 outcome
             }

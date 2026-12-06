@@ -91,6 +91,19 @@ and is not kept.
 
 ### Changed
 
+- The built-in OpenAPI kinds take the round 5 adapter and client fixes
+  (openapi#46, openapi-client#106 and #107). Pull writes `responseMedia` for
+  every binding whose output comes from one concrete media type, so an existing
+  binding gets a proposal adding it, and a response in another media type is
+  refused naming both. A name clash under OA31-098 is
+  `openbindings.openapi.security-alternative-unusable` in any location. Pull
+  leaves an optional array `deepObject` parameter out of the input.
+- A connection that could not be made names its cause where the client can
+  tell: a refused connection, a failed DNS lookup or a failed TLS handshake.
+  Each sends nothing. Under `ob invoke -F json` the diagnostic's
+  `clientCause.reason` is `connection-refused`, `dns-resolution` or
+  `tls-establishment`, and otherwise `connection-or-tls`.
+  `clientCause.message` takes the adapter's wording of the client's cause.
 - The built-in OpenAPI 3.0 kind matches a binding's media to a structured-suffix
   key, such as `application/vnd.corpus+json` to `application/*+json`, as the
   3.1 kind does (adapter openapi#45).

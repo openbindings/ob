@@ -223,7 +223,7 @@ fn keep_an_unassessed_failure_output_until_a_judged_member_changes() {
         json!({"/list":{"get":{"operationId":"listThings","responses":responses}}}),
     );
     let doc = json!({"openbindings":"0.2.0","sources":{"api":{"kind":KIND,"data":{"document":api}}},
-        "bindings":{"listThings.api":{"operation":"listThings","source":"api","data":{"path":"/list","method":"get","input":{},"failure":["404"]}}},
+        "bindings":{"listThings.api":{"operation":"listThings","source":"api","data":{"path":"/list","method":"get","responseMedia":"application/json","input":{},"failure":["404"]}}},
         "operations":{"listThings":{"input":{"type":"object","properties":{},"additionalProperties":false},
                                    "output":{"anyOf":[{"type":"array"},{"type":"object"}]}}}});
     s.put_json("doc", &doc);
@@ -505,7 +505,7 @@ fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output
         "sources":{"catalog":{"kind":KIND,"data":{"location":"https://example.test/openapi.json","document":api}}},
         "schemas":{"common":{"$id":"https://example.test/schemas/common.json","$defs":{"FacetList":{"type":"array","items":{"type":"string"}}}}},
         "operations":{"getFacets":{"input":{"type":"object","properties":{},"additionalProperties":false},"output":bundled}},
-        "bindings":{"getFacets.catalog":{"source":"catalog","operation":"getFacets","data":{"path":"/facets","method":"get","input":{}}}}
+        "bindings":{"getFacets.catalog":{"source":"catalog","operation":"getFacets","data":{"path":"/facets","method":"get","responseMedia":"application/json","input":{}}}}
     });
     let run = |flags: &[&str]| s.ob(&[&["source", "pull", "doc", "catalog"][..], flags].concat());
     // A local pointer does not identify the external reference in the response.
@@ -693,7 +693,7 @@ fn kept_pair() -> Session {
         "sources":{"api":{"kind":KIND,"data":{"document":service}}},
         "operations":{"A":{"input":{"type":"object","properties":{},"additionalProperties":false},
                           "output":{"type":"boolean"}}},
-        "bindings":{"A.api":{"operation":"A","source":"api","data":{"path":"/a","method":"get","input":{}}}}}));
+        "bindings":{"A.api":{"operation":"A","source":"api","data":{"path":"/a","method":"get","responseMedia":"application/json","input":{}}}}}));
     pair_pull(&s, &["--keep=A.api"]).code(0);
     s
 }
