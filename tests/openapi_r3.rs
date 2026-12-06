@@ -438,6 +438,11 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
             json!({"path":"/read","method":"get","media":"text/plain"}),
         ),
         (
+            "unmatchedResponseMedia",
+            "api",
+            json!({"path":"/read","method":"get","responseMedia":"application/xml"}),
+        ),
+        (
             "unusableMap",
             "api",
             json!({"path":"/read","method":"get","input":{"query":{"undeclared":"x"}}}),
@@ -479,6 +484,8 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
         "has no path /absent",
         "binding-data-invalid",
         "/bindings/unmatchedMedia/data/media",
+        "/bindings/unmatchedResponseMedia/data/responseMedia",
+        "matches no content key for a 2xx response (OA31-105)",
         "/bindings/unusableMap/data/input",
         "/bindings/inputExpr/data/input",
         "/bindings/outputExpr/data/output",
