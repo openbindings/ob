@@ -105,12 +105,12 @@ challenge, but not ob's message; one with none prints no frame.
 
 With -F json, a failure ends standard error with one JSON error object.
 It gives the call's code, or ob's own code for an error such as malformed
-input. challenge gives the binding's message and schema. rejected is true
-when the binding asks again after receiving context. Value-check failures
-give problems with a location, code and message. candidates lists the
-binding keys ob suggests, and suggestion gives a close name. The kind can
-add a diagnostic block labelled with its kind. These details stay on
-standard error with --frames. See 'ob help output'.
+input. challenge gives the binding's message and schema. contextRejected is true
+when the binding asks for context again after the call supplied it.
+Value-check failures give problems with a location, code and message.
+candidates lists the binding keys ob suggests, and suggestion gives a close
+name. The kind can add a diagnostic block labelled with its kind. These
+details stay on standard error with --frames. See 'ob help output'.
 
 --preflight leaves the operation uncalled. It prints one line of JSON with
 binding and source, the keys the answer is about, and challenge, what the

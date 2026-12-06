@@ -49,7 +49,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         serde_json::from_str(missing.out.lines().last().unwrap()).unwrap();
     assert_eq!(report["challenge"], frame["error"]["data"]);
     assert!(report["challenge"]["schema"].is_object());
-    assert!(report.get("rejected").is_none());
+    assert!(report.get("contextRejected").is_none());
     assert!(report.get("diagnostic").is_none());
     host.expect(wire(), Reply::new(401, "expired"));
     let rejected = call(&j, "read", &["--context", "@ctx", "-Fjson"], 3);
@@ -62,7 +62,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert_eq!(d["origin"], host.url);
     assert_eq!(d["status"], 401);
     assert_eq!(d["schemes"], json!(["key"]));
-    assert_eq!(error["rejected"], true);
+    assert_eq!(error["contextRejected"], true);
     assert!(error["challenge"]["schema"].is_object());
 
     host.expect(wire(), Reply::disconnect());
@@ -423,7 +423,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     );
     let report = call(&j, "read", &["-Fjson"], 1);
     report.says(&[&format!(
-        "ob source add {DOC} kiln --from {location} --replace --dry-run"
+        "ob source add {DOC} kiln --from {location} --location {location} --replace --dry-run"
     )]);
     let error: serde_json::Value =
         serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
@@ -437,6 +437,17 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     assert_eq!(d["status"], 200);
     assert_eq!(d["request"], "GET /changed?label=<masked>");
     assert!(report.out.is_empty());
+
+    let mut doc = j.obi();
+    doc["sources"]["kiln"]["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("location");
+    j.file(DOC, doc.to_string());
+    start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
+    call(&j, "read", &[], 1).says(&[&format!(
+        "ob source add {DOC} kiln --from DESCRIPTION --location DESCRIPTION --replace --dry-run"
+    )]);
     j.finish();
 }
 

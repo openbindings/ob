@@ -113,7 +113,7 @@ struct ReportFacts {
     binding: Option<String>,
     may_have_taken_effect: Option<bool>,
     diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
-    rejected: bool,
+    context_rejected: bool,
     challenge: Option<openbindings::JsonValue>,
     problems: Vec<crate::json::Json>,
     candidates: Vec<String>,
@@ -131,7 +131,7 @@ struct InvokeErrorReport<'a> {
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     details: &'a [String],
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    rejected: bool,
+    context_rejected: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     challenge: Option<Box<serde_json::value::RawValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -239,7 +239,7 @@ impl Error {
                 )?)
             };
             let report = InvokeErrorReport {
-                rejected: self.report.rejected,
+                context_rejected: self.report.context_rejected,
                 challenge: self
                     .report
                     .challenge

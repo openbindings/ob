@@ -154,7 +154,7 @@ fn context_and_schemes() {
         Some(&shared.to_string()),
         0,
     );
-    let narrowed = "the stored security choice bear and tag narrows to tag";
+    let narrowed = "the stored security choice (bear and tag) narrows to tag";
     for args in [vec!["--preflight"], vec![]] {
         if args.is_empty() {
             service.expect(

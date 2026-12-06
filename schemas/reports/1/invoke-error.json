@@ -10,7 +10,7 @@
     "binding": { "type": "string" },
     "mayHaveTakenEffect": { "type": "boolean" },
     "details": { "type": "array", "items": { "type": "string" } },
-    "rejected": { "const": true, "description": "The binding asked again after receiving context." },
+    "contextRejected": { "const": true, "description": "The binding asked for context again after the call supplied context." },
     "challenge": {
       "type": "object",
       "required": ["message", "schema"],

@@ -77,7 +77,7 @@ pub(super) fn explain<T: Transport>(
                     .source_location("location")
                     .unwrap_or_else(|| "DESCRIPTION".into());
                 explanation.hints.push(format!(
-                    "if the service no longer matches its description, {command} --from {location} --replace --dry-run compares the current description with the stored copy"
+                    "if the service no longer matches its description, {command} --from {location} --location {location} --replace --dry-run compares the current description with the stored copy"
                 ));
             }
             explanation

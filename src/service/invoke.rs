@@ -746,7 +746,7 @@ async fn execute(
                     let next = call.acquire(&challenge, context.as_ref(), rejected, &mut held);
                     context = Some(next.await.map_err(|mut e| {
                         if e.code == error.code() {
-                            e.report.rejected = context.is_some();
+                            e.report.context_rejected = context.is_some();
                             e.report.challenge = Some(challenge.value().value().clone());
                             e.report.diagnostic = explanation.diagnostic;
                             e.hints.extend(explanation.hints);

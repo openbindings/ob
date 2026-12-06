@@ -127,7 +127,7 @@ fn reelected(
         .as_ref()
         .map(names);
     if narrowing_only {
-        let stored = previous.map(|was| format!(" {was}")).unwrap_or_default();
+        let stored = previous.map(|was| format!(" ({was})")).unwrap_or_default();
         return Some(format!(
             "the stored security choice{stored} narrows to {}",
             names(&chosen)

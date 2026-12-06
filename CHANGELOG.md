@@ -335,9 +335,10 @@ and is not kept.
   kinds explain a redirect that stops before resending a body and a connection
   that drops before a response. Output checks and rejected credentials include
   the masked request, origin, status and cross-origin redirect when available.
-- A withheld output suggests comparing the live description. An unusable
-  OpenAPI member map suggests checking the binding, and an unreachable
-  destination suggests setting context for the source.
+- A withheld output suggests comparing the live description with the recorded
+  location passed to both `--from` and `--location`. An unusable OpenAPI
+  member map suggests checking the binding, and an unreachable destination
+  suggests setting context for the source.
 - On a tie between failing `oneOf` alternatives, ob prefers a matching
   `const` or single-value `enum` property. Credential prompts preserve
   paragraph breaks and punctuation. A context dry run says “would store”.
