@@ -329,6 +329,9 @@ and is not kept.
 
 ### Fixed
 
+- A redirected OpenAPI description names the explicit location used by relative references and servers.
+- Adding a split OpenAPI description warns about missing schema files, including when it replaces a bundle.
+
 - Source add lists up to ten missing files in text and every file in JSON.
 
 - Source add stores the HTTP client's URL for a retrieved description, including after redirects, so a default port is omitted.

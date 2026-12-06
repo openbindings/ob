@@ -17,12 +17,13 @@ use crate::{
 use dynamic_openapi_client::{
     Diagnostic, Document as OpenApi,
     diagnostics::{Code, DiagnosticReason, LimitKind, VersionReason, YamlReason},
-    graph::{DocumentBuilder, ResourceInput, YamlKeys},
+    exact::Value,
+    graph::{DocumentBuilder, ReferenceKind, ResourceHandle, ResourceInput, YamlKeys},
     inspect::{Edition, ServerDescription},
 };
 use openbindings::{JsonRef, JsonValue};
 use openbindings_openapi::{KIND_30, KIND_31};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use text::quoted;
 type Result<T> = std::result::Result<T, Error>;
 pub(super) struct Reader;
@@ -76,6 +77,23 @@ impl DescriptionReader for Reader {
         signed_in(url, hints)
     }
 
+    fn missing_resources(
+        &self,
+        data: JsonRef<'_>,
+        hints: &dyn crate::kinds::SourceHints,
+    ) -> Option<Warning> {
+        let document = data.get("document")?;
+        let location = data.get("location").and_then(JsonRef::as_str);
+        let bytes = document
+            .as_str()
+            .unwrap_or_else(|| document.text())
+            .as_bytes();
+        let description = parse(bytes, location, &super::options()).ok()?;
+        References::read(&description)
+            .warning()
+            .map(|warning| warning.hints(vec![bundle(location, |opts| hints.add(opts))]))
+    }
+
     fn replacement_note(&self, old: JsonRef<'_>, new: JsonRef<'_>) -> Option<String> {
         server_change(old, new)
     }
@@ -116,13 +134,16 @@ impl DescriptionReader for Reader {
         }
         let data = data(&description, input.location)?;
         let key = input.key;
-        let mut notes: Vec<_> = redirected(input, &description).into_iter().collect();
+        let resources = References::read(&description);
+        let mut notes: Vec<_> = redirected(input, &description, resources.relative)
+            .into_iter()
+            .collect();
         notes.extend(query(input));
         if input.location.is_none() && needs_base(&description) {
             notes.push(relative(key));
         }
         let hint = bundle(input.location, |opts| input.hints.add(opts));
-        notes.extend(unheld(&description).map(|w| w.hints(vec![hint])));
+        notes.extend(resources.warning().map(|w| w.hints(vec![hint])));
         Ok(Some(Ingested {
             kind,
             data,
@@ -163,20 +184,30 @@ fn piped(url: &str, header: &str, hints: &dyn DescriptionHints) -> String {
 
 /// Relative servers use the recorded location as their base (OA31-011,
 /// OA31-090). Name a different base even for a redirect on the same host.
-fn redirected(input: &DescriptionInput<'_>, description: &OpenApi) -> Option<Warning> {
+fn redirected(
+    input: &DescriptionInput<'_>,
+    description: &OpenApi,
+    relative_refs: bool,
+) -> Option<Warning> {
     let changed = input.location != input.served;
-    let relative = input.redirected.is_some() && offers_relative(description);
+    let servers = input.redirected.is_some() && offers_relative(description);
+    let relative = servers || relative_refs;
     let moved = input
         .moved
         .or(input.redirected.filter(|_| changed && relative))?;
     let mut message = moved.to_owned();
     if relative && let Some(location) = input.location {
         if changed {
+            let subjects = match (servers, relative_refs) {
+                (true, true) => "relative references and servers",
+                (false, true) => "relative references",
+                _ => "relative servers",
+            };
             message.push_str(&format!(
-                "; relative servers resolve against the location given with --location ({})",
+                "; {subjects} resolve against the location given with --location ({})",
                 text::public_url(location)
             ));
-        } else if let Ok(url) = reqwest::Url::parse(location) {
+        } else if servers && let Ok(url) = reqwest::Url::parse(location) {
             message.push_str(&format!(
                 "; that URL is source {}'s location, which its relative servers resolve against, so calls through them, and their credentials, go to {}",
                 text::visible(input.key),
@@ -600,45 +631,144 @@ fn relative_server(server: &ServerDescription) -> bool {
 /// The warning for the resources the description refers to that it does not
 /// hold, as the loader names them: operations that use them cannot be
 /// called until they can be resolved (OA31-021, OA31-023; Decision 5).
-fn unheld(description: &OpenApi) -> Option<Warning> {
-    let mut named: Vec<String> = Vec::new();
-    for issue in description.graph_issues() {
-        // A resource the loader asks for by its URI; or, in a description
-        // with no base, a relative reference it cannot resolve, as written.
-        let uri = match issue.resource_need() {
-            Some(need) => need
-                .requested_uri()
-                .map(str::to_owned)
-                .or_else(|| need.source().as_str().map(str::to_owned)),
-            None if issue.code() == Code::MissingResourceBase => issue
-                .location()
-                .and_then(|at| description.root().pointer(&at.pointer).ok())
-                .and_then(|reference| reference.as_str().map(str::to_owned)),
-            None => None,
-        };
-        let Some(uri) = uri.map(|uri| text::public_url(&uri).into_owned()) else {
-            continue;
-        };
-        if !named.contains(&uri) {
-            named.push(uri);
+#[derive(Default)]
+struct References {
+    files: BTreeSet<String>,
+    relative: bool,
+    /// A reference outside path discovery, whose absence can limit a schema
+    /// projection without making its operation uncallable.
+    other_reference: Option<String>,
+}
+
+impl References {
+    fn read(description: &OpenApi) -> Self {
+        let mut found = Self::default();
+        for issue in description.graph_issues() {
+            let reference = issue
+                .resource_need()
+                .map(|need| need.source())
+                .or_else(|| description.root().pointer(&issue.location()?.pointer).ok());
+            if let Some(raw) = reference.as_ref().and_then(|v| v.as_str())
+                && found.record(raw, &issue)
+            {
+                found.relative |= relative_reference(raw);
+            }
+        }
+        // The graph issues cover discovery of paths. Schema edges are resolved
+        // on demand. Ask the loader only at its indexed schema positions: an
+        // example or extension can hold an ordinary object named "$ref".
+        let resource = description.entry_resource();
+        let mut pending = vec![description.root()];
+        while let Some(value) = pending.pop() {
+            if let Some(members) = value.members() {
+                if ["$ref", "$dynamicRef"].into_iter().any(|name| {
+                    value
+                        .get(name)
+                        .is_some_and(|v| v.as_str().is_some_and(external_reference))
+                }) {
+                    found.inspect(description, &resource, &value);
+                }
+                pending.extend(members.map(|(_, child)| child));
+            } else if let Some(items) = value.elements() {
+                pending.extend(items);
+            }
+        }
+        found
+    }
+
+    fn inspect(&mut self, doc: &OpenApi, resource: &ResourceHandle, value: &Value) {
+        let at = value.location().pointer;
+        if let Ok(schema) = resource.schema_at(&at) {
+            if let Ok(edges) = schema.references() {
+                for edge in edges {
+                    let authored = edge.authored();
+                    let Some(raw) = authored.as_str().filter(|s| external_reference(s)) else {
+                        continue;
+                    };
+                    self.relative |= schema.effective_base() == resource.description_base()
+                        && relative_reference(raw);
+                    if let Err(issue) = edge.resolve_static()
+                        && self.record(raw, &issue)
+                        && self.other_reference.is_none()
+                    {
+                        self.other_reference = Some(authored.location().pointer);
+                    }
+                }
+            }
+        } else if let Some(reference) = value.get("$ref")
+            && let Some(raw) = reference.as_str().filter(|s| external_reference(s))
+        {
+            // The loader distinguishes a Reference Object from an instance
+            // value. Passing the wrong kind cannot create a reference.
+            use ReferenceKind::*;
+            if let Some(site) = [
+                PathItem,
+                Response,
+                Parameter,
+                RequestBody,
+                Header,
+                SecurityScheme,
+                Example,
+                Link,
+                Callback,
+                MediaType,
+            ]
+            .into_iter()
+            .find_map(|kind| resource.protocol_at(&at, kind).ok())
+            {
+                self.relative |= relative_reference(raw);
+                if let Err(issue) = doc.resolve_protocol(&site)
+                    && self.record(raw, &issue)
+                    && site.kind() != PathItem
+                    && self.other_reference.is_none()
+                {
+                    self.other_reference = Some(reference.location().pointer);
+                }
+            }
         }
     }
-    if named.is_empty() {
-        return None;
+
+    fn record(&mut self, raw: &str, issue: &Diagnostic) -> bool {
+        use dynamic_openapi_client::graph::ResourceNeedKind;
+        let uri = match issue.resource_need() {
+            Some(need) if need.kind() == ResourceNeedKind::Bytes => {
+                need.requested_uri().unwrap_or(raw)
+            }
+            None if issue.code() == Code::MissingResourceBase => raw,
+            _ => return false,
+        };
+        self.files.insert(text::public_url(uri).into_owned());
+        true
     }
-    let noun = if named.len() == 1 {
-        "a resource"
-    } else {
-        "resources"
-    };
-    let mut warning = Warning::new(format!(
-        "the description refers to {noun} it does not hold, so the operations that use {} cannot be called",
-        if named.len() == 1 { "it" } else { "them" }
-    ));
-    for uri in named {
-        warning.details.push(uri);
+
+    fn warning(self) -> Option<Warning> {
+        let noun = match self.files.len() {
+            0 => return None,
+            1 => "a resource",
+            _ => "resources",
+        };
+        let mut message = format!("the description refers to {noun} it does not hold");
+        if let Some(pointer) = self.other_reference {
+            message.push_str(&format!(", at {}", text::visible(&pointer)));
+        } else {
+            message.push_str(if self.files.len() == 1 {
+                ", so the operations that use it cannot be called"
+            } else {
+                ", so the operations that use them cannot be called"
+            });
+        }
+        let mut warning = Warning::new(message);
+        warning.details.extend(self.files);
+        Some(warning)
     }
-    Some(warning)
+}
+
+fn external_reference(raw: &str) -> bool {
+    !raw.is_empty() && !raw.starts_with('#')
+}
+
+fn relative_reference(raw: &str) -> bool {
+    external_reference(raw) && fluent_uri::UriRef::parse(raw).is_ok_and(|u| u.scheme().is_none())
 }
 
 /// The hint after a description that refers to files a source does not
