@@ -576,7 +576,7 @@
       "unevaluatedProperties": false
     },
     "kindResult": {
-      "description": "A source's or binding's data checked against the schema its kind gives for it. fails carries problems located in the document; satisfies may carry warnings; no-verdict carries reason, message and location, where the entry is.",
+      "description": "A source's or binding's data checked against the schema its kind gives for it. fails carries problems located in the document; located warnings can accompany any outcome; no-verdict carries reason, message and location, where the entry is.",
       "type": "object",
       "properties": {
         "part": {
@@ -684,7 +684,6 @@
               "location"
             ],
             "properties": {
-              "warnings": false,
               "problems": false
             }
           }

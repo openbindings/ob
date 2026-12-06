@@ -215,6 +215,22 @@ impl Checks {
             let mut issues = Vec::new();
             let mut warnings = Vec::new();
             let mut reason = None;
+            let provider = registry.get(&kind);
+            if listing.is_some()
+                && source_data.is_some()
+                && let (Some(provider), Some(data)) = (provider, value)
+            {
+                for (node, message) in provider.binding_notes(data) {
+                    let place = loaded.place(&node.location());
+                    let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
+                    checks.warnings.push(Warning::new(format!(
+                        "{}: {} (at {pointer})",
+                        loaded.shown(),
+                        text::visible(&message)
+                    )));
+                    warnings.push((node, message));
+                }
+            }
             match (schema, value) {
                 (Err(why), _) => reason = Some(why.clone()),
                 (Ok(None), None) => {}
@@ -226,27 +242,10 @@ impl Checks {
                     // The kind's rule beyond its schema, such as a target the
                     // source's embedded document must hold.
                     ValueOutcome::Satisfies => {
-                        let provider = registry.get(&kind);
                         let check = match (provider, &source_data) {
                             (Some(provider), Some(_)) => provider.check_binding(doc, key),
                             _ => BindingCheck::Met,
                         };
-                        if listing.is_some()
-                            && source_data.is_some()
-                            && let Some(provider) = provider
-                        {
-                            for (node, message) in provider.binding_notes(data) {
-                                let place = loaded.place(&node.location());
-                                let pointer =
-                                    place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
-                                checks.warnings.push(Warning::new(format!(
-                                    "{}: {} (at {pointer})",
-                                    loaded.shown(),
-                                    text::visible(&message)
-                                )));
-                                warnings.push((node, message));
-                            }
-                        }
                         let at = |pointer: &str| {
                             let at = pointer.parse::<openbindings::Pointer>().ok();
                             at.and_then(|at| data.at_pointer(&at)).unwrap_or(data)

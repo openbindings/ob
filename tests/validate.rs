@@ -4350,11 +4350,17 @@ fn unexposed_output_headers_warn_at_each_map_entry_beside_the_verdict() {
         "bindings":{"b":{"operation":"signIn","source":"s","data":{"method":"post","path":"/login",
             "output":{"header":{"Set-Cookie":"cookie","content-length":"size","x-trace":"trace"}}}}}
     });
-    for (path, verdict) in [("/login", "satisfies"), ("/missing", "fails")] {
+    for (path, method, verdict) in [
+        ("/login", "post", "satisfies"),
+        ("/missing", "post", "fails"),
+        ("/login", "invalid", "fails"),
+    ] {
+        doc["bindings"]["b"]["data"]["method"] = method.into();
         doc["bindings"]["b"]["data"]["path"] = path.into();
         dir.write("login", doc.to_string());
         let run = dir.run(&["validate", "login", "--kinds", "-Fjson"]);
         assert_eq!(run.code, i32::from(verdict == "fails"), "{}", run.stderr);
+        satisfies_report_schema(&run);
         let report = run.json();
         let binding = &report["documents"][0]["kinds"][1];
         assert_eq!(binding["outcome"], verdict);
