@@ -91,6 +91,9 @@ and is not kept.
 
 ### Changed
 
+- The built-in OpenAPI 3.0 kind matches a binding's media to a structured-suffix
+  key, such as `application/vnd.corpus+json` to `application/*+json`, as the
+  3.1 kind does (adapter openapi#45).
 - The credentials topic is now `ob help openapi`. It also covers server
   choices, redirects, request limits and diagnostics for the built-in kinds.
 - The root, invoke and validate help show how to give getTask a task ID.
