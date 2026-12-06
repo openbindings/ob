@@ -2190,6 +2190,19 @@ fn refresh_hints_keep_a_file_and_its_location() {
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["change"], "no-change");
         assert_eq!(work.read("doc.obi.json"), before);
+        if is_url {
+            // A file imported before ob recorded its provenance is also
+            // unchanged when the description and location still match.
+            let mut legacy = written(&work, "doc.obi.json");
+            legacy["sources"]["api"]
+                .as_object_mut()
+                .unwrap()
+                .remove("x-ob-source-from");
+            work.file("doc.obi.json", legacy.to_string());
+            let output = run_owned(&work, &args, 0);
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["change"], "no-change", "{report}");
+        }
     }
 }
 

@@ -636,17 +636,19 @@ fn write_checked(
     if let Some(old) = old {
         (source, discarded) = extensions(old, source)?;
     }
-    let provenance = checked.provenance.as_deref().or_else(|| {
-        let old = old?;
-        if arg(m, "from").is_none()
-            && context::same(old.get("kind"), source.value().get("kind"))
-            && context::same(old.get("data"), source.value().get("data"))
-        {
-            old.get(from::FROM)?.as_str()
-        } else {
-            None
-        }
-    });
+    let prior_from = old.and_then(|old| old.get(from::FROM)?.as_str());
+    let same_data = (checked.provenance.is_some() || prior_from.is_some())
+        && old.is_some_and(|old| {
+            context::same(old.get("kind"), source.value().get("kind"))
+                && context::same(old.get("data"), source.value().get("data"))
+        });
+    // A refresh of the same description needs no patch just to annotate an
+    // older entry. Keep its existing hint for the same input or no --from.
+    let provenance = match (checked.provenance.as_deref(), arg(m, "from")) {
+        (Some(_), _) if same_data && prior_from.is_none() => None,
+        (None, input) if same_data && (input.is_none() || input == prior_from) => prior_from,
+        (from, _) => from,
+    };
     if let Some(provenance) = provenance {
         source = source
             .set(&format!("/{}", from::FROM), &string(provenance)?)
