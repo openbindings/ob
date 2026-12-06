@@ -427,7 +427,14 @@ fn an_unusable_response_media_cannot_be_kept() {
         ]);
         assert_eq!(j.obi(), before);
     }
-    call(&j, "reading", &[], 3).says(&["response-media-unmatched", "refusal class: unusable"]);
+    for options in [&["-Fjson"][..], &["--preflight", "-Fjson"][..]] {
+        let report = call(&j, "reading", options, 3);
+        report.says(&[
+            "response-media-unmatched",
+            "refusal class: unusable",
+            &format!("ob source pull {DOC} kiln --check shows proposals and unmatched bindings"),
+        ]);
+    }
     pull(&[apply], 0);
     assert!(j.obi()["sources"]["kiln"].get("x-ob-pull").is_none());
     let repaired = pull(&["--check", "-Fjson"], 0).json();

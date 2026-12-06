@@ -1,6 +1,8 @@
 use super::qualified;
 use crate::kinds::{CallEnd, CallHints, Content, Exchange, Explanation, Response};
-use openbindings_openapi::{Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, Transport};
+use openbindings_openapi::{
+    Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, RefusalClass, Transport,
+};
 use serde_json::{Map, json};
 use std::error::Error;
 
@@ -279,7 +281,7 @@ fn describe(
         }
         if let Some(hints) = hints {
             match code {
-                "target-absent" | "member-map-unusable" => {
+                _ if refusal.class() == Some(RefusalClass::Unusable) => {
                     explanation.hints.push(hints.check_source())
                 }
                 "document-retrieval-unimplemented" => {
