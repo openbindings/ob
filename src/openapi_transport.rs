@@ -192,7 +192,7 @@ const CREDENTIALS: &str = "/credentials";
 fn record_request(request: &PreparedRequest, url: &Url, hop: Hop, outcome: &Outcome) {
     let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
     Exchange::record_request(hop, request.method().as_str(), path, CREDENTIALS);
-    crate::kinds::observe_openapi_response(outcome);
+    crate::kinds::observe_openapi_response(request, outcome);
 }
 
 /// Note what a request carries that no diagnostics ob shows may repeat:
@@ -641,6 +641,7 @@ mod tests {
                 }
                 let why = provider.explain(
                     crate::kinds::CallEnd::Invocation {
+                        completed_without_output: false,
                         error: error.as_ref(),
                         control: &observed,
                     },
@@ -745,7 +746,7 @@ mod tests {
             while let Some(event) = output.next().await {
                 if let openbindings_invocation::OutputEvent::Error(e) = event { error = Some(e); }
             }
-            provider.explain(crate::kinds::CallEnd::Invocation {error: error.as_ref(), control: &observed}, None)
+            provider.explain(crate::kinds::CallEnd::Invocation {completed_without_output: false, error: error.as_ref(), control: &observed}, None)
         })
         .await;
         assert_eq!(

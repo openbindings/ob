@@ -858,6 +858,7 @@ impl Delegate {
         };
         let explanation = provider.explain(
             crate::kinds::CallEnd::Invocation {
+                completed_without_output: false,
                 error: Some(&error),
                 control: checks,
             },

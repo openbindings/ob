@@ -10,7 +10,11 @@ pub(super) fn explain<T: Transport>(
     hints: Option<&dyn CallHints>,
 ) -> Explanation {
     match end {
-        CallEnd::Invocation { error, control } => {
+        CallEnd::Invocation {
+            error,
+            control,
+            completed_without_output,
+        } => {
             let diagnostic = control.diagnostic();
             let diagnostic = diagnostic
                 .as_deref()
@@ -35,6 +39,9 @@ pub(super) fn explain<T: Transport>(
             }
             let unmapped = error.is_some_and(|e| e.code() == "openbindings.openapi.status");
             let mut explanation = exchange.explanation(error, unmapped, hints);
+            if completed_without_output && let Some(note) = Exchange::response_facts().empty_note {
+                explanation.note = Some(exchange.status_line(note));
+            }
             if let Some(d) = diagnostic {
                 describe(d, &exchange, hints, &mut explanation);
             } else if explanation.rejected.is_some() {

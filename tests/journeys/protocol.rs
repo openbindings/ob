@@ -486,3 +486,89 @@ fn a_oneof_tie_follows_a_matching_fixed_member() {
     }
     j.finish();
 }
+
+#[test]
+#[ignore = "requires a loopback socket for successful empty replies"]
+fn only_an_unexpected_empty_success_gets_a_note() {
+    let j = Journey::new("read a successful response with no value", 1);
+    let host = &j.servers[0];
+    let mut op = output("read", JSON, json!({"type":"object"}));
+    let mut paths = json!({"/read":{"get":op}});
+    op["operationId"] = "head".into();
+    paths["/head"] = json!({"head":op});
+    let mut range = output("range", JSON, json!({"type":"object"}));
+    range["responses"] =
+        json!({"2XX":{"description":"Reading","content":{(JSON):{"schema":{"type":"object"}}}}});
+    paths["/range"] = json!({"get":range});
+    let mut delete = empty("remove");
+    delete["responses"]["default"] = json!({"description":"Error","content":{(JSON):{}}});
+    paths["/delete"] = json!({"delete":delete});
+    add(&j, &api("3.1.1", &host.url, paths));
+    for (id, method, path, status, expected) in [
+        (
+            "read",
+            "GET",
+            "/read",
+            200,
+            Some("the description declares content for this status"),
+        ),
+        (
+            "read",
+            "GET",
+            "/read",
+            204,
+            Some("the description does not declare this status"),
+        ),
+        (
+            "range",
+            "GET",
+            "/range",
+            201,
+            Some("the description declares content for this status"),
+        ),
+        ("head", "HEAD", "/head", 200, None),
+        ("remove", "DELETE", "/delete", 204, None),
+        (
+            "remove",
+            "DELETE",
+            "/delete",
+            201,
+            Some("the description does not declare this status"),
+        ),
+    ] {
+        host.expect(Wire::new(method, path, JSON), Reply::new(status, ""));
+        let result = call(&j, id, &["--frames"], 0);
+        let frames: Vec<serde_json::Value> = result
+            .out
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(frames.last().unwrap()["kind"], "complete");
+        assert!(frames.iter().all(|f| f["kind"] != "output"));
+        match expected {
+            Some(words) => {
+                result.says(&[&format!("status {status} returned no content ({words})")])
+            }
+            None => assert!(
+                !result.err.contains("returned no content"),
+                "{}",
+                result.err
+            ),
+        }
+    }
+    // A header-only output map can produce an object without the response body.
+    // Even an empty object is an output value.
+    let mut doc = j.obi();
+    doc["bindings"]["read.kiln"]["data"]["output"] = json!({"header":{"x-trace":"trace"}});
+    j.file(DOC, doc.to_string());
+    for bytes in ["", r#"{"ignored":true}"#] {
+        host.expect(
+            Wire::new("GET", "/read", JSON),
+            Reply::new(200, bytes).field("Content-Type", JSON),
+        );
+        let report = call(&j, "read", &[], 0);
+        assert_eq!(report.json(), json!({}));
+        assert!(!report.err.contains("returned no content"));
+    }
+    j.finish();
+}

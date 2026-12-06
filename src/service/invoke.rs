@@ -707,7 +707,7 @@ async fn execute(
                     call,
                     context: context.as_ref(),
                 };
-                let outcome = crate::install::answer::run(
+                let (outcome, outputs) = crate::install::answer::run(
                     answer,
                     call.deadline.dispatches.observe(drive(
                         invocation,
@@ -719,6 +719,7 @@ async fn execute(
                 )
                 .await?;
                 let end = kinds::CallEnd::Invocation {
+                    completed_without_output: outcome.is_none() && outputs == 0,
                     error: outcome.as_ref(),
                     control: &observed,
                 };
@@ -2200,7 +2201,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     advice: &Advice<'_>,
     op: &Operation,
     sent: &input::Sent,
-) -> Result<Option<InvocationError>> {
+) -> Result<(Option<InvocationError>, usize)> {
     let opts = advice.call.opts;
     let frames = opts.frames;
     let control = invocation.control();
@@ -2253,7 +2254,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     let written = writeln!(out, "{{\"kind\":\"complete\"{}}}", binding());
                     crate::output::unless_gone(written).map_err(Error::undelivered)?;
                 }
-                return Ok(None);
+                return Ok((None, outputs));
             }
             Some(OutputEvent::InputClosed) => {
                 if frames {
@@ -2278,7 +2279,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     };
                     return Err(invalid_value(&e, &failure, (n, value.as_ref()), op, advice));
                 }
-                return Ok(Some(e));
+                return Ok((Some(e), outputs));
             }
             _ => {
                 return Err(Error::new(

@@ -27,6 +27,7 @@ pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingChe
 #[derive(Clone, Copy)]
 pub enum CallEnd<'a> {
     Invocation {
+        completed_without_output: bool,
         error: Option<&'a InvocationError>,
         control: &'a openbindings_invocation::InvocationControl,
     },

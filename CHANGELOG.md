@@ -16,6 +16,9 @@ and is not kept.
 
 ### Added
 
+- The OpenAPI kinds name the status when a successful call yields no value
+  and its empty response is unexpected for that status.
+
 - Invoke's JSON error report carries the challenge, whether supplied context
   was rejected, located value-check problems, candidate bindings and a
   suggested name when available. The OpenAPI diagnostic identifies the request
