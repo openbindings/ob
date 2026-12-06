@@ -651,11 +651,16 @@ fn same_origin_redirect_and_split_replacement() {
         host.expect(description_request("/static/spec.json"), json_reply(&spec));
         let flags = if dry { &["--dry-run"][..] } else { &[] };
         let report = j.run(&[&add[..], flags, &["-F", "json"]].concat(), 0);
+        let record = if dry {
+            "ob would record"
+        } else {
+            "ob recorded"
+        };
         report.says(&[
             "was served by",
             "/static/spec.json",
             "relative references resolve against the location given with --location",
-            &format!("ob recorded {base} as source shop's location, which refresh hints read from"),
+            &format!("{record} {base} as source shop's location, which refresh hints read from"),
             "refers to a resource it does not hold",
             "properties/price/$ref",
             &format!("{}/common/money.json", host.url),

@@ -27,6 +27,7 @@ pub struct DescriptionInput<'a> {
     pub redirected: Option<&'a str>,
     pub key: &'a str,
     pub named: Option<&'a str>,
+    pub dry_run: bool,
     pub hints: &'a dyn DescriptionHints,
 }
 

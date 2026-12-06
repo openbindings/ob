@@ -193,13 +193,18 @@ fn redirected(
     let changed = input.location != input.served;
     let servers = offers_relative(description);
     let key = text::visible(input.key);
+    let record = if input.dry_run {
+        "ob would record"
+    } else {
+        "ob recorded"
+    };
     let mut message = if changed {
         format!(
-            "{served}; ob recorded {} as source {key}'s location",
+            "{served}; {record} {} as source {key}'s location",
             text::public_url(location)
         )
     } else {
-        format!("{served}; ob recorded that URL as source {key}'s location")
+        format!("{served}; {record} that URL as source {key}'s location")
     };
     message.push_str(", which refresh hints read from");
     if changed && (servers || relative_refs) {
