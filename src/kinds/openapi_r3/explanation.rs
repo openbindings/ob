@@ -48,13 +48,20 @@ pub(super) fn explain<T: Transport>(
                 let facts = Exchange::response_facts();
                 if let Some(note) = facts.empty_note {
                     let sentence = exchange.status_line(note.sentence);
-                    explanation.note = Some(sentence.clone());
-                    explanation.success_note = Some(Map::from_iter([
-                        ("note".into(), sentence.into()),
+                    let mut fields = Map::from_iter([
+                        ("note".into(), sentence.clone().into()),
                         ("status".into(), note.status.into()),
                         ("statusDeclared".into(), note.declared.into()),
                         ("mediaType".into(), facts.media_type.into()),
-                    ]));
+                    ]);
+                    let headers = authentication_details(facts.authenticate, &mut fields);
+                    explanation.note = Some(
+                        std::iter::once(sentence)
+                            .chain(headers)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                    explanation.success_note = Some(fields);
                 }
             }
             if error.is_some() {
@@ -83,6 +90,9 @@ pub(super) fn explain<T: Transport>(
                 explanation.details.extend(explanation.note.clone());
             }
             explain_scope(&mut explanation, &exchange, error.is_none());
+            if error.is_some() {
+                explain_authentication(&mut explanation, &exchange);
+            }
             explanation
         }
         CallEnd::WithheldOutput => {
@@ -94,6 +104,7 @@ pub(super) fn explain<T: Transport>(
                 ..Default::default()
             };
             explain_scope(&mut explanation, &exchange, false);
+            explain_authentication(&mut explanation, &exchange);
             if let Some(hints) = hints {
                 let (description, options) = match hints.source_location("location") {
                     Some(url) => (
@@ -163,14 +174,6 @@ fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) 
         .get_or_insert_with(|| exchange_fields(exchange));
     if let Some(unauthorized) = facts.unauthorized {
         exchange.diagnosed = Some(unauthorized.response);
-        if !unauthorized.authenticate.is_empty() {
-            for value in &unauthorized.authenticate {
-                explanation
-                    .details
-                    .push(format!("WWW-Authenticate: {value}"));
-            }
-            fields.insert("wwwAuthenticate".into(), unauthorized.authenticate.into());
-        }
         if unauthorized.invalid_token {
             fields.insert("bearerError".into(), "invalid_token".into());
         }
@@ -197,6 +200,33 @@ fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) 
         explanation.details.splice(0..0, exchange.said());
     }
     explanation.details.extend(exchange.content());
+}
+
+fn explain_authentication(explanation: &mut Explanation, exchange: &Exchange) {
+    let values = Exchange::response_facts().authenticate;
+    if !values.is_empty() {
+        let fields = explanation
+            .diagnostic
+            .get_or_insert_with(|| exchange_fields(exchange));
+        explanation
+            .details
+            .extend(authentication_details(values, fields));
+    }
+}
+
+fn authentication_details(
+    values: Vec<String>,
+    fields: &mut Map<String, serde_json::Value>,
+) -> Vec<String> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    let lines = values
+        .iter()
+        .map(|value| format!("WWW-Authenticate: {value}"))
+        .collect();
+    fields.insert("wwwAuthenticate".into(), values.into());
+    lines
 }
 
 fn explain_scope(explanation: &mut Explanation, exchange: &Exchange, success: bool) {
