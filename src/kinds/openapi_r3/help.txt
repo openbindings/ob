@@ -11,7 +11,9 @@ you which object to supply.
 
 Credentials go under credentials, then the origin, then the OpenAPI
 security scheme's name. The security array chooses one of the operation's
-alternatives by its scheme names.
+alternatives by its scheme names. A stored security choice adapts to the
+alternatives each operation offers. A security choice in --context is used
+whole and is refused if the operation does not offer it.
 
 These kinds send bearer tokens over plain HTTP only to loopback hosts
 (localhost, 127.0.0.0/8 and ::1).

@@ -147,6 +147,28 @@ fn context_and_schemes() {
     let refused = call(&j, "bear", &[], 3);
     refused.says(&["401", "bear", "context set"]);
     assert!(!refused.err.contains("--preflight"));
+    let mut shared = context.clone();
+    shared["security"] = json!(["bear", "tag"]);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&shared.to_string()),
+        0,
+    );
+    let narrowed = "the security alternative tag replaces bear and tag, which the context elected";
+    for args in [vec!["--preflight"], vec![]] {
+        if args.is_empty() {
+            service.expect(
+                Wire::new("GET", "/tag", "*/*").field("x-kiln-key", HEADER),
+                Reply::new(204, ""),
+            );
+        }
+        let report = call(&j, "tag", &args, 0);
+        assert_eq!(report.err.matches(narrowed).count(), 1, "{}", report.err);
+    }
+    j.file("shared.json", shared.to_string());
+    let refused = call(&j, "tag", &["--context", "@shared.json"], 3);
+    refused.says(&["CONTEXT_REQUIRED"]);
+    assert!(!refused.err.contains(narrowed));
     j.run(&["context", "remove", DOC, "kiln"], 0);
     call(&j, "bear", &[], 3).says(&["CONTEXT_REQUIRED"]);
     j.finish();

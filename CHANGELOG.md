@@ -98,6 +98,10 @@ and is not kept.
   name kind changes and server changes the built-in OpenAPI kinds can compare.
 - Source help shows a CI drift check and explains partial pull reports and
   which changes to a relied-on operation plain `--apply` holds.
+- Invoke and preflight say when the kind adapts a stored choice to an
+  operation. The context help explains how a stored choice and an explicit
+  choice apply.
+
 - Browser sign-in uses the command in `BROWSER`. A `%s` argument placeholder
   takes the URL. Without one, ob appends the URL. If the command fails, ob
   uses the platform opener.

@@ -1542,7 +1542,10 @@ impl Call<'_> {
                 let next = match self.moved(held).await? {
                     Some(moved) => Some(moved),
                     None => match self.unasked(ch, held) {
-                        Unasked::Next(answer) => Some(held.answered(answer)?),
+                        Unasked::Next(answer) => {
+                            self.say_replaced(context.as_ref(), &answer);
+                            Some(held.answered(answer)?)
+                        }
                         Unasked::Changes(place) => {
                             unchosen = Some(changes(&place));
                             None
@@ -1771,9 +1774,7 @@ impl Call<'_> {
         }
         let given = match self.unasked(ch, held) {
             Unasked::Next(answer) => {
-                if rejected.is_some() {
-                    self.say_replaced(context, &answer);
-                }
+                self.say_replaced(context, &answer);
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {
