@@ -169,7 +169,7 @@ fn transport_hint(
 }
 
 fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) {
-    explanation.request_rejected = Some("needs credentials after the service answered 401");
+    explanation.request_rejected = true;
     let facts = Exchange::response_facts();
     let fields = explanation
         .diagnostic

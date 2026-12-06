@@ -799,7 +799,7 @@ async fn execute(
                 let carrier = call.provider.carrier(&error);
                 let challenge = error.context_required().filter(|_| carrier.is_none());
                 if let Some(challenge) = challenge {
-                    if explanation.request_rejected.is_some() {
+                    if explanation.request_rejected {
                         call.deadline.dispatches.rejected_last();
                         call.deadline
                             .reprompt_diagnostic
@@ -1828,7 +1828,7 @@ impl Call<'_> {
         ch: &ContextChallenge,
         context: Option<&Context>,
         rejected: Option<String>,
-        rejection: Option<&str>,
+        rejection: bool,
         refused: bool,
     ) -> Error {
         let provided = context.is_some();
@@ -1851,12 +1851,12 @@ impl Call<'_> {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
                     None if !refused && self.choice_only(ch) => self.choice_hint(),
-                    None => self.set_stores(replaced, rejection.is_some()),
+                    None => self.set_stores(replaced, rejection),
                 };
                 // Preflight answers from the context the call would get, so
                 // after the service rejected it, preflight finds nothing
                 // missing: the detail line says what to replace instead.
-                if rejection.is_some() || rejected.is_some() {
+                if rejection || rejected.is_some() {
                     supply
                 } else {
                     let no_input = if self.opts.no_input {
@@ -1951,7 +1951,7 @@ impl Call<'_> {
         explanation: Option<&kinds::Explanation>,
         held: &mut Held,
     ) -> Result<Context> {
-        let rejection = explanation.and_then(|e| e.request_rejected);
+        let rejection = explanation.is_some_and(|e| e.request_rejected);
         let refused = explanation.map_or_else(
             || {
                 self.provider

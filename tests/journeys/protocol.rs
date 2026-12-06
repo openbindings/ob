@@ -100,7 +100,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     };
     host.expect(anonymous(), challenged());
     call(&j, "anonymous", &[], 3).says(&[
-        "needs more context",
+        "anonymous.kiln needs more context for kiln: The request was not authorized",
         "status 401",
         "WWW-Authenticate",
         "sign in",
