@@ -588,7 +588,7 @@ fn a_named_apply_settles_the_conflict_and_leaves_the_new_offer_for_a_plain_pull(
     let before = s.text("c.json");
     let r = s.ob(&["source", "pull", "c.json", "httpApi"]).code(0);
     assert!(
-        r.stderr.ends_with("  current     schemas/Task\nno change; 1 omitted\nwarning: httpApi: excluded under OA31-025: A webhook describes requests the API makes, which are not targets of the kind.\n"),
+        r.stderr.ends_with("  current     schemas/Task\nno change; 1 omitted\nwarning: httpApi: excluded under OA31-025: The webhook \"taskCompleted\" describes requests the API makes. No binding can call it (OA31-025).\n"),
         "{}",
         r.stderr
     );

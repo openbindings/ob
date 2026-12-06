@@ -334,6 +334,9 @@ fn describe(
         }
     }
     if let Some(response) = diagnostic.response() {
+        if let Some(reason) = diagnostic.response_reason() {
+            fields.insert("reason".into(), qualified(reason.code()).into());
+        }
         fields.insert("status".into(), response.status().into());
         fields.insert("origin".into(), response.origin().into());
         if let Some(origin) = response.redirect_origin() {

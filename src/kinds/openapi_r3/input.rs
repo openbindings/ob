@@ -1,10 +1,10 @@
 use openbindings::Binding;
 use openbindings_invocation::CancellationToken;
 use openbindings_openapi::OpenApi;
-use openbindings_source_pull::{PullOutcome, PullRequest, SourcePuller};
+use openbindings_source_pull::{ExistingTarget, PullOutcome, PullRequest, SourcePuller};
 use std::collections::BTreeMap;
 
-/// Use the puller's omissions for this target, so invocation names the
+/// Use the puller's notices for this binding, so invocation names the
 /// rule that actually left the parameter out of the projected input.
 pub(super) fn omissions<T>(
     api: &OpenApi<T>,
@@ -12,18 +12,6 @@ pub(super) fn omissions<T>(
     control: &CancellationToken,
 ) -> BTreeMap<String, String> {
     let mut omitted = BTreeMap::<String, String>::new();
-    let Some((path, method)) = binding.data().and_then(|data| {
-        Some((
-            data.get("path")?
-                .as_str()?
-                .replace('~', "~0")
-                .replace('/', "~1"),
-            data.get("method")?.as_str()?.to_ascii_lowercase(),
-        ))
-    }) else {
-        return omitted;
-    };
-    let target = format!("/paths/{path}/{method}");
     let request = PullRequest::new(binding.document().clone(), binding.source_key());
     let Ok(PullOutcome::Pulled(pull)) = api
         .handle_pull_source(request, control.clone())
@@ -31,19 +19,21 @@ pub(super) fn omissions<T>(
     else {
         return omitted;
     };
-    for entry in pull.report().omitted().into_iter().flatten() {
-        if entry.reason_code().as_str() != Some("openbindings.openapi.parameter-not-sendable") {
+    let Some(entry) = pull.report().existing().into_iter().flatten().find(|e|
+        matches!(e.target(), ExistingTarget::Binding(key) if key.as_str() == Some(binding.key()))
+    ) else {
+        return omitted;
+    };
+    for notice in entry.notices().into_iter().flatten() {
+        if notice.code().as_str() != Some("openbindings.openapi.parameter-not-sendable") {
             continue;
         }
-        let Some(details) = entry.details() else {
+        let Some(details) = notice.details() else {
             continue;
         };
-        if details.get("target").and_then(|target| target.as_str()) != Some(&target) {
-            continue;
-        }
         let (Some(name), Some(message)) = (
             details.get("name").and_then(|name| name.as_str()),
-            entry.message().as_str(),
+            notice.message().as_str(),
         ) else {
             continue;
         };

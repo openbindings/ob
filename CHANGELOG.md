@@ -109,6 +109,13 @@ and is not kept.
 
 ### Changed
 
+- The built-in OpenAPI kinds use the round 6 SDK, adapter and client
+  (sdk#138, openapi#49 and openapi-client#108). Pull judges authored request
+  media, names excluded webhooks and explains its choice among successful
+  response media. Relative OAuth and OpenID Connect endpoints resolve against
+  the elected API server. Invoke's JSON diagnostic gives the reason for
+  malformed JSON and a response media mismatch.
+
 - Withheld OpenAPI output names the embedded comparison, the live comparison and how to keep an adapted binding.
 - Invoke offers transport recovery hints when a request receives no usable response, response content fails, context names a refused destination, or the context store is busy.
 - Invoke saves an approved terminal answer after an attempt uses it or ends without a fresh challenge. Preflight still saves immediately.

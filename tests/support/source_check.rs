@@ -532,7 +532,8 @@ fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output
         "{}",
         whole.stdout
     );
-    run(&["--prune"]).code(0);
+    let refused = run(&["--prune"]).code(3);
+    assert!(refused.stderr.contains("pruning needs an exhaustive pull"));
     assert_eq!(s.json("doc"), doc);
     // With a body member map, the same bundled schema affects only that member.
     doc["bindings"]["getFacets.catalog"]["data"]["output"] = json!({"body":"facets"});
@@ -580,7 +581,9 @@ fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output
             .stdout
             .contains("kept, not assessed")
     );
-    run(&["--prune"]).code(0);
+    let kept = s.text("doc");
+    assert!(run(&["--prune"]).code(3).stderr.contains("read in part"));
+    assert_eq!(s.text("doc"), kept);
 }
 
 #[test]
@@ -638,7 +641,7 @@ fn pull_compares_a_recursive_output_before_reusing_its_operation() {
 }
 
 #[test]
-fn check_passes_the_unjudged_body_of_a_handwritten_form_media_binding() {
+fn check_judges_each_binding_under_its_selected_request_media() {
     let s = Session::new();
     let metadata = json!({"type":"object","properties":{"camera":{"type":"string"}}});
     let api = description(
@@ -665,11 +668,8 @@ fn check_passes_the_unjudged_body_of_a_handwritten_form_media_binding() {
     s.put_json("doc", &doc);
     let text = run(&["--check"]).code(0).stdout;
     assert!(
-        text.lines().any(|l| l.contains("unassessed")
-            && l.contains("bindings/setMetadata.form")
-            && l.contains(
-                "openbindings.openapi.only-unjudged-members); check passes for this binding"
-            )),
+        text.lines()
+            .any(|l| l.trim() == "current     bindings/setMetadata.form"),
         "{text}"
     );
     assert!(

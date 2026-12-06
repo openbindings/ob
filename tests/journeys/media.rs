@@ -90,15 +90,19 @@ fn authored_media() {
     let report = j
         .run(&["source", "pull", DOC, "--check", "-F", "json"], 0)
         .json();
-    assert_eq!(
-        report["sources"][0]["passedUnassessed"],
-        json!(["bindings/mark.form"])
-    );
+    let entries = report["sources"][0]["report"]["existing"]
+        .as_array()
+        .unwrap();
+    for binding in ["mark.form", "mark.kiln"] {
+        let entry = entries.iter().find(|e| e["binding"] == binding).unwrap();
+        assert_eq!(entry["status"], "current", "{entry}");
+    }
+    assert!(report["sources"][0].get("passedUnassessed").is_none());
     j.run(&["source", "pull", DOC, "--apply"], 0);
     assert_eq!(j.obi()["bindings"]["mark.form"]["data"]["media"], form);
     assert_eq!(j.obi()["bindings"]["mark.kiln"]["data"]["media"], JSON);
     j.run(&["source", "pull", DOC, "--prune"], 0)
-        .says(&["unassessed", "mark.form"]);
+        .says(&["current     bindings/mark.form"]);
     for (binding, media, bytes) in [
         ("mark.form", form, "label=stone+ware"),
         ("mark.kiln", JSON, r#"{"label":"stone ware"}"#),
@@ -264,11 +268,19 @@ fn malformed_response() {
             json!({"/samples":{"get":output("samples",JSON,json!({}))}}),
         ),
     );
-    host.expect(
-        Wire::new("GET", "/samples", JSON),
-        Reply::new(200, "{").field("Content-Type", JSON),
-    );
+    let get = || Wire::new("GET", "/samples", JSON);
+    let malformed = || Reply::new(200, "{").field("Content-Type", JSON);
+    host.expect(get(), malformed());
     call(&j, "samples", &[], 1).says(&["status 200", "not well-formed JSON"]);
+    host.expect(get(), malformed());
+    let failed = call(&j, "samples", &["-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(failed.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["code"], "openbindings.openapi.response");
+    assert_eq!(
+        error["diagnostic"]["reason"],
+        "openbindings.openapi.malformed-json"
+    );
     j.finish();
 }
 
@@ -280,7 +292,8 @@ fn selected_success_media() {
     let ndjson = "application/x-ndjson";
     let mut op = output("stream", JSON, json!({"type":"object"}));
     op["responses"]["200"]["content"][ndjson] = json!({});
-    add(&j, &api("3.1.1", &host.url, json!({"/stream":{"get":op}})));
+    add(&j, &api("3.1.1", &host.url, json!({"/stream":{"get":op}})))
+        .says(&[r#"Pull chose "application/json" for successful response content. The other declared media are "application/x-ndjson"."#]);
     assert_eq!(
         j.obi()["bindings"]["stream.kiln"]["data"]["responseMedia"],
         JSON
@@ -290,10 +303,9 @@ fn selected_success_media() {
         json_reply(&json!({"id":1})),
     );
     assert_eq!(call(&j, "stream", &[], 0).json(), json!({"id":1}));
-    host.expect(
-        Wire::new("GET", "/stream", JSON),
-        Reply::new(200, "{}\n").field("Content-Type", ndjson),
-    );
+    let get = || Wire::new("GET", "/stream", JSON);
+    let mismatch = || Reply::new(200, "{}\n").field("Content-Type", ndjson);
+    host.expect(get(), mismatch());
     let refused = call(&j, "stream", &[], 1);
     assert!(refused.out.is_empty());
     let named = format!("its media type \"{ndjson}\" does not match the binding's responseMedia");
@@ -302,6 +314,15 @@ fn selected_success_media() {
         named.as_str(),
         "openbindings.openapi.response",
     ]);
+    host.expect(get(), mismatch());
+    let refused = call(&j, "stream", &["-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["code"], "openbindings.openapi.response");
+    assert_eq!(
+        error["diagnostic"]["reason"],
+        "openbindings.openapi.response-media-mismatch"
+    );
     j.finish();
 }
 
