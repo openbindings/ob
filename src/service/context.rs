@@ -133,13 +133,19 @@ fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>) -> Erro
 }
 /// The summary of storing context (STYLE S7): what it changed, by member
 /// name, beside what was stored for the entry before, or "no change".
-pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result<()> {
+pub(super) fn stored_message(
+    stored: &Stored,
+    doc: &str,
+    source: &str,
+    dry_run: bool,
+) -> Result<()> {
     if !stored.changed {
         writeln!(crate::output::stderr(), "no change")?;
         return Ok(());
     }
     let source = text::visible(source);
-    let mut line = format!("stored context for {} {source}", obi::label(doc));
+    let verb = if dry_run { "would store" } else { "stored" };
+    let mut line = format!("{verb} context for {} {source}", obi::label(doc));
     if stored.earlier {
         line.push_str(&format!(
             "; replaced the context stored when {source} had a different kind or data"
@@ -380,7 +386,7 @@ pub(super) fn run(
                 }
                 None => store.set(&key, &value, dry_run)?,
             };
-            stored_message(&stored, doc, source)?;
+            stored_message(&stored, doc, source, dry_run)?;
         }
         CommandId::ContextRemove if let Some(name) = operation() => {
             remove_choice(&store, doc, source, name, warnings)?;

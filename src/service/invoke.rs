@@ -1821,7 +1821,7 @@ impl Call<'_> {
                 let (rest, choice) = context::split(&answer.value, self.provider.choices())?;
                 let choice = choice.as_ref().map(|c| (self.operation.as_str(), c));
                 let stored = store.merge(&key, &rest, &answer.open, choice)?;
-                context::stored_message(&stored, self.opts.doc, &key.source)?;
+                context::stored_message(&stored, self.opts.doc, &key.source, false)?;
             } else {
                 self.unstored(&store, &key, ch, &answer)?;
             }
