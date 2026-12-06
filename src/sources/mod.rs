@@ -427,11 +427,11 @@ fn unpulled(loaded: &Loaded, arg: &str) -> Option<Error> {
     } else {
         "ERR_DOCUMENT_NON_CONFORMANT"
     };
-    Some(
-        Error::refuse(format!("{reason}, so its sources cannot be pulled"))
-            .coded(code)
-            .hint(hint),
-    )
+    let mut error = Error::refuse(format!("{reason}, so its sources cannot be pulled"))
+        .coded(code)
+        .hint(hint);
+    error.hints.extend(loaded.limit_hint().map(str::to_owned));
+    Some(error)
 }
 fn diagnosis(loaded: &Loaded) -> Option<String> {
     let report = loaded.validation.report();

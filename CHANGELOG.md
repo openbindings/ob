@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Document admission refusals point to the limits. When reading a source description, ob also explains how to reduce it.
+
 - OpenAPI context challenges report why context is needed in diagnostic.reason.
 
 - Before an unsafe OpenAPI call with no stored or supplied context, ob prints the request method and the description's server origin.

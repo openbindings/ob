@@ -75,11 +75,15 @@ impl Carrier {
         let value =
             JsonValue::parse_owned_with_limits(bytes, JsonLimits::default()).map_err(|error| {
                 let shown = text::name(&name);
-                let message = match findings::admission_limit(error.code()) {
-                    Some(passed) => format!("{shown} {} {}", passed.passes, passed.limit),
-                    None => values::not_json(&shown, &error, 0),
-                };
-                unread(Unread::NotReadable, message)
+                if let Some(passed) = findings::admission_limit(error.code()) {
+                    unread(
+                        Unread::NotReadable,
+                        format!("{shown} {} {}", passed.passes, passed.limit),
+                    )
+                    .hint(openbindings_cli::text::DOCUMENT_LIMIT_HINT.to_owned())
+                } else {
+                    unread(Unread::NotReadable, values::not_json(&shown, &error, 0))
+                }
             })?;
         Ok(Self { name, value })
     }

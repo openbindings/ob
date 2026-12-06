@@ -313,6 +313,9 @@ fn check_rules(
             output.note("hint", hint)?;
         }
     }
+    if let Some(hint) = loaded.limit_hint() {
+        output.note("hint", hint)?;
+    }
     let count = findings::runs(&shown).count();
     output.line(&result(&loaded.shown(), report, count, wanted.skipped()))?;
     // The route adds the whole file as a source, so an OBI inside one gets
@@ -725,7 +728,7 @@ fn require_conformant(
         .filter(|(_, status)| **status == named)
         .map(|(rule, _)| *rule)
         .collect();
-    Err(Problem::new(
+    let mut problem = Problem::new(
         status,
         code,
         format!("{state} ({}), so {what}", rules.join(", ")),
@@ -733,7 +736,9 @@ fn require_conformant(
     .hint(format!(
         "ob validate {} lists the findings",
         operand(argument, "<obi>")
-    )))
+    ));
+    problem.hints.extend(loaded.limit_hint().map(str::to_owned));
+    Err(problem)
 }
 
 /// A document argument in a copyable command (STYLE S6): quoted for the

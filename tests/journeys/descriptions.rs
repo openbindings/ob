@@ -6,6 +6,30 @@ use super::{
 use serde_json::json;
 
 #[test]
+#[ignore = "replays document admission through the CLI"]
+fn admission_hints_distinguish_the_description_from_its_obi() {
+    let j = Journey::new("reduce an over-limit description", 0);
+    let nodes = "0,".repeat(1_000_000);
+    j.file(
+        "large.json",
+        format!(r#"{{"openapi":"3.1.0","x-nodes":[{nodes}0]}}"#),
+    );
+    let refused = j.run(&["source", "add", DOC, "large", "--from", "large.json"], 2);
+    refused.says(&[
+        "ob help documents gives the limits",
+        "operations you need with their references and components",
+    ]);
+    j.file(
+        DOC,
+        format!(r#"{{"openbindings":"0.2.0","x-nodes":[{nodes}0]}}"#),
+    );
+    let obi = j.run(&["invoke", DOC, "read", "--preflight"], 3);
+    obi.says(&["ob help documents gives the limits"]);
+    assert!(!obi.err.contains("extract the operations"));
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for the OpenAPI description and calls"]
 fn patch_editions_and_yaml() {
     for (index, version) in [

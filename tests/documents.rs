@@ -2115,7 +2115,7 @@ fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
         assert_eq!(
             r.err(),
             format!(
-                "error: cannot read big.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  big.obi.json:1:{}: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values\nhint: ob validate big.obi.json lists the findings\n",
+                "error: cannot read big.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  big.obi.json:1:{}: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values\nhint: ob validate big.obi.json lists the findings\nhint: ob help documents gives the limits\n",
                 values.len() + 32
             ),
             "{args:?}"

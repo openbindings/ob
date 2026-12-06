@@ -157,7 +157,7 @@ async fn conformant(
         Conformance::NonConformant => ("ERR_DOCUMENT_NON_CONFORMANT", "non-conformant"),
         _ => ("ERR_DOCUMENT_UNDETERMINED", "of undetermined conformance"),
     };
-    Err(Error::new(
+    let mut error = Error::new(
         3,
         code,
         format!(
@@ -166,7 +166,9 @@ async fn conformant(
             rules(&loaded.validation)
         ),
     )
-    .hint(format!("ob validate {} lists the findings", copyable(name))))
+    .hint(format!("ob validate {} lists the findings", copyable(name)));
+    error.hints.extend(loaded.limit_hint().map(str::to_owned));
+    Err(error)
 }
 /// `kinds` gives the registry the call selects from, for the kinds of the
 /// operation's bindings; asking delegates for it is part of what the
