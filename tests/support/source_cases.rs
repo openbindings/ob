@@ -1151,9 +1151,13 @@ fn check_reads_the_delegates_assurance_on_an_unassessed_binding() {
         let mut doc = s.doc();
         doc["sources"]["s"]["kind"] = json!("delegate@1");
         s.put("doc", &doc.to_string());
-        let text = s.cmd(&["pull", "doc", "s", "--check"]).code(exit).stdout;
-        assert!(text.contains(reason));
-        assert_eq!(text.contains("check passes for this binding"), assured);
+        let output = s.cmd(&["pull", "doc", "s", "--check"]).code(exit);
+        assert!(output.stdout.contains(reason));
+        assert_eq!(
+            output.stdout.contains("check passes for this binding"),
+            assured
+        );
+        assert_eq!(output.stderr.contains("ob source pull doc s --keep=bindings/b records the pull's observation for later checks"), !assured);
         let json = s
             .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
             .code(exit)
@@ -2609,6 +2613,7 @@ fn output_reaches_a_terminal_in_the_order_written() {
     );
 }
 
+const PREFIX_HINT: &str = "hint: use --prefix to give source s's new operations and schemas their own keys:\n    ob source pull doc s --prefix '<prefix>'\n";
 const CONFLICT_HINTS: &str = "hint: if it is the same operation, make its schemas equal to the source's in your editor and pull again; if not, give yours another key\nhint: ob source pull doc s --check -F json shows the schemas the source offers, as offered\n";
 #[test]
 fn report_lines_name_entries_and_say_what_is_left() {
@@ -2636,7 +2641,7 @@ fn report_lines_name_entries_and_say_what_is_left() {
         // remedies are the editor's, never a binding written by hand
         // (item 27).
         format!(
-            "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nno change; 1 unmatched binding left; 1 conflict left out\n{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
+            "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nno change; 1 unmatched binding left; 1 conflict left out\n{PREFIX_HINT}{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
         )
     );
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
@@ -2645,7 +2650,7 @@ fn report_lines_name_entries_and_say_what_is_left() {
         (
             "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nfound 1 unmatched binding and 1 conflict\n",
             format!(
-                "{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
+                "{PREFIX_HINT}{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
             )
         )
     );
@@ -4822,10 +4827,12 @@ fn one_command_is_hinted_once_whatever_asks_for_it() {
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "hint: ob source pull doc s --apply=schemas/Held applies this dangerous change to op, which operations/v, operations/w, operations/x and 2 more need, then pulls again\n\
+        format!(
+            "{PREFIX_HINT}hint: ob source pull doc s --apply=schemas/Held applies this dangerous change to op, which operations/v, operations/w, operations/x and 2 more need, then pulls again\n\
          hint: ob source pull doc s --apply=schemas/Free applies the proposal operations/p and operations/q need, then pulls again\n\
          hint: ob source pull doc s --check -F json shows the schemas the source offers, as offered\n\
          hint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
+        )
     );
 }
 

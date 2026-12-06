@@ -90,10 +90,11 @@ the source's x-ob-pull/kept setting and leave your binding and operation
 as written. The record stays with the source, as does its stored context.
 Repeat --keep for several bindings, and use --dry-run to preview the edit.
 A current binding needs no record. For an unassessed binding, ob records the
-pull's observation. --check says "kept, not assessed" on a match. A change or
-proposal fails. An unmatched or missing binding, or a name that is not a binding
-key, gives exit 2. Combining --keep with --check also gives exit 2. In one run,
-name a given binding with only one of --keep, --apply=<entry> or --add.
+pull's observation. --check says "kept, not assessed" on a match. --keep
+refuses a binding with a confirmed missing target (exit 3). Other unmatched
+bindings, missing bindings and invalid names give exit 2. Combining --keep
+with --check also gives exit 2. Name a given binding with only one of --keep,
+--apply=<entry> or --add in a run.
 
 Plain --apply leaves a kept binding in place even when its proposal
 changes. The report says left as kept and counts it in the closing line.
@@ -104,13 +105,11 @@ record whose binding no longer belongs to the source.
 
 --check reports its findings without writing. Use -q for the exit status alone.
 The check exits 1 for a stale entry without a matching keep record, an
-unmatched entry in a complete pull, or a conflict over what the source's
-bindings reach. A complete pull meets the prune requirements and has no
-unassessed entries. A kept binding fails when what the source
-proposes for it changes, including when a newer ob or kind reads the
-same description differently. If an upgrade caused the change, re-read
-the proposal and run --keep again. Additions alone pass, so a document
-that binds only part of the source can pass the check.
+unmatched entry in a complete pull, a binding with a confirmed missing target,
+or a conflict over what the source's bindings reach. A complete pull meets the
+prune requirements and has no unassessed entries. A keep record fails when the
+proposal or observation changes, even after an upgrade. Review it before using
+--keep again. Additions alone pass, so a partial catalogue can pass the check.
 
 An unassessed binding passes with a note when the puller reports that every
 part it judged is current (judgedPartsCurrent). For example, the OpenAPI kinds
@@ -141,10 +140,11 @@ ID), appliedProposals, appliedAdditions, pruned, affected, contested,
 compatibility, differs, reportAfterApply (the pull after --apply),
 droppedAnnotations and skipped, with its code; --check has no change or patch.
 
-Pull and --check show each source notice with its entry, message and code.
+Pull and --check group notices and repeated omissions. JSON lists every entry.
 kept lists each entry (the binding label) and whether its proposal or
 observation matches the record (matches). A matching observation adds note
 ("kept, not assessed"). In a check, passedUnassessed lists binding labels
 that pass with a note. The kind's report keeps the entries and their reasons.
+missingTargets lists bindings the kind confirmed have no target and why.
 
 See 'ob help adding-sources' for refreshes and their contextChanges report.

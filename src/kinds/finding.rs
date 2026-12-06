@@ -1,7 +1,7 @@
 //! Local explanations of findings returned by the kind's SDK roles.
 use super::SourceNote;
 use openbindings::JsonRef;
-use openbindings_source_pull::PullReport;
+use openbindings_source_pull::{OmittedEntry, PullReport};
 
 pub enum SourceFinding<'a> {
     Check {
@@ -16,6 +16,7 @@ pub enum SourceFinding<'a> {
         code: &'a str,
         bindings: usize,
     },
+    Omission(&'a OmittedEntry),
     ReAdd {
         check: bool,
     },
@@ -26,6 +27,7 @@ pub trait SourceHints {
     fn check(&self) -> String;
     fn add(&self, options: &str) -> String;
     fn retry_add(&self, options: &str) -> String;
+    fn pull(&self, options: &str) -> String;
     fn prior_details(&self, hint: &str) -> &[String];
 }
 
@@ -36,6 +38,7 @@ pub struct FindingExplanation {
     pub warning: Option<SourceNote>,
     /// An earlier ingestion warning included in the pull warning.
     pub replaces_hint: Option<String>,
+    pub target_absent: bool,
 }
 
 pub type ExplainFinding =

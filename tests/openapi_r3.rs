@@ -1364,6 +1364,264 @@ fn written(work: &Work, name: &str) -> Value {
     serde_json::from_str(&work.read(name)).unwrap()
 }
 
+#[test]
+fn a_missing_target_refuses_keep_even_when_pull_cannot_repair_the_binding() {
+    let work = Work::new();
+    let mut read = get();
+    read["parameters"] =
+        json!([{"in":"path","name":"id","required":true,"schema":{"type":"string"}}]);
+    let mut doc = document(
+        KIND_31,
+        json!({"document":api("3.1.0", "http://127.0.0.1", json!({"/items/{id}":{"get":read}}))}),
+        json!({"path":"/items/{itemId}", "method":"get", "input":{}}),
+    );
+    // The observation recorded by the previous CLI for this unassessed row.
+    doc["sources"]["api"]["x-ob-pull"]["kept"]["read.http"] = json!(
+        "observation:sha256:cae2bb7ba2189a5312e782acf1b4f8219e8276c67eeb08fc7b500d2bb8ec3ad1"
+    );
+    let before = doc.to_string();
+    work.file("doc.obi", &before);
+    let pull = |more: &[&str], code| {
+        work.run(
+            &[&["source", "pull", "doc.obi", "api"][..], more].concat(),
+            code,
+        )
+    };
+    let check = pull(&["--check"], 1);
+    let stdout = std::str::from_utf8(&check.stdout).unwrap();
+    assert!(
+        stdout.contains("unassessed") && stdout.contains("target-absent"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("kept, not assessed"), "{stdout}");
+    assert!(!notes(&check).contains("--keep"), "{}", notes(&check));
+    let report: Value =
+        serde_json::from_slice(&pull(&["--check", "-F", "json"], 1).stdout).unwrap();
+    assert_eq!(
+        report["sources"][0]["report"]["existing"][0]["reasonCode"],
+        "openbindings.openapi.binding-repair-unavailable"
+    );
+    assert_eq!(
+        report["sources"][0]["missingTargets"][0]["entry"],
+        "bindings/read.http"
+    );
+    assert!(report["sources"][0].get("kept").is_none());
+    let keep = pull(&["--keep=bindings/read.http"], 3);
+    assert!(notes(&keep).contains("cannot keep bindings/read.http: the embedded OpenAPI document has no path /items/{itemId}; nothing was written (openbindings.openapi.target-absent)"), "{}", notes(&keep));
+    assert_eq!(work.read("doc.obi"), before);
+
+    // With no replacement target at all, the binding is unmatched.
+    doc["sources"]["api"]["data"]["document"]["paths"] = json!({});
+    work.file("doc.obi", doc.to_string());
+    pull(&["--keep=bindings/read.http"], 3);
+    assert!(String::from_utf8_lossy(&pull(&["--check"], 1).stdout).contains("unmatched"));
+    // The pull's missing-target reason still counts when the binding check
+    // stops earlier because it cannot evaluate an expression.
+    doc["bindings"]["read.http"]["data"]["input"] = json!("$");
+    work.file("doc.obi", doc.to_string());
+    let refusal = pull(&["--keep=bindings/read.http"], 3);
+    assert!(notes(&refusal).contains("openbindings.openapi.target-absent"));
+}
+
+#[test]
+fn operation_and_schema_collisions_hint_at_prefix_in_both_modes() {
+    let work = Work::new();
+    let origin = "http://127.0.0.1";
+    for schema_collision in [false, true] {
+        let mut description = api("3.1.0", origin, json!({"/read":{"get":get()}}));
+        let mut doc = json!({"openbindings":"0.2.0","operations":{}});
+        if schema_collision {
+            description["components"]["schemas"]["Record"] = json!({"type":"integer"});
+            description["paths"]["/read"]["get"]["responses"] = json!({
+                "200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Record"}}}}
+            });
+            doc["schemas"]["Record"] = json!({"type":"string"});
+        } else {
+            doc["operations"]["read"]["output"] = json!({"type":"string"});
+        }
+        doc["sources"]["api"] = json!({"kind":KIND_31,"data":{"document":description}});
+        work.file("doc.obi", doc.to_string());
+        for (flags, is_check) in [(&[][..], false), (&["--check"][..], true)] {
+            let output = work.run(
+                &[&["source", "pull", "doc.obi", "api"][..], flags].concat(),
+                i32::from(is_check && schema_collision),
+            );
+            let text = if is_check {
+                std::str::from_utf8(&output.stdout).unwrap()
+            } else {
+                notes(&output)
+            };
+            assert!(
+                text.lines()
+                    .any(|line| line.trim_start().starts_with("conflict ")
+                        && (!schema_collision || line.contains("schemas/Record"))),
+                "{text}"
+            );
+            assert!(
+                notes(&output).contains("ob source pull doc.obi api --prefix '<prefix>'"),
+                "{}",
+                notes(&output)
+            );
+        }
+    }
+}
+
+#[test]
+fn an_occupied_generated_binding_key_has_a_remedy_even_when_prune_refuses() {
+    let work = Work::new();
+    // Springdoc renumbered /pets to list_2 and gave the old key to /vets.
+    let mut pets = get();
+    pets["operationId"] = json!("list_2");
+    let mut vets = get();
+    vets["operationId"] = json!("list_1");
+    let mut doc = document(
+        KIND_31,
+        json!({"document":api("3.1.0", "http://127.0.0.1", json!({"/pets":{"get":pets}, "/vets":{"get":vets}}))}),
+        json!({"path":"/pets", "method":"get", "input":{}}),
+    );
+    doc["bindings"]["list_1.api"] = doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("read.http")
+        .unwrap();
+    work.file("doc.obi", doc.to_string());
+    for (flags, code) in [(&[][..], 0), (&["--check"][..], 1), (&["--prune"][..], 3)] {
+        let out = work.run(
+            &[&["source", "pull", "doc.obi", "api"][..], flags].concat(),
+            code,
+        );
+        assert!(
+            notes(&out).contains(
+                "rename bindings/list_1.api in your editor and pull again, or use --prefix"
+            ),
+            "{}",
+            notes(&out)
+        );
+    }
+    work.run(
+        &["source", "pull", "doc.obi", "api", "--prefix", "vets_"],
+        0,
+    );
+    let saved = written(&work, "doc.obi");
+    assert_eq!(saved["bindings"]["list_1.api"]["data"]["path"], "/pets");
+    assert_eq!(
+        saved["bindings"]["vets_list_1.api"]["data"]["path"],
+        "/vets"
+    );
+}
+
+#[test]
+fn pull_groups_webhooks_and_deprecation_notices_but_keeps_each_json_row() {
+    let work = Work::new();
+    let paths = (0..5)
+        .map(|i| {
+            let mut operation = get();
+            operation["operationId"] = json!(format!("read{i}"));
+            operation["deprecated"] = json!(true);
+            (format!("/read{i}"), json!({"get":operation}))
+        })
+        .collect();
+    let mut spec = api("3.1.0", "http://127.0.0.1", Value::Object(paths));
+    spec["webhooks"] = Value::Object(
+        (0..5)
+            .map(|i| (format!("hook{i}"), json!({"post":get()})))
+            .collect(),
+    );
+    work.file("api.json", spec.to_string());
+    work.run(&["init", "doc.obi"], 0);
+    work.run(
+        &[
+            "source", "add", "doc.obi", "api", "--from", "api.json", "--pull",
+        ],
+        0,
+    );
+    let args = ["source", "pull", "doc.obi", "--check"];
+    let check = work.run(&args, 0);
+    let warnings: Vec<_> = notes(&check)
+        .lines()
+        .filter(|line| line.contains("A webhook"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{}", notes(&check));
+    assert!(warnings[0].contains("excluded 5 items under OA31-025"));
+    let text = String::from_utf8(check.stdout).unwrap();
+    let notices: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("deprecated-operation"))
+        .collect();
+    assert_eq!(notices.len(), 1, "{text}");
+    for word in [
+        "5 entries",
+        "bindings/read0.api",
+        "bindings/read2.api",
+        "2 more; -F json lists them all",
+    ] {
+        assert!(notices[0].contains(word), "{text}");
+    }
+    let raw = work.run(&[&args[..], &["-F", "json"]].concat(), 0);
+    let json: Value = serde_json::from_slice(&raw.stdout).unwrap();
+    let report = &json["sources"][0]["report"];
+    assert_eq!(report["omitted"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        report["existing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row.get("notices").is_some())
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn show_and_validate_suggest_ingesting_a_recognised_yaml_description() {
+    let work = Work::new();
+    for version in ["3.0.3", "3.1.2"] {
+        let yaml = tasks_yaml(version, None);
+        work.file("api.yaml", &yaml);
+        for (command, status) in [("show", 2), ("validate", 1)] {
+            let output = work.run(&[command, "api.yaml"], status);
+            assert!(
+                notes(&output).contains("ob source add '<obi>' '<key>' --from api.yaml"),
+                "{}",
+                notes(&output)
+            );
+            let output = work.filter(&[command, "-"], yaml.as_bytes(), status);
+            assert!(
+                notes(&output).contains("ob source add '<obi>' '<key>' --from -"),
+                "{}",
+                notes(&output)
+            );
+        }
+    }
+    work.file("ordinary.yaml", "title: A different document\n");
+    assert!(!notes(&work.run(&["show", "ordinary.yaml"], 2)).contains("--from"));
+}
+
+#[test]
+fn yaml_ingestion_names_a_tab_indent_at_the_parser_location() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi"], 0);
+    let yaml = "openapi: 3.0.3\ninfo:\n  title: T\n  version: '1'\npaths:\n  /a:\n\tget:\n      responses:\n        '200':\n          description: OK\n";
+    work.file("api.yaml", yaml);
+    let args = ["source", "add", "doc.obi", "api", "--from", "api.yaml"];
+    let output = work.run(&args, 2);
+    assert!(
+        notes(&output).contains("at line 7, column 2, YAML forbids tabs for indentation"),
+        "{}",
+        notes(&output)
+    );
+    work.file(
+        "api.yaml",
+        "openapi: 3.0.3\npaths: [unclosed\n#\tThis tab is in a comment\n",
+    );
+    let output = work.run(&args, 2);
+    assert!(
+        notes(&output).contains("the text is neither JSON nor valid YAML"),
+        "{}",
+        notes(&output)
+    );
+}
+
 fn run_owned(work: &Work, args: &[String], code: i32) -> Output {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     work.run(&args, code)
@@ -2027,11 +2285,7 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
     );
     let said = notes(&work.run(&args, 0)).to_owned();
     assert!(
-        said.contains("\nwarning: api: excluded 12 items under OA31-027: Another Paths key equals this one once template names are disregarded, so both are unusable (OA31-027).\n  operations/g0a\n"),
-        "{said}"
-    );
-    assert!(
-        said.contains("\n  and 2 more; -F json lists them all\n"),
+        said.contains("\nwarning: api: excluded 12 items under OA31-027: Another Paths key equals this one once template names are disregarded, so both are unusable (OA31-027). (operations/g0a, operations/g0b, operations/g1a and 9 more; -F json lists them all)\n"),
         "{said}"
     );
 }

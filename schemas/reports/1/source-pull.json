@@ -39,6 +39,19 @@
                       "type": "string"
                     }
                   },
+                  "missingTargets": {
+                    "description": "Bindings whose targets the kind found absent, even if its pull found a possible replacement.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "entry": {"type": "string"},
+                        "code": {"type": "string"},
+                        "message": {"type": "string"}
+                      },
+                      "required": ["entry", "code", "message"]
+                    }
+                  },
                   "kept": {
                     "type": "array",
                     "items": {

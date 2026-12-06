@@ -71,6 +71,18 @@ impl SourceHints for SourceCommands<'_> {
             None => self.add(&format!("{options} --replace")),
         }
     }
+    fn pull(&self, options: &str) -> String {
+        let document = if obi::is_url(self.document) {
+            "-"
+        } else {
+            self.document
+        };
+        format!(
+            "ob source pull {} {}{options}",
+            hint_document(document),
+            text::shell(self.key)
+        )
+    }
     fn prior_details(&self, hint: &str) -> &[String] {
         self.prior
             .iter()

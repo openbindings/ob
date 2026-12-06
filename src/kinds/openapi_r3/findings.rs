@@ -15,7 +15,10 @@ pub(super) fn explain(
     let url = location.filter(|url| text::is_url(url));
     match finding {
         SourceFinding::Check { code, .. } => match code {
-            "openbindings.openapi.target-absent" => explained.hints.push(hints.check()),
+            "openbindings.openapi.target-absent" => {
+                explained.target_absent = true;
+                explained.hints.push(hints.check());
+            }
             "openbindings.openapi.document-retrieval-unimplemented" => {
                 if let Some(url) = url {
                     explained
@@ -36,6 +39,20 @@ pub(super) fn explain(
             ));
         }
         SourceFinding::Loss { .. } => {}
+        SourceFinding::Omission(loss) => {
+            if loss.reason_code().as_str() == Some("openbindings.openapi.binding-key-occupied") {
+                let details = loss.details();
+                let binding = details
+                    .as_ref()
+                    .and_then(|d| d.get("binding")?.as_str())
+                    .map(text::visible);
+                let binding = binding.as_deref().unwrap_or("the existing binding");
+                let command = hints.pull(" --prefix '<prefix>'");
+                explained.hints.push(format!(
+                    "rename {binding} in your editor and pull again, or use --prefix to give the new binding its own key:\n    {command}"
+                ));
+            }
+        }
         SourceFinding::ReAdd { check } => {
             let hint = if let Some(url) = url {
                 let url = text::hint_url(url);
