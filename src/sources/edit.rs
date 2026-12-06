@@ -88,6 +88,7 @@ pub(super) struct Finish {
     /// The summary, in the run's tense: what the edit did, or with
     /// --dry-run what it would do (R5, STYLE S7 and S10).
     pub summary: String,
+    pub summary_details: Vec<String>,
     pub forgotten: Vec<String>,
     /// Binding proposals taken in this edit, for comparing advisory preflight.
     pub applied_bindings: HashSet<String>,
@@ -108,6 +109,7 @@ impl Finish {
         Self {
             fields,
             summary,
+            summary_details: vec![],
             forgotten: vec![],
             applied_bindings: HashSet::new(),
             stored: vec![],
@@ -204,6 +206,9 @@ pub(super) fn finish(
     io.append(advisory);
     if !result.summary.is_empty() {
         crate::output::summary(&mut io.err(), result.summary)?;
+    }
+    for detail in result.summary_details {
+        crate::output::summary(&mut io.err(), detail)?;
     }
     warnings.print(&mut io.warnings())?;
     if !dry {

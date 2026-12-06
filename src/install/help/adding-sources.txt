@@ -27,15 +27,16 @@ local.openapi-3.0.r3 or local.openapi-3.1.r3 (a --kind must agree; Swagger
 2.0 and OpenAPI 3.2 are refused). ob reads a URL with no credentials and
 takes only a complete 200 response; for a description behind sign-in,
 fetch it with a tool that can sign in and give it as --from -. The data
-is the description's JSON value and its location: the URL that served it,
-after redirects, or --location for a file or standard input. ob warns of
-a location with a query, which the document stores; of an operation whose
+is the description's JSON value and its location. --location sets that
+location for any --from input. For a URL, the default is the URL that
+served the description after redirects. ob warns of a location with a
+query, which the document stores; of an operation whose
 servers are all relative in a source with no location, where calls ask
 for a base URL; and of files its Path Items come from, whose operations
 cannot be called. A pull can also report schemas it could not carry over
 because they refer to files the description does not hold. To supply the
 files in either case, bundle the OpenAPI description with its references
-and re-add it with --replace. A description --from reads, JSON or YAML,
+and re-add it with --replace --pull. A description --from reads, JSON or YAML,
 is held to the limits of a document (ob help documents): 32 MiB and
 1,000,000 values.
 
@@ -83,10 +84,12 @@ the command when context is newly required.
 
 The form of the data decides what ob source pull --check compares the
 bindings with. The built-in OpenAPI kinds hold the description in the
-source, with the URL it came from as its location when ob knows it, so
+source, with a location when ob knows it, so
 --check compares with that copy, and a job that checks such a source
 against the API re-adds it with --dry-run, which says whether the source
-would change (ob source pull --help). ob kind <kind> lists the kind's forms.
+would change (ob source add --help). If you added a local bundle with
+--location, refresh from the bundled file with the same location. The URL
+may still serve the split description. ob kind <kind> lists the kind's forms.
 
 The document gains one source and no operations or bindings; ob source
 pull adds those, and a hint gives that command. Add needs this ob to
@@ -115,7 +118,8 @@ place, or filters - to standard output, keeps the bytes it does not change,
 refuses a result that breaks a rule the document met, and warns about an
 example it makes fail (see 'ob help documents'). --dry-run runs the check
 and prints the change instead of writing it, with its summary (would
-replace source httpApi), and removes no stored context: it warns about the
+replace source httpApi), including a changed kind or servers the kind can
+compare. It removes no stored context and warns about the
 context the change would remove. With -F json, the report adds the array
 added (the source's key), or replaced when a source was replaced, and
 locations (where the entry is); contextRemoved is true when stored context

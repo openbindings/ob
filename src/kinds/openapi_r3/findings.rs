@@ -1,4 +1,7 @@
-use super::{description::bundle, explanation::embedding_hint};
+use super::{
+    description::{bundle, shell_variable},
+    explanation::embedding_hint,
+};
 use crate::kinds::{FindingExplanation, SourceFinding, SourceHints, SourceNote};
 use crate::text;
 use openbindings::{JsonRef, JsonValue};
@@ -54,32 +57,9 @@ pub(super) fn explain(
             }
         }
         SourceFinding::ReAdd { check } => {
-            let hint = if let Some(url) = url {
-                let url = text::hint_url(url);
-                if check {
-                    let add = hints.add(&format!(" --from {url} --replace --dry-run"));
-                    format!(
-                        "to see whether the description at its location now changes the source, re-add it from there with --dry-run:\n    {add}"
-                    )
-                } else {
-                    let add = hints.add(&format!(" --from {url} --replace --pull"));
-                    format!(
-                        "the pull read {}'s description as the document holds it; to take the one at its location now, re-add it from there with --pull:\n    {add}",
-                        text::visible(hints.source())
-                    )
-                }
-            } else if check && data.and_then(|d| d.get("document")).is_some() {
-                let base = location
-                    .map(|uri| format!(" --location {}", text::hint_url(uri)))
-                    .unwrap_or_default();
-                let add = hints.add(&format!(" --from '<file>'{base} --replace --dry-run"));
-                format!(
-                    "to compare a newer copy of the description, re-add it from its file with --dry-run:\n    {add}"
-                )
-            } else {
-                return explained;
-            };
-            explained.hints.push(hint);
+            if data.and_then(|d| d.get("document")).is_some() {
+                explained.hints.extend(readd(location, check, hints));
+            }
         }
         SourceFinding::Pull { report, can_add } => {
             let prior = bundle(location, |opts| hints.add(opts));
@@ -109,6 +89,50 @@ pub(super) fn explain(
         }
     }
     explained
+}
+
+fn readd(location: Option<&str>, check: bool, hints: &dyn SourceHints) -> Option<String> {
+    let option = if check { "--dry-run" } else { "--pull" };
+    let add =
+        |from: &str, base: &str| hints.add(&format!(" --from {from}{base} --replace {option}"));
+    let purpose = if check {
+        "compare a newer copy of the description"
+    } else {
+        "refresh the embedded description"
+    };
+    let Some(url) = location.filter(|uri| text::is_url(uri)) else {
+        return check.then(|| {
+            let (base, setup) = match location {
+                Some(uri) if text::public_url(uri) == uri => {
+                    (format!(" --location {}", text::shell(uri)), "")
+                }
+                Some(_) => (
+                    format!(" --location {}", shell_variable("LOCATION")),
+                    "set LOCATION to the stored location, then ",
+                ),
+                None => (String::new(), ""),
+            };
+            format!(
+                "to {purpose}, {setup}re-add it from its file with {option}:\n    {}",
+                add("'<file>'", &base)
+            )
+        });
+    };
+    if text::public_url(url) != url {
+        let from = shell_variable("DESCRIPTION_URL");
+        let base = format!(" --location {}", shell_variable("LOCATION"));
+        return Some(format!(
+            "set DESCRIPTION_URL to a fresh URL for the description and LOCATION to a URL without a query, then run:\n    {}",
+            add(&from, &base)
+        ));
+    }
+    let url = text::shell(url);
+    let base = format!(" --location {url}");
+    let command = add(&url, &base);
+    let file = add("'<file>'", &base);
+    Some(format!(
+        "to {purpose} with {option}:\n    {command}\n    If you added a local copy, the location may hold a different description. Re-add the file instead:\n    {file}"
+    ))
 }
 
 fn unread(report: &PullReport, prior: &[String]) -> Vec<String> {

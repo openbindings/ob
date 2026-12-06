@@ -253,11 +253,91 @@ fn signed_location_hint() {
     assert_eq!(source["document"]["x-names"]["<<"], "quoted");
     let hint = j.run(&["source", "pull", DOC, "--check"], 0);
     hint.says(&["--from", "--replace --dry-run"]);
+    assert!(hint.err.contains("set DESCRIPTION_URL to a fresh URL"));
+    assert!(!hint.err.contains("'<url>'"));
     assert!(!hint.err.contains("sample-query"));
     let validate = j.run(&["validate", DOC, "-F", "json"], 0).json();
     assert_eq!(validate["documents"][0]["conclusion"], "conformant");
     host.expect(Wire::new("GET", "/ware", "*/*"), Reply::new(204, ""));
     call(&j, "list", &[], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a redirect to a signed description URL"]
+fn a_refresh_through_a_signed_redirect_keeps_the_explicit_location() {
+    let j = Journey::new("record a stable location for a signed description", 1);
+    let host = &j.servers[0];
+    let from_path = "/releases/latest";
+    let base_path = "/docs/kiln.yaml";
+    let from = format!("{}{from_path}", host.url);
+    let base = format!("{}{base_path}", host.url);
+    let signed = "/signed/kiln.yaml?signature=private-query";
+    let contents = "openapi: 3.1.0\ninfo: {title: Kilns, version: '1'}\nservers: [{url: './v1'}]\npaths:\n  /ware: {get: {operationId: list, responses: {204: {description: OK}}}}\n";
+    let expect_fetch = |path| {
+        host.expect(
+            description_request(path),
+            Reply::new(302, "").field("Location", signed),
+        );
+        host.expect(description_request(signed), Reply::new(200, contents));
+    };
+    let args = ["source", "add", DOC, "kiln", "--from", &from];
+    expect_fetch(from_path);
+    let default = j.run(&args, 0);
+    default.says(&[
+        "holds a query",
+        &format!("--from {from} --location {from} --replace"),
+    ]);
+    assert!(!default.err.contains("private-query"));
+    assert_eq!(
+        j.obi()["sources"]["kiln"]["data"]["location"],
+        format!("{}{signed}", host.url)
+    );
+    let hint = j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
+    hint.says(&["set DESCRIPTION_URL to a fresh URL", "--replace --dry-run"]);
+    assert!(!hint.err.contains("private-query"));
+
+    expect_fetch(from_path);
+    let override_args = [&args[..], &["--location", &base, "--replace"]].concat();
+    j.run(&[&override_args[..], &["--pull"]].concat(), 0)
+        .says(&[
+            "after a redirect",
+            "relative servers resolve against the location given with --location",
+            &base,
+        ]);
+    let saved = j.obi();
+    assert_eq!(saved["sources"]["kiln"]["data"]["location"], base);
+    let hint = j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
+    hint.says(&[&format!(
+        "--from {base} --location {base} --replace --dry-run"
+    )]);
+    expect_fetch(base_path);
+    let preview = j
+        .run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "kiln",
+                "--from",
+                &base,
+                "--location",
+                &base,
+                "--replace",
+                "--dry-run",
+                "-F",
+                "json",
+            ],
+            0,
+        )
+        .json();
+    assert_eq!(preview["change"], "no-change");
+    assert_eq!(j.obi(), saved);
+    host.expect(
+        Wire::new("GET", "/docs/v1/ware", "*/*"),
+        Reply::new(204, ""),
+    );
+    assert!(call(&j, "list", &[], 0).out.is_empty());
     j.finish();
 }
 

@@ -2125,120 +2125,96 @@ fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
     assert!(!notes(&piped).contains("--from"), "{}", notes(&piped));
 }
 
-/// A passing check re-adds a source that holds a location from the
-/// description there, which --from fetches again, a location whose query
-/// messages hide as the placeholder; an embedded description with no
-/// location gets a file placeholder.
 #[test]
-fn a_passing_check_re_adds_a_located_source_from_its_location() {
+fn refresh_hints_use_the_stored_location() {
     let work = Work::new();
     work.run(&["init", "doc.obi.json"], 0);
     work.file(
-        "api.yaml",
+        "bundle.yaml",
         tasks_yaml("3.1.0", Some("https://api.example.test/v1")),
     );
-    let compared =
-        "hint: the check compared api's bindings with the source data the document holds";
-    for (location, again) in [
+    let caution = "If you added a local copy, the location may hold a different description. Re-add the file instead:";
+    let (description_url, shell_location) = if cfg!(windows) {
         (
-            Some("https://api.example.test/openapi.yaml"),
-            "to see whether the description at its location now changes the source, re-add it from there with --dry-run:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.yaml --replace --dry-run\n",
-        ),
-        (
-            Some("https://api.example.test/openapi.yaml?key=secret"),
-            "re-add it from there with --dry-run:\n    ob source add doc.obi.json api --from '<url>' --replace --dry-run\n",
-        ),
-        (
-            Some("file:///specs/api.yaml"),
-            "re-add it from its file with --dry-run:\n    ob source add doc.obi.json api --from '<file>' --location file:///specs/api.yaml --replace --dry-run\n",
-        ),
-        (
-            None,
-            "to compare a newer copy of the description, re-add it from its file with --dry-run:\n    ob source add doc.obi.json api --from '<file>' --replace --dry-run\n",
-        ),
+            r#""$env:DESCRIPTION_URL""#,
+            r#" --location "$env:LOCATION""#,
+        )
+    } else {
+        (r#""$DESCRIPTION_URL""#, r#" --location "$LOCATION""#)
+    };
+    for location in [
+        None,
+        Some("file:///specs/api.yaml"),
+        Some("file:///specs/api.yaml?key=secret"),
+        Some("https://api.example.test/openapi.yaml"),
+        Some("https://api.example.test/openapi.yaml?key=secret"),
     ] {
-        let mut args = add_from("doc.obi.json", "api", "api.yaml");
-        args.extend(["--replace".into(), "--pull".into()]);
-        if let Some(location) = location {
-            args.extend(["--location".into(), location.into()]);
-        }
-        run_owned(&work, &args, 0);
-        let output = work.run(&["source", "pull", "doc.obi.json", "--check"], 0);
-        let said = notes(&output);
-        assert!(said.contains(compared), "{location:?}: {said}");
-        assert!(said.ends_with(again), "{location:?}: {said}");
-        assert!(!said.contains("secret"), "{said}");
-        if location.is_none_or(|uri| uri.starts_with("file:")) {
-            let before = work.read("doc.obi.json");
-            let mut check = vec!["source", "add", "doc.obi.json", "api", "--from", "api.yaml"];
-            if let Some(uri) = location {
-                check.extend(["--location", uri]);
-            }
-            check.extend(["--replace", "--dry-run"]);
-            work.run(&check, 0);
-            assert_eq!(work.read("doc.obi.json"), before);
-        }
-    }
-}
-
-/// Decision panel 2026-12-02, item 56: a pull reads the description the
-/// source holds, so every pull that writes, or would, of a source that holds
-/// a location ends with the re-add that takes the description there; one with
-/// no location gets none, nor does the pull ob source add --pull runs, which
-/// has just read it.
-#[test]
-fn a_pull_of_a_located_source_gives_the_re_add_that_takes_its_location() {
-    let work = Work::new();
-    work.run(&["init", "doc.obi.json"], 0);
-    work.file(
-        "api.yaml",
-        tasks_yaml("3.1.0", Some("https://api.example.test/v1")),
-    );
-    let refresh = "hint: the pull read api's description as the document holds it; to take the one at its location now, re-add it from there with --pull:\n";
-    for (location, command) in [
-        (
-            Some("https://api.example.test/openapi.yaml"),
-            "    ob source add doc.obi.json api --from https://api.example.test/openapi.yaml --replace --pull\n",
-        ),
-        (
-            Some("https://api.example.test/openapi.yaml?key=secret"),
-            "    ob source add doc.obi.json api --from '<url>' --replace --pull\n",
-        ),
-        (None, ""),
-    ] {
-        let mut args = add_from("doc.obi.json", "api", "api.yaml");
+        let mut args = add_from("doc.obi.json", "api", "bundle.yaml");
         args.extend(["--replace".into(), "--pull".into()]);
         if let Some(location) = location {
             args.extend(["--location".into(), location.into()]);
         }
         let added = run_owned(&work, &args, 0);
-        assert!(
-            !notes(&added).contains("the pull read"),
-            "{}",
-            notes(&added)
-        );
-        for pull in [
-            &["source", "pull", "doc.obi.json"][..],
-            &["source", "pull", "doc.obi.json", "api", "--dry-run"],
-        ] {
-            let output = work.run(pull, 0);
+        assert!(!notes(&added).contains(caution));
+        for options in [&["--check"][..], &[][..], &["--dry-run"][..]] {
+            let check = options.contains(&"--check");
+            let mode = if check { "--dry-run" } else { "--pull" };
+            let output = work.run(
+                &[&["source", "pull", "doc.obi.json", "api"], options].concat(),
+                0,
+            );
             let said = notes(&output);
-            if location.is_some() {
-                assert!(said.ends_with(&format!("{refresh}{command}")), "{said}");
-            } else {
-                assert!(!said.contains("the pull read"), "{said}");
+            let add = |from: &str, base: &str| {
+                format!("ob source add doc.obi.json api --from {from}{base} --replace {mode}")
+            };
+            assert!(!said.contains("key=secret"), "{said}");
+            match location {
+                Some(uri) if uri.starts_with("https:") && uri.contains('?') => {
+                    assert!(
+                        said.contains("set DESCRIPTION_URL to a fresh URL"),
+                        "{said}"
+                    );
+                    assert!(
+                        said.contains(&add(description_url, shell_location)),
+                        "{said}"
+                    );
+                    assert!(!said.contains(caution), "{said}");
+                }
+                Some(uri) if uri.starts_with("https:") => {
+                    let base = format!(" --location {uri}");
+                    let hint = format!(
+                        "{}\n    {caution}\n    {}",
+                        add(uri, &base),
+                        add("'<file>'", &base)
+                    );
+                    assert!(said.contains(&hint), "{said}");
+                }
+                Some(uri) if check && uri.contains('?') => {
+                    assert!(
+                        said.contains("set LOCATION to the stored location"),
+                        "{said}"
+                    );
+                    assert!(said.contains(&add("'<file>'", shell_location)), "{said}");
+                }
+                location if check => {
+                    let base = location
+                        .map(|uri| format!(" --location {uri}"))
+                        .unwrap_or_default();
+                    assert!(said.contains(&add("'<file>'", &base)), "{said}");
+                    assert!(!said.contains(caution), "{said}");
+                }
+                _ => assert!(!said.contains("--from"), "{said}"),
             }
-            assert!(!said.contains("secret"), "{said}");
         }
-        let checked = work.run(&["source", "pull", "doc.obi.json", "--check"], 0);
-        assert!(!notes(&checked).contains("the pull read"));
+        let before = work.read("doc.obi.json");
+        args.extend(["--dry-run".into(), "-F".into(), "json".into()]);
+        let output = run_owned(&work, &args, 0);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["change"], "no-change");
+        assert_eq!(work.read("doc.obi.json"), before);
     }
 }
 
-/// What many additions lose alike is one warning naming each binding, as
-/// many as text shows, with a count of the rest; the JSON report lists
-/// every one, and one binding keeps its own line. So is what a pull leaves
-/// out alike.
 #[test]
 fn alike_losses_are_one_warning_with_the_bindings_below_it() {
     let work = Work::new();
@@ -2341,7 +2317,7 @@ fn files_a_description_refers_to_are_named_with_a_way_to_bundle_them() {
         "--location".into(),
         "https://api.example.test/v1/openapi.yaml".into(),
     ]);
-    let bundle = "hint: bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file with the same location:\n    ob source add doc.obi.json api --from '<file>' --location https://api.example.test/v1/openapi.yaml --replace\n";
+    let bundle = "hint: bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file with the same location:\n    ob source add doc.obi.json api --from '<file>' --location https://api.example.test/v1/openapi.yaml --replace --pull\n";
     let said = notes(&run_owned(&work, &args, 0)).to_owned();
     assert!(
         said.contains(&format!(
@@ -2358,6 +2334,106 @@ fn files_a_description_refers_to_are_named_with_a_way_to_bundle_them() {
         said.contains(&format!("\nwarning: api: 1 file the description refers to was not given to ob\n  https://api.example.test/v1/pets.yaml\n{bundle}")),
         "{said}"
     );
+    for flags in [&[][..], &["--check"]] {
+        let args = [&["source", "pull", "doc.obi.json", "api"][..], flags].concat();
+        let output = work.run(&args, 0);
+        let report = if flags.is_empty() {
+            notes(&output)
+        } else {
+            std::str::from_utf8(&output.stdout).unwrap()
+        };
+        assert!(report.contains("read in part"), "{report}");
+        let json = work.run(&[&args[..], &["-F", "json"]].concat(), 0);
+        let report: Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert_eq!(report["sources"][0]["report"]["exhaustive"], false);
+    }
+    // Follow the bundle remedy using a file that carries the missing Path Item.
+    let mut bundled = tasks_value("3.1.0", Some("https://api.example.test/v1"));
+    bundled["paths"]["/pets"] = json!({"get": {
+        "operationId":"listPets", "responses":{"204":{"description":"Empty"}}
+    }});
+    work.file("bundle.json", bundled.to_string());
+    let remedy = [
+        "source",
+        "add",
+        "doc.obi.json",
+        "api",
+        "--from",
+        "bundle.json",
+        "--location",
+        "https://api.example.test/v1/openapi.yaml",
+        "--replace",
+        "--pull",
+    ];
+    work.run(&remedy, 0);
+    assert_eq!(
+        written(&work, "doc.obi.json")["bindings"]["listPets.api"]["operation"],
+        "listPets"
+    );
+    let checked = work.run(
+        &[
+            "source",
+            "pull",
+            "doc.obi.json",
+            "api",
+            "--check",
+            "-F",
+            "json",
+        ],
+        0,
+    );
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["sources"][0]["report"]["exhaustive"], true);
+    let pulled = work.run(&["source", "pull", "doc.obi.json", "api"], 0);
+    assert!(notes(&pulled).contains("the location may hold a different description"));
+    assert!(notes(&pulled).contains(
+        "--from '<file>' --location https://api.example.test/v1/openapi.yaml --replace --pull"
+    ));
+}
+
+#[test]
+fn replacement_preview_summarises_server_and_kind_changes() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi.json"], 0);
+    let old = "https://old.example.test/v1";
+    let new = "https://new.example.test/v1";
+    let original = tasks_value("3.1.0", Some(old));
+    work.file("api.json", original.to_string());
+    work.run(
+        &["source", "add", "doc.obi.json", "api", "--from", "api.json"],
+        0,
+    );
+    let before = work.read("doc.obi.json");
+    let preview = [
+        "source",
+        "add",
+        "doc.obi.json",
+        "api",
+        "--from",
+        "api.json",
+        "--replace",
+        "--dry-run",
+    ];
+    let server = format!("server would change from {old} to {new}");
+    let kind = format!("kind would change from {KIND_31} to {KIND_30}");
+    for (version, url, server_changes, kind_changes) in [
+        ("3.1.0", old, false, false),
+        ("3.1.0", new, true, false),
+        ("3.0.3", old, false, true),
+        ("3.0.3", new, true, true),
+    ] {
+        let mut edited = tasks_value(version, Some(url));
+        edited["info"]["description"] = json!("A change apart from the server or kind");
+        work.file("api.json", edited.to_string());
+        for format in [&[][..], &["-F", "json"]] {
+            let output = work.run(&[&preview[..], format].concat(), 0);
+            let summary = notes(&output);
+            assert!(summary.contains("would replace source api"), "{summary}");
+            assert_eq!(summary.contains(&kind), kind_changes, "{summary}");
+            assert_eq!(summary.contains(&server), server_changes, "{summary}");
+            assert_eq!(work.read("doc.obi.json"), before);
+        }
+    }
 }
 
 #[test]
@@ -2755,11 +2831,31 @@ fn from_reads_a_description_by_url_as_the_kinds_retrieve_one() {
             "/coded",
             "the response has a content encoding ob does not decode",
         ),
-        ("/missing.yaml", "/missing.yaml does not exist"),
+        ("/missing.yaml", "/missing.yaml answered HTTP 404"),
     ] {
         let (output, _) = add("refused", path, 2);
         assert!(notes(&output).contains(said), "{path}: {}", notes(&output));
+        assert_eq!(
+            notes(&output)
+                .contains("check the URL, or give a file with --from FILE --location URL"),
+            path == "/missing.yaml",
+            "{}",
+            notes(&output)
+        );
     }
+    let absent = work.run(
+        &[
+            "source",
+            "add",
+            "doc.obi.json",
+            "absent",
+            "--from",
+            "missing.yaml",
+        ],
+        2,
+    );
+    assert!(notes(&absent).contains("file missing.yaml does not exist"));
+    assert!(!notes(&absent).contains("check the URL"));
     // Behind sign-in: the pipeline that fetches it with a tool that can.
     let (output, request) = add("private", "/private.json", 2);
     assert_eq!(request.field("authorization"), None);

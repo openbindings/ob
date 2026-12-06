@@ -91,6 +91,14 @@ and is not kept.
 
 ### Changed
 
+- The `ob show` overview includes the first line of each operation's
+  description when it fits beside the operation.
+- `ob source add --from URL` accepts `--location`. Without it, ob records
+  the URL that served the description after redirects. Replacement previews
+  name kind changes and server changes the built-in OpenAPI kinds can compare.
+- Source help shows a CI drift check and explains partial pull reports and
+  which changes to a relied-on operation plain `--apply` holds.
+
 - The built-in OpenAPI kinds take the round 5 adapter and client fixes
   (openapi#46, openapi-client#106 and #107). Pull writes `responseMedia` for
   every binding whose output comes from one concrete media type, so an existing
@@ -288,6 +296,11 @@ and is not kept.
   what it needs, including referenced schemas.
 
 ### Fixed
+
+- Refresh hints preserve a chosen location, keep query values out of
+  command examples, and tell users to re-add a local bundle from its file.
+  The bundle remedy also pulls the bundled description. A missing description
+  at a URL reports its response status and gives a file-based alternative.
 
 - Invoke counts a call as dispatched when its first request leaves, not when
   it starts, so a cancellation at a credential prompt says nothing was sent.

@@ -663,6 +663,32 @@ fn write_checked(
             )
         },
     );
+    if flag(m, "dry-run")
+        && !identical
+        && let Some(old) = old
+    {
+        let prior = old.get("kind").and_then(JsonRef::as_str);
+        if let Some(prior) = prior.filter(|kind| *kind != checked.provider.kind()) {
+            result.summary_details.push(format!(
+                "kind would change from {} to {}",
+                text::visible(prior),
+                text::visible(checked.provider.kind())
+            ));
+        }
+        if let Some(reader) = checked.provider.description_reader()
+            && prior
+                .and_then(|kind| checked.registry.get(kind))
+                .and_then(Provider::description_reader)
+                .is_some_and(|prior| std::rc::Rc::ptr_eq(reader, prior))
+            && let Some(old) = old.get("data")
+            && let Some(new) = source.value().get("data")
+            && !context::same(Some(old), Some(new))
+        {
+            result
+                .summary_details
+                .extend(reader.replacement_note(old, new));
+        }
+    }
     // What will affect calls, which reading a description found, whatever
     // the add writes.
     result.warnings.append(&mut checked.noted);

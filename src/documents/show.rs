@@ -222,11 +222,17 @@ fn overview(input: &Loaded, doc: &Document, links: &Links<'_>, out: &mut impl Wr
             .map(|m| {
                 let key = m.name.as_str().expect("OBI-01 gives scalar member names");
                 if let Some(&bad) = malformed.get(map).and_then(|entries| entries.get(key)) {
-                    return vec![label(key), unreadable(input, bad)];
+                    return (vec![label(key), unreadable(input, bad)], None);
                 }
                 match row(map, key, m.value, links) {
-                    Ok(row) => row,
-                    Err(bad) => vec![label(key), unreadable(input, bad)],
+                    Ok(row) => {
+                        let description = (map == "operations")
+                            .then(|| m.value.get("description")?.as_str()?.lines().next())
+                            .flatten()
+                            .filter(|line| !line.trim().is_empty());
+                        (row, description)
+                    }
+                    Err(bad) => (vec![label(key), unreadable(input, bad)], None),
                 }
             })
             .collect::<Vec<_>>();
@@ -361,14 +367,26 @@ fn row<'a>(map: &str, key: &str, v: JsonRef<'a>, links: &Links<'_>) -> Field<'a,
     }
     Ok(cells)
 }
-fn table(out: &mut impl Write, rows: &[Vec<String>]) -> io::Result<()> {
+fn table(out: &mut impl Write, rows: &[(Vec<String>, Option<&str>)]) -> io::Result<()> {
     if rows.is_empty() {
         // An empty list in a show view is none (STYLE S9).
         return writeln!(out, "  none");
     }
-    let widths = crate::output::widths(rows.iter().map(Vec::as_slice));
-    for row in rows {
-        writeln!(out, "  {}", crate::output::row(row, &widths))?;
+    let widths = crate::output::widths(rows.iter().map(|(cells, _)| cells.as_slice()));
+    for (cells, description) in rows {
+        let row = crate::output::row(cells, &widths);
+        write!(out, "  {row}")?;
+        let room = 80_usize.saturating_sub(5 + row.chars().count());
+        if let Some(description) = description.filter(|_| room >= 20) {
+            let visible = text::visible(description);
+            if visible.chars().count() <= room {
+                write!(out, "   {visible}")?;
+            } else {
+                let first: String = visible.chars().take(room - 3).collect();
+                write!(out, "   {}...", first.trim_end())?;
+            }
+        }
+        writeln!(out)?;
     }
     Ok(())
 }

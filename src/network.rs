@@ -186,15 +186,19 @@ fn moved(asked: &str, served: &str, redirects: usize) -> Option<String> {
     {
         return None;
     }
+    Some(redirected(asked, served, redirects))
+}
+
+fn redirected(asked: &str, served: &str, redirects: usize) -> String {
     let after = match redirects {
         1 => "a redirect".to_owned(),
         n => format!("{n} redirects"),
     };
-    Some(format!(
+    format!(
         "{} was served by {}, after {after}",
         text::public_url(asked),
         text::public_url(served)
-    ))
+    )
 }
 
 /// The media types HTTP Discovery names for the well-known path (DISC-S-02).
@@ -439,6 +443,7 @@ async fn retrieve(
 /// The bytes and final URI of a description, its declared length, and any
 /// warning that another host or port served it.
 pub(crate) struct Description {
+    pub(crate) redirected: Option<String>,
     pub(crate) fetched: Fetched,
     pub(crate) length: Option<u64>,
     pub(crate) moved: Option<String>,
@@ -481,6 +486,8 @@ impl Session {
             DEADLINE,
         ))?;
         Ok(Description {
+            redirected: (retrieval.redirects != 0)
+                .then(|| redirected(url, &retrieval.fetched.uri, retrieval.redirects)),
             moved: retrieval.moved_from(url),
             length: retrieval.length,
             fetched: retrieval.fetched,
@@ -711,13 +718,14 @@ fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failur
         return Err(hops.gated(purpose, status));
     }
     // R1: a URL other than an origin that answers 404 is not found, like a
-    // missing file; so is a description's.
+    // missing file. A description names the response for its author.
     if purpose != Purpose::Schema && status == 404 {
-        return Err(Failure::other(
-            purpose,
-            Unread::NotFound,
-            format!("{} does not exist", hops.place()),
-        ));
+        let message = if matches!(purpose, Purpose::Description(_)) {
+            format!("{} answered HTTP {status}", hops.place())
+        } else {
+            format!("{} does not exist", hops.place())
+        };
+        return Err(Failure::other(purpose, Unread::NotFound, message));
     }
     if let Purpose::Description(policy) = purpose
         && status != policy.status
@@ -1430,7 +1438,10 @@ mod tests {
             assert_eq!(obi::Problem::from(error).status.code(), 2);
         }
         let missing = read(404).unwrap_err();
-        assert_eq!(missing.message, "https://test/openapi.yaml does not exist");
+        assert_eq!(
+            missing.message,
+            "https://test/openapi.yaml answered HTTP 404"
+        );
         assert_eq!(
             read(500).unwrap_err().message,
             "https://test/openapi.yaml answered HTTP 500"

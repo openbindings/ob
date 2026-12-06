@@ -403,7 +403,7 @@ fn rename_hint(
         (false, false) => format!("{pull}{add} and, {when}, {pull} --prune"),
     };
     format!(
-        "the source may have renamed {old} to {new}. If so, in your editor {edit}add {new} to the aliases of {old}, then run {finish}. An alias means others may rely on the operation, so pull holds breaking and dangerous proposals for it unless you take one with --apply=<entry>."
+        "the source may have renamed {old} to {new}. If so, in your editor {edit}add {new} to the aliases of {old}, then run {finish}. An alias means others may rely on the operation. Plain --apply holds breaking or dangerous proposals that carry its input or output. Take one with --apply=<entry>."
     )
 }
 
@@ -1381,10 +1381,9 @@ impl Steps {
         // that moved passes it (panel g16, Opus 2). Whether the data follows
         // the service or holds a copy is the kind's to say, and the Kind
         // Descriptor says it only in words, so the route is a purpose the
-        // reader takes or leaves. A source of a kind --from adds under that
-        // holds a location is re-added from the description there, which
-        // --from fetches again; otherwise <data> stands for the data, since
-        // ob reads no URL from it. The hint is the re-add's, so it is given
+        // reader takes or leaves. The kind can use the stored source data to
+        // give the command. Otherwise <data> stands for the data.
+        // The hint is the re-add's, so it is given
         // only where ob source add can run, for a kind whose check this ob
         // runs (e2e8-ci F3).
         if mode == Mode::Check && super::verdict(p) == Status::Done && p.re_add {

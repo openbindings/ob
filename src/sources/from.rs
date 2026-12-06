@@ -23,8 +23,9 @@ impl DescriptionHints for Hints<'_> {
 struct Bytes {
     bytes: Vec<u8>,
     size: Option<u64>,
-    location: Option<String>,
+    served: Option<String>,
     moved: Option<String>,
+    redirected: Option<String>,
 }
 
 pub(super) fn ingest(
@@ -79,7 +80,14 @@ pub(super) fn ingest(
     let mut fetched = std::collections::HashMap::new();
     let mut first_error = None;
     let mut redirect = None;
+    let chosen = arg(m, "location");
     for reader in readers {
+        if let Some(location) = chosen
+            && let Err(reason) = reader.check_location(location)
+        {
+            first_error.get_or_insert_with(|| Error::usage(reason));
+            continue;
+        }
         let policy = reader.retrieval();
         let bytes = if let Some(bytes) = &local {
             bytes
@@ -96,19 +104,17 @@ pub(super) fn ingest(
             }
         };
         redirect = bytes.moved.clone();
-        if let Some(location) = arg(m, "location")
-            && let Err(reason) = reader.check_location(from, location)
-        {
-            first_error.get_or_insert_with(|| Error::usage(reason));
-            continue;
-        }
+        let served = bytes.served.as_deref();
+        let location = chosen.or(served);
         let input = DescriptionInput {
             from,
             shown: &shown,
             bytes: &bytes.bytes,
             size: bytes.size,
-            location: bytes.location.as_deref().or(arg(m, "location")),
+            location,
+            served,
             moved: bytes.moved.as_deref(),
+            redirected: bytes.redirected.as_deref(),
             key: one(m, "key"),
             named,
             hints: &hints,
@@ -164,13 +170,18 @@ fn fetch(url: &str, policy: &'static Retrieval, sign_in: impl FnOnce() -> String
             network::Reason::Gated { status, place } => {
                 obi::gated_with_hint(place, *status, sign_in()).into()
             }
+            network::Reason::Other(obi::Unread::NotFound) => {
+                Error::from(obi::Problem::from(failure))
+                    .hint("check the URL, or give a file with --from FILE --location URL")
+            }
             _ => Error::from(obi::Problem::from(failure)),
         })?;
     Ok(Bytes {
         moved: read.moved,
+        redirected: read.redirected,
         bytes: read.fetched.bytes,
         size: read.length,
-        location: Some(read.fetched.uri),
+        served: Some(read.fetched.uri),
     })
 }
 
@@ -203,8 +214,9 @@ fn local(from: &str, limit: usize) -> Result<Bytes> {
     Ok(Bytes {
         bytes,
         size,
-        location: None,
+        served: None,
         moved: None,
+        redirected: None,
     })
 }
 
@@ -237,8 +249,10 @@ mod tests {
             shown: asked,
             bytes: bytes.as_bytes(),
             size: None,
-            location: Some(served),
+            location: arg(m, "location").or(Some(served)),
+            served: Some(served),
             moved: Some(&moved),
+            redirected: Some(&moved),
             key: "ledger",
             named: None,
             hints: &Hints(m),
@@ -313,31 +327,39 @@ mod tests {
             crate::output::lines(&[warning]),
             [
                 "warning: http://a.test/docs was served by http://cdn.test/ledger.json, after a redirect; that URL is source ledger's location, which its relative servers resolve against, so calls through them, and their credentials, go to http://cdn.test",
-                "hint: to keep the URL given as the location, give the description on standard input with it as --location:",
-                if cfg!(windows) {
-                    "    curl.exe -fsSL http://a.test/docs |"
-                } else {
-                    "    curl -fsSL http://a.test/docs |"
-                },
-                "      ob source add cdn.obi.json ledger --from - --location http://a.test/docs",
+                "hint: use --location to choose the recorded URL and the base for relative servers:",
+                "    ob source add cdn.obi.json ledger --from http://a.test/docs --location http://a.test/docs --replace",
             ]
         );
-        // A URL given with a query is the placeholder, in both places.
         let m = add(&[
             "cdn.obi.json",
             "ledger",
             "--from",
             "http://a.test/docs?key=k",
-            "--replace",
         ]);
         let warning = redirected(moved(), "http://a.test/docs?key=k", served, "/v1", &m);
         let lines = crate::output::lines(&[warning]).join("\n");
-        assert!(lines.contains(" '<url>' |\n"), "{lines}");
         assert!(
-            lines.ends_with("--from - --location '<url>' --replace"),
+            lines.contains("set DESCRIPTION_URL to the URL to read"),
             "{lines}"
         );
         assert!(!lines.contains("key=k"), "{lines}");
+        let m = add(&[
+            "cdn.obi.json",
+            "ledger",
+            "--from",
+            "http://a.test/docs",
+            "--location",
+            "http://a.test/docs",
+        ]);
+        let warning = redirected(moved(), "http://a.test/docs", served, "/v1", &m);
+        let lines = crate::output::lines(&[warning]);
+        assert_eq!(
+            lines,
+            [
+                "warning: http://a.test/docs was served by http://cdn.test/ledger.json, after a redirect; relative servers resolve against the location given with --location (http://a.test/docs)"
+            ]
+        );
         let warning = redirected(
             moved(),
             "http://a.test/docs",

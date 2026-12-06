@@ -274,6 +274,9 @@ fn moved_operation() {
     let host = &j.servers[0];
     let description = |path: &str| api("3.1.0", &host.url, json!({(path):{"get":empty("count")}}));
     add(&j, &description("/pots"));
+    let mut aliased = j.obi();
+    aliased["operations"]["count"]["aliases"] = json!(["stock"]);
+    j.file(DOC, aliased.to_string());
     host.expect(Wire::new("GET", "/pots", "*/*"), Reply::new(204, ""));
     call(&j, "count", &[], 0);
     replace(&j, &description("/inventory/count"), &[]);
@@ -295,7 +298,18 @@ fn moved_operation() {
     }
     j.run(&["source", "pull", DOC, "--check"], 1)
         .says(&["The source operation moved from GET /pots to GET /inventory/count."]);
-    j.run(&["source", "pull", DOC, "--apply=bindings/count.kiln"], 0);
+    let applied = j
+        .run(&["source", "pull", DOC, "--apply", "-F", "json"], 0)
+        .json();
+    assert_eq!(
+        applied["sources"][0]["appliedProposals"],
+        json!(["bindings/count.kiln"])
+    );
+    assert!(
+        applied["sources"][0]["affected"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
     j.run(&["source", "pull", DOC, "--check"], 0);
     host.expect(
         Wire::new("GET", "/inventory/count", "*/*"),
@@ -334,7 +348,7 @@ fn renamed_operation_alias() {
     for name in ["inventoryCount", "reservedCount"] {
         let command = format!("ob source pull {DOC} kiln --add {name}.kiln --prune");
         assert!(report.err.lines().any(|line| line == format!(
-            "hint: the source may have renamed \"stock\" to \"{name}\". If so, in your editor add \"{name}\" to the aliases of \"stock\", then run {command}. An alias means others may rely on the operation, so pull holds breaking and dangerous proposals for it unless you take one with --apply=<entry>."
+            "hint: the source may have renamed \"stock\" to \"{name}\". If so, in your editor add \"{name}\" to the aliases of \"stock\", then run {command}. An alias means others may rely on the operation. Plain --apply holds breaking or dangerous proposals that carry its input or output. Take one with --apply=<entry>."
         )), "{}", report.err);
     }
     let data = &report.json()["sources"][0]["report"];

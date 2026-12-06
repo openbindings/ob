@@ -42,9 +42,9 @@ What pull writes, and what it leaves to you:
     output may fail), dangerous (a caller may fail depending on how it was
     written, or the kind cannot classify the change) or non-breaking.
     --apply=<entry> applies the named one. Plain --apply leaves kept bindings
-    and source entries in place whatever their class. It also leaves proposals
-    on an operation others rely on if they are breaking or dangerous, remove
-    its input or output, or are incompatible under ob compat's profile.
+    and source entries in place. It holds a proposal carrying the input or
+    output of an operation others rely on if it is breaking or dangerous,
+    removes that slot, or is incompatible under ob compat's profile.
     Others rely on it, as its row says (affected, in JSON), when other bindings
     carry its calls, a dependency or alias names it, or no binding through
     this source carries its calls. Only --apply=<entry> applies these, alone
@@ -70,10 +70,10 @@ omissions. Unassessed entries stay in place and allow pruning to proceed.
 
 The report goes to standard error, or with --check, whose result it is, to
 standard output: a line per source (its kind, whether it was read in full,
-exhaustive, and if not, why, and the delegate that pulled it, if one did), a
-row per entry, and one closing line, such as no change; 1 conflict left out,
-or added 1 operation; applied 2 proposals (1 breaking, 1 dangerous); 3
-omitted. A proposal's row says in one line what changed, then the kind's
+exhaustive, and if not, why, and any delegate that pulled it), a row per
+entry, and a closing count of changes. A pull can exit 0 with a "read in
+part" warning. In JSON, .sources[].report.exhaustive is false for a partial
+read. A proposal's row says what changed, then the kind's
 judgment and, when ob compat's profile finds the operation as proposed
 incompatible with the operation as it is, that verdict too: (proposal,
 breaking; compat: incompatible with the current getPet); its applied row
@@ -118,10 +118,10 @@ can judge around an unread schema. Other unassessed entries without a keep
 record and unmatched entries in an incomplete pull give no verdict (exit 4).
 A failure anywhere in the run takes precedence and gives exit 1.
 
---check compares operations, schemas and binding data using the source
-data the document holds. An embedded description is checked as stored.
-To preview a newer description, including changes to a server or security
-scheme, run ob source add <obi> <key> --from <url> --replace --dry-run.
+--check compares operations, schemas and binding data using the stored
+source data. To preview a newer description, run the re-add command the
+hint gives for each source. For a description at a URL, use
+ob source add <obi> <key> --from <url> --location <location> --replace --dry-run
 A pull with --dry-run prints the diff and says what would change.
 
 A kind may need context to read a source, such as a token: built-in support

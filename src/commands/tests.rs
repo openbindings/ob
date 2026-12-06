@@ -917,6 +917,19 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     // re-add's dry run finds the source unchanged (panel g16, Opus 2).
     assert!(pull.contains("jq -e '.change == \"no-change\"' > /dev/null &&\n"));
     assert!(pull.contains("    ob source pull tasks.obi.json httpApi --check"));
+    let add = page_text(&["source", "add"]);
+    assert!(add.contains("jq -e '.change == \"no-change\"' > /dev/null &&\n"));
+    assert!(!help::rows(&add).iter().any(|row| row.0 == "--check"));
+    assert!(pull.contains("--check shows what a pull would do without writing"));
+    for page in ["exit-codes", "pulling-sources"] {
+        let prose = topic(page)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(prose.contains("exit 0 with a \"read in part\" warning"));
+        assert!(prose.contains(".sources[].report.exhaustive is false"));
+    }
     assert!(!pull.contains("headed as --check heads its report"));
     assert!(topic("adding-sources").unwrap().contains("did-you-mean"));
 }
