@@ -122,6 +122,15 @@ and is not kept.
   takes the URL. Without one, ob appends the URL. If the command fails, ob
   uses the platform opener.
 
+- The built-in OpenAPI kinds take the panel 7 adapter changes (openapi#47
+  and #48). A binding can choose a multipart member's media type with
+  `partMedia` where the description lists several, and pull writes the first
+  concrete one with a notice naming the others. An optional `Accept-Encoding`,
+  `Content-Encoding` or `Content-Length` header parameter no longer excludes
+  its operation: pull leaves it out of the input and a value given for it is
+  refused before sending. Pull notices also name the declared parameters an
+  authored member map leaves out and say why a `Set-Cookie` response header
+  never reaches the output.
 - The built-in OpenAPI kinds take the round 5 adapter and client fixes
   (openapi#46, openapi-client#106 and #107). Pull writes `responseMedia` for
   every binding whose output comes from one concrete media type, so an existing

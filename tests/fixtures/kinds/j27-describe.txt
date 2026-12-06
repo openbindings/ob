@@ -42,6 +42,7 @@ Binding data
   media: string   The concrete media type the request content is sent as, with no *, CR, LF or boundary parameter, matched to the most specific declared key. Needed only when the declarations do not decide it.
   method: JSON   A lowercase Path Item method key.
   output: JSON   How a final 2xx response becomes the output value. Without it, the content's value is the output value.
+  partMedia: object   Concrete media types keyed by exact multipart member name. A choice matches a type or range in that member's contentType list or range.
   path: string   An exact key of the document's Paths Object.
   responseMedia: string   The concrete media type for final 2xx content. It must match a success response declaration and contain no *, CR, LF or q parameter.
 
