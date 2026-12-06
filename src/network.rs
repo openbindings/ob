@@ -114,6 +114,7 @@ pub(crate) struct Fetched {
 #[derive(Debug)]
 struct Retrieval {
     fetched: Fetched,
+    media_type: String,
     redirects: usize,
     /// The size the final response's `Content-Length` gave its body, if it
     /// gave one.
@@ -206,7 +207,13 @@ const DISCOVERY_MEDIA_TYPES: [&str; 2] = ["application/vnd.openbindings+json", "
 /// The response's media type when it is not one HTTP Discovery names: its
 /// type and subtype, without parameters, in lowercase.
 fn unnamed_media_type(headers: &[Header]) -> Option<String> {
-    let essence = headers
+    let essence = media_type(headers);
+    (!DISCOVERY_MEDIA_TYPES.contains(&essence.as_str()))
+        .then(|| text::visible(&essence).into_owned())
+}
+
+fn media_type(headers: &[Header]) -> String {
+    headers
         .iter()
         .find(|h| h.name.eq_ignore_ascii_case("content-type"))
         .map(|h| {
@@ -214,9 +221,7 @@ fn unnamed_media_type(headers: &[Header]) -> Option<String> {
             let essence = value.split(';').next().unwrap_or_default();
             essence.trim().to_ascii_lowercase()
         })
-        .unwrap_or_default();
-    (!DISCOVERY_MEDIA_TYPES.contains(&essence.as_str()))
-        .then(|| text::visible(&essence).into_owned())
+        .unwrap_or_default()
 }
 
 /// Why a URL could not be read: exit 2, except an origin that publishes no
@@ -443,6 +448,7 @@ async fn retrieve(
 /// The bytes and final URI of a description, its declared length, and any
 /// warning that another host or port served it.
 pub(crate) struct Description {
+    pub(crate) media_type: String,
     pub(crate) redirected: Option<String>,
     pub(crate) fetched: Fetched,
     pub(crate) length: Option<u64>,
@@ -489,6 +495,7 @@ impl Session {
             redirected: (retrieval.redirects != 0)
                 .then(|| redirected(url, &retrieval.fetched.uri, retrieval.redirects)),
             moved: retrieval.moved_from(url),
+            media_type: retrieval.media_type,
             length: retrieval.length,
             fetched: retrieval.fetched,
         })
@@ -653,6 +660,7 @@ where
                 uri: served.unwrap_or(current),
                 bytes,
             },
+            media_type: media_type(&response.headers),
             redirects: hops.borrow().redirects,
             length,
         });
