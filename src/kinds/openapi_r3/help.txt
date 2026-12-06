@@ -50,7 +50,10 @@ Server choice
 When the operation offers several servers, set server.url to the URL of
 the chosen server as written in the description. With one server, ob uses
 its variable defaults and asks nothing. Use server.variables to change
-them. ob show DOC sources/SRC shows the servers and their variables.
+them. ob show DOC sources/SRC prints the source with its embedded description.
+To see its top-level servers, use:
+  ob show DOC sources/SRC -F json | jq .data.document.servers
+A path or operation can declare its own servers.
 Set server.baseUrl alone to an absolute http or https URL without userinfo,
 query or fragment. It replaces the whole server URL, including its path.
 

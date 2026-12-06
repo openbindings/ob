@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- OpenAPI help shows how to select the top-level servers from the embedded description.
+
 - `ob invoke -F json` reports an unexpected empty OpenAPI success in a versioned note on standard error.
 
 - The OpenAPI kinds explain a 403 Bearer challenge with

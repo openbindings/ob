@@ -419,7 +419,7 @@ fn elect_servers() {
     let help = j.run(&["help", "openapi"], 0);
     assert!(
         help.out
-            .contains("ob show DOC sources/SRC shows the servers and their variables")
+            .contains("ob show DOC sources/SRC -F json | jq .data.document.servers")
     );
     assert!(
         help.out
@@ -429,6 +429,8 @@ fn elect_servers() {
     let mut single = original.clone();
     single["sources"]["kiln"]["data"]["document"]["servers"] = json!([spec["servers"][0]]);
     j.file(DOC, single.to_string());
+    let source = j.run(&["show", DOC, "sources/kiln", "-Fjson"], 0).json();
+    assert_eq!(source["data"]["document"]["servers"], json!([spec["servers"][0]]));
     let shown = j.run(&["show", DOC, "sources/kiln"], 0);
     assert!(
         shown.out.contains("variables") && shown.out.contains("red"),
