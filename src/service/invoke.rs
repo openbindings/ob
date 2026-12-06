@@ -1198,10 +1198,6 @@ impl Call<'_> {
         let how = match self.one_call() {
             Some(given) => format!("add it to {given}"),
             None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-            None if self.provider.destination_is_choice() => format!(
-                "{} stores the choice, or --context @FILE gives it for one call",
-                self.choice_set()
-            ),
             None => {
                 let held: Vec<String> = (self.stored.get().map(context::members))
                     .unwrap_or_default()
@@ -1211,7 +1207,7 @@ impl Call<'_> {
                 let replaced = match held.is_empty() {
                     true => String::new(),
                     false => format!(
-                        " in place of the stored object, which holds {}",
+                        " in place of the stored object, which holds {} (include the members you want to keep)",
                         text::series(&held, "and")
                     ),
                 };

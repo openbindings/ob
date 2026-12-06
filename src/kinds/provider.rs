@@ -538,14 +538,6 @@ impl Provider {
         self.destination.map(|(words, _)| words)
     }
 
-    pub fn destination_is_choice(&self) -> bool {
-        self.destination.is_some_and(|(_, at)| {
-            self.choices()
-                .iter()
-                .any(|name| at.split('/').nth(1) == Some(*name))
-        })
-    }
-
     /// Whether `context` already holds the member that sends a call
     /// elsewhere ([Provider::with_destination]).
     pub fn destination_given(&self, context: Option<&openbindings_context::Context>) -> bool {

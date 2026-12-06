@@ -3186,7 +3186,7 @@ hint: if the service is elsewhere, give its host as the context member host: ";
         2,
         "",
         &format!(
-            "{failed}ob context set far api - stores it in place of the stored object, which holds token, {one_call}"
+            "{failed}ob context set far api - stores it in place of the stored object, which holds token (include the members you want to keep), {one_call}"
         ),
     );
     fs::write(d.path("ctx.json"), "{}").unwrap();

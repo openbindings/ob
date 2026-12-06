@@ -99,6 +99,8 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     let report: serde_json::Value =
         serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["mayHaveTakenEffect"], false);
+    result.says(&[&format!("ob context set {DOC} kiln -")]);
+    assert!(!result.err.contains("--operation"));
     assert_eq!(report["diagnostic"]["origin"], offline);
     assert_eq!(
         report["diagnostic"]["clientCause"]["code"],
