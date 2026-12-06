@@ -444,7 +444,13 @@ fn elect_servers() {
     host.expect(Wire::new("GET", "/red/read", "*/*"), Reply::new(204, ""));
     call(&j, "read", &[], 0);
     j.file(DOC, original.to_string());
-    let pre = call(&j, "read", &["--preflight"], 3);
+    let pre = call(&j, "read", &["--preflight", "-Fjson"], 3);
+    let server_error: serde_json::Value =
+        serde_json::from_str(pre.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        server_error["diagnostic"]["reason"],
+        "openbindings.openapi.server-choice"
+    );
     pre.says(&[
         &format!("ob context set {DOC} kiln --operation read - stores the choice"),
         "lend it to other operations of this source that offer it",

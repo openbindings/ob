@@ -59,7 +59,39 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert_eq!(report["challenge"], frame["error"]["data"]);
     assert!(report["challenge"]["schema"].is_object());
     assert!(report.get("contextRejected").is_none());
-    assert!(report.get("diagnostic").is_none());
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "openbindings.openapi.missing"
+    );
+    for (ctx, reason, lead) in [
+        (
+            json!({"security":["not-offered"]}),
+            "security-not-offered",
+            "needs different context",
+        ),
+        (
+            json!({"credentials":{"https://elsewhere.test":{"key":SECRET}}}),
+            "credential-origin",
+            "needs more context",
+        ),
+    ] {
+        j.file("other", ctx.to_string());
+        for preflight in [false, true] {
+            let mut args = vec!["-Fjson", "--context", "@other"];
+            if preflight {
+                args.push("--preflight");
+            }
+            let result = call(&j, "read", &args, 3);
+            let report: serde_json::Value =
+                serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+            assert_eq!(
+                report["diagnostic"]["reason"],
+                format!("openbindings.openapi.{reason}")
+            );
+            assert!(report["message"].as_str().unwrap().contains(lead));
+            assert!(report["challenge"].get("reason").is_none());
+        }
+    }
     let expired = || {
         Reply::new(401, format!("expired {SECRET}"))
             .field(
@@ -88,6 +120,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         ])
     );
     assert_eq!(d["bearerError"], "invalid_token");
+    assert_eq!(d["reason"], "openbindings.openapi.rejected");
     assert_eq!(error["contextRejected"], true);
     assert!(error["challenge"]["schema"].is_object());
     assert_eq!(error["mayHaveTakenEffect"], false);
@@ -112,6 +145,10 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert_eq!(report["diagnostic"]["status"], 401);
     assert_eq!(report["diagnostic"]["origin"], host.url);
     assert_eq!(report["diagnostic"]["request"], "GET /anonymous");
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "openbindings.openapi.anonymous-unauthorized"
+    );
     assert_eq!(
         report["diagnostic"]["wwwAuthenticate"],
         json!([r#"Bearer realm="kiln""#])

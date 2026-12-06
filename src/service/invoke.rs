@@ -1726,7 +1726,19 @@ impl Call<'_> {
                             None
                         }
                         _ if self.opts.may_ask() => {
-                            Some(self.acquire(ch, context.as_ref(), None, held).await?)
+                            let why = self.explain_challenge(ch, context.as_ref());
+                            Some(
+                                self.acquire(ch, context.as_ref(), Some(&why), held)
+                                    .await
+                                    .map_err(|mut error| {
+                                        if error.code == "CONTEXT_REQUIRED" {
+                                            error.report.diagnostic = why.diagnostic;
+                                            error.report.challenge =
+                                                Some(ch.value().value().clone());
+                                        }
+                                        error
+                                    })?,
+                            )
                         }
                         _ => None,
                     },
@@ -1755,13 +1767,11 @@ impl Call<'_> {
                 let written = crate::output::result(answer, self.warnings);
                 crate::output::unless_gone(written).map_err(Error::output)?;
                 if let Some(ch) = &challenge {
-                    let refused = unchosen.is_some()
-                        || self
-                            .provider
-                            .explain(kinds::CallEnd::Challenge(ch), None)
-                            .context_refused;
+                    let why = self.explain_challenge(ch, context.as_ref());
+                    let refused = unchosen.is_some() || why.context_refused;
                     let mut err = self.unmet(ch, context.as_ref(), refused);
                     err.report.challenge = Some(ch.value().value().clone());
+                    err.report.diagnostic = why.diagnostic;
                     err.details.splice(0..0, unchosen);
                     return Err(err);
                 }
@@ -1770,6 +1780,21 @@ impl Call<'_> {
             return Ok(None);
         }
     }
+    fn explain_challenge(
+        &self,
+        ch: &ContextChallenge,
+        context: Option<&Context>,
+    ) -> kinds::Explanation {
+        self.provider.explain(
+            kinds::CallEnd::Challenge(ch),
+            Some(&Advice {
+                call: self,
+                context,
+                initial_context: None,
+            }),
+        )
+    }
+
     /// The object --context gave this call, when it gave one.
     fn one_call(&self) -> Option<String> {
         self.opts.context.map(|arg| match arg.strip_prefix('@') {
@@ -1970,11 +1995,7 @@ impl Call<'_> {
     ) -> Result<Context> {
         let rejection = explanation.is_some_and(|e| e.request_rejected);
         let refused = explanation.map_or_else(
-            || {
-                self.provider
-                    .explain(kinds::CallEnd::Challenge(ch), None)
-                    .context_refused
-            },
+            || self.explain_challenge(ch, context).context_refused,
             |e| e.context_refused || e.rejected.is_some(),
         );
         let rejected = match explanation.and_then(|e| e.rejected.as_ref()) {
