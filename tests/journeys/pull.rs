@@ -357,3 +357,42 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
     assert_eq!(j.obi()["operations"]["getItem"]["input"], input);
     j.finish();
 }
+
+#[test]
+fn a_contested_kept_proposal_warns_again_when_it_changes() {
+    let j = Journey::new("check two hand-mapped bindings of one public operation", 0);
+    let mut doc = j.obi();
+    doc["operations"] = json!({"rate":{"output":{"type":"boolean"}}});
+    for (source, shape) in [("one", "number"), ("two", "string")] {
+        let spec = api(
+            "3.1.0",
+            "http://127.0.0.1",
+            json!({"/rate":{"get":output("rate",JSON,json!({"type":shape}))}}),
+        );
+        doc["sources"][source] = json!({"kind":KIND31,"data":{"document":spec}});
+        doc["bindings"][format!("rate.{source}")] = json!({"operation":"rate","source":source,"data":{"path":"/rate","method":"get","input":{},"responseMedia":JSON}});
+    }
+    j.file(DOC, doc.to_string());
+    for source in ["one", "two"] {
+        j.run(
+            &[
+                "source",
+                "pull",
+                DOC,
+                source,
+                &format!("--keep=rate.{source}"),
+            ],
+            0,
+        );
+    }
+    let kept = j.run(&["source", "pull", DOC, "--check"], 0);
+    kept.says(&["2 kept entries"]);
+    assert!(!kept.err.contains("is contested"), "{}", kept.err);
+    doc = j.obi();
+    doc["sources"]["one"]["data"]["document"]["paths"]["/rate"]["get"]["responses"]["200"]["content"]
+        [JSON]["schema"]["type"] = json!("object");
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "--check"], 1)
+        .says(&["bindings/rate.one is contested"]);
+    j.finish();
+}

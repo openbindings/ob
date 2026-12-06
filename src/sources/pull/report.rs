@@ -595,7 +595,11 @@ fn shared_prefix_hints(
 fn contests(rows: &[Row]) -> BTreeMap<String, BTreeSet<String>> {
     let mut contests: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     let proposals = rows.iter().filter_map(|row| row.pulled.as_ref());
-    for item in proposals.flat_map(|p| &p.proposals) {
+    for item in proposals.flat_map(|p| {
+        p.proposals
+            .iter()
+            .filter(|item| !matches!(p.kept.get(&item.label), Some(Comparison::Known(true))))
+    }) {
         if !item.contested.is_empty() {
             let sources = contests.entry(item.label.clone()).or_default();
             sources.extend(item.contested.iter().cloned());

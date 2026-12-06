@@ -329,6 +329,8 @@ and is not kept.
 
 ### Fixed
 
+- Pull omits the contested warning for a proposal that matches its keep record and warns again when the proposal changes.
+
 - A source refresh counts added bindings that need context. The JSON report lists each binding and its command.
 
 - A prefix check names the old binding to remove and gives the refresh command for its source.
