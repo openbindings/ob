@@ -1201,8 +1201,8 @@ fn a_completion_script_describes_an_option_as_its_page_does() {
         (
             "invoke",
             "format",
-            r"--format=[Failure report\: text (default) or json]",
-            "Failure report: text (default) or json",
+            r"--format=[Failure or note report\: text (default) or json]",
+            "Failure or note report: text (default) or json",
         ),
         (
             "source; and __fish_seen_subcommand_from pull",

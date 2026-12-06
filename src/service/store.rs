@@ -914,9 +914,21 @@ impl Store {
         value: &Context,
         open: &[String],
         choice: Option<(&str, &Context)>,
-    ) -> Result<Stored> {
+    ) -> Result<Option<Stored>> {
         let _lock = self.lock(true)?;
+        // A source replacement can publish while an invocation is trying
+        // the answer. Check under the same lock that publishes replacements.
+        // A URL is never fetched again just to save context.
+        if !obi::is_url(&key.document)
+            && !matches!(
+                context::freshness(key, &mut std::collections::HashMap::new()),
+                context::Freshness::Current { .. }
+            )
+        {
+            return Ok(None);
+        }
         self.store_locked(key, value, Some(open), choice, false)
+            .map(Some)
     }
     /// `open`: whether `value` is merged, and where.
     fn store_locked(
@@ -1604,9 +1616,17 @@ mod records {
         let root = tempfile::tempdir().unwrap();
         let store = store(root.path());
         let data = value(r#"{"origin":"https://api.example.com"}"#);
-        let key = Key::new("/a.obi.json", "s", "k", Some(data.view()))
-            .ok()
-            .unwrap();
+        let document = root.path().join("a.obi.json");
+        let path = document.to_str().unwrap();
+        fs::write(
+            path,
+            format!(
+                r#"{{"openbindings":"0.2.0","sources":{{"s":{{"kind":"k","data":{data}}}}}}}"#,
+                data = data.text()
+            ),
+        )
+        .unwrap();
+        let key = Key::new(path, "s", "k", Some(data.view())).ok().unwrap();
         drop(store.lock(true).ok().unwrap());
         let earlier = serde_json::json!({
             "document": key.document,
@@ -1629,10 +1649,40 @@ mod records {
         let stored = store
             .merge(&key, &context(r#"{"token":"u"}"#), &[], None)
             .ok()
+            .flatten()
             .unwrap();
         assert!(stored.changed && stored.earlier);
         assert!(stored.kept.is_empty());
         assert!(matches!(store.lookup(&key).ok().unwrap(), Lookup::Found(_)));
+
+        let next = r#"{"openbindings":"0.2.0","sources":{"s":{"kind":"k","data":null}}}"#;
+        fs::write(path, next).unwrap();
+        let new_key = Key::new(path, "s", "k", Some(value("null").view()))
+            .ok()
+            .unwrap();
+        store
+            .merge(&new_key, &context(r#"{"token":"new"}"#), &[], None)
+            .ok()
+            .flatten()
+            .unwrap();
+        assert!(
+            store
+                .merge(&key, &context(r#"{"token":"late"}"#), &[], None)
+                .ok()
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .get(&new_key)
+                .ok()
+                .flatten()
+                .unwrap()
+                .value()
+                .value()
+                .text(),
+            r#"{"token":"new"}"#
+        );
     }
 }
 

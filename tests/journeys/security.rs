@@ -380,6 +380,25 @@ fn terminal_credential() {
         3,
     )
     .says(&["401", "asked 3 times"]);
+    service.expect(wire(), Reply::new(401, "expired"));
+    j.terminal(
+        &args,
+        &[
+            ("not echoed):", TOKEN),
+            ("once used? [Y/n] ", "y"),
+            ("not echoed):", "<Ctrl-C>"),
+        ],
+        130,
+    );
+    let report = j.run(&["context", "list", DOC, "kiln", "-Fjson"], 0).json();
+    assert_eq!(report["contexts"], json!([]));
+    j.terminal(
+        &["invoke", DOC, "tags", "--preflight"],
+        &[("not echoed):", TOKEN), ("[Y/n] ", "y")],
+        0,
+    )
+    .says(&["stored context"]);
+    j.run(&["context", "remove", DOC, "kiln"], 0);
     service.expect(wire(), Reply::new(204, ""));
     j.terminal(&args, &[("not echoed):", TOKEN), ("[Y/n] ", "y")], 0);
     service.expect(wire(), Reply::new(204, ""));
@@ -397,7 +416,35 @@ fn elect_servers() {
     let mut spec = api("3.1.2", &url, json!({"/read":{"get":empty("read")}}));
     spec["servers"] = json!([{"url":url,"description":"Primary kiln","variables":{"batch":{"enum":["red","blue"],"default":"red"}}},{"url":second.url,"description":"Backup kiln"}]);
     add(&j, &spec);
+    let help = j.run(&["help", "openapi"], 0);
+    assert!(
+        help.out
+            .contains("ob show DOC sources/SRC shows the servers and their variables")
+    );
+    assert!(
+        help.out
+            .contains("It replaces the whole server URL, including its path.")
+    );
+    let original = j.obi();
+    let mut single = original.clone();
+    single["sources"]["kiln"]["data"]["document"]["servers"] = json!([spec["servers"][0]]);
+    j.file(DOC, single.to_string());
+    let shown = j.run(&["show", DOC, "sources/kiln"], 0);
+    assert!(
+        shown.out.contains("variables") && shown.out.contains("red"),
+        "{}",
+        shown.out
+    );
+    assert!(call(&j, "read", &["--preflight"], 0).json()["challenge"].is_null());
+    host.expect(Wire::new("GET", "/red/read", "*/*"), Reply::new(204, ""));
+    call(&j, "read", &[], 0);
+    j.file(DOC, original.to_string());
     let pre = call(&j, "read", &["--preflight"], 3);
+    pre.says(&[
+        &format!("ob context set {DOC} kiln --operation read - stores the choice"),
+        "lend it to other operations of this source that offer it",
+        &format!("ob context set {DOC} kiln - stores it for the whole source"),
+    ]);
     let challenge = pre.json()["challenge"].to_string();
     assert!(challenge.find("Primary kiln").unwrap() < challenge.find("Backup kiln").unwrap());
     assert!(challenge.contains("variables") && challenge.contains("blue"));
@@ -447,18 +494,20 @@ fn elect_servers() {
         "bad-base.json",
         json!({"server":{"baseUrl":format!("http://{}",closed.local_addr().unwrap())}}).to_string(),
     );
-    // Whether the refusal arrives at once or the connect limit ends the
-    // attempt is the host's: macOS can leave the reserved port unanswered
-    // under load. The journey checks only that a base URL the caller gave
-    // is not suggested back to it; the transport's tests pin the wording.
+    // A reserved port can meet a connect limit on some hosts. The closed
+    // port in the error-report journey tests the refused-destination hint.
     let refused = call(&j, "read", &["--context", "@bad-base.json"], 2);
     refused.says(&["nothing was sent"]);
-    assert!(!refused.err.contains("server.baseUrl"), "{}", refused.err);
+    assert!(
+        !refused.err.contains("if the service is elsewhere"),
+        "{}",
+        refused.err
+    );
     j.file(
         "override.json",
-        json!({"server":{"baseUrl":second.url}}).to_string(),
+        json!({"server":{"baseUrl":format!("{}/v1", second.url)}}).to_string(),
     );
-    second.expect(Wire::new("GET", "/read", "*/*"), Reply::new(204, ""));
+    second.expect(Wire::new("GET", "/v1/read", "*/*"), Reply::new(204, ""));
     call(&j, "read", &["--context", "@override.json"], 0);
     j.finish();
 }
@@ -540,6 +589,24 @@ fn move_and_refresh_context() {
     spec["components"] = json!({"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}});
     spec["security"] = json!([{"token":[]}]);
     add(&j, &spec);
+    let location = format!("{}/description", host.url);
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+            "--location",
+            &location,
+        ],
+        0,
+    );
+    let refresh = ["source", "pull", DOC, "kiln"];
+    let plain = j.run(&refresh, 0);
+    assert!(!plain.err.contains("--keep-context"));
     let ctx = json!({"credentials":{(&host.url):{"token":TOKEN}}});
     j.input(
         &["context", "set", DOC, "kiln", "-"],
@@ -551,6 +618,13 @@ fn move_and_refresh_context() {
         Some(r#"{"security":["token"]}"#),
         0,
     );
+    j.run(&refresh, 0).says(&[
+        "--replace --pull --keep-context",
+        "--keep-context carries the stored context",
+        "without it removes the record",
+    ]);
+    j.run(&[&refresh[..], &["--check"]].concat(), 0)
+        .says(&["--replace --dry-run --keep-context"]);
     let wire =
         || Wire::new("GET", "/seal", "*/*").field("authorization", format!("Bearer {TOKEN}"));
     std::fs::copy(j.path(DOC), j.path("copy.obi")).unwrap();
@@ -589,24 +663,6 @@ fn move_and_refresh_context() {
             &[("Move it to moved.obi? [y/N] ", "y")],
             0,
         );
-    let location = format!("{}/description", host.url);
-    j.run(
-        &[
-            "source",
-            "add",
-            DOC,
-            "kiln",
-            "--from",
-            "service.json",
-            "--replace",
-            "--location",
-            &location,
-        ],
-        0,
-    );
-    let refresh = ["source", "pull", DOC, "kiln"];
-    let plain = j.run(&refresh, 0);
-    assert!(!plain.err.contains("--keep-context"));
         fs::rename(j.path("moved.obi"), j.path(DOC)).unwrap();
         host.expect(wire(), Reply::new(204, ""));
         j.terminal(
@@ -618,13 +674,6 @@ fn move_and_refresh_context() {
     spec["info"]["version"] = json!("2");
     j.file("next.json", spec.to_string());
     let replace = [
-    j.run(&refresh, 0).says(&[
-        "--replace --pull --keep-context",
-        "--keep-context carries the stored context",
-        "without it removes the record",
-    ]);
-    j.run(&[&refresh[..], &["--check"]].concat(), 0)
-        .says(&["--replace --dry-run --keep-context"]);
         "source",
         "add",
         DOC,
@@ -724,6 +773,7 @@ fn pulled_sign_in_and_basic_prompts() {
     j.file(
         "browser.py",
         r#"import http.client
+import os
 import sys
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -735,8 +785,13 @@ assert reply.status == 302
 authorization = parse_qs(urlsplit(reply.getheader("Location")).query)
 reply.read()
 callback = urlsplit(authorization["redirect_uri"][0])
-query = urlencode(dict(state=authorization["state"][0], error="access_denied",
-                       error_description="The resource owner declined.\nFixture denial."))
+state = authorization["state"][0]
+if expected := os.environ.get("JOURNEY_OAUTH_CLIENT"):
+    assert authorization["client_id"] == [expected]
+    query = urlencode(dict(state=state, code="fixture-authorization-code"))
+else:
+    query = urlencode(dict(state=state, error="access_denied",
+                           error_description="The resource owner declined.\nFixture denial."))
 connection.close()
 connection = http.client.HTTPConnection(callback.netloc, timeout=5)
 connection.request("GET", callback.path + "?" + query)
@@ -756,6 +811,65 @@ assert connection.getresponse().status == 200
         r#"authorization was declined ("access_denied")"#,
         r#"The resource owner declined.\nFixture denial."#,
     ]);
+    for (prompt, answer, id) in [
+        ("(Enter to cancel): ", "journey-client", "journey-client"),
+        (r#"(Enter to use "journey-client"): "#, "", "journey-client"),
+        (
+            r#"(Enter to use "journey-client"): "#,
+            "other-client",
+            "other-client",
+        ),
+        (r#"(Enter to use "other-client"): "#, "", "other-client"),
+    ] {
+        host.expect(
+            Wire::new("POST", "/token", "*/*").form(&[
+                ("grant_type", "authorization_code"),
+                ("code", "fixture-authorization-code"),
+                ("client_id", id),
+            ]),
+            json_reply(&json!({"access_token": TOKEN})),
+        );
+        host.expect(
+            Wire::new("GET", "/login", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+            Reply::new(204, ""),
+        );
+        j.terminal_with_env(
+            &["invoke", DOC, "login"],
+            &[
+                ("for login? [y/N] ", "y"),
+                (prompt, answer),
+                ("once used? [Y/n] ", "n"),
+            ],
+            0,
+            &[
+                ("BROWSER", "python3 browser.py"),
+                ("JOURNEY_OAUTH_CLIENT", id),
+            ],
+        );
+    }
+
+    // A different endpoint on the same server, or the same endpoint
+    // paired with a different token origin, gets no remembered ID.
+    let original = j.obi();
+    for (key, endpoint) in [
+        (
+            "authorizationUrl",
+            format!("{}/authorize?tenant=other", host.url),
+        ),
+        ("tokenUrl", "http://127.0.0.1:1/token".into()),
+    ] {
+        let mut doc = original.clone();
+        doc["sources"]["kiln"]["data"]["document"]["components"]["securitySchemes"]["login"]["flows"]
+            ["authorizationCode"][key] = json!(endpoint);
+        j.file(DOC, doc.to_string());
+        j.terminal_with_env(
+            &["invoke", DOC, "login"],
+            &[("for login? [y/N] ", "y"), ("(Enter to cancel): ", "")],
+            3,
+            &[("BROWSER", "python3 browser.py")],
+        )
+        .says(&["browser sign-in was cancelled"]);
+    }
     j.finish();
 }
 

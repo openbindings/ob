@@ -54,7 +54,7 @@ pub fn options() -> Options {
 /// wrong or a placeholder, and the kind asks for nothing then. Offered only
 /// where ob's options accept a caller's base URL, which is also when the
 /// kind's description, as ob kind shows it, names the member.
-const BASE_URL: &str = r#"its base URL as the context member server.baseUrl, such as {"server":{"baseUrl":"https://api.example.com"}}"#;
+const BASE_URL: &str = r#"its base URL as the context member server.baseUrl, such as {"server":{"baseUrl":"https://api.example.com/v1"}}"#;
 /// Where that context holds the base URL (OA31-126).
 const BASE_URL_AT: &str = "/server/baseUrl";
 

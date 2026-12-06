@@ -41,9 +41,11 @@ Credential values are always masked.
 Server choice
 
 When the operation offers several servers, set server.url to the URL of
-the chosen server as written in the description. Use server.variables
-for its variable values. To supply your own base URL, set server.baseUrl
-alone to an absolute http or https URL without userinfo, query or fragment.
+the chosen server as written in the description. With one server, ob uses
+its variable defaults and asks nothing. Use server.variables to change
+them. ob show DOC sources/SRC shows the servers and their variables.
+Set server.baseUrl alone to an absolute http or https URL without userinfo,
+query or fragment. It replaces the whole server URL, including its path.
 
 A server and a security choice can also be stored for a single operation
 with ob context set --operation. The credentials themselves belong

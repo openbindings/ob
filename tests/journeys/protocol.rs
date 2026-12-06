@@ -99,7 +99,12 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             .field("Content-Type", JSON)
     };
     host.expect(anonymous(), challenged());
-    call(&j, "anonymous", &[], 3).says(&["service answered 401", "WWW-Authenticate", "sign in"]);
+    call(&j, "anonymous", &[], 3).says(&[
+        "needs more context",
+        "status 401",
+        "WWW-Authenticate",
+        "sign in",
+    ]);
     host.expect(anonymous(), challenged());
     let response = call(&j, "anonymous", &["-Fjson"], 3);
     let report: serde_json::Value =
@@ -152,6 +157,11 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
 
     host.expect(wire(), Reply::disconnect());
     let dropped = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
+    dropped.says(&[
+        "no usable response arrived and the request may have reached the service",
+        "An idempotent method can be sent again",
+        "check the service's state first (RFC 9110 §9.2.2)",
+    ]);
     let error: serde_json::Value =
         serde_json::from_str(dropped.err.lines().last().unwrap()).unwrap();
     assert!(
@@ -163,6 +173,19 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert_eq!(
         error["diagnostic"]["clientCause"]["reason"],
         "request-dispatch-failed"
+    );
+
+    host.expect(wire(), Reply::new(200, "{}").advertised_length(20));
+    let cut = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
+    cut.says(&[
+        "the status arrived and reading the content failed",
+        "the operation may have taken effect",
+        "A safe read can be repeated",
+    ]);
+    let error: serde_json::Value = serde_json::from_str(cut.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        error["diagnostic"]["clientCause"]["reason"],
+        "response-body-delivery"
     );
 
     let content = format!("{}{}", "x".repeat(1020), SECRET);
@@ -267,6 +290,19 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             .unwrap()
             .contains("connection refused")
     );
+    let override_context = json!({"server":{"baseUrl":offline}}).to_string();
+    j.file("destination.json", &override_context);
+    call(&j, "read", &["--context", "@destination.json"], 2)
+        .says(&["context member /server/baseUrl in --context"]);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&override_context),
+        0,
+    );
+    call(&j, "read", &[], 2).says(&[
+        "context member /server/baseUrl in the store",
+        &format!("ob context list {DOC} kiln shows what is stored"),
+    ]);
     j.finish();
 }
 
@@ -623,9 +659,26 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         json_reply(&json!(false)),
     );
     let report = call(&j, "read", &["-Fjson"], 1);
-    report.says(&[&format!(
-        "ob source add {DOC} kiln --from {location} --location {location} --replace --dry-run"
-    )]);
+    report.says(&[
+        &format!("ob source pull {DOC} kiln --check"),
+        &format!(
+            "ob source add {DOC} kiln --from {location} --location {location} --replace --dry-run"
+        ),
+        &format!("ob source pull {DOC} kiln --keep=bindings/read.kiln"),
+    ]);
+    let offline = report
+        .err
+        .find("differs from its embedded description")
+        .unwrap();
+    let live = report
+        .err
+        .find("the description at the location may have changed")
+        .unwrap();
+    let publisher = report
+        .err
+        .find("the publisher's description may be wrong")
+        .unwrap();
+    assert!(offline < live && live < publisher);
     let error: serde_json::Value =
         serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
     let d = &error["diagnostic"];
@@ -647,8 +700,15 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     j.file(DOC, doc.to_string());
     start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
     call(&j, "read", &[], 1).says(&[&format!(
-        "ob source add {DOC} kiln --from DESCRIPTION --location DESCRIPTION --replace --dry-run"
+        "ob source add {DOC} kiln --from '<file>' --replace --dry-run"
     )]);
+    doc["sources"]["kiln"]["data"]["location"] =
+        json!(format!("{location}?secret=fixture-location-query"));
+    j.file(DOC, doc.to_string());
+    start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
+    let hidden = call(&j, "read", &[], 1);
+    hidden.says(&["--from '<url>' --location '<url>' --replace --dry-run"]);
+    assert!(!hidden.err.contains("fixture-location-query"));
     j.finish();
 }
 
@@ -766,6 +826,32 @@ fn only_an_unexpected_empty_success_gets_a_note() {
                 "{}",
                 result.err
             ),
+        }
+        host.expect(
+            Wire::new(method, path, JSON),
+            Reply::new(status, "").field("Content-Type", JSON),
+        );
+        let json_run = call(&j, id, &["--frames", "-Fjson"], 0);
+        assert_eq!(json_run.out, result.out);
+        if let Some(words) = expected {
+            let line = json_run.err.lines().last().unwrap();
+            let note: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(
+                note,
+                json!({
+                    "formatVersion":1,
+                    "binding":format!("{id}.kiln"),
+                    "diagnostic":{
+                        "kind":KIND31,
+                        "note":format!("{method} {path}: status {status} returned no content ({words})"),
+                        "status":status,
+                        "statusDeclared":words == "the description declares content for this status",
+                        "mediaType":JSON,
+                    }
+                })
+            );
+        } else {
+            assert_eq!(json_run.err, result.err);
         }
     }
     // A header-only output map can produce an object without the response body.

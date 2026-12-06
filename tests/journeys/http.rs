@@ -23,6 +23,7 @@ pub struct Wire {
     fields: Vec<(&'static str, String)>,
     body: Vec<u8>,
     multipart: Option<String>,
+    form: Option<Vec<(String, String)>>,
 }
 
 impl Wire {
@@ -33,6 +34,7 @@ impl Wire {
             fields: vec![("accept", accept.into())],
             body: vec![],
             multipart: None,
+            form: None,
         }
     }
 
@@ -50,6 +52,16 @@ impl Wire {
     pub fn multipart(mut self, template: &str) -> Self {
         self.multipart = Some(template.into());
         self
+    }
+
+    pub fn form(mut self, fields: &[(&str, &str)]) -> Self {
+        self.form = Some(
+            fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        );
+        self.field("content-type", "application/x-www-form-urlencoded")
     }
 
     fn check(&self, got: &Request, secrets: &[String]) {
@@ -77,6 +89,13 @@ impl Wire {
                 got.body,
                 template.replace("{boundary}", boundary).as_bytes()
             );
+        } else if let Some(fields) = &self.form {
+            let form: std::collections::BTreeMap<_, _> = url::form_urlencoded::parse(&got.body)
+                .into_owned()
+                .collect();
+            for (key, value) in fields {
+                assert!(form.get(key) == Some(value), "form field {key} differs");
+            }
         } else {
             assert!(
                 got.body == self.body,
@@ -139,6 +158,7 @@ pub struct Reply {
     headers: Vec<(&'static str, String)>,
     bytes: Vec<u8>,
     delay: Duration,
+    advertised_length: Option<usize>,
 }
 
 impl Reply {
@@ -148,6 +168,7 @@ impl Reply {
             headers: vec![],
             bytes: bytes.into(),
             delay: Duration::ZERO,
+            advertised_length: None,
         }
     }
     pub fn disconnect() -> Self {
@@ -165,6 +186,11 @@ impl Reply {
         self
     }
 
+    pub fn advertised_length(mut self, length: usize) -> Self {
+        self.advertised_length = Some(length);
+        self
+    }
+
     fn send(self, mut stream: TcpStream) -> std::io::Result<()> {
         thread::sleep(self.delay);
         let Some(status) = self.status else {
@@ -177,7 +203,7 @@ impl Reply {
         write!(
             stream,
             "{head}Content-Length: {}\r\nConnection: close\r\n\r\n",
-            self.bytes.len()
+            self.advertised_length.unwrap_or(self.bytes.len())
         )?;
         stream.write_all(&self.bytes)
     }

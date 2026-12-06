@@ -5,9 +5,16 @@ use openbindings_openapi::{Outcome, transport::PreparedRequest};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::kinds) struct ResponseFacts {
     pub(super) insufficient_scope: Option<Vec<String>>,
-    pub(super) empty_note: Option<String>,
+    pub(super) empty_note: Option<EmptyNote>,
     pub(super) media_type: Option<String>,
     pub(super) unauthorized: Option<Unauthorized>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct EmptyNote {
+    pub status: u16,
+    pub declared: bool,
+    pub sentence: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +81,7 @@ fn unauthorized(outcome: &Outcome) -> Option<Unauthorized> {
     })
 }
 
-fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<String> {
+fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<EmptyNote> {
     let status = outcome.status()?;
     if request.method().as_str() == "HEAD"
         || !(200..300).contains(&status)
@@ -82,7 +89,7 @@ fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<String> {
     {
         return None;
     }
-    let declaration = match request.response_declaration(status) {
+    let declared = match request.response_declaration(status) {
         Some((key, response)) => {
             let has_content = response
                 .get("content")
@@ -90,17 +97,20 @@ fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<String> {
             if !has_content {
                 return None;
             }
-            if key == "default" {
-                "the description does not declare this status"
-            } else {
-                "the description declares content for this status"
-            }
+            key != "default"
         }
-        None => "the description does not declare this status",
+        None => false,
     };
-    Some(format!(
-        "status {status} returned no content ({declaration})"
-    ))
+    let declaration = if declared {
+        "the description declares content for this status"
+    } else {
+        "the description does not declare this status"
+    };
+    Some(EmptyNote {
+        status,
+        declared,
+        sentence: format!("status {status} returned no content ({declaration})"),
+    })
 }
 
 // Match the fixed error value only when it belongs to a Bearer challenge.

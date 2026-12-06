@@ -39,8 +39,24 @@ pub(super) fn explain<T: Transport>(
             }
             let unmapped = error.is_some_and(|e| e.code() == "openbindings.openapi.status");
             let mut explanation = exchange.explanation(error, unmapped, hints);
-            if completed_without_output && let Some(note) = Exchange::response_facts().empty_note {
-                explanation.note = Some(exchange.status_line(note));
+            explanation.context_refused = error
+                .and_then(|e| e.context_required())
+                .is_some_and(|challenge| context_refused(&challenge));
+            if completed_without_output {
+                let facts = Exchange::response_facts();
+                if let Some(note) = facts.empty_note {
+                    let sentence = exchange.status_line(note.sentence);
+                    explanation.note = Some(sentence.clone());
+                    explanation.success_note = Some(Map::from_iter([
+                        ("note".into(), sentence.into()),
+                        ("status".into(), note.status.into()),
+                        ("statusDeclared".into(), note.declared.into()),
+                        ("mediaType".into(), facts.media_type.into()),
+                    ]));
+                }
+            }
+            if error.is_some() {
+                transport_hint(&exchange, hints, &mut explanation);
             }
             if let Some(d) = diagnostic {
                 describe(d, &exchange, hints, &mut explanation);
@@ -76,18 +92,26 @@ pub(super) fn explain<T: Transport>(
                 ..Default::default()
             };
             explain_scope(&mut explanation, &exchange, false);
-            if let Some(hints) = hints
-                && let Some(command) = hints.add_source()
-            {
-                let location = hints
-                    .source_location("location")
-                    .unwrap_or_else(|| "DESCRIPTION".into());
-                explanation.hints.push(format!(
-                    "if the service no longer matches its description, {command} --from {location} --location {location} --replace --dry-run compares the current description with the stored copy"
-                ));
+            if let Some(hints) = hints {
+                let (description, options) = match hints.source_location("location") {
+                    Some(url) => (
+                        "the description at the location",
+                        format!(" --from {url} --location {url}"),
+                    ),
+                    None => ("the description file", " --from '<file>'".into()),
+                };
+                explanation.hints.extend([
+                    format!("if the operation in the OBI differs from its embedded description, {}", hints.check_source()),
+                    format!("if {description} may have changed, {} compares a fresh description with the embedded copy", hints.compare_source(&options)),
+                    format!("if both checks find no change, the publisher's description may be wrong. Edit the operation's output and run {} to keep the binding. See ob help pulling-sources", hints.keep_binding()),
+                ]);
             }
             explanation
         }
+        CallEnd::Challenge(challenge) => Explanation {
+            context_refused: context_refused(challenge),
+            ..Default::default()
+        },
         CallEnd::Preflight(request, control) => {
             let mut explanation = Explanation::default();
             if let Ok(Preflight::Refused(reason)) = api.preflight_details(request, control) {
@@ -101,6 +125,32 @@ pub(super) fn explain<T: Transport>(
             explanation
         }
     }
+}
+
+// The adapter's challenge carries a sentence and schema. Its two messages
+// for a supplied security alternative distinguish refusal from a request
+// to choose among several alternatives that already have credentials.
+fn context_refused(challenge: &openbindings_context::ContextChallenge) -> bool {
+    challenge.message().as_str().is_some_and(|message| {
+        message.starts_with("The supplied security set names none of the operation's usable security alternatives for ")
+            || message.starts_with("The chosen security alternative is unusable because ")
+    })
+}
+
+fn transport_hint(
+    exchange: &Exchange,
+    hints: Option<&dyn CallHints>,
+    explanation: &mut Explanation,
+) {
+    let hint = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
+        Some("request dispatch failed") => Some("no usable response arrived and the request may have reached the service. An idempotent method can be sent again. Otherwise check the service's state first (RFC 9110 §9.2.2)".into()),
+        Some("response body delivery failed") => Some("the status arrived and reading the content failed, so the operation may have taken effect. A safe read can be repeated".into()),
+        Some("connection refused") if exchange.hops.len() == 1 && exchange.hops[0].proxy.is_none() => {
+            hints.and_then(CallHints::supplied_destination)
+        }
+        _ => None,
+    };
+    explanation.hints.extend(hint);
 }
 
 fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) {

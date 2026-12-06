@@ -307,8 +307,8 @@ fn every_stdout_report_schema_requires_the_runs_warnings() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/reports/1");
     for file in fs::read_dir(dir).unwrap() {
         let file = file.unwrap();
-        // Invoke's error is the last line of stderr. Warnings precede it as text.
-        if file.file_name() == "invoke-error.json" {
+        // Invoke's reports end stderr. Warnings precede them as text.
+        if file.file_name() == "invoke-error.json" || file.file_name() == "invoke-note.json" {
             continue;
         }
         let text = fs::read_to_string(file.path()).unwrap();

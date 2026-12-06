@@ -477,13 +477,7 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
         .map(|timeout| format!("{} ", text::visible(timeout)))
         .unwrap_or_default();
     if deadline.waiting_for_lock.get() {
-        return Error::new(
-            2,
-            "ERR_CONTEXT_LOCKED",
-            format!(
-                "the {given}deadline passed while waiting for the context store lock, so nothing was sent"
-            ),
-        );
+        return context_locked(deadline, &given);
     }
     let (status, effect) = if opts.preflight {
         (4, "")
@@ -512,6 +506,27 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
     }
     error
 }
+fn context_locked(deadline: &Deadline, given: &str) -> Error {
+    let unsent = !deadline.dispatches.any();
+    let (status, effect) = if unsent {
+        (2, "; nothing was sent")
+    } else if deadline.dispatches.may_have_taken_effect() {
+        (1, TAKEN_EFFECT)
+    } else {
+        (1, "; nothing took effect")
+    };
+    let hint = if unsent {
+        "the context store is busy. Run again when it is free, or give --timeout a longer deadline"
+    } else {
+        "the context store is busy. A longer --timeout gives ob more time to get the lock"
+    };
+    Error::new(
+        status,
+        "ERR_CONTEXT_LOCKED",
+        format!("the {given}deadline passed while waiting for the context store lock{effect}"),
+    )
+    .hint(hint)
+}
 /// What ob's own sentence about a call that had opened and did not complete
 /// ends with, before any words it relays (choice 79): only ERR_REFUSED
 /// asserts that a call had no effect.
@@ -534,16 +549,7 @@ pub(super) fn lock_time_left() -> Result<Option<Duration>> {
         .try_with(|deadline| {
             let left = deadline.remaining();
             if left == Some(Duration::ZERO) {
-                let (status, effect) = if !deadline.dispatches.any() {
-                    (2, "; nothing was sent")
-                } else {
-                    (1, TAKEN_EFFECT)
-                };
-                return Err(Error::new(
-                    status,
-                    "ERR_CONTEXT_LOCKED",
-                    format!("the deadline passed while waiting for the context store lock{effect}"),
-                ));
+                return Err(context_locked(deadline, ""));
             }
             Ok(left)
         })
@@ -697,6 +703,7 @@ async fn execute(
     control: &CancellationToken,
 ) -> Result<u8> {
     let opts = call.opts;
+    let initial_context = context.clone();
     let mut held = call.held(context.as_ref());
     // Preflight is advisory: the live call's challenge decides. Ask it first
     // only for --preflight, or at a terminal before streamed input is sent,
@@ -732,8 +739,9 @@ async fn execute(
                 let advice = Advice {
                     call,
                     context: context.as_ref(),
+                    initial_context: initial_context.as_ref(),
                 };
-                let (outcome, outputs) = crate::install::answer::run(
+                let result = crate::install::answer::run(
                     answer,
                     call.deadline.dispatches.observe(drive(
                         invocation,
@@ -741,9 +749,16 @@ async fn execute(
                         &advice,
                         op,
                         &sent,
+                        &mut held.pending,
                     )),
                 )
-                .await?;
+                .await;
+                if let Some(pending) = held.pending.take()
+                    && !matches!(&result, Ok((Some(e), _)) if e.code() == "CONTEXT_REQUIRED")
+                {
+                    pending.save(call)?;
+                }
+                let (outcome, outputs) = result?;
                 let end = kinds::CallEnd::Invocation {
                     completed_without_output: outcome.is_none() && outputs == 0,
                     error: outcome.as_ref(),
@@ -756,7 +771,18 @@ async fn execute(
         .await?;
         match outcome {
             None => {
-                if let Some(line) = explanation.note {
+                if opts.json
+                    && let Some(diagnostic) = explanation.success_note
+                {
+                    let line = serde_json::json!({
+                        "formatVersion": 1,
+                        "binding": call.binding.key(),
+                        "diagnostic": diagnostic,
+                    });
+                    let mut stderr = crate::output::stderr();
+                    call.warnings.print(&mut stderr)?;
+                    writeln!(stderr, "{line}")?;
+                } else if let Some(line) = explanation.note {
                     writeln!(crate::output::stderr(), "{}", text::visible(&line))?;
                 }
                 return Ok(0);
@@ -1157,7 +1183,35 @@ struct Held {
     keeps: bool,
     /// Each context an attempt carried, so ob never gives one again unasked.
     carried: Vec<Context>,
+    pending: Option<SaveContext>,
 }
+
+struct SaveContext {
+    store: store::Store,
+    key: store::Key,
+    rest: Context,
+    open: Vec<String>,
+    choice: Option<Context>,
+}
+
+impl SaveContext {
+    fn save(self, call: &Call<'_>) -> Result<()> {
+        let choice = self.choice.as_ref().map(|c| (call.operation.as_str(), c));
+        if let Some(stored) = self
+            .store
+            .merge(&self.key, &self.rest, &self.open, choice)?
+        {
+            context::stored_message(&stored, call.opts.doc, &self.key.source, false)?;
+        } else {
+            call.warnings.warn(format!(
+                "the answer for source {} was not stored because ob could no longer confirm the source entry",
+                text::visible(&self.key.source)
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Held {
     /// What the call holds makes of the challenge unasked
     /// (panel-ob ruling 3): the one complete answer it and the schema make
@@ -1329,6 +1383,7 @@ impl Call<'_> {
             values: context.filter(|_| keeps).cloned(),
             keeps,
             carried: Vec::new(),
+            pending: None,
         }
     }
     fn key(&self) -> Result<Option<store::Key>> {
@@ -1468,6 +1523,26 @@ impl Call<'_> {
             text::shell(&self.operation)
         )
     }
+    fn choice_hint(&self) -> String {
+        let command = self.choice_set();
+        let mut hint = format!(
+            "{command} stores the choice. ob can lend it to other operations of this source that offer it"
+        );
+        if self.stored.get().is_none() {
+            hint.push_str(&format!(
+                ". {} stores it for the whole source without a lent-choice warning",
+                self.source_set()
+            ));
+        }
+        hint
+    }
+    fn source_set(&self) -> String {
+        format!(
+            "ob context set {} {} -",
+            copyable(self.opts.doc),
+            text::shell(self.binding.source_key())
+        )
+    }
     fn choice_only(&self, ch: &ContextChallenge) -> bool {
         prompt::choice_only(
             ch,
@@ -1480,11 +1555,7 @@ impl Call<'_> {
     /// replaces the stored object, so it says what that object lacks and
     /// holds beside the challenge.
     fn set_stores(&self, replaced: Option<Replaced>, after_rejection: bool) -> String {
-        let set = format!(
-            "ob context set {} {} -",
-            copyable(self.opts.doc),
-            text::shell(self.binding.source_key())
-        );
+        let set = self.source_set();
         if after_rejection && let Some(stored) = self.stored.get() {
             let names: Vec<_> = context::members(stored)
                 .into_iter()
@@ -1598,6 +1669,7 @@ impl Call<'_> {
                                 Some(&Advice {
                                     call: self,
                                     context: context.as_ref(),
+                                    initial_context: None,
                                 }),
                             ))
                         } else {
@@ -1660,7 +1732,12 @@ impl Call<'_> {
                 let written = crate::output::result(answer, self.warnings);
                 crate::output::unless_gone(written).map_err(Error::output)?;
                 if let Some(ch) = &challenge {
-                    let mut err = self.unmet(ch, context.as_ref());
+                    let refused = unchosen.is_some()
+                        || self
+                            .provider
+                            .explain(kinds::CallEnd::Challenge(ch), None)
+                            .context_refused;
+                    let mut err = self.unmet(ch, context.as_ref(), refused);
                     err.report.challenge = Some(ch.value().value().clone());
                     err.details.splice(0..0, unchosen);
                     return Err(err);
@@ -1679,7 +1756,7 @@ impl Call<'_> {
     }
     /// Why the binding cannot proceed: one sentence for invoke and
     /// --preflight alike (STYLE S4), with the producer's message after it.
-    fn needs(&self, ch: &ContextChallenge, provided: bool) -> String {
+    fn needs(&self, ch: &ContextChallenge, refused: bool) -> String {
         let source = text::visible(self.binding.source_key());
         let b = text::visible(self.binding.key());
         let message = text::visible(
@@ -1692,8 +1769,8 @@ impl Call<'_> {
                 "delegate {} needs context for {source} to invoke {b}: {message}",
                 text::visible(id)
             ),
-            _ if provided => format!("{b} needs different context for {source}: {message}"),
-            _ => format!("{b} needs context that is not stored for {source}: {message}"),
+            _ if refused => format!("{b} needs different context for {source}: {message}"),
+            _ => format!("{b} needs more context for {source}: {message}"),
         }
     }
     /// Where a delegate's context comes from: its own configuration, since
@@ -1707,7 +1784,7 @@ impl Call<'_> {
     }
     /// --preflight's answer when the binding knows it will ask for context ob
     /// cannot ask for: the challenge is printed above, so the hint points to it.
-    fn unmet(&self, ch: &ContextChallenge, context: Option<&Context>) -> Error {
+    fn unmet(&self, ch: &ContextChallenge, context: Option<&Context>, refused: bool) -> Error {
         let provided = context.is_some();
         let action = match self.provider.origin() {
             id if id != "built-in" => self.delegate_hint(id),
@@ -1716,8 +1793,8 @@ impl Call<'_> {
             }
             _ if self.opts.doc == "-" => "supply it for one call with --context @FILE".into(),
             _ if self.choice_only(ch) => format!(
-                "supply the choice with {}, or for one call with --context @FILE",
-                self.choice_set()
+                "{}. For one call, supply it with --context @FILE",
+                self.choice_hint()
             ),
             _ => {
                 // ob context set replaces the stored object: say what it
@@ -1733,7 +1810,7 @@ impl Call<'_> {
                 )
             }
         };
-        let mut err = Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, provided));
+        let mut err = Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, refused));
         err.details.extend(self.other_entry_note(provided));
         err.hint(action)
     }
@@ -1746,6 +1823,7 @@ impl Call<'_> {
         context: Option<&Context>,
         rejected: Option<String>,
         rejection: Option<&str>,
+        refused: bool,
     ) -> Error {
         let provided = context.is_some();
         let hint = match self.provider.origin() {
@@ -1766,9 +1844,7 @@ impl Call<'_> {
                 let supply = match self.one_call() {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-                    None if rejection.is_none() && rejected.is_none() && self.choice_only(ch) => {
-                        format!("{} stores the choice", self.choice_set())
-                    }
+                    None if !refused && self.choice_only(ch) => self.choice_hint(),
                     None => self.set_stores(replaced, rejection.is_some()),
                 };
                 // Preflight answers from the context the call would get, so
@@ -1789,19 +1865,7 @@ impl Call<'_> {
                 }
             }
         };
-        let message = if let Some(reason) = rejection.filter(|_| !provided) {
-            format!(
-                "{} {reason}: {}",
-                text::visible(self.binding.key()),
-                text::visible(
-                    ch.message()
-                        .as_str()
-                        .unwrap_or("the binding requires context")
-                )
-            )
-        } else {
-            self.needs(ch, provided)
-        };
+        let message = self.needs(ch, refused);
         let mut err = Error::new(3, "CONTEXT_REQUIRED", message);
         err.details.extend(rejected);
         err.details.extend(self.other_entry_note(provided));
@@ -1882,6 +1946,14 @@ impl Call<'_> {
         held: &mut Held,
     ) -> Result<Context> {
         let rejection = explanation.and_then(|e| e.request_rejected);
+        let refused = explanation.map_or_else(
+            || {
+                self.provider
+                    .explain(kinds::CallEnd::Challenge(ch), None)
+                    .context_refused
+            },
+            |e| e.context_refused || e.rejected.is_some(),
+        );
         let rejected = match explanation.and_then(|e| e.rejected.as_ref()) {
             Some(Rejected { said, held: places }) => {
                 held.withhold(places)?;
@@ -1898,7 +1970,7 @@ impl Call<'_> {
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {
-                let mut err = self.missing(ch, context, rejected, rejection);
+                let mut err = self.missing(ch, context, rejected, rejection, true);
                 err.details.insert(0, changes(&place));
                 return Err(err);
             }
@@ -1906,10 +1978,10 @@ impl Call<'_> {
             Unasked::Lacking => false,
         };
         if !self.opts.may_ask() {
-            return Err(self.missing(ch, context, rejected, rejection));
+            return Err(self.missing(ch, context, rejected, rejection, refused || given));
         }
         if self.asked.get() >= ASKS {
-            let mut err = self.missing(ch, context, rejected, rejection);
+            let mut err = self.missing(ch, context, rejected, rejection, refused || given);
             err.details.push(format!(
                 "ob asked {ASKS} times in this call and asks no more"
             ));
@@ -1919,13 +1991,18 @@ impl Call<'_> {
         let _asking = self.deadline.hold();
         let from = prompt::speaker(self.provider);
         let b = text::visible(self.binding.key());
+        let need = if refused || given {
+            "different context"
+        } else {
+            "more context"
+        };
         match ch.message().as_str() {
             Some(reason) => writeln!(
                 crate::output::stderr(),
-                "{b} needs context; {from} says: {}",
+                "{b} needs {need}; {from} says: {}",
                 text::visible(reason)
             )?,
-            None => writeln!(crate::output::stderr(), "{b} needs context")?,
+            None => writeln!(crate::output::stderr(), "{b} needs {need}")?,
         }
         if let Some(rejected) = &rejected {
             writeln!(crate::output::stderr(), "  {rejected}")?;
@@ -1950,7 +2027,7 @@ impl Call<'_> {
             // No value was given: nothing is sent or stored, and the call
             // stops with the challenge and how to supply it.
             Err(unanswered) if unanswered.code == prompt::UNANSWERED => {
-                let mut err = self.missing(ch, context, rejected, rejection);
+                let mut err = self.missing(ch, context, rejected, rejection, refused || given);
                 err.details.insert(0, unanswered.message);
                 return Err(err);
             }
@@ -1961,8 +2038,13 @@ impl Call<'_> {
             && let Some(key) = self.key()?
         {
             let store = store::Store::configured()?;
+            let when = if self.opts.preflight {
+                ""
+            } else {
+                " once used"
+            };
             let question = format!(
-                "Store this for {} in {}? [Y/n] ",
+                "Store this for {} in {}{when}? [Y/n] ",
                 text::visible(&key.source),
                 store.destination(&key)?
             );
@@ -1975,9 +2057,18 @@ impl Call<'_> {
                 // is stored for the operation; the rest, credentials
                 // included, for the source.
                 let (rest, choice) = context::split(&answer.value, self.provider.choices())?;
-                let choice = choice.as_ref().map(|c| (self.operation.as_str(), c));
-                let stored = store.merge(&key, &rest, &answer.open, choice)?;
-                context::stored_message(&stored, self.opts.doc, &key.source, false)?;
+                let pending = SaveContext {
+                    store,
+                    key,
+                    rest,
+                    open: answer.open.clone(),
+                    choice,
+                };
+                if self.opts.preflight {
+                    pending.save(self)?;
+                } else {
+                    held.pending = Some(pending);
+                }
             } else {
                 self.unstored(&store, &key, ch, &answer)?;
             }
@@ -2043,6 +2134,7 @@ pub(crate) async fn refresh_preflight(
         values: context.clone(),
         keeps: true,
         carried: Vec::new(),
+        pending: None,
     };
     let control = CancellationToken::new();
     loop {
@@ -2088,6 +2180,7 @@ pub(crate) async fn refresh_preflight(
 struct Advice<'a> {
     call: &'a Call<'a>,
     context: Option<&'a Context>,
+    initial_context: Option<&'a Context>,
 }
 
 impl kinds::CallHints for Advice<'_> {
@@ -2096,6 +2189,51 @@ impl kinds::CallHints for Advice<'_> {
     }
     fn destination(&self) -> Option<String> {
         self.call.elsewhere(self.context)
+    }
+    fn supplied_destination(&self) -> Option<String> {
+        let provider = self.call.provider;
+        let value = provider.destination_value(self.context)?.to_owned();
+        let at = provider.destination_pointer()?;
+        let supplied = |context| {
+            provider
+                .destination_value(context)
+                .is_some_and(|given| given.to_owned().semantic_eq(&value) == Some(true))
+        };
+        let opts = self.call.opts;
+        let source = text::shell(self.call.binding.source_key());
+        let doc = copyable(opts.doc);
+        let from = if supplied(self.initial_context) && opts.context.is_some() {
+            "--context".into()
+        } else if supplied(self.initial_context) || supplied(self.call.stored.get()) {
+            format!("the store. ob context list {doc} {source} shows what is stored")
+        } else {
+            "the answer supplied for this call".into()
+        };
+        Some(format!(
+            "the refused destination came from context member {at} in {from}"
+        ))
+    }
+    fn compare_source(&self, options: &str) -> String {
+        let add = self.add_source().unwrap_or_else(|| {
+            format!(
+                "ob source add '<file>' {}",
+                text::shell(self.call.binding.source_key())
+            )
+        });
+        format!("{add}{options} --replace --dry-run")
+    }
+    fn keep_binding(&self) -> String {
+        let doc = self.call.opts.doc;
+        let doc = if doc == "-" || obi::is_url(doc) {
+            "'<file>'".into()
+        } else {
+            text::hint_document(doc)
+        };
+        format!(
+            "ob source pull {doc} {} {}",
+            text::shell(self.call.binding.source_key()),
+            text::shell(&format!("--keep=bindings/{}", self.call.binding.key()))
+        )
     }
     fn check_source(&self) -> String {
         crate::sources::check_source_hint(self.call.opts.doc, self.call.binding.source_key())
@@ -2321,6 +2459,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     advice: &Advice<'_>,
     op: &Operation,
     sent: &input::Sent,
+    pending: &mut Option<SaveContext>,
 ) -> Result<(Option<InvocationError>, usize)> {
     let opts = advice.call.opts;
     let frames = opts.frames;
@@ -2365,7 +2504,11 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 } else {
                     value + "\n"
                 };
-                display(&mut out, line, advice.call.warnings).map_err(Error::undelivered)?;
+                let written = display(&mut out, line, advice.call.warnings);
+                if let Some(answer) = pending.take() {
+                    answer.save(advice.call)?;
+                }
+                written.map_err(Error::undelivered)?;
             }
             Some(OutputEvent::Complete) => {
                 if frames {
@@ -2530,6 +2673,26 @@ fn listed_input(opts: &Options<'_>, op: &Operation, details: Vec<String>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_lock_deadline_after_dispatch_does_not_suggest_retrying() {
+        let deadline = Rc::new(Deadline::new(Some(Duration::ZERO)));
+        runtime().ok().unwrap().block_on(INVOKE_DEADLINE.scope(
+            deadline.clone(),
+            deadline.dispatches.observe(async {
+                let sent = kinds::dispatch_started("fixture", "write", "/value", "");
+                sent(true, false);
+                let error = lock_time_left().unwrap_err();
+                assert_eq!(error.code, "ERR_CONTEXT_LOCKED");
+                assert_eq!(error.status, 1);
+                assert!(error.message.ends_with(TAKEN_EFFECT));
+                assert_eq!(
+                    error.hints,
+                    ["the context store is busy. A longer --timeout gives ob more time to get the lock"]
+                );
+            }),
+        ));
+    }
 
     /// With no operation named, ob reads the document and lists what it can
     /// call. The parser still requires <operation>, so this relaxes it.
