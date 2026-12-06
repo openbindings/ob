@@ -438,6 +438,11 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
             json!({"path":"/read","method":"get","media":"text/plain"}),
         ),
         (
+            "unmatchedResponseMedia",
+            "api",
+            json!({"path":"/read","method":"get","responseMedia":"application/xml"}),
+        ),
+        (
             "unusableMap",
             "api",
             json!({"path":"/read","method":"get","input":{"query":{"undeclared":"x"}}}),
@@ -479,6 +484,8 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
         "has no path /absent",
         "binding-data-invalid",
         "/bindings/unmatchedMedia/data/media",
+        "/bindings/unmatchedResponseMedia/data/responseMedia",
+        "matches no content key for a 2xx response (OA31-105)",
         "/bindings/unusableMap/data/input",
         "/bindings/inputExpr/data/input",
         "/bindings/outputExpr/data/output",
@@ -1511,6 +1518,103 @@ fn an_occupied_generated_binding_key_has_a_remedy_even_when_prune_refuses() {
         saved["bindings"]["vets_list_1.api"]["data"]["path"],
         "/vets"
     );
+}
+
+#[test]
+fn check_groups_wildcard_json_notices_within_each_source() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi"], 0);
+    let wildcard = "openbindings.openapi.wildcard-response-json";
+    let path = |id: &str, media: &str| {
+        json!({"get":{"operationId":id,
+            "responses":{"200":{"description":"items","content":{(media):{"schema":{"type":"object"}}}}}
+        }})
+    };
+    for (source, version, paths) in [
+        (
+            "several",
+            "3.1.2",
+            json!({
+                "/a":path("a","*/*"), "/b":path("b","application/*"), "/c":path("c","*/*"),
+                "/empty":{"get":{"operationId":"empty","responses":{
+                    "204":{"description":"empty"},"default":{"description":"other","content":{"application/json":{"schema":{"type":"object"}}}}
+                }}}
+            }),
+        ),
+        ("single", "3.0.4", json!({"/d":path("d","application/*")})),
+    ] {
+        work.file(
+            "api.json",
+            api(version, "http://localhost:8080", paths).to_string(),
+        );
+        let add = work.run(
+            &[
+                "source",
+                "add",
+                "doc.obi",
+                source,
+                "--from",
+                "api.json",
+                "--location",
+                "https://docs.example.test/api.json",
+                "--pull",
+            ],
+            0,
+        );
+        let text = notes(&add);
+        assert!(
+            text.contains("openbindings.openapi.loopback-server"),
+            "{text}"
+        );
+        assert_eq!(text.matches(wildcard).count(), 1, "{text}");
+        if source == "several" {
+            assert!(text.contains("3 bindings"), "{text}");
+            assert!(text.contains("Status 204 declares no content, so the output comes only from the default response"), "{text}");
+        }
+    }
+    let args = ["source", "pull", "doc.obi", "--check"];
+    let text = String::from_utf8(work.run(&args, 0).stdout).unwrap();
+    assert_eq!(text.matches(wildcard).count(), 2, "{text}");
+    assert!(text.contains(&format!("3 bindings ({wildcard})")), "{text}");
+    let any = r#"The only success media is "*/*"."#;
+    let application = r#"The only success media is "application/*"."#;
+    assert_eq!(text.matches(any).count(), 1, "{text}");
+    assert_eq!(text.matches(application).count(), 2, "{text}");
+    for id in ["a", "b", "c"] {
+        assert!(
+            text.lines()
+                .any(|line| line.trim() == format!("bindings/{id}.several")),
+            "{text}"
+        );
+    }
+    assert!(
+        text.contains(&format!("bindings/d.single: {application}")),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("openbindings.openapi.loopback-server").count(),
+        2,
+        "{text}"
+    );
+    let result = work.run(&[&args[..], &["-Fjson"]].concat(), 0);
+    let raw: Value = serde_json::from_slice(&result.stdout).unwrap();
+    for source in raw["sources"].as_array().unwrap() {
+        let entries = source["report"]["existing"].as_array().unwrap();
+        let affected: Vec<_> = entries
+            .iter()
+            .filter(|e| {
+                e["notices"]
+                    .as_array()
+                    .is_some_and(|notes| notes.iter().any(|n| n["code"] == wildcard))
+            })
+            .collect();
+        let expected = if source["source"] == "several" { 3 } else { 1 };
+        assert_eq!(affected.len(), expected);
+        for entry in affected {
+            assert!(entry["binding"].is_string());
+            assert_eq!(entry["status"], "current");
+        }
+    }
 }
 
 #[test]

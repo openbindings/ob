@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- OpenAPI pull explains when it reads a wildcard success response as JSON. On `--check`, one heading per source counts the affected bindings and lists them under the adapter's messages. JSON includes the notice on each binding.
+
 - Invoke JSON value problems include the retained evidence for every failing alternative, with the closest first.
 
 - Document admission refusals point to the limits. When reading a source description, ob also explains how to reduce it.
@@ -125,7 +127,19 @@ and is not kept.
 
 ### Changed
 
-- The built-in OpenAPI kinds use the round 6 SDK, adapter and client
+- The built-in OpenAPI kinds adopt the round 7 adapter and client (openapi#51 and #52, openapi-client#109). Invocation and preflight prepare the selected operation. Pull still checks the full description.
+
+- Source commands look up the stored context record before hashing the source data. Checking a large embedded description skips that hash when there is no record for the document and source.
+
+- OpenAPI pull judges text bodies as strings, preserves multipart media choices across unambiguous member renames, and reuses existing operation mappings and schema names when it can identify their new targets.
+
+- OpenAPI pull explains which optional parameters and form members their styles cannot send. A refusal for a nested value names the member or item and, where applicable, how to send the rest.
+
+- OpenAPI pull names ignored response keys, empty success statuses whose output comes from the default response, and a sole loopback server declared by a description with a remote origin.
+
+- An OpenAPI response media mismatch now explains which selector accepts a declared representation, when removing the selector preserves the output, or when the service returned a type its description did not declare.
+
+- The built-in OpenAPI kinds include the round 6 SDK, adapter and client fixes
   (sdk#138, openapi#49 and #50, and openapi-client#108). Pull judges authored
   request media and explains its choice among successful response media. A single
   OA31-025 warning lists excluded webhooks by name, with the usual text
@@ -374,6 +388,12 @@ and is not kept.
   what it needs, including referenced schemas.
 
 ### Fixed
+
+- `ob validate --kinds` reports an unusable OpenAPI response media selector at the binding's `responseMedia` member and gives the OA31-105 refusal.
+
+- A supplied OpenAPI multipart body that produces no parts now refuses the call with `cannotBeSent` before sending. The [3.0](https://github.com/openbindings/spec/blob/8df8412a7e62632d9bee211d804381a82d6ed520/binding-specs/openapi-3.0/openbindings.openapi-3.0.md) and [3.2](https://github.com/openbindings/spec/blob/8df8412a7e62632d9bee211d804381a82d6ed520/binding-specs/openapi-3.2/openbindings.openapi-3.2.md) kind texts both incorporate the [3.1 multipart rule](https://github.com/openbindings/spec/blob/6137a6706c96733213f2824cd3814f6457d38fb0/binding-specs/openapi-3.1/openbindings.openapi-3.1.md).
+
+- OpenAPI pull names the Path Item and missing file when it cannot read a mounted reference, including a relative reference with no recorded location.
 
 - When an operation name is missing from a document with sources, invoke gives the pull check command after any suggested spelling.
 

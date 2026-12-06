@@ -79,6 +79,7 @@ pub(super) fn explain(
             }
         }
         SourceFinding::Pull { report, can_add } => {
+            explained.counted_binding_notice = Some("openbindings.openapi.wildcard-response-json");
             explained.ambiguous_schemas = report
                 .existing()
                 .into_iter()

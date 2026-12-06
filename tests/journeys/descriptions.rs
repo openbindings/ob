@@ -293,9 +293,25 @@ fn check_names_the_missing_path_item_file_without_a_location() {
     );
     add(&j, &spec);
     let before = j.obi();
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
+        .says(&[
+            r#"Pull could not read the Path Item at "/pots"."#,
+            "parts/paths.yaml#/pots",
+            "has no base",
+        ]);
     let check = j.run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0);
     check.says(&["parts/paths.yaml", "redocly bundle"]);
     let report = check.json();
+    let omission = &report["sources"][0]["report"]["omitted"][0];
+    assert_eq!(
+        omission["reasonCode"],
+        "openbindings.openapi.path-item-resource-missing"
+    );
+    assert_eq!(omission["details"]["declaration"], "/paths/~1pots/$ref");
+    assert_eq!(
+        omission["details"]["inventory"]["requiredResources"],
+        json!(["parts/paths.yaml"])
+    );
     assert!(
         report["warnings"]
             .as_array()

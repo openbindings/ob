@@ -176,6 +176,9 @@ impl Checks {
                 "/media",
                 "the target does not use the binding's request media".into(),
             ),
+            "response-media-unmatched" => {
+                problem("/responseMedia", refusal.message().unwrap_or(code).into())
+            }
             "member-map-unusable" => problem(
                 "/input",
                 "the input member map does not fit the target's request".into(),

@@ -162,13 +162,26 @@ fn query_shapes() {
     get["parameters"] =
         json!([{"in":"query","name":"q","content":{"application/json":{"schema":{}}}}]);
     paths["/content"] = json!({"get": get});
+    let mut page = empty("page");
+    page["parameters"] = json!([{"in":"query","name":"pageable","style":"form","explode":true,
+        "required":true,"schema":{"type":"object","properties":{
+            "page":{"type":"integer"},"sort":{"type":"array","items":{"type":"string"}}}}}]);
+    paths["/page"] = json!({"get":page});
     add(&j, &api("3.1.1", &host.url, paths));
+    call(
+        &j,
+        "page",
+        &["--input", r#"{"pageable":{"page":1,"sort":["name"]}}"#],
+        3,
+    )
+    .says(&[r#"leave "sort" out of "pageable" to send the remaining members"#]);
     for (id, input, target) in [
         (
             "filter",
             r#"{"q":{"tone":"a b"}}"#,
             "/filter?q%5Btone%5D=a%20b",
         ),
+        ("page", r#"{"pageable":{"page":1}}"#, "/page?page=1"),
         ("content", r#"{"q":[]}"#, "/content?q=%5B%5D"),
         ("content", r#"{"q":{}}"#, "/content?q=%7B%7D"),
         ("content", r#"{"q":null}"#, "/content?q=null"),
@@ -222,12 +235,18 @@ fn multipart_editions() {
         let j = Journey::new(format!("upload a format: binary member on {version}"), 1);
         let host = &j.servers[0];
         let mut op = empty("upload");
-        let schema = json!({"type":"object","required":["sample"],"properties":{"sample":{"type":"string","format":"binary"},"_charset_":{"type":"string"}}});
+        let schema = json!({"type":"object","properties":{"sample":{"type":"string","format":"binary"},"_charset_":{"type":"string"}}});
         body(&mut op, "multipart/form-data", schema);
         let pulled = add(&j, &api(version, &host.url, json!({"/photo":{"post":op}})));
         if version.starts_with("3.1") {
             pulled.says(&["format", "binary", "sample"]);
         }
+        // Even a required body needs a part on the wire.
+        call(&j, "upload", &["--input", r#"{"body":{}}"#], 3).says(&[
+            "body-unsendable",
+            "the form has no part",
+            "cannotBeSent",
+        ]);
         let part = format!(
             "--{{boundary}}\r\nContent-Disposition: form-data; {wire_part}\r\nContent-Type: {media}\r\n\r\nCLAY\r\n--{{boundary}}--\r\n"
         );
@@ -302,7 +321,7 @@ fn selected_success_media() {
         "{}",
         pulled.err
     );
-    let doc = j.obi();
+    let mut doc = j.obi();
     assert_eq!(
         doc["bindings"]["stream.kiln"]["data"]["responseMedia"],
         JSON
@@ -337,6 +356,7 @@ fn selected_success_media() {
     refused.says(&[
         "answered with status 200",
         named.as_str(),
+        r#"Set responseMedia to "application/x-ndjson" and check the operation's output."#,
         "openbindings.openapi.response",
     ]);
     host.expect(get(), mismatch());
@@ -348,6 +368,20 @@ fn selected_success_media() {
         error["diagnostic"]["reason"],
         "openbindings.openapi.response-media-mismatch"
     );
+    host.expect(
+        get(),
+        Reply::new(200, "42").field("Content-Type", "text/csv"),
+    );
+    call(&j, "stream", &[], 1)
+        .says(&["The service sent a media type its description does not declare for this status."]);
+    doc["bindings"]["image.kiln"]["data"]["responseMedia"] = json!("image/jpeg");
+    j.file(DOC, doc.to_string());
+    host.expect(
+        Wire::new("GET", "/image", "image/jpeg"),
+        Reply::new(200, vec![0, 255]).field("Content-Type", "image/png"),
+    );
+    call(&j, "image", &[], 1)
+        .says(&["Remove responseMedia to accept the declared media that share this output."]);
     j.finish();
 }
 

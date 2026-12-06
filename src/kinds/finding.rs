@@ -39,6 +39,8 @@ pub trait SourceHints {
 #[derive(Default)]
 pub struct FindingExplanation {
     pub sentence: Option<String>,
+    /// A binding notice to count once per source in the text check report.
+    pub counted_binding_notice: Option<&'static str>,
     /// The part named by a grouped omission when it has no operation or schema key.
     pub omission_label: Option<String>,
     pub hints: Vec<String>,

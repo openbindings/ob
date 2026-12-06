@@ -95,7 +95,12 @@ fn generated_shapes() {
             let refused = call(&j, &case.operation, &args, 1);
             assert!(refused.out.is_empty());
             let named = format!("its media type \"{alternate}\" does not match");
-            refused.says(&[named.as_str(), "the binding's responseMedia", "(OA31-117)"]);
+            refused.says(&[
+                named.as_str(),
+                "the binding's responseMedia",
+                "(OA31-117)",
+                &format!(r#"Set responseMedia to "{alternate}" and check the operation's output."#),
+            ]);
         }
         service.expect(
             wire,

@@ -296,6 +296,23 @@ fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
             );
         }
         j.run(&["source", "pull", DOC, "orders", "--prefix", "orders."], 0);
+        if twin {
+            let mut doc = j.obi();
+            // New operations inherit the existing binding's schema correspondence.
+            assert_eq!(
+                doc["operations"]["orders.listOrders"]["output"]["$ref"],
+                "#/schemas/Item"
+            );
+            assert!(doc["schemas"].get("orders.Item").is_none());
+            j.run(&["source", "pull", DOC, "--check"], 1)
+                .says(&["schemas/Item is contested"]);
+
+            // Documents pulled before the re-pin can still have both names.
+            doc["operations"]["orders.listOrders"]["output"]["$ref"] =
+                json!("#/schemas/orders.Item");
+            doc["schemas"]["orders.Item"] = json!({"type":"number"});
+            j.file(DOC, doc.to_string());
+        }
         let report = j.run(
             &["source", "pull", DOC, "--check"],
             if twin { 4 } else { 1 },
