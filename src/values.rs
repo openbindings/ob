@@ -461,7 +461,13 @@ fn judged_with(
                 references: Default::default(),
             };
             for p in problems {
-                reached(p, &branches, &mut Vec::new(), &mut leaves);
+                reached(
+                    p,
+                    &branches,
+                    *problems_complete,
+                    &mut Vec::new(),
+                    &mut leaves,
+                );
             }
             let mut problems: Vec<Problem> = leaves
                 .iter()
@@ -608,11 +614,12 @@ fn contained_refs(document: &ConformantDocument) -> std::collections::HashMap<Po
 fn reached<'a>(
     problem: &'a ValueProblem,
     branches: &Branches<'_>,
+    complete: bool,
     through: &mut Vec<Through<'a>>,
     out: &mut Vec<(&'a ValueProblem, Vec<Through<'a>>)>,
 ) {
     if let Some(ValueProblemDetails::Alternatives { problems }) = &problem.details
-        && let Some(index) = closest(problems, |i| branches.matches_member(problem, i))
+        && let Some(index) = closest(problems, complete, |i| branches.matches_member(problem, i))
     {
         through.push(Through {
             applicator: problem,
@@ -620,7 +627,7 @@ fn reached<'a>(
             of: problems.len(),
         });
         for nested in &problems[index] {
-            reached(nested, branches, through, out);
+            reached(nested, branches, complete, through, out);
         }
         through.pop();
     } else {
@@ -630,18 +637,25 @@ fn reached<'a>(
 
 /// The alternative that came closest, by a simple rule: the one whose
 /// problems, nested ones included, reach the deepest location in the value
-/// ([reach]); of those, the one with the fewest problems of its own; of
-/// those, a matching fixed member for oneOf, then the first. One with no problems listed, whose evidence the
-/// evaluator could not keep, is never chosen; None when none has any.
+/// ([reach]); if the evidence is complete, the one with the fewest problems
+/// of its own; then a matching fixed member for oneOf, then the first. Skip
+/// alternatives with no listed problems.
 fn closest(
     alternatives: &[Vec<ValueProblem>],
+    complete: bool,
     matches_member: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     (alternatives.iter().enumerate())
         .filter(|(_, problems)| !problems.is_empty())
         .max_by(|(i, a), (j, b)| {
             (reach(a).cmp(&reach(b)))
-                .then(b.len().cmp(&a.len()))
+                .then_with(|| {
+                    if complete {
+                        b.len().cmp(&a.len())
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
                 .then_with(|| matches_member(*i).cmp(&matches_member(*j)))
                 .then(j.cmp(i))
         })

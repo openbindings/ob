@@ -1,6 +1,8 @@
 use super::qualified;
 use crate::kinds::{CallEnd, CallHints, Content, Exchange, Explanation, Response};
-use openbindings_openapi::{Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, Transport};
+use openbindings_openapi::{
+    Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, RefusalClass, Transport,
+};
 use serde_json::{Map, json};
 use std::error::Error;
 
@@ -46,13 +48,20 @@ pub(super) fn explain<T: Transport>(
                 let facts = Exchange::response_facts();
                 if let Some(note) = facts.empty_note {
                     let sentence = exchange.status_line(note.sentence);
-                    explanation.note = Some(sentence.clone());
-                    explanation.success_note = Some(Map::from_iter([
-                        ("note".into(), sentence.into()),
+                    let mut fields = Map::from_iter([
+                        ("note".into(), sentence.clone().into()),
                         ("status".into(), note.status.into()),
                         ("statusDeclared".into(), note.declared.into()),
                         ("mediaType".into(), facts.media_type.into()),
-                    ]));
+                    ]);
+                    let headers = authentication_details(facts.authenticate, &mut fields);
+                    explanation.note = Some(
+                        std::iter::once(sentence)
+                            .chain(headers)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                    explanation.success_note = Some(fields);
                 }
             }
             if error.is_some() {
@@ -81,9 +90,12 @@ pub(super) fn explain<T: Transport>(
                 explanation.details.extend(explanation.note.clone());
             }
             explain_scope(&mut explanation, &exchange, error.is_none());
+            if error.is_some() {
+                explain_authentication(&mut explanation, &exchange);
+            }
             explanation
         }
-        CallEnd::WithheldOutput => {
+        CallEnd::WithheldOutput { keep_context } => {
             let exchange = Exchange::current().unwrap_or_default();
             let mut explanation = Explanation {
                 details: exchange.said().into_iter().collect(),
@@ -92,6 +104,7 @@ pub(super) fn explain<T: Transport>(
                 ..Default::default()
             };
             explain_scope(&mut explanation, &exchange, false);
+            explain_authentication(&mut explanation, &exchange);
             if let Some(hints) = hints {
                 let (description, options) = match hints.source_location("location") {
                     Some(url) => (
@@ -100,9 +113,10 @@ pub(super) fn explain<T: Transport>(
                     ),
                     None => ("the description file", " --from '<file>'".into()),
                 };
+                let (compare, note) = hints.compare_source(&options, keep_context);
                 explanation.hints.extend([
                     format!("if the operation in the OBI differs from its embedded description, {}", hints.check_source()),
-                    format!("if {description} may have changed, {} compares a fresh description with the embedded copy", hints.compare_source(&options)),
+                    format!("if {description} may have changed, {compare} compares a fresh description with the embedded copy{note}"),
                     format!("if both checks find no change, the publisher's description may be wrong. Edit the operation's output and run {} to keep the binding. See ob help pulling-sources", hints.keep_binding()),
                 ]);
             }
@@ -144,6 +158,7 @@ fn transport_hint(
 ) {
     let hint = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
         Some("request dispatch failed") => Some("no usable response arrived and the request may have reached the service. An idempotent method can be sent again. Otherwise check the service's state first (RFC 9110 §9.2.2)".into()),
+        Some("response body delivery failed") if Exchange::response_facts().safe_method => Some("the status arrived and reading the content failed. A safe read can be repeated".into()),
         Some("response body delivery failed") => Some("the status arrived and reading the content failed, so the operation may have taken effect. A safe read can be repeated".into()),
         Some("connection refused") if exchange.hops.len() == 1 && exchange.hops[0].proxy.is_none() => {
             hints.and_then(CallHints::supplied_destination)
@@ -161,14 +176,6 @@ fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) 
         .get_or_insert_with(|| exchange_fields(exchange));
     if let Some(unauthorized) = facts.unauthorized {
         exchange.diagnosed = Some(unauthorized.response);
-        if !unauthorized.authenticate.is_empty() {
-            for value in &unauthorized.authenticate {
-                explanation
-                    .details
-                    .push(format!("WWW-Authenticate: {value}"));
-            }
-            fields.insert("wwwAuthenticate".into(), unauthorized.authenticate.into());
-        }
         if unauthorized.invalid_token {
             fields.insert("bearerError".into(), "invalid_token".into());
         }
@@ -195,6 +202,33 @@ fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) 
         explanation.details.splice(0..0, exchange.said());
     }
     explanation.details.extend(exchange.content());
+}
+
+fn explain_authentication(explanation: &mut Explanation, exchange: &Exchange) {
+    let values = Exchange::response_facts().authenticate;
+    if !values.is_empty() {
+        let fields = explanation
+            .diagnostic
+            .get_or_insert_with(|| exchange_fields(exchange));
+        explanation
+            .details
+            .extend(authentication_details(values, fields));
+    }
+}
+
+fn authentication_details(
+    values: Vec<String>,
+    fields: &mut Map<String, serde_json::Value>,
+) -> Vec<String> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    let lines = values
+        .iter()
+        .map(|value| format!("WWW-Authenticate: {value}"))
+        .collect();
+    fields.insert("wwwAuthenticate".into(), values.into());
+    lines
 }
 
 fn explain_scope(explanation: &mut Explanation, exchange: &Exchange, success: bool) {
@@ -229,7 +263,7 @@ fn exchange_fields(exchange: &Exchange) -> Map<String, serde_json::Value> {
         }
         fields.insert("origin".into(), hop.origin.clone().into());
         if let Some(request) = &exchange.request {
-            fields.insert("request".into(), request.clone().into());
+            fields.insert("request".into(), request.full.clone().into());
         }
         if let Some(proxy) = &hop.proxy {
             fields.insert("proxy".into(), proxy.clone().into());
@@ -279,7 +313,7 @@ fn describe(
         }
         if let Some(hints) = hints {
             match code {
-                "target-absent" | "member-map-unusable" => {
+                _ if refusal.class() == Some(RefusalClass::Unusable) => {
                     explanation.hints.push(hints.check_source())
                 }
                 "document-retrieval-unimplemented" => {

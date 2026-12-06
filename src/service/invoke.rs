@@ -211,6 +211,7 @@ pub(super) fn run(
                     };
                     let mut error = Error::new(status, "ERR_CANCELLED", message);
                     error.report.diagnostic = deadline.reprompt_diagnostic.take();
+                    deadline.describe_in_flight(&mut error);
                     Err(error)
                 }
                 _ = deadline.passed() => {
@@ -493,17 +494,7 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
         "ERR_CANCELLED",
         format!("the {given}deadline for the call passed{effect}"),
     );
-    if let (Some(kind), Some((origin, request))) = (
-        deadline.kind.borrow().as_ref(),
-        deadline.dispatches.in_flight(),
-    ) {
-        error.details.push(format!("{request} to {origin}"));
-        error.report.diagnostic = Some(serde_json::Map::from_iter([
-            ("kind".into(), kind.clone().into()),
-            ("origin".into(), origin.into()),
-            ("request".into(), request.into()),
-        ]));
-    }
+    deadline.describe_in_flight(&mut error);
     error
 }
 fn context_locked(deadline: &Deadline, given: &str) -> Error {
@@ -581,6 +572,21 @@ struct Deadline {
     dispatches: kinds::Dispatches,
 }
 impl Deadline {
+    fn describe_in_flight(&self, error: &mut Error) {
+        if let (Some(kind), Some((origin, request))) =
+            (self.kind.borrow().as_ref(), self.dispatches.in_flight())
+        {
+            error
+                .details
+                .push(format!("{} to {origin}", request.line()));
+            error.report.diagnostic = Some(serde_json::Map::from_iter([
+                ("kind".into(), kind.clone().into()),
+                ("origin".into(), origin.into()),
+                ("request".into(), request.full.into()),
+            ]));
+        }
+    }
+
     fn new(duration: Option<Duration>) -> Self {
         Self {
             end: Cell::new(duration.map(|d| Instant::now() + d)),
@@ -2183,6 +2189,29 @@ struct Advice<'a> {
     initial_context: Option<&'a Context>,
 }
 
+impl Advice<'_> {
+    async fn stored_for_readd(&self) -> bool {
+        if !self.call.provider.credentials_stay_bound() {
+            return false;
+        }
+        if self.call.stored.get().is_some() {
+            return true;
+        }
+        // With explicit context, the call did not look at the store. Check it
+        // for the hint alone, without asking to unlock a credential.
+        let (Some(_), Ok(Some(key))) = (self.call.opts.context, self.call.key()) else {
+            return false;
+        };
+        read_on_worker(move || {
+            Ok(store::Store::configured()?
+                .lookup_for_refresh(&key, &key)
+                .is_some_and(|(old, _)| old.is_some()))
+        })
+        .await
+        .unwrap_or(false)
+    }
+}
+
 impl kinds::CallHints for Advice<'_> {
     fn context(&self) -> Option<&JsonValue> {
         self.context.map(|ctx| ctx.value().value())
@@ -2213,14 +2242,17 @@ impl kinds::CallHints for Advice<'_> {
             "the refused destination came from context member {at} in {from}"
         ))
     }
-    fn compare_source(&self, options: &str) -> String {
+    fn compare_source(&self, options: &str, keep: bool) -> (String, &'static str) {
         let add = self.add_source().unwrap_or_else(|| {
             format!(
                 "ob source add '<file>' {}",
                 text::shell(self.call.binding.source_key())
             )
         });
-        format!("{add}{options} --replace --dry-run")
+        (
+            crate::sources::readd_command(&add, &format!("{options} --replace --dry-run"), keep),
+            crate::sources::readd_note(keep),
+        )
     }
     fn keep_binding(&self) -> String {
         let doc = self.call.opts.doc;
@@ -2481,7 +2513,12 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     error.code = "ERR_CANCELLED".into();
                     if advice.call.deadline.dispatches.any() {
                         error.status = 1;
-                        error.message.push_str("; ob cancelled the call, which may have taken effect");
+                        let effect = if advice.call.deadline.dispatches.may_have_taken_effect() {
+                            ", which may have taken effect"
+                        } else {
+                            "; nothing took effect"
+                        };
+                        error.message.push_str(&format!("; ob cancelled the call{effect}"));
                     } else {
                         error.status = 2;
                         error.message.push_str("; ob cancelled the call; nothing was sent");
@@ -2531,24 +2568,45 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     // but never delivered, an output never printed. ob wrote
                     // the input, so it words the failure from it; an output
                     // it never received.
-                    let (n, value) = match failure.direction() {
+                    let (n, value, keep_context) = match failure.direction() {
                         Direction::Input => {
                             let count = sent.count();
                             let n =
                                 count - control.undelivered_inputs().unwrap_or(0).min(count) + 1;
-                            (n, sent.value(n))
+                            (n, sent.value(n), false)
                         }
-                        Direction::Output => (outputs + 1, None),
+                        Direction::Output => {
+                            let keep = if pending.is_some() {
+                                advice.call.provider.credentials_stay_bound()
+                            } else {
+                                advice.stored_for_readd().await
+                            };
+                            (outputs + 1, None, keep)
+                        }
                     };
-                    return Err(invalid_value(&e, &failure, (n, value.as_ref()), op, advice));
+                    return Err(invalid_value(
+                        &e,
+                        &failure,
+                        (n, value.as_ref()),
+                        op,
+                        advice,
+                        keep_context,
+                    ));
                 }
                 return Ok((Some(e), outputs));
             }
             _ => {
+                let effect = if advice.call.deadline.dispatches.any()
+                    && !advice.call.deadline.dispatches.may_have_taken_effect()
+                {
+                    ""
+                } else {
+                    TAKEN_EFFECT
+                };
                 return Err(Error::new(
                     1,
                     "ERR_TRANSPORT_CLOSED",
-                    format!("the call ended without a terminal frame{TAKEN_EFFECT}"),
+                    format!("the call ended without a terminal frame{effect}"),
                 ));
             }
         }
@@ -2563,6 +2621,7 @@ fn invalid_value(
     (n, value): (usize, Option<&JsonValue>),
     op: &Operation,
     advice: &Advice<'_>,
+    keep_context: bool,
 ) -> Error {
     let opts = advice.call.opts;
     let side = failure.direction().as_str();
@@ -2573,6 +2632,12 @@ fn invalid_value(
     // The SDK withholds a failing input value, but the call had opened, and
     // what the binding did on opening is its kind's (help: Checks).
     let consequence = match failure.direction() {
+        Direction::Input
+            if advice.call.deadline.dispatches.any()
+                && !advice.call.deadline.dispatches.may_have_taken_effect() =>
+        {
+            " and was not sent"
+        }
         Direction::Input => " and was not sent; the call had opened, so it may have taken effect",
         Direction::Output
             if advice.call.deadline.dispatches.any()
@@ -2624,10 +2689,10 @@ fn invalid_value(
                 };
                 details.push(message.into());
             }
-            let why = advice
-                .call
-                .provider
-                .explain(kinds::CallEnd::WithheldOutput, Some(advice));
+            let why = advice.call.provider.explain(
+                kinds::CallEnd::WithheldOutput { keep_context },
+                Some(advice),
+            );
             error.report.diagnostic = why.diagnostic;
             error.details = details;
             error.details.extend(why.details);
@@ -2680,8 +2745,8 @@ mod tests {
         runtime().ok().unwrap().block_on(INVOKE_DEADLINE.scope(
             deadline.clone(),
             deadline.dispatches.observe(async {
-                let sent = kinds::dispatch_started("fixture", "write", "/value", "");
-                sent(true, false);
+                let sent = kinds::dispatch_started("fixture", "write", "/value", "", false);
+                sent(true);
                 let error = lock_time_left().unwrap_err();
                 assert_eq!(error.code, "ERR_CONTEXT_LOCKED");
                 assert_eq!(error.status, 1);

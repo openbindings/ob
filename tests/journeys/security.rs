@@ -890,7 +890,7 @@ assert connection.getresponse().status == 200
 #[ignore = "requires a loopback socket for a bearer challenge"]
 fn a_forbidden_response_names_the_elected_operations_scopes() {
     let mut j = Journey::new("read an insufficient scope challenge", 1);
-    j.protect(&[TOKEN, "server-private-realm"]);
+    j.protect(&[TOKEN]);
     let host = &j.servers[0];
     let mut spec = api("3.1.1", &host.url, json!({"/items":{"get":empty("items")}}));
     spec["components"] = json!({"securitySchemes":{
@@ -908,7 +908,9 @@ fn a_forbidden_response_names_the_elected_operations_scopes() {
     for (status, field, matched) in [
         (
             403,
-            Some(r#"Bearer realm="server-private-realm", error="insufficient_scope""#),
+            Some(
+                r#"Bearer realm="journey-test-bearer", error="insufficient_scope", scope="admin""#,
+            ),
             true,
         ),
         (403, None, false),
@@ -929,6 +931,18 @@ fn a_forbidden_response_names_the_elected_operations_scopes() {
         assert_eq!(report["code"], "openbindings.openapi.status");
         let d = &report["diagnostic"];
         assert_eq!(report["mayHaveTakenEffect"], false);
+        if let Some(field) = field {
+            let shown = field.replace(TOKEN, "<masked>");
+            assert_eq!(d["wwwAuthenticate"], json!([shown]));
+            assert!(
+                report["details"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(format!("WWW-Authenticate: {shown}")))
+            );
+        } else {
+            assert!(d.get("wwwAuthenticate").is_none());
+        }
         if matched {
             assert_eq!(d["bearerError"], "insufficient_scope");
             assert_eq!(d["scopes"], json!(["items:read", "list"]));
@@ -942,6 +956,73 @@ fn a_forbidden_response_names_the_elected_operations_scopes() {
         } else {
             assert!(d.get("bearerError").is_none() && d.get("scopes").is_none());
         }
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for authentication response fields"]
+fn www_authenticate_keeps_public_scheme_names_and_masks_credentials() {
+    let mut j = Journey::new(
+        "display the challenges on ordinary and credentialed 401s",
+        1,
+    );
+    j.protect(&[TOKEN]);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.1",
+        &host.url,
+        json!({
+            "/basic":{"get":empty("basic")},
+            "/bearer":{"get":empty("bearer")},
+            "/public":{"get":empty("public")}
+        }),
+    );
+    for (scheme, op) in [("Basic", "/basic"), ("Bearer", "/bearer")] {
+        spec["paths"][op]["get"]["security"] = json!([{(scheme):[]}]);
+        spec["components"]["securitySchemes"][scheme] =
+            json!({"type":"apiKey","in":"header","name":"X-Key"});
+    }
+    add(&j, &spec);
+    let challenge = || {
+        Reply::new(401, "")
+            .field("WWW-Authenticate", r#"Basic realm="one""#)
+            .field("WWW-Authenticate", r#"Bearer realm="two""#)
+    };
+    host.expect(Wire::new("GET", "/public", "*/*"), challenge());
+    call(&j, "public", &[], 1).says(&[
+        r#"WWW-Authenticate: Basic realm="one""#,
+        r#"WWW-Authenticate: Bearer realm="two""#,
+    ]);
+    host.expect(Wire::new("GET", "/public", "*/*"), challenge());
+    let report = call(&j, "public", &["-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["code"], "openbindings.openapi.status");
+    assert_eq!(
+        error["diagnostic"]["wwwAuthenticate"],
+        json!([r#"Basic realm="one""#, r#"Bearer realm="two""#])
+    );
+    for (scheme, operation) in [("Basic", "basic"), ("Bearer", "bearer")] {
+        j.file(
+            "ctx",
+            json!({
+                "security":[scheme],
+                "credentials":{(&host.url):{(scheme):TOKEN}}
+            })
+            .to_string(),
+        );
+        host.expect(
+            Wire::new("GET", format!("/{operation}"), "*/*").field("x-key", TOKEN),
+            Reply::new(401, "").field("WWW-Authenticate", format!(r#"{scheme} realm="{TOKEN}""#)),
+        );
+        let report = call(&j, operation, &["--context", "@ctx", "-Fjson"], 3);
+        let error: serde_json::Value =
+            serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            error["diagnostic"]["wwwAuthenticate"],
+            json!([format!(r#"{scheme} realm="<masked>""#)])
+        );
     }
     j.finish();
 }

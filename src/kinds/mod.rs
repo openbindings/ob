@@ -47,11 +47,12 @@ mod provider;
 pub use diagnosed::{CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Shown, credential_parts};
 
 pub use exchange::{
-    Bound, CONNECT_FAILED, Carried, Dispatches, Exchange, Hop, Response, dispatch_started,
-    field_display, may_ask, observe_call, unconnected,
+    Bound, CONNECT_FAILED, Carried, Dispatches, Exchange, Hop, MaskedRequest, Response,
+    dispatch_started, field_display, may_ask, observe_call, unconnected,
 };
 pub use input::{InputMismatch, Takes};
 pub use openapi_r3::observe_openapi_response;
+pub use openapi_r3::safe_method as safe_openapi_method;
 pub use openapi_r3::{checks_written_data, options as openapi_options};
 pub use provider::{
     BindingCheck, BindingProblem, CallEnd, CallHints, Carrier, Explained, Explanation, KindFailure,

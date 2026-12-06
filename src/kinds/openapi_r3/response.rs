@@ -8,6 +8,8 @@ pub(in crate::kinds) struct ResponseFacts {
     pub(super) empty_note: Option<EmptyNote>,
     pub(super) media_type: Option<String>,
     pub(super) unauthorized: Option<Unauthorized>,
+    pub(super) authenticate: Vec<String>,
+    pub(super) safe_method: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,7 +22,6 @@ pub(super) struct EmptyNote {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Unauthorized {
     pub(super) response: Box<Diagnosed>,
-    pub(super) authenticate: Vec<String>,
     pub(super) invalid_token: bool,
 }
 
@@ -35,7 +36,12 @@ pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
         .filter(|_| types.next().is_none())
         .and_then(|h| std::str::from_utf8(h.value()).ok())
         .map(|media| Exchange::field_display()(media));
+    let shown = Exchange::field_display_with_limit(CONTENT_SHOWN);
     Exchange::set_response(ResponseFacts {
+        authenticate: authenticate(outcome)
+            .map(|value| shown(&String::from_utf8_lossy(value)))
+            .collect(),
+        safe_method: safe_method(request.method().as_str()),
         media_type,
         empty_note: empty_note(request, outcome),
         insufficient_scope: (outcome.status() == Some(403)
@@ -71,14 +77,14 @@ fn unauthorized(outcome: &Outcome) -> Option<Unauthorized> {
         proxy: None,
         credentials: Some("/credentials"),
     })?;
-    let shown = Exchange::field_display_with_limit(CONTENT_SHOWN);
     Some(Unauthorized {
         response: Box::new(response),
-        authenticate: authenticate(outcome)
-            .map(|value| shown(&String::from_utf8_lossy(value)))
-            .collect(),
         invalid_token: bearer_error(authenticate(outcome), b"invalid_token"),
     })
+}
+
+pub fn safe_method(method: &str) -> bool {
+    matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE")
 }
 
 fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<EmptyNote> {

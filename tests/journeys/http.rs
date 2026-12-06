@@ -271,6 +271,11 @@ impl Origin {
         }
     }
 
+    #[cfg(unix)]
+    pub fn has_received(&self) -> bool {
+        !self.script.lock().unwrap().received.is_empty()
+    }
+
     pub fn expect(&self, wire: Wire, reply: Reply) {
         let mut script = self.script.lock().unwrap();
         script.expected.push(wire);

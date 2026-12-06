@@ -12,6 +12,33 @@ pub(super) fn omissions<T>(
     control: &CancellationToken,
 ) -> BTreeMap<String, String> {
     let mut omitted = BTreeMap::<String, String>::new();
+    if let Some(input) = binding
+        .value()
+        .get("data")
+        .and_then(|data| data.get("input"))
+    {
+        for location in ["path", "query", "header", "cookie"] {
+            for slot in input
+                .get(location)
+                .and_then(|slots| slots.members())
+                .into_iter()
+                .flatten()
+            {
+                if let Some(name) = slot.name.as_str()
+                    && slot.value.get("const").is_some()
+                {
+                    let parameter = crate::text::quoted(name);
+                    add(
+                        &mut omitted,
+                        name,
+                        &format!(
+                            "The binding sends the {location} parameter {parameter} as a constant. The operation's input leaves it out."
+                        ),
+                    );
+                }
+            }
+        }
+    }
     let request = PullRequest::new(binding.document().clone(), binding.source_key());
     let Ok(PullOutcome::Pulled(pull)) = api
         .handle_pull_source(request, control.clone())
@@ -37,13 +64,17 @@ pub(super) fn omissions<T>(
         ) else {
             continue;
         };
-        omitted
-            .entry(name.to_owned())
-            .and_modify(|words| {
-                words.push(' ');
-                words.push_str(message);
-            })
-            .or_insert_with(|| message.to_owned());
+        add(&mut omitted, name, message);
     }
     omitted
+}
+
+fn add(omitted: &mut BTreeMap<String, String>, name: &str, message: &str) {
+    omitted
+        .entry(name.to_owned())
+        .and_modify(|words| {
+            words.push(' ');
+            words.push_str(message);
+        })
+        .or_insert_with(|| message.to_owned());
 }
