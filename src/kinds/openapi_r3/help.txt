@@ -61,7 +61,7 @@ to the source object. See 'ob help invoking' for how ob uses context.
 Requests
 
 Pull keeps dots in keys taken from an operationId, such as book.read.
-Dots separate words in keys built from the method and path. For example,
+In a key built from the method and path, dots become underscores:
 GET /files/info.json gives get_files_info_json.
 
 These kinds take at most one input value and return at most one output
