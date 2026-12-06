@@ -48,7 +48,7 @@ pub use diagnosed::{CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Shown, crede
 
 pub use exchange::{
     Bound, CONNECT_FAILED, Carried, Dispatches, Exchange, Hop, Response, dispatch_started,
-    field_display, may_ask, observe_call,
+    field_display, may_ask, observe_call, unconnected,
 };
 pub use input::{InputMismatch, Takes};
 pub use openapi_r3::{checks_written_data, options as openapi_options};

@@ -1010,7 +1010,7 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     let said = notes(&unreached);
     assert!(
         said.contains(&format!(
-            "nothing was sent to {remote} through the proxy {closed}: connection or TLS establishment failed (ERR_EXECUTION_FAILED)"
+            "nothing was sent to {remote} through the proxy {closed}: connection refused (ERR_EXECUTION_FAILED)"
         )),
         "{said}"
     );
@@ -1106,7 +1106,10 @@ fn a_bearer_call_over_plain_http_to_another_host_is_refused() {
         write_bearer_call(&work, kind, version, "http://service.invalid");
         let out = work.run(&[INVOKE, &["--context", "@context.json"]].concat(), 3);
         let message = notes(&out);
-        assert!(message.contains("requires HTTPS or a connection guaranteed to go directly to a loopback address with no proxy"), "{message}");
+        assert!(
+            message.contains("requires HTTPS or a guaranteed direct loopback connection"),
+            "{message}"
+        );
     }
 }
 
@@ -1204,7 +1207,7 @@ fn only_a_first_connection_failure_says_nothing_was_sent() {
         });
         work.file("call.obi.json", doc.to_string());
         let result = work.run(&[INVOKE, &["--binding", "read.http"]].concat(), code);
-        assert!(notes(&result).contains("connection or TLS establishment failed"));
+        assert!(notes(&result).contains("connection refused"));
         assert_eq!(notes(&result).contains("nothing was sent"), code == 2);
         assert_eq!(notes(&result).contains("--binding read.other"), code == 2);
     }
@@ -1875,6 +1878,14 @@ fn from_refuses_editions_without_a_kind_composite_keys_and_other_kinds() {
         said.contains(
             "cannot read api.yaml: at line 10, column 11, a mapping key is a sequence or a mapping"
         ),
+        "{said}"
+    );
+    // A tab in a line's indentation is named, at its line (O42).
+    let tabbed = tasks_yaml("3.1.0", None).replacen("\n  ", "\n\t", 1);
+    let said = refused(&tabbed, 2);
+    assert!(
+        said.contains("cannot read api.yaml: at line ")
+            && said.contains(", a line is indented with a tab, which YAML forbids"),
         "{said}"
     );
     // A status code written unquoted is the key "200", as the kind reads it.

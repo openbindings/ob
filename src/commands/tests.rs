@@ -178,8 +178,9 @@ fn described(page: &str) -> String {
         .join("\n\n")
 }
 
-/// Every entry's description is its page's, so a page that changes without
-/// its entry fails here, as the flags' and arguments' checks fail.
+/// Every entry's description, examples and exit status are its page's, so a
+/// page that changes without its entry fails here, as the flags' and
+/// arguments' checks fail.
 #[test]
 fn every_frozen_description_is_its_pages() {
     fn walk(reference: &Value, root: &Command, count: &mut usize) {
@@ -191,6 +192,11 @@ fn every_frozen_description_is_its_pages() {
             }
             let page = cmd.render_long_help().to_string();
             assert_eq!(described(&page), description, "{path}");
+            for member in ["examples", "exitStatus"] {
+                if let Some(text) = reference[member].as_str() {
+                    assert!(page.contains(text), "{path} {member}");
+                }
+            }
             *count += 1;
         }
         for child in reference["children"].as_array().into_iter().flatten() {

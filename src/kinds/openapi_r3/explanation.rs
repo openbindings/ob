@@ -150,14 +150,20 @@ fn describe(
         .source()
         .and_then(|e| e.downcast_ref::<Diagnostic>())
     {
-        // The client's Display describes its code and structured reason without raw host data.
         let code = format!("{:?}", cause.code());
-        let cause = cause.to_string();
+        // The adapter words the client's code and structured reason for a
+        // person, without raw host data.
+        let cause = diagnostic
+            .client_message()
+            .unwrap_or_else(|| cause.to_string());
         let mut client = json!({"code": code, "message": cause});
         // The native client supplies these fixed categories beside its error.
         // Other host detail can contain arbitrary text.
         let reason = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
             Some("request dispatch failed") => Some("request-dispatch-failed"),
+            Some("DNS resolution failed") => Some("dns-resolution"),
+            Some("connection refused") => Some("connection-refused"),
+            Some("TLS establishment failed") => Some("tls-establishment"),
             Some(crate::kinds::CONNECT_FAILED) => Some("connection-or-tls"),
             Some("request deadline exceeded") => Some("request-deadline"),
             Some("response body deadline exceeded") => Some("response-body-deadline"),
