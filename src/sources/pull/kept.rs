@@ -20,6 +20,10 @@ pub(super) struct Records {
 }
 
 impl Records {
+    pub fn contains(&self, binding: &str) -> bool {
+        self.saved.contains_key(binding)
+    }
+
     pub fn read(source: JsonRef<'_>, key: &str, doc: &Document) -> Result<Self> {
         let mut records = Self::default();
         let Some(kept) = source.get(PULL_SETTINGS).and_then(|s| s.get("kept")) else {
@@ -72,7 +76,7 @@ impl Records {
                 continue;
             }
             let requested = pending.remove(&name);
-            if !requested && !self.saved.contains_key(&name) {
+            if !requested && !self.contains(&name) {
                 continue;
             }
             let label = format!("bindings/{name}");
@@ -83,7 +87,7 @@ impl Records {
                 continue;
             }
             if e.status() == ExistingStatus::Current {
-                if self.saved.contains_key(&name) {
+                if self.contains(&name) {
                     self.current.push(name);
                 }
                 continue;

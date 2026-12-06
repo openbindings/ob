@@ -670,7 +670,7 @@ fn stage(
     let mut additions = Additions::select(&result, full.document(), m)?;
     let proposals = proposal::offered(&report, full.document());
     additions.find_unneeded(&report, full.document(), &proposals);
-    let keep_problems = keep_problems(row, &report, &full, m);
+    let keep_problems = keep_problems(row, &report, &full, pending, one(m, "obi"));
     let kept = row.records.compare(
         pending,
         &report,
@@ -713,12 +713,13 @@ fn keep_problems(
     row: &Row,
     report: &PullReport,
     document: &ConformantDocument,
-    m: &ArgMatches,
+    pending: &BTreeSet<String>,
+    path: &str,
 ) -> BTreeMap<String, KeepProblem> {
     let Some(provider) = row.provider else {
         return BTreeMap::new();
     };
-    let hints = SourceCommands::new(one(m, "obi"), &row.key);
+    let hints = SourceCommands::new(path, &row.key);
     let absent = |code: &str, message: &str| {
         row.explain(SourceFinding::Check { code, message }, &hints)
             .target_absent
@@ -731,6 +732,12 @@ fn keep_problems(
             let ("bindings", key) = proposal::target(&entry) else {
                 return None;
             };
+            if entry.status() == ExistingStatus::Current
+                && !pending.contains(&key)
+                && !row.records.contains(&key)
+            {
+                return None;
+            }
             let label = format!("bindings/{key}");
             let missing = || {
                 let mut remedies = report::retarget_hints(row, &key, &hints);
@@ -786,6 +793,54 @@ fn keep_problems(
         })
         .collect()
 }
+
+#[test]
+fn kind_check_only_visits_noncurrent_or_kept_bindings() {
+    use std::{cell::RefCell, rc::Rc};
+
+    let doc = Document::parse(
+        r#"{
+        "openbindings":"0.2.0", "operations":{"op":{}},
+        "sources":{"s":{"kind":"test@1","x-ob-pull":{"kept":{"saved":"digest"}}}},
+        "bindings":{
+            "ordinary":{"operation":"op","source":"s"}, "named":{"operation":"op","source":"s"},
+            "saved":{"operation":"op","source":"s"}, "gone":{"operation":"op","source":"s"}
+        }
+    }"#,
+    )
+    .unwrap();
+    let report = PullReport::from_json(JsonValue::parse(r#"{
+        "added":[], "exhaustive":true, "existing":[
+            {"binding":"ordinary","status":"current"}, {"binding":"named","status":"current"},
+            {"binding":"saved","status":"current"},
+            {"binding":"gone","status":"unmatched","reasonCode":"absent","message":"Target removed."}
+        ]
+    }"#).unwrap()).unwrap();
+    let checked = Rc::new(RefCell::new(Vec::new()));
+    let calls = checked.clone();
+    let provider = crate::source_cases::test_registry()
+        .get("test@1")
+        .unwrap()
+        .clone()
+        .with_binding_check(Rc::new(move |_, key| {
+            calls.borrow_mut().push(key.to_owned());
+            crate::kinds::BindingCheck::Met
+        }));
+    let row = Row {
+        key: "s".into(),
+        kind: "test@1".into(),
+        provider: Some(&provider),
+        records: kept::Records::read(doc.value().at("/sources/s").unwrap(), "s", &doc).unwrap(),
+        data: None,
+        pulled: None,
+        prefix_changed: false,
+        skipped: None,
+    };
+    let pending = BTreeSet::from(["named".to_owned()]);
+    keep_problems(&row, &report, &conformant(&doc).unwrap(), &pending, "doc");
+    assert_eq!(*checked.borrow(), ["named", "saved", "gone"]);
+}
+
 /// For each entry `report` omits, in its order, which schemas of the
 /// operation a conflict meets (`existing`, `operations/<key>`) the item
 /// offers differently, so the conflict's row and the report say what differs;
