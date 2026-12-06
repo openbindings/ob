@@ -48,6 +48,8 @@ type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
 /// Given a binding's source data, the context an attempt carried and the
 /// answer ob gives the challenge after it, what the answer replaces.
 type Replaced = Rc<dyn Fn(Option<&JsonValue>, &JsonValue, &JsonValue) -> Option<String>>;
+type Narrowed =
+    Rc<dyn Fn(Option<&JsonValue>, &JsonValue, &JsonValue, &ContextChallenge) -> Option<String>>;
 /// Binding data a kind can explain regardless of its verdict. Each note
 /// identifies the value it describes within that data.
 type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
@@ -227,7 +229,7 @@ pub struct Provider {
     unrouted: Option<Unrouted>,
     destination: Option<(&'static str, &'static str)>,
     replaced: Option<Replaced>,
-    narrowed: Option<Replaced>,
+    narrowed: Option<Narrowed>,
     choices: &'static [&'static str],
     show_choice: Option<PublicChoice>,
     preview: bool,
@@ -578,7 +580,7 @@ impl Provider {
 
     /// An explanation for an answer that narrows an election stored for the source.
     #[must_use]
-    pub(super) fn with_narrowed(mut self, narrowed: Replaced) -> Self {
+    pub(super) fn with_narrowed(mut self, narrowed: Narrowed) -> Self {
         self.narrowed = Some(narrowed);
         self
     }
@@ -588,8 +590,9 @@ impl Provider {
         source: Option<&JsonValue>,
         carried: &JsonValue,
         answer: &JsonValue,
+        challenge: &ContextChallenge,
     ) -> Option<String> {
-        self.narrowed.as_ref()?(source, carried, answer)
+        self.narrowed.as_ref()?(source, carried, answer, challenge)
     }
 
     /// The choice the context an attempt carried made, `carried`, that

@@ -229,7 +229,18 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_replaced(Rc::new(|source, was, now| {
                 reelected(source, was, now, false)
             }))
-            .with_narrowed(Rc::new(|source, was, now| {
+            .with_narrowed(Rc::new(|source, was, now, challenge| {
+                // A single alternative is the whole schema. For an operation
+                // where only anonymous is usable, lending no credential is ordinary.
+                if challenge
+                    .schema()
+                    .value()
+                    .get("properties")
+                    .and_then(|p| p.get("security")?.get("const")?.elements())
+                    .is_some_and(|mut names| names.next().is_none())
+                {
+                    return None;
+                }
                 reelected(source, was, now, true)
             }));
         registry.register(match base_url {

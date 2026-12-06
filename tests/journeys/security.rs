@@ -165,6 +165,14 @@ fn context_and_schemes() {
         let report = call(&j, "tag", &args, 0);
         assert_eq!(report.err.matches(narrowed).count(), 1, "{}", report.err);
     }
+    let report = call(&j, "public", &["--preflight"], 0);
+    assert!(!report.err.contains("narrows to"), "{}", report.err);
+    service.expect(
+        Wire::new("GET", "/public?page=3", "*/*"),
+        Reply::new(204, ""),
+    );
+    let report = call(&j, "public", &["--input", "@page.json"], 0);
+    assert!(!report.err.contains("narrows to"), "{}", report.err);
     j.file("shared.json", shared.to_string());
     let refused = call(&j, "tag", &["--context", "@shared.json"], 3);
     refused.says(&["CONTEXT_REQUIRED"]);

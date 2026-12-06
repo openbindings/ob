@@ -1555,7 +1555,7 @@ impl Call<'_> {
                     Some(moved) => Some(moved),
                     None => match self.unasked(ch, held) {
                         Unasked::Next(answer) => {
-                            self.say_replaced(context.as_ref(), &answer, false);
+                            self.say_replaced(ch, context.as_ref(), &answer, false);
                             Some(held.answered(answer)?)
                         }
                         Unasked::Changes(place) => {
@@ -1741,6 +1741,7 @@ impl Call<'_> {
     /// this attempt carried. The kind names the choice.
     fn say_replaced(
         &self,
+        challenge: &ContextChallenge,
         carried: Option<&Context>,
         answer: &prompt::Answer,
         after_rejection: bool,
@@ -1760,7 +1761,7 @@ impl Call<'_> {
         } else {
             self.stored
                 .get()
-                .and_then(|_| self.provider.narrowed(source.as_ref(), was, now))
+                .and_then(|_| self.provider.narrowed(source.as_ref(), was, now, challenge))
         };
         if let Some(words) = words {
             said.set(true);
@@ -1800,7 +1801,7 @@ impl Call<'_> {
         }
         let given = match self.unasked(ch, held) {
             Unasked::Next(answer) => {
-                self.say_replaced(context, &answer, rejected.is_some());
+                self.say_replaced(ch, context, &answer, rejected.is_some());
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {

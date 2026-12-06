@@ -351,6 +351,9 @@ and is not kept.
 
 - Source add stores the HTTP client's URL for a retrieved description, including after redirects, so a default port is omitted.
 
+- Invoke and preflight omit the stored security narrowing message when the
+  operation offers only the anonymous alternative.
+
 - Refresh hints preserve a chosen location, keep query values out of
   command examples, and tell users to re-add a local bundle from its file.
   The bundle remedy also pulls the bundled description. A missing description
