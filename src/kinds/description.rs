@@ -124,6 +124,10 @@ pub trait DescriptionReader {
     ) -> Option<SourceNote> {
         None
     }
+    /// Whether this description could call for credentials. An unknown answer is conservative.
+    fn may_require_credentials(&self, _data: JsonRef<'_>) -> bool {
+        true
+    }
     fn replacement_note(&self, _old: JsonRef<'_>, _new: JsonRef<'_>) -> Option<String> {
         None
     }

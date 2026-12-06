@@ -94,6 +94,10 @@ impl DescriptionReader for Reader {
             .map(|warning| warning.hints(vec![bundle(location, |opts| hints.add(opts))]))
     }
 
+    fn may_require_credentials(&self, data: JsonRef<'_>) -> bool {
+        super::declared_schemes(data).is_none_or(|schemes| !schemes.is_empty())
+    }
+
     fn replacement_note(&self, old: JsonRef<'_>, new: JsonRef<'_>) -> Option<String> {
         server_change(old, new)
     }

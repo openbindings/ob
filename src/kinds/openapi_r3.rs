@@ -157,7 +157,9 @@ fn reelected(
     {
         return None;
     }
-    let declared = declared_schemes(source);
+    let declared = source
+        .and_then(|s| declared_schemes(s.view()))
+        .unwrap_or_default();
     let previous = elected
         .filter(|set| set.is_subset(&declared))
         .as_ref()
@@ -190,32 +192,33 @@ fn names(schemes: &BTreeSet<String>) -> String {
 }
 
 /// The security scheme names declared in the embedded object or text.
-fn declared_schemes(source: Option<&JsonValue>) -> BTreeSet<String> {
-    let Some(data) = source else {
-        return BTreeSet::new();
-    };
-    let Some(document) = data.get("document") else {
-        return BTreeSet::new();
-    };
+fn declared_schemes(data: JsonRef<'_>) -> Option<BTreeSet<String>> {
+    let document = data.get("document")?;
     if let Some(text) = document.as_str() {
         let location = data.get("location").and_then(JsonRef::as_str);
         let schemes = dynamic_openapi_client::Document::parse(text, location, options().limits)
-            .ok()
-            .and_then(|doc| doc.root().get("components")?.get("securitySchemes"));
-        return schemes
-            .iter()
-            .filter_map(|schemes| schemes.members())
-            .flatten()
-            .map(|(name, _)| name.to_owned())
-            .collect();
+            .ok()?
+            .root()
+            .get("components")
+            .and_then(|c| c.get("securitySchemes"));
+        return Some(
+            schemes
+                .iter()
+                .filter_map(|schemes| schemes.members())
+                .flatten()
+                .map(|(name, _)| name.to_owned())
+                .collect(),
+        );
     }
-    document
-        .get("components")
-        .and_then(|c| c.get("securitySchemes")?.members())
-        .into_iter()
-        .flatten()
-        .filter_map(|member| member.name.as_str().map(str::to_owned))
-        .collect()
+    Some(
+        document
+            .get("components")
+            .and_then(|c| c.get("securitySchemes")?.members())
+            .into_iter()
+            .flatten()
+            .filter_map(|member| member.name.as_str().map(str::to_owned))
+            .collect(),
+    )
 }
 
 /// The adapter over ob's options, which are constants the adapter accepts

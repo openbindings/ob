@@ -335,7 +335,7 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
     moved["get"]["operationId"] = json!("readInventory");
     spec["paths"]["/inventory"] = moved;
     j.file("service.json", spec.to_string());
-    j.run(
+    let replacement = j.run(
         &[
             "source",
             "add",
@@ -347,6 +347,7 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
         ],
         0,
     );
+    assert!(!replacement.err.contains("unknown whether context"));
     let mut doc = j.obi();
     let refused = j.run(&["source", "pull", DOC, "--apply=bindings/getItem.kiln"], 2);
     refused.says(&[
@@ -462,6 +463,34 @@ fn new_secured_bindings_and_form_losses_are_grouped() {
             .iter()
             .all(|v| v["status"] == "newly-required" && v["command"].is_string())
     );
+    for (file, combined) in [("combined.obi", true), ("embedded.obi", false)] {
+        j.run(&["init", file], 0);
+        let mut args = vec![
+            "source",
+            "add",
+            file,
+            "kiln",
+            "--from",
+            "service.json",
+            "-Fjson",
+        ];
+        let report = if combined {
+            args.push("--pull");
+            j.run(&args, 0)
+        } else {
+            j.run(&args, 0);
+            j.run(&["source", "pull", file, "-Fjson"], 0)
+        };
+        report.says(&["2 new bindings of source kiln need context"]);
+        let report = report.json();
+        let changes = report["contextChanges"].as_array().unwrap();
+        assert_eq!(changes.len(), 2);
+        for op in ["upload", "replace"] {
+            assert!(changes.contains(&json!({"source":"kiln","operation":op,
+                "binding":format!("{op}.kiln"),"status":"newly-required",
+                "command":format!("ob context set {file} kiln -")})));
+        }
+    }
     j.finish();
 }
 

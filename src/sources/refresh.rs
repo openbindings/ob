@@ -20,20 +20,26 @@ impl<'a> Snapshot<'a> {
         registry: &Registry,
     ) -> Option<(Self, Self)> {
         let (before, after) = (before?, after?);
-        let (old_source, new_source) = (before.source(key)?, after.source(key)?);
-        if ![old_source.kind(), new_source.kind()].iter().all(|kind| {
-            registry
-                .for_invoke(kind)
-                .is_some_and(Provider::preflight_sends_nothing)
-        }) {
+        let old_source = before.source(key);
+        let new_source = after.source(key)?;
+        if !registry
+            .for_invoke(new_source.kind())
+            .is_some_and(Provider::preflight_sends_nothing)
+        {
             return None;
         }
         let (old, mut new) = if path == "-" {
             (None, None)
         } else {
-            let old = Key::from_source(path, &old_source).ok()?;
             let new = Key::from_source(path, &new_source).ok()?;
-            Store::configured().ok()?.lookup_for_refresh(&old, &new)?
+            let old = old_source
+                .as_ref()
+                .map(|s| Key::from_source(path, s))
+                .transpose()
+                .ok()?;
+            Store::configured()
+                .ok()?
+                .lookup_for_refresh(old.as_ref().unwrap_or(&new), &new)?
         };
         if edit.kept.iter().any(|k| k == key) && old.is_some() {
             new = old.clone();
@@ -69,7 +75,9 @@ impl<'a> Snapshot<'a> {
         if binding.source_key() != source || binding.operation_key() != operation {
             return None;
         }
-        let provider = registry.for_invoke(binding.source().kind())?;
+        let provider = registry
+            .for_invoke(binding.source().kind())
+            .filter(|p| p.preflight_sends_nothing())?;
         rt.block_on(refresh_preflight(provider, &binding, self.stored.as_ref()))
     }
 }
@@ -82,9 +90,7 @@ pub(super) fn report(
     io: &mut Output,
     registry: &Registry,
 ) -> Result<()> {
-    if result.forgotten.is_empty() && result.kept.is_empty() && result.applied_bindings.is_empty() {
-        return Ok(());
-    }
+    let before = loaded.validation.conformant();
     let replaced: HashSet<_> = result
         .forgotten
         .iter()
@@ -96,10 +102,16 @@ pub(super) fn report(
         let Some(source) = binding.get("source").and_then(JsonRef::as_str) else {
             continue;
         };
-        if (replaced.contains(source) || result.applied_bindings.contains(key))
+        let added = before
+            .as_ref()
+            .is_some_and(|doc| doc.binding(key).is_none());
+        if (added || replaced.contains(source) || result.applied_bindings.contains(key))
             && let Some(operation) = binding.get("operation").and_then(JsonRef::as_str)
         {
-            sources.entry(source).or_default().push((key, operation));
+            sources
+                .entry(source)
+                .or_default()
+                .push((key, operation, added));
         }
     }
     if sources.is_empty() {
@@ -107,21 +119,26 @@ pub(super) fn report(
     }
     let local = crate::install::resolve::built_in_invocation_is_known();
     let rt = runtime().ok();
-    let before = loaded.validation.conformant();
     let source_entries = after.value().get("sources");
     let after = after.validate().ok().and_then(|v| v.conformant());
     let path = one(m, "obi");
     let mut changes = Vec::new();
     for (source, bindings) in sources {
         // A delegate acquires its own context. A refresh never asks it to preflight.
-        if let Some(kind) = source_entries.and_then(|s| s.get(source)?.get("kind")?.as_str())
-            && registry
-                .for_invoke(kind)
-                .or_else(|| registry.get(kind))
-                .is_some_and(|p| p.origin() != "built-in")
-        {
+        let entry = source_entries.and_then(|s| s.get(source));
+        let provider = entry
+            .and_then(|s| s.get("kind")?.as_str())
+            .and_then(|kind| registry.for_invoke(kind).or_else(|| registry.get(kind)));
+        if provider.is_some_and(|p| p.origin() != "built-in") {
             continue;
         }
+        let report_unknown = std::cell::LazyCell::new(|| {
+            !replaced.contains(source)
+                || provider
+                    .and_then(Provider::description_reader)
+                    .zip(entry.and_then(|e| e.get("data")))
+                    .is_none_or(|(reader, data)| reader.may_require_credentials(data))
+        });
         let pair = local
             .then(|| {
                 Snapshot::pair(
@@ -138,7 +155,7 @@ pub(super) fn report(
         // of the source across every binding.
         let prior: Vec<_> = bindings
             .iter()
-            .map(|(key, op)| {
+            .map(|(key, op, _)| {
                 pair.as_ref()?
                     .0
                     .prediction(registry, rt.as_ref()?, key, source, op)
@@ -150,7 +167,7 @@ pub(super) fn report(
             text::shell(source)
         );
         let mut new_needs = 0;
-        for ((binding, op), was) in bindings.into_iter().zip(prior) {
+        for ((binding, op, added), was) in bindings.into_iter().zip(prior) {
             let now = pair
                 .as_ref()
                 .and_then(|(_, new)| new.prediction(registry, rt.as_ref()?, binding, source, op));
@@ -159,9 +176,6 @@ pub(super) fn report(
                 ("binding", Json::string(binding)),
                 ("operation", Json::string(op)),
             ];
-            let added = before
-                .as_ref()
-                .is_some_and(|doc| doc.binding(binding).is_none());
             match (was, now) {
                 (
                     prior @ (None | Some(ContextNeed::NoChallenge)),
@@ -195,7 +209,7 @@ pub(super) fn report(
                 // as a binding whose target moved, stays unknown.
                 (_, Some(ContextNeed::NoChallenge)) => continue,
                 (None, _) | (_, None) => {
-                    if !added {
+                    if !added && *report_unknown {
                         writeln!(
                             io.err(),
                             "preflight for {} through {}: unknown whether context is newly required",

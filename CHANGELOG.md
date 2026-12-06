@@ -359,6 +359,8 @@ and is not kept.
 
 ### Fixed
 
+- Pull reports the preflight context count for newly added bindings, including the first pull. Replacing a description with no security schemes omits the per-binding unknown-context line.
+
 - A keep refusal for a missing target explains how to retarget the binding or prune it when eligible.
 
 - Pull refuses to keep a binding that fails its kind check and reports the failure in `--check`.
