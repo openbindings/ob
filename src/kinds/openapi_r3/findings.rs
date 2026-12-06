@@ -41,6 +41,12 @@ pub(super) fn explain(
                 "{bindings} bindings use a key other than the operationId"
             ));
         }
+        SourceFinding::Loss {
+            code: "openbindings.openapi.form-member-octets",
+            bindings,
+        } => {
+            explained.sentence = Some(format!("{bindings} form members take canonical Base64"));
+        }
         SourceFinding::Loss { .. } => {}
         SourceFinding::Omission(loss) => {
             if loss.reason_code().as_str() == Some("openbindings.openapi.binding-key-occupied") {

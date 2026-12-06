@@ -4965,7 +4965,7 @@ fn a_kind_explains_its_findings_and_a_delegate_groups_by_code() {
     let mut doc = s.doc();
     for (kind, heading) in [
         ("ledger@1", "2 entries lost a field (ledger.field)"),
-        ("delegate@1", "ledger.field"),
+        ("delegate@1", "2 notices, including: first (ledger.field)"),
     ] {
         doc["sources"]["s"]["kind"] = json!(kind);
         s.put("doc", &doc.to_string());

@@ -1792,7 +1792,7 @@ fn warnings(
         } else {
             let heading = match explained.sentence {
                 Some(s) => format!("{key}: {s} ({code})"),
-                None => format!("{key}: {code}"),
+                None => format!("{key}: {n} notices, including: {message} ({code})"),
             };
             alike(
                 heading,

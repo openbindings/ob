@@ -329,6 +329,8 @@ and is not kept.
 
 ### Fixed
 
+- Grouped pull warnings include a count and a sentence in the heading, including OpenAPI form members that take Base64.
+
 - The show overview aligns operation descriptions and uses COLUMNS or the terminal width to fit them.
 
 - Merge imports keep records for the selected bindings and preserves destination records outside the selection.

@@ -396,3 +396,58 @@ fn a_contested_kept_proposal_warns_again_when_it_changes() {
         .says(&["bindings/rate.one is contested"]);
     j.finish();
 }
+
+#[test]
+fn new_secured_bindings_and_form_losses_are_grouped() {
+    let j = Journey::new(
+        "refresh two new operations that need credentials and form octets",
+        0,
+    );
+    let mut spec = api(
+        "3.0.3",
+        "http://127.0.0.1",
+        json!({"/open":{"get":empty("open")}}),
+    );
+    add(&j, &spec);
+    spec["components"] = json!({"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}});
+    for (name, member) in [("upload", "file"), ("replace", "image")] {
+        let mut op = empty(name);
+        op["security"] = json!([{"token":[]}]);
+        body(
+            &mut op,
+            "multipart/form-data",
+            json!({"type":"object","properties":{(member):{"type":"string","format":"binary"}}}),
+        );
+        spec["paths"][format!("/{name}")] = json!({"post":op});
+    }
+    j.file("service.json", spec.to_string());
+    let report = j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+            "--pull",
+            "-F",
+            "json",
+        ],
+        0,
+    );
+    report.says(&[
+        "2 new bindings of source kiln need context",
+        "2 form members take canonical Base64 (openbindings.openapi.form-member-octets)",
+    ]);
+    assert!(!report.err.contains("unknown whether context"));
+    let data = report.json();
+    let changes = data["contextChanges"].as_array().unwrap();
+    assert_eq!(changes.len(), 2);
+    assert!(
+        changes
+            .iter()
+            .all(|v| v["status"] == "newly-required" && v["command"].is_string())
+    );
+    j.finish();
+}
