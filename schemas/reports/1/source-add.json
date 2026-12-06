@@ -20,6 +20,10 @@
             "type": "string"
           }
         },
+        "replacementNotes": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
         "locations": {
           "type": "array",
           "items": {

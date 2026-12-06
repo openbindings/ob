@@ -131,7 +131,15 @@ fn keep_apply_prune_and_replace() {
     let before = j.obi();
     replace(&j, &spec, &["--dry-run"]).says(&["retire.kiln", "/old"]);
     assert_eq!(j.obi(), before);
-    replace(&j, &spec, &[]);
+    let preview = replace(&j, &spec, &["--dry-run", "-Fjson"]);
+    assert_eq!(
+        preview.json()["replacementNotes"],
+        json!([format!(
+            "server would change from {} to {}",
+            old.url, new.url
+        )])
+    );
+    replace(&j, &spec, &[]).says(&[&format!("server changed from {} to {}", old.url, new.url)]);
     let report = pull(&["--check", "-F", "json"], 1).json();
     assert_eq!(report["sources"][0]["kept"][0]["matches"], false);
     pull(&["--prune"], 0).says(&["retire.kiln"]);

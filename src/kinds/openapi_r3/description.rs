@@ -98,8 +98,13 @@ impl DescriptionReader for Reader {
         super::declared_schemes(data).is_none_or(|schemes| !schemes.is_empty())
     }
 
-    fn replacement_note(&self, old: JsonRef<'_>, new: JsonRef<'_>) -> Option<String> {
-        server_change(old, new)
+    fn replacement_note(
+        &self,
+        old: JsonRef<'_>,
+        new: JsonRef<'_>,
+        change_verb: &str,
+    ) -> Option<String> {
+        server_change(old, new, change_verb)
     }
 
     fn ingest(&self, input: &DescriptionInput<'_>) -> Result<Option<Ingested>> {
@@ -300,7 +305,7 @@ fn parse(
     builder.build(entry)
 }
 
-fn server_change(old: JsonRef<'_>, new: JsonRef<'_>) -> Option<String> {
+fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<String> {
     let options = super::options();
     let location = |data: JsonRef<'_>| {
         data.get("location")
@@ -351,22 +356,22 @@ fn server_change(old: JsonRef<'_>, new: JsonRef<'_>) -> Option<String> {
             let b = effective(b, new_base.as_deref());
             if a != b && text::public_url(&a) != text::public_url(&b) {
                 return Some(format!(
-                    "server would change from {} to {}",
+                    "server {verb} from {} to {}",
                     text::public_url(&a),
                     text::public_url(&b)
                 ));
             }
-            return Some("server choices would change".into());
+            return Some(format!("server choices {verb}"));
         }
         if prior.len() != now.len() || prior.iter().zip(&now).any(|(a, b)| changed(a, b)) {
-            return Some("server choices would change".into());
+            return Some(format!("server choices {verb}"));
         }
     }
     let declared = |data: JsonRef<'_>| data.get("document")?.get("servers").map(|v| v.to_owned());
     match (declared(old), declared(new)) {
         (None, None) => None,
         (Some(a), Some(b)) if a.semantic_eq(&b) == Some(true) => None,
-        _ => Some("server declarations would change".into()),
+        _ => Some(format!("server declarations {verb}")),
     }
 }
 

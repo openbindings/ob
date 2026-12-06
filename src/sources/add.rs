@@ -666,14 +666,12 @@ fn write_checked(
             )
         },
     );
-    if flag(m, "dry-run")
-        && !identical
-        && let Some(old) = old
-    {
+    if !identical && let Some(old) = old {
+        let verb = crate::output::Tense::of(flag(m, "dry-run")).verb(("change", "changed"));
         let prior = old.get("kind").and_then(JsonRef::as_str);
         if let Some(prior) = prior.filter(|kind| *kind != checked.provider.kind()) {
             result.summary_details.push(format!(
-                "kind would change from {} to {}",
+                "kind {verb} from {} to {}",
                 text::visible(prior),
                 text::visible(checked.provider.kind())
             ));
@@ -689,7 +687,12 @@ fn write_checked(
         {
             result
                 .summary_details
-                .extend(reader.replacement_note(old, new));
+                .extend(reader.replacement_note(old, new, &verb));
+        }
+        if !result.summary_details.is_empty() {
+            result
+                .fields
+                .push(("replacementNotes", strings(&result.summary_details)));
         }
     }
     if !identical

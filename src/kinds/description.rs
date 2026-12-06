@@ -128,7 +128,12 @@ pub trait DescriptionReader {
     fn may_require_credentials(&self, _data: JsonRef<'_>) -> bool {
         true
     }
-    fn replacement_note(&self, _old: JsonRef<'_>, _new: JsonRef<'_>) -> Option<String> {
+    fn replacement_note(
+        &self,
+        _old: JsonRef<'_>,
+        _new: JsonRef<'_>,
+        _change_verb: &str,
+    ) -> Option<String> {
         None
     }
 }

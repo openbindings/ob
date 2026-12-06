@@ -359,6 +359,8 @@ and is not kept.
 
 ### Fixed
 
+- Source replacement reports kind and server changes in `replacementNotes` in JSON and prints them after a writing replace.
+
 - Pull checks and previews name kept records for bindings that are current again.
 
 - Pull reports the preflight context count for newly added bindings, including the first pull. Replacing a description with no security schemes omits the per-binding unknown-context line.
