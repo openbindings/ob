@@ -1,5 +1,5 @@
 //! Facts about the final response available to the host transport.
-use crate::kinds::Exchange;
+use crate::kinds::{CONTENT_SHOWN, Diagnosed, Exchange, Response};
 use openbindings_openapi::{Outcome, transport::PreparedRequest};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -7,6 +7,14 @@ pub(in crate::kinds) struct ResponseFacts {
     pub(super) insufficient_scope: Option<Vec<String>>,
     pub(super) empty_note: Option<String>,
     pub(super) media_type: Option<String>,
+    pub(super) unauthorized: Option<Unauthorized>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Unauthorized {
+    pub(super) response: Box<Diagnosed>,
+    pub(super) authenticate: Vec<String>,
+    pub(super) invalid_token: bool,
 }
 
 pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
@@ -24,16 +32,46 @@ pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
         media_type,
         empty_note: empty_note(request, outcome),
         insufficient_scope: (outcome.status() == Some(403)
-            && insufficient_scope(
-                outcome
-                    .headers()
-                    .into_iter()
-                    .flatten()
-                    .filter(|h| h.name().eq_ignore_ascii_case("www-authenticate"))
-                    .map(|h| h.value()),
-            ))
+            && bearer_error(authenticate(outcome), b"insufficient_scope"))
         .then(|| declared_scopes(request)),
+        unauthorized: unauthorized(outcome),
     });
+}
+
+fn authenticate(outcome: &Outcome) -> impl Iterator<Item = &[u8]> {
+    outcome
+        .headers()
+        .into_iter()
+        .flatten()
+        .filter(|h| h.name().eq_ignore_ascii_case("www-authenticate"))
+        .map(|h| h.value())
+}
+
+fn unauthorized(outcome: &Outcome) -> Option<Unauthorized> {
+    if outcome.status() != Some(401) {
+        return None;
+    }
+    let exchange = Exchange::current()?;
+    let hop = exchange.hops.last()?;
+    let response = Exchange::masked_response(Response {
+        origin: &hop.origin,
+        status: 401,
+        reason: None,
+        retry_after: outcome
+            .header("Retry-After")
+            .and_then(|v| std::str::from_utf8(v).ok()),
+        content: outcome.raw(),
+        proxy: None,
+        credentials: Some("/credentials"),
+    })?;
+    let shown = Exchange::field_display_with_limit(CONTENT_SHOWN);
+    Some(Unauthorized {
+        response: Box::new(response),
+        authenticate: authenticate(outcome)
+            .map(|value| shown(&String::from_utf8_lossy(value)))
+            .collect(),
+        invalid_token: bearer_error(authenticate(outcome), b"invalid_token"),
+    })
 }
 
 fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<String> {
@@ -65,9 +103,8 @@ fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<String> {
     ))
 }
 
-// Only the matched Bearer error is retained. Other parameters can contain
-// arbitrary text, including credentials echoed by the server.
-fn insufficient_scope<'a>(fields: impl IntoIterator<Item = &'a [u8]>) -> bool {
+// Match the fixed error value only when it belongs to a Bearer challenge.
+fn bearer_error<'a>(fields: impl IntoIterator<Item = &'a [u8]>, expected: &[u8]) -> bool {
     let mut bearer = false;
     for field in fields {
         let mut quoted = false;
@@ -102,12 +139,16 @@ fn insufficient_scope<'a>(fields: impl IntoIterator<Item = &'a [u8]>) -> bool {
             if bearer
                 && let Some(eq) = param.iter().position(|b| *b == b'=')
                 && param[..eq].trim_ascii_end().eq_ignore_ascii_case(b"error")
-                && matches!(
-                    param[eq + 1..].trim_ascii(),
-                    b"insufficient_scope" | br#""insufficient_scope""#
-                )
             {
-                return true;
+                let value = param[eq + 1..].trim_ascii();
+                if value == expected
+                    || value
+                        .strip_prefix(b"\"")
+                        .and_then(|v| v.strip_suffix(b"\""))
+                        == Some(expected)
+                {
+                    return true;
+                }
             }
         }
     }
@@ -172,7 +213,7 @@ mod tests {
             (vec!["Bearer error=INSUFFICIENT_SCOPE"], false),
         ] {
             assert_eq!(
-                insufficient_scope(fields.iter().map(|s| s.as_bytes())),
+                bearer_error(fields.iter().map(|s| s.as_bytes()), b"insufficient_scope"),
                 matched,
                 "{fields:?}"
             );

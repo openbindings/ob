@@ -2,6 +2,7 @@
 mod description;
 mod explanation;
 mod findings;
+mod input;
 mod response;
 pub(super) use response::ResponseFacts;
 pub use response::observe_openapi_response;
@@ -13,7 +14,7 @@ use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, InvocationError, ProviderIo,
 };
 use openbindings_openapi::{DirectLoopback, Error, KIND_30, KIND_31, OpenApi, Options, Transport};
-use std::{collections::BTreeSet, io, rc::Rc};
+use std::{borrow::Cow, collections::BTreeSet, io, rc::Rc};
 use std::{future::Future, pin::Pin};
 
 /// The limits ob gives the OpenAPI kinds, a host's choice (OA31-112): every
@@ -93,6 +94,40 @@ fn public_choice(name: &str, value: JsonRef<'_>) -> Option<JsonValue> {
         }
         _ => None,
     }
+}
+
+fn invalid_credential_origins(context: &JsonValue) -> impl Iterator<Item = String> + '_ {
+    context
+        .get("credentials")
+        .and_then(JsonRef::members)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let key = entry.name.as_str()?;
+            let parsed = url::Url::parse(key).ok();
+            if parsed.as_ref().is_some_and(|url| {
+                let origin = url.origin();
+                origin.is_tuple() && origin.ascii_serialization() == key
+            }) {
+                return None;
+            }
+            let shown = match parsed {
+                Some(url) if !url.username().is_empty() || url.password().is_some() => {
+                    Cow::Owned(url.origin().ascii_serialization())
+                }
+                _ => crate::text::uncredentialed(key),
+            };
+            Some(shown.into_owned())
+        })
+}
+
+fn context_warnings(context: &JsonValue) -> Vec<String> {
+    invalid_credential_origins(context)
+        .map(|key| {
+            let key = crate::text::quoted(&key);
+            format!("credentials-origin-invalid: credentials key {key} is not a canonical origin (OA31-129)")
+        })
+        .collect()
 }
 
 /// The security alternative an answer elects in place of the one the
@@ -200,6 +235,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
     let base_url = options().caller_base_url;
     for kind in [KIND_31, KIND_30] {
         let explain = api.clone();
+        let project = api.clone();
         let provider = Provider::new(kind, "built-in", api.clone())
             .with_checker(api.clone())
             .with_puller(api.clone(), 0)
@@ -215,6 +251,10 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .marked_own_errors()
             .with_binding_check(check.clone())
             .with_binding_notes(validation::notes)
+            .with_input_omissions(Rc::new(move |binding, control| {
+                input::omissions(&project, binding, control)
+            }))
+            .with_context_warnings(context_warnings)
             .with_target_input(Rc::new(|_, data| {
                 data.get("input").is_none().then(|| Takes {
                     types: vec!["object".into()],
@@ -229,7 +269,21 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_replaced(Rc::new(|source, was, now| {
                 reelected(source, was, now, false)
             }))
-            .with_narrowed(Rc::new(|source, was, now| {
+            .with_narrowed(Rc::new(|source, was, now, challenge, operation_choice| {
+                // A single alternative is the whole schema. For an operation
+                // where only anonymous is usable, lending no credential is ordinary.
+                if operation_choice
+                    .and_then(|choice| choice.get("security"))
+                    .is_none()
+                    && challenge
+                        .schema()
+                        .value()
+                        .get("properties")
+                        .and_then(|p| p.get("security")?.get("const")?.elements())
+                        .is_some_and(|mut names| names.next().is_none())
+                {
+                    return None;
+                }
                 reelected(source, was, now, true)
             }));
         registry.register(match base_url {

@@ -351,6 +351,27 @@ and is not kept.
 
 - Source add stores the HTTP client's URL for a retrieved description, including after redirects, so a default port is omitted.
 
+- Invoke and preflight omit the stored security narrowing message when the
+  operation offers only the anonymous alternative and the choice is stored
+  for its source.
+
+- Invoke keeps the masked status, authentication fields and content of a
+  401 that asks for credentials. The retry hint names stored context
+  members, and cancelling the re-prompt says when nothing took effect.
+- Invoke reports the masked request and origin when its deadline passes
+  during an OpenAPI exchange. An answered safe request does not indicate
+  that the call may have taken effect.
+- Invoke names the OpenAPI rule that left a declared parameter out of the
+  input when the caller supplies that member.
+- Withheld outputs report incomplete problem lists.
+- Context listings put the member names last, without padding short rows
+  to fit long ones. Storing OpenAPI context warns about non-canonical
+  credentials keys, and invocation identifies a key it refuses.
+- Context listings label member names whose URL userinfo was removed and
+  show how to remove the stored record.
+- Browser sign-in denials include the provider's escaped error code and
+  description when given.
+
 - Refresh hints preserve a chosen location, keep query values out of
   command examples, and tell users to re-add a local bundle from its file.
   The bundle remedy also pulls the bundled description. A missing description

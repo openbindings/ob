@@ -116,6 +116,7 @@ struct ReportFacts {
     context_rejected: bool,
     challenge: Option<openbindings::JsonValue>,
     problems: Vec<crate::json::Json>,
+    problems_complete: Option<bool>,
     candidates: Vec<String>,
     suggestion: Option<String>,
 }
@@ -136,6 +137,8 @@ struct InvokeErrorReport<'a> {
     challenge: Option<Box<serde_json::value::RawValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     problems: Option<Box<serde_json::value::RawValue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problems_complete: Option<bool>,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     candidates: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -247,6 +250,7 @@ impl Error {
                     .map(|ch| raw(ch.text()))
                     .transpose()?,
                 problems,
+                problems_complete: self.report.problems_complete,
                 candidates: &self.report.candidates,
                 suggestion: self.report.suggestion.as_deref(),
                 format_version: 1,

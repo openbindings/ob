@@ -148,11 +148,16 @@ impl Native {
         let started = std::time::Instant::now();
         let outcome = match client {
             Ok(client) => {
-                let dispatched = crate::kinds::dispatch_started();
+                let method = request.method();
+                let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
+                let dispatched =
+                    crate::kinds::dispatch_started(&origin, method.as_str(), path, CREDENTIALS);
+                let safe = matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS" | "TRACE");
                 let outcome = advanced::execute(&client, &request, cancellation).await;
                 dispatched(
                     outcome.dispatch() == DispatchEvidence::Dispatched
                         && !unconnected(outcome.host_error_detail()),
+                    safe && outcome.status().is_some(),
                 );
                 outcome
             }

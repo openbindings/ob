@@ -17,16 +17,38 @@ use std::{
 
 tokio::task_local! {
     static CURRENT: Record;
-    static DISPATCHES: Rc<Cell<usize>>;
+    static DISPATCHES: Rc<DispatchState>;
 }
 
 /// Requests handed to the transport for the operation, across attempts.
 #[derive(Default)]
-pub struct Dispatches(Rc<Cell<usize>>);
+pub struct Dispatches(Rc<DispatchState>);
+
+#[derive(Default)]
+struct DispatchState {
+    count: Cell<usize>,
+    effects: Cell<usize>,
+    last_may_have_taken_effect: Cell<bool>,
+    in_flight: RefCell<Option<(String, String)>>,
+}
 
 impl Dispatches {
     pub fn any(&self) -> bool {
-        self.0.get() != 0
+        self.0.count.get() != 0
+    }
+
+    pub fn may_have_taken_effect(&self) -> bool {
+        self.0.effects.get() != 0
+    }
+
+    pub fn rejected_last(&self) {
+        if self.0.last_may_have_taken_effect.replace(false) {
+            self.0.effects.set(self.0.effects.get() - 1);
+        }
+    }
+
+    pub fn in_flight(&self) -> Option<(String, String)> {
+        self.0.in_flight.borrow().clone()
     }
 
     pub fn observe<F: Future>(&self, call: F) -> impl Future<Output = F::Output> {
@@ -36,14 +58,30 @@ impl Dispatches {
 
 /// Count a request while its transport runs. Keep the count on cancellation
 /// unless the completed transport establishes that it sent nothing.
-pub fn dispatch_started() -> impl FnOnce(bool) {
-    let count = DISPATCHES.try_with(Rc::clone).ok();
-    if let Some(count) = &count {
-        count.set(count.get() + 1);
+pub fn dispatch_started(
+    origin: &str,
+    method: &str,
+    path: &str,
+    credentials: &str,
+) -> impl FnOnce(bool, bool) + use<> {
+    let state = DISPATCHES.try_with(Rc::clone).ok();
+    if let Some(state) = &state {
+        state.count.set(state.count.get() + 1);
+        state.effects.set(state.effects.get() + 1);
+        state.last_may_have_taken_effect.set(true);
+        let request = Exchange::masked_request(method, path, credentials);
+        state.in_flight.replace(Some((origin.to_owned(), request)));
     }
-    move |sent| {
-        if !sent && let Some(count) = count {
-            count.set(count.get() - 1);
+    move |sent, safe_answer| {
+        if let Some(state) = state {
+            state.in_flight.take();
+            if !sent {
+                state.count.set(state.count.get() - 1);
+            }
+            if !sent || safe_answer {
+                state.last_may_have_taken_effect.set(false);
+                state.effects.set(state.effects.get() - 1);
+            }
         }
     }
 }
@@ -451,11 +489,15 @@ impl Exchange {
     /// masking as a response header. A kind may keep credentials anywhere
     /// in its context, so include the strings in the whole object.
     pub fn field_display() -> impl Fn(&str) -> String {
+        Self::field_display_with_limit(FIELD_SHOWN)
+    }
+
+    pub(super) fn field_display_with_limit(bound: usize) -> impl Fn(&str) -> String {
         let forms = CURRENT
             .try_with(|record| record.mask_forms(Some("")))
             .unwrap_or_default();
         move |field| {
-            Shown::of(field.as_bytes(), &forms, FIELD_SHOWN)
+            Shown::of(field.as_bytes(), &forms, bound)
                 .expect("a string is UTF-8")
                 .line()
         }
@@ -503,15 +545,19 @@ impl Exchange {
 
     pub fn record_request(hop: Hop, method: &str, path: &str, credentials: &str) {
         let sent = hop.dispatched || hop.status.is_some();
+        let request = sent.then(|| Self::masked_request(method, path, credentials));
         Self::record(hop);
         CURRENT.with(|record| {
-            let request = sent.then(|| {
-                let forms = record.mask_forms(Some(credentials));
-                let path = Shown::of(path.as_bytes(), &forms, path.len()).expect("a URL is UTF-8");
-                format!("{method} {}", path.line())
-            });
             record.exchange.borrow_mut().request = request;
         });
+    }
+
+    fn masked_request(method: &str, path: &str, credentials: &str) -> String {
+        let forms = CURRENT
+            .try_with(|record| record.mask_forms(Some(credentials)))
+            .unwrap_or_default();
+        let path = Shown::of(path.as_bytes(), &forms, path.len()).expect("a URL is UTF-8");
+        format!("{method} {}", path.line())
     }
 
     pub fn status_line(&self, message: String) -> String {
@@ -663,6 +709,34 @@ mod tests {
         }
     }
     const CONNECT: &str = CONNECT_FAILED;
+
+    #[tokio::test]
+    async fn a_refusal_or_safe_answer_clears_only_its_own_possible_effect() {
+        let dispatches = Dispatches::default();
+        dispatches
+            .observe(async {
+                let start = || dispatch_started("https://service.test", "POST", "/items", "");
+                let finish = start();
+                assert_eq!(
+                    dispatches.in_flight(),
+                    Some(("https://service.test".into(), "POST /items".into()))
+                );
+                finish(false, false);
+                assert!(!dispatches.any());
+                assert!(!dispatches.may_have_taken_effect());
+                assert!(dispatches.in_flight().is_none());
+
+                start()(true, false);
+                dispatches.rejected_last();
+                assert!(dispatches.any());
+                assert!(!dispatches.may_have_taken_effect());
+
+                start()(true, false);
+                dispatch_started("https://service.test", "GET", "/items", "")(true, true);
+                assert!(dispatches.may_have_taken_effect());
+            })
+            .await;
+    }
 
     #[tokio::test]
     async fn two_interleaved_calls_keep_separate_records() {

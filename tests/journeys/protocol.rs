@@ -16,7 +16,15 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     );
     j.protect(&[SECRET]);
     let host = &j.servers[0];
-    let mut spec = api("3.1.2", &host.url, json!({"/read":{"get":empty("read")}}));
+    let mut anonymous = empty("anonymous");
+    anonymous["security"] = json!([{}, {"key":[]}]);
+    let mut spec = api(
+        "3.1.2",
+        &host.url,
+        json!({
+            "/read":{"get":empty("read")}, "/anonymous":{"get":anonymous}
+        }),
+    );
     spec["components"] =
         json!({"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}});
     spec["components"]["securitySchemes"]["key"]["description"] =
@@ -40,6 +48,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         assert_eq!(report["code"], "ERR_CANCELLED");
         assert_eq!(report["message"], "cancelled; nothing was sent");
         assert_eq!(report["mayHaveTakenEffect"], false);
+        assert!(report.get("diagnostic").is_none());
     }
     let wire = || Wire::new("GET", "/read", "*/*").field("x-key", SECRET);
     let missing = call(&j, "read", &["--frames", "-Fjson"], 3);
@@ -51,7 +60,15 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert!(report["challenge"]["schema"].is_object());
     assert!(report.get("contextRejected").is_none());
     assert!(report.get("diagnostic").is_none());
-    host.expect(wire(), Reply::new(401, "expired"));
+    let expired = || {
+        Reply::new(401, format!("expired {SECRET}"))
+            .field(
+                "WWW-Authenticate",
+                format!(r#"Bearer realm="{SECRET}", error="invalid_token", error_description="The access token expired""#),
+            )
+            .field("Content-Type", "text/plain")
+    };
+    host.expect(wire(), expired());
     let rejected = call(&j, "read", &["--context", "@ctx", "-Fjson"], 3);
     let error: serde_json::Value =
         serde_json::from_str(rejected.err.lines().last().unwrap()).unwrap();
@@ -62,8 +79,76 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert_eq!(d["origin"], host.url);
     assert_eq!(d["status"], 401);
     assert_eq!(d["schemes"], json!(["key"]));
+    assert_eq!(d["content"], "expired <masked>");
+    assert_eq!(d["mediaType"], "text/plain");
+    assert_eq!(
+        d["wwwAuthenticate"],
+        json!([
+            r#"Bearer realm="<masked>", error="invalid_token", error_description="The access token expired""#
+        ])
+    );
+    assert_eq!(d["bearerError"], "invalid_token");
     assert_eq!(error["contextRejected"], true);
     assert!(error["challenge"]["schema"].is_object());
+    assert_eq!(error["mayHaveTakenEffect"], false);
+
+    let anonymous = || Wire::new("GET", "/anonymous", "*/*");
+    let challenged = || {
+        Reply::new(401, r#"{"detail":"sign in"}"#)
+            .field("WWW-Authenticate", r#"Bearer realm="kiln""#)
+            .field("Content-Type", JSON)
+    };
+    host.expect(anonymous(), challenged());
+    call(&j, "anonymous", &[], 3).says(&["service answered 401", "WWW-Authenticate", "sign in"]);
+    host.expect(anonymous(), challenged());
+    let response = call(&j, "anonymous", &["-Fjson"], 3);
+    let report: serde_json::Value =
+        serde_json::from_str(response.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["diagnostic"]["status"], 401);
+    assert_eq!(report["diagnostic"]["origin"], host.url);
+    assert_eq!(report["diagnostic"]["request"], "GET /anonymous");
+    assert_eq!(
+        report["diagnostic"]["wwwAuthenticate"],
+        json!([r#"Bearer realm="kiln""#])
+    );
+    assert_eq!(report["diagnostic"]["content"], r#"{"detail":"sign in"}"#);
+    assert!(report.get("contextRejected").is_none());
+
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(
+            &json!({
+                "server":{"baseUrl":host.url},
+                "security":["key"],
+                "credentials":{(&host.url):{"key":SECRET}}
+            })
+            .to_string(),
+        ),
+        0,
+    );
+    host.expect(wire(), expired());
+    call(&j, "read", &[], 3).says(&[
+        "Carry forward",
+        r#""server""#,
+        r#""credentials""#,
+        r#""security""#,
+    ]);
+    #[cfg(unix)]
+    {
+        host.expect(wire(), expired());
+        let cancelled = j.terminal(
+            &["invoke", DOC, "read", "-Fjson"],
+            &[("key (not echoed):", "<Ctrl-C>")],
+            130,
+        );
+        cancelled.says(&["answering 401", "WWW-Authenticate", "expired <masked>"]);
+        let report: serde_json::Value =
+            serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["message"], "cancelled; nothing took effect");
+        assert_eq!(report["mayHaveTakenEffect"], false);
+        assert_eq!(report["diagnostic"]["status"], 401);
+        assert_eq!(report["diagnostic"]["content"], "expired <masked>");
+    }
 
     host.expect(wire(), Reply::disconnect());
     let dropped = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
@@ -146,6 +231,13 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert_eq!(report["diagnostic"]["mediaType"], "text/plain");
     assert_eq!(report["diagnostic"]["content"], "first\u{2028}last");
 
+    host.expect(wire(), Reply::new(307, "redirect without a location"));
+    let result = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
+    let report: serde_json::Value =
+        serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["diagnostic"]["status"], 307);
+    assert_eq!(report["mayHaveTakenEffect"], false);
+
     // An unused loopback port exercises the native client and ob's reachability decision.
     let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let offline = format!("http://{}", unused.local_addr().unwrap());
@@ -154,7 +246,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     doc["sources"]["kiln"]["data"]["document"]["servers"] = json!([{"url":offline}]);
     doc["sources"]["kiln"]["data"]["document"]["security"] = json!([]);
     j.file(DOC, doc.to_string());
-    let result = call(&j, "read", &["-Fjson"], 2);
+    let result = call(&j, "read", &["--timeout", "3s", "-Fjson"], 2);
     let report: serde_json::Value =
         serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["mayHaveTakenEffect"], false);
@@ -249,7 +341,10 @@ fn respond_to_a_call() {
     let service = &j.servers[0];
     let schema = json!({"anyOf":[{"type":"object","required":["level"],"properties":{"level":{"type":"integer"}}},{"type":"null"}]});
     let mut read = output("read", JSON, schema);
-    read["parameters"] = json!([{"in":"header","name":"X-Filter","schema":{"type":"string"}}]);
+    read["parameters"] = json!([
+        {"in":"header","name":"X-Filter","schema":{"type":"string"}},
+        {"in":"query","name":"label","schema":{"type":"string"}}
+    ]);
     let spec = api(
         "3.1.2",
         &service.url,
@@ -325,10 +420,116 @@ fn respond_to_a_call() {
     );
     call(&j, "export", &[], 1).says(&["32 MiB"]);
     service.expect(
-        get(),
+        Wire::new("GET", format!("/kiln?label={MARK}"), JSON),
         json_reply(&json!(null)).delayed(Duration::from_secs(2)),
     );
-    call(&j, "read", &["--timeout", "1s"], 1).says(&["deadline"]);
+    let input = json!({"label":MARK}).to_string();
+    let timed = call(
+        &j,
+        "read",
+        &["--timeout", "1s", "--input", &input, "-Fjson"],
+        1,
+    );
+    timed.says(&["deadline", "GET /kiln?label=<masked>"]);
+    let error: serde_json::Value = serde_json::from_str(timed.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["diagnostic"]["kind"], KIND31);
+    assert_eq!(error["diagnostic"]["origin"], service.url);
+    assert_eq!(error["diagnostic"]["request"], "GET /kiln?label=<masked>");
+    assert_eq!(error["mayHaveTakenEffect"], true);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for the withheld output"]
+fn a_withheld_output_discloses_the_explanation_cap() {
+    let j = Journey::new("report incomplete output problems", 1);
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api(
+            "3.1.1",
+            &host.url,
+            json!({"/values":{"get":output("values", JSON, json!({"type":"array"}))}}),
+        ),
+    );
+    let mut doc = j.obi();
+    doc["operations"]["values"]["output"] = json!({"items":{"type":"string"}});
+    j.file(DOC, doc.to_string());
+    for (count, incomplete) in [(100, false), (101, true)] {
+        host.expect(
+            Wire::new("GET", "/values", JSON),
+            json_reply(&json!(vec![1; count])),
+        );
+        let result = call(&j, "values", &["-Fjson"], 1);
+        let error: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        if incomplete {
+            result.says(&["the problem list stopped at the evaluator's limit"]);
+            assert_eq!(error["problemsComplete"], false);
+        } else {
+            assert!(error.get("problemsComplete").is_none());
+            assert!(
+                !result
+                    .err
+                    .contains("the problem list stopped at the evaluator's limit")
+            );
+        }
+        let problems = error["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 100);
+        assert_eq!(problems[0]["location"]["pointer"], "/0");
+        assert!(result.out.is_empty());
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires the local OpenAPI journey environment"]
+fn an_omitted_parameter_names_the_rule_that_left_it_out() {
+    let j = Journey::new(
+        "explain excluded parameters before contacting the service",
+        1,
+    );
+    let host = &j.servers[0];
+    let mut upload = empty("upload");
+    upload["parameters"] = json!([
+        {"in":"header","name":"Content-Encoding","schema":{"type":"string"}},
+        {"in":"header","name":"X-Tag","schema":{"type":"string"}}
+    ]);
+    body(&mut upload, JSON, json!({"type":"object"}));
+    let mut read = empty("read");
+    read["parameters"] = json!([
+        {"in":"path","name":"id","required":true,"schema":{"type":"string"}},
+        {"in":"cookie","name":"ids","schema":{"type":"array","items":{"type":"string"}}}
+    ]);
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            &host.url,
+            json!({
+                "/items":{"post":upload}, "/items/{id}":{"get":read}
+            }),
+        ),
+    );
+    for (op, input, location, rule) in [
+        (
+            "upload",
+            r#"{"Content-Encoding":"gzip","body":{}}"#,
+            "header parameter",
+            "OA31-104",
+        ),
+        (
+            "read",
+            r#"{"id":"one","ids":["one"]}"#,
+            "cookie parameter",
+            "OA31-072",
+        ),
+    ] {
+        let report = call(&j, op, &["--input", input, "-Fjson"], 3);
+        report.says(&["nothing was sent", location, rule, "input leaves it out"]);
+        assert!(!report.err.contains("did you mean id?"));
+    }
+    call(&j, "read", &["--input", r#"{"id":"one","idd":"two"}"#], 3).says(&["did you mean id?"]);
     j.finish();
 }
 
