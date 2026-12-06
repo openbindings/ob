@@ -329,6 +329,8 @@ and is not kept.
 
 ### Fixed
 
+- Source add lists up to ten missing files in text and every file in JSON.
+
 - Source add stores the HTTP client's URL for a retrieved description, including after redirects, so a default port is omitted.
 
 - Refresh hints preserve a chosen location, keep query values out of

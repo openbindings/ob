@@ -564,3 +564,38 @@ fn split_inventory_and_schema_loss() {
     );
     j.finish();
 }
+
+#[test]
+fn source_add_caps_missing_files_only_in_text() {
+    let j = Journey::new("report every missing path file in JSON", 0);
+    let mut paths = json!({});
+    for n in 0..13 {
+        paths[format!("/p{n}")] = json!({"$ref":format!("paths/{n}.json")});
+    }
+    j.file(
+        "split.json",
+        api("3.0.3", "http://127.0.0.1", paths).to_string(),
+    );
+    let args = [
+        "source",
+        "add",
+        DOC,
+        "s",
+        "--from",
+        "split.json",
+        "--location",
+        "https://example.test/api",
+        "--dry-run",
+    ];
+    let text = j.run(&args, 0);
+    text.says(&["and 3 more; -F json lists them all"]);
+    let report = j.run(&[&args[..], &["-F", "json"]].concat(), 0).json();
+    assert!(
+        report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["details"].as_array().is_some_and(|a| a.len() == 13))
+    );
+    j.finish();
+}

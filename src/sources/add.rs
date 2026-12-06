@@ -53,7 +53,10 @@ pub(super) fn run(
             }
             (
                 Some(from.data),
-                from.warnings.into_iter().map(Warning::from).collect(),
+                from.warnings
+                    .into_iter()
+                    .map(|note| Warning::from(note).capped())
+                    .collect(),
             )
         }
         None => (proposed_data(provider, desc.source_data(), m)?, vec![]),
