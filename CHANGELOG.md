@@ -329,6 +329,8 @@ and is not kept.
 
 ### Fixed
 
+- Source add stores the HTTP client's URL for a retrieved description, including after redirects, so a default port is omitted.
+
 - Refresh hints preserve a chosen location, keep query values out of
   command examples, and tell users to re-add a local bundle from its file.
   The bundle remedy also pulls the bundled description. A missing description
