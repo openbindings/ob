@@ -550,7 +550,10 @@ fn split_inventory_and_schema_loss() {
     let raw = &report["sources"][0]["report"];
     assert_eq!(
         raw["limitation"]["details"]["inventory"]["requiredResources"],
-        json!([format!("{}/paths.json", host.url)])
+        json!([
+            format!("{}/paths.json", host.url),
+            format!("{}/schemas/common.json", host.url)
+        ])
     );
     assert!(
         raw["added"]

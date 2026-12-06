@@ -220,7 +220,7 @@ pub(super) fn render(
                     .filter(|label| {
                         label.starts_with("bindings/")
                             && !p.kept.contains_key(*label)
-                            && !p.missing_targets.contains_key(*label)
+                            && !p.keep_problems.contains_key(*label)
                     });
                 if let Some(first) = bindings.next() {
                     let entry = if bindings.next().is_some() {
@@ -242,7 +242,7 @@ pub(super) fn render(
                     };
                     (e.status() == ExistingStatus::Unassessed
                         && map == "bindings"
-                        && missing_target(p, &e).is_none()
+                        && keep_problem(p, &e).is_none()
                         && needs_review)
                         .then(|| format!("bindings/{key}"))
                 });
@@ -700,22 +700,27 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
             .filter(|e| {
                 binding_judged_parts_current(e)
                     && kept_match(p, e).is_none()
-                    && missing_target(p, e).is_none()
+                    && keep_problem(p, e).is_none()
             })
             .map(|entry| format!("bindings/{}", proposal::target(&entry).1))
             .collect();
         if !passed.is_empty() {
             fields.push(("passedUnassessed", strings(passed)));
         }
-        if !p.missing_targets.is_empty() {
-            let missing = p.missing_targets.iter().map(|(entry, problem)| {
+        let missing: Vec<_> = p
+            .keep_problems
+            .iter()
+            .filter(|(_, problem)| problem.missing_target())
+            .map(|(entry, problem)| {
                 Json::Object(vec![
                     ("entry", Json::string(entry)),
                     ("code", Json::string(&problem.code)),
                     ("message", Json::string(&problem.message)),
                 ])
-            });
-            fields.push(("missingTargets", Json::Array(missing.collect())));
+            })
+            .collect();
+        if !missing.is_empty() {
+            fields.push(("missingTargets", Json::Array(missing)));
         }
     }
     let kept: Vec<_> = kept_proposals(p)
@@ -979,8 +984,10 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
     {
         detail.push_str(&format!(" ({})", word(code)));
     }
-    if let Some(problem) = p.missing_targets.get(&label) {
-        if e.reason_code().and_then(|code| code.as_str()) != Some(&problem.code) {
+    if let Some(problem) = p.keep_problems.get(&label) {
+        if problem.missing_target()
+            && e.reason_code().and_then(|code| code.as_str()) != Some(&problem.code)
+        {
             detail.push_str(&format!("; {} ({})", problem.message, problem.code));
         }
     } else if mode == Mode::Check && binding_judged_parts_current(e) && !p.kept.contains_key(&label)
@@ -1118,7 +1125,8 @@ impl Totals {
                     self.unmatched_other |= map != "bindings";
                 }
                 ExistingStatus::Unassessed
-                    if mode == Mode::Check && missing_target(p, &e).is_some() =>
+                    if mode == Mode::Check
+                        && keep_problem(p, &e).is_some_and(KeepProblem::missing_target) =>
                 {
                     self.unassessed_missing_targets += 1;
                 }
@@ -1744,6 +1752,7 @@ fn warnings(
 ) {
     let dry = flag(m, "dry-run");
     let key = text::visible(&row.key);
+    let commands = SourceCommands::new(one(m, "obi"), &row.key);
     // What the pull left out, other than as a conflict, which is a row of
     // the report whose remedy is a next step; and what the additions lose.
     // Count omissions that say the same thing and list the items they name.
@@ -1756,19 +1765,22 @@ fn warnings(
             .rule()
             .map(|rule| format!(" under {}", text::visible(&word(rule))))
             .unwrap_or_default();
-        let message = text::visible(&word(loss.message())).into_owned();
+        let explained = row.explain(SourceFinding::Omission(&loss), &commands);
+        let sentence = explained.sentence.unwrap_or_else(|| word(loss.message()));
+        let message = text::visible(&sentence).into_owned();
         let item = loss
             .item()
-            .map(|item| text::visible(&word(item)).into_owned());
-        omissions.add((loss.status().as_str(), rule, message), item);
+            .map(word)
+            .or(explained.omission_label)
+            .map(|label| text::visible(&label).into_owned());
+        omissions.add((loss.status().as_str(), rule, message), (loss, item));
     }
     for ((status, rule, message), items) in omissions.0 {
         notes.warn(match items.as_slice() {
-            [None] => Warning::new(format!("{key}: {status}{rule}: {message}")),
-            [Some(item)] => Warning::new(format!("{key}: {status} {item}{rule}: {message}")),
+            [(loss, _)] => Warning::new(format!("{key}: {}", omitted(loss))),
             _ => alike(
                 format!("{key}: {status} {} items{rule}: {message}", items.len()),
-                items.into_iter().flatten().collect(),
+                items.into_iter().filter_map(|(_, label)| label).collect(),
             ),
         });
     }
@@ -1789,7 +1801,6 @@ fn warnings(
             }
         }
     }
-    let commands = SourceCommands::new(one(m, "obi"), &row.key);
     for (code, items) in losses {
         let n = items
             .iter()
@@ -1894,14 +1905,14 @@ fn warnings(
 }
 /// Items a warning says the same of, by what it says, in the order first
 /// met: each way it is said, and the items in their order.
-struct Alike<S>(Vec<(S, Vec<Option<String>>)>);
-impl<S> Default for Alike<S> {
+struct Alike<S, T>(Vec<(S, Vec<T>)>);
+impl<S, T> Default for Alike<S, T> {
     fn default() -> Self {
         Self(Vec::new())
     }
 }
-impl<S: PartialEq> Alike<S> {
-    fn add(&mut self, said: S, item: Option<String>) {
+impl<S: PartialEq, T> Alike<S, T> {
+    fn add(&mut self, said: S, item: T) {
         match self.0.iter_mut().find(|(alike, _)| *alike == said) {
             Some((_, items)) => items.push(item),
             None => self.0.push((said, vec![item])),

@@ -90,15 +90,19 @@ fn authored_media() {
     let report = j
         .run(&["source", "pull", DOC, "--check", "-F", "json"], 0)
         .json();
-    assert_eq!(
-        report["sources"][0]["passedUnassessed"],
-        json!(["bindings/mark.form"])
-    );
+    let entries = report["sources"][0]["report"]["existing"]
+        .as_array()
+        .unwrap();
+    for binding in ["mark.form", "mark.kiln"] {
+        let entry = entries.iter().find(|e| e["binding"] == binding).unwrap();
+        assert_eq!(entry["status"], "current", "{entry}");
+    }
+    assert!(report["sources"][0].get("passedUnassessed").is_none());
     j.run(&["source", "pull", DOC, "--apply"], 0);
     assert_eq!(j.obi()["bindings"]["mark.form"]["data"]["media"], form);
     assert_eq!(j.obi()["bindings"]["mark.kiln"]["data"]["media"], JSON);
     j.run(&["source", "pull", DOC, "--prune"], 0)
-        .says(&["unassessed", "mark.form"]);
+        .says(&["current     bindings/mark.form"]);
     for (binding, media, bytes) in [
         ("mark.form", form, "label=stone+ware"),
         ("mark.kiln", JSON, r#"{"label":"stone ware"}"#),
@@ -264,36 +268,69 @@ fn malformed_response() {
             json!({"/samples":{"get":output("samples",JSON,json!({}))}}),
         ),
     );
-    host.expect(
-        Wire::new("GET", "/samples", JSON),
-        Reply::new(200, "{").field("Content-Type", JSON),
-    );
+    let get = || Wire::new("GET", "/samples", JSON);
+    let malformed = || Reply::new(200, "{").field("Content-Type", JSON);
+    host.expect(get(), malformed());
     call(&j, "samples", &[], 1).says(&["status 200", "not well-formed JSON"]);
+    host.expect(get(), malformed());
+    let failed = call(&j, "samples", &["-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(failed.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["code"], "openbindings.openapi.response");
+    assert_eq!(
+        error["diagnostic"]["reason"],
+        "openbindings.openapi.malformed-json"
+    );
     j.finish();
 }
 
 #[test]
 #[ignore = "requires a loopback socket for a content-negotiated response"]
 fn selected_success_media() {
-    let j = Journey::new("select JSON and reject an NDJSON success", 1);
+    let j = Journey::new("select JSON for a stream and accept either image type", 1);
     let host = &j.servers[0];
     let ndjson = "application/x-ndjson";
     let mut op = output("stream", JSON, json!({"type":"object"}));
     op["responses"]["200"]["content"][ndjson] = json!({});
-    add(&j, &api("3.1.1", &host.url, json!({"/stream":{"get":op}})));
+    let mut image = output("image", "image/jpeg", json!({"type":"string"}));
+    image["responses"]["200"]["content"]["image/png"] = json!({});
+    let paths = json!({"/stream":{"get":op}, "/image":{"get":image}});
+    let pulled = add(&j, &api("3.1.1", &host.url, paths));
+    pulled.says(&[r#"Pull chose "application/json" for successful response content. The other declared media are "application/x-ndjson"."#]);
+    assert!(
+        !pulled.err.contains(r#"Pull chose "image/"#),
+        "{}",
+        pulled.err
+    );
+    let doc = j.obi();
     assert_eq!(
-        j.obi()["bindings"]["stream.kiln"]["data"]["responseMedia"],
+        doc["bindings"]["stream.kiln"]["data"]["responseMedia"],
         JSON
     );
+    assert!(
+        doc["bindings"]["image.kiln"]["data"]
+            .get("responseMedia")
+            .is_none()
+    );
+    assert_eq!(
+        doc["operations"]["image"]["output"],
+        json!({"type":"string","contentEncoding":"base64"})
+    );
+    for media in ["image/jpeg", "image/png"] {
+        host.expect(
+            Wire::new("GET", "/image", "image/jpeg, image/png"),
+            Reply::new(200, vec![0, 255]).field("Content-Type", media),
+        );
+        assert_eq!(call(&j, "image", &[], 0).json(), "AP8=");
+    }
     host.expect(
         Wire::new("GET", "/stream", JSON),
         json_reply(&json!({"id":1})),
     );
     assert_eq!(call(&j, "stream", &[], 0).json(), json!({"id":1}));
-    host.expect(
-        Wire::new("GET", "/stream", JSON),
-        Reply::new(200, "{}\n").field("Content-Type", ndjson),
-    );
+    let get = || Wire::new("GET", "/stream", JSON);
+    let mismatch = || Reply::new(200, "{}\n").field("Content-Type", ndjson);
+    host.expect(get(), mismatch());
     let refused = call(&j, "stream", &[], 1);
     assert!(refused.out.is_empty());
     let named = format!("its media type \"{ndjson}\" does not match the binding's responseMedia");
@@ -302,6 +339,124 @@ fn selected_success_media() {
         named.as_str(),
         "openbindings.openapi.response",
     ]);
+    host.expect(get(), mismatch());
+    let refused = call(&j, "stream", &["-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["code"], "openbindings.openapi.response");
+    assert_eq!(
+        error["diagnostic"]["reason"],
+        "openbindings.openapi.response-media-mismatch"
+    );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to call the repaired binding"]
+fn an_unusable_response_media_cannot_be_kept() {
+    let j = Journey::new("repair a response selection that refuses every call", 1);
+    let host = &j.servers[0];
+    let declared = "application/json; charset=utf-8; profile=v1";
+    let other_profile = "application/json; charset=utf-8; profile=v2";
+    add(
+        &j,
+        &api(
+            "3.1.1",
+            &host.url,
+            json!({
+                "/reading":{"get":output("reading", declared, json!({"type":"integer"}))}
+            }),
+        ),
+    );
+    let pull =
+        |opts: &[&str], code| j.run(&[&["source", "pull", DOC, "kiln"][..], opts].concat(), code);
+    let keep = "--keep=bindings/reading.kiln";
+    let apply = "--apply=bindings/reading.kiln";
+    // Omitting the selector still allows calls. Record the proposal that
+    // restores it, so the later check has a genuinely matching keep record.
+    let mut doc = j.obi();
+    doc["bindings"]["reading.kiln"]["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("responseMedia");
+    j.file(DOC, doc.to_string());
+    pull(&[keep], 0);
+    let kept = pull(&["--check", "-Fjson"], 0).json();
+    assert_eq!(kept["sources"][0]["kept"][0]["matches"], true);
+    let proposal = &kept["sources"][0]["report"]["existing"][0]["proposal"];
+    assert_eq!(proposal["data"]["responseMedia"], declared);
+    let mut saved = j.obi();
+    saved["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!(other_profile);
+    for existing_record in [false, true] {
+        let mut before = saved.clone();
+        if !existing_record {
+            before["sources"]["kiln"]
+                .as_object_mut()
+                .unwrap()
+                .remove("x-ob-pull");
+        }
+        j.file(DOC, before.to_string());
+        let check = pull(&["--check"], 1);
+        check.says(&[
+            "stale",
+            "Every call through the binding as written is refused.",
+        ]);
+        assert!(!check.err.contains("--keep"), "{}", check.err);
+        let report = pull(&["--check", "-Fjson"], 1).json();
+        let source = &report["sources"][0];
+        let entry = &source["report"]["existing"][0];
+        assert_eq!(entry["binding"], "reading.kiln");
+        assert_eq!(entry["status"], "stale");
+        assert_eq!(&entry["proposal"], proposal);
+        assert!(
+            entry["notices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["code"] == "openbindings.openapi.response-media-unmatched")
+        );
+        assert!(source.get("kept").is_none());
+        assert!(source.get("missingTargets").is_none());
+        let refused = pull(&[keep], 3);
+        refused.says(&[
+            "cannot keep bindings/reading.kiln",
+            "OA31-105",
+            "nothing was written",
+            "openbindings.openapi.response-media-unmatched",
+            &format!("ob source pull {DOC} kiln {apply}"),
+        ]);
+        assert_eq!(j.obi(), before);
+    }
+    call(&j, "reading", &[], 3).says(&["response-media-unmatched", "refusal class: unusable"]);
+    pull(&[apply], 0);
+    assert!(j.obi()["sources"]["kiln"].get("x-ob-pull").is_none());
+    let repaired = pull(&["--check", "-Fjson"], 0).json();
+    assert_eq!(
+        repaired["sources"][0]["report"]["existing"],
+        json!([{"binding":"reading.kiln","status":"current"}])
+    );
+    let get = |accept| Wire::new("GET", "/reading", accept);
+    let reading = |media| Reply::new(200, "42").field("Content-Type", media);
+    host.expect(get(declared), reading(declared));
+    assert_eq!(call(&j, "reading", &[], 0).json(), 42);
+
+    host.expect(get(declared), reading(other_profile));
+    let mismatch = call(&j, "reading", &[], 1);
+    assert!(mismatch.out.is_empty());
+    mismatch.says(&[
+        "Only the media parameters differ.",
+        r#"To accept this response, keep "application/json; charset=utf-8" as the binding's responseMedia"#,
+    ]);
+    let mut broader = j.obi();
+    broader["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!(JSON);
+    j.file(DOC, broader.to_string());
+    let checked = pull(&["--check", "-Fjson"], 0).json();
+    assert_eq!(
+        checked["sources"][0]["report"]["existing"],
+        json!([{"binding":"reading.kiln","status":"current"}])
+    );
+    host.expect(get(JSON), reading(other_profile));
+    assert_eq!(call(&j, "reading", &[], 0).json(), 42);
     j.finish();
 }
 

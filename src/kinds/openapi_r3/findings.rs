@@ -44,8 +44,19 @@ pub(super) fn explain(
             explained.sentence = Some("have form members that take canonical Base64".into());
         }
         SourceFinding::Loss { .. } => {}
-        SourceFinding::Omission(loss) => {
-            if loss.reason_code().as_str() == Some("openbindings.openapi.binding-key-occupied") {
+        SourceFinding::BindingNotice(notice) => {
+            if notice.code().as_str() == Some("openbindings.openapi.response-media-unmatched") {
+                explained.unusable_binding = notice.message().as_str().map(str::to_owned);
+            }
+        }
+        SourceFinding::Omission(loss) => match loss.reason_code().as_str() {
+            Some("openbindings.openapi.webhook-excluded") => {
+                if let Some(name) = loss.details().and_then(webhook_name) {
+                    explained.sentence = Some("A webhook describes requests the API makes, which are not targets of the kind.".into());
+                    explained.omission_label = Some(name);
+                }
+            }
+            Some("openbindings.openapi.binding-key-occupied") => {
                 let details = loss.details();
                 let binding = details
                     .as_ref()
@@ -57,7 +68,8 @@ pub(super) fn explain(
                     "rename {binding} in your editor and pull again, or use --prefix to give the new binding its own key:\n    {command}"
                 ));
             }
-        }
+            _ => {}
+        },
         SourceFinding::UnmatchedBinding { key } => {
             explained.hints.push(format!("if the target moved, edit the path and method in the data of bindings/{} to name its new target, keeping its input mapping and public operation, then run {}", text::visible(key), hints.pull(" --check")));
         }
@@ -111,6 +123,15 @@ pub(super) fn explain(
         }
     }
     explained
+}
+
+fn webhook_name(details: JsonValue) -> Option<String> {
+    let target = details.get("target")?.as_str()?;
+    let name = target.strip_prefix("/webhooks/")?;
+    if name.contains('/') {
+        return None;
+    }
+    Some(name.replace("~1", "/").replace("~0", "~"))
 }
 
 fn readd(location: Option<&str>, check: bool, hints: &dyn SourceHints) -> Option<String> {

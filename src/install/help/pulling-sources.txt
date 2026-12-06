@@ -91,10 +91,11 @@ The record stays under the source's x-ob-pull/kept. --keep takes binding keys
 only. A shared named schema adapted by hand stays stale in --check while
 it differs from the source. Repeat --keep or preview with --dry-run.
 A current binding needs no record. For an unassessed binding, ob records the
-observation. --check says "kept, not assessed" on a match. A confirmed missing
-target gives exit 3. Other unmatched or missing bindings, invalid names and
---keep with --check give exit 2. Name a binding with only one of --keep,
---apply=<entry> or --add per run.
+observation. --check says "kept, not assessed" on a match. --keep exits 3 for
+a confirmed missing target or a binding through which the kind refuses every
+call. Take a repair with --apply=bindings/<key>. Other unmatched or missing
+bindings, invalid names and --keep with --check give exit 2. Use only one of
+--keep, --apply=<entry> or --add per binding in a run.
 
 Plain --apply leaves a kept binding in place even when its proposal
 changes. The report says left as kept and counts it in the closing line.
@@ -103,14 +104,13 @@ A writing pull also clears records for current or pruned bindings and
 for keys that no longer belong to the source. A check warns about a
 record whose binding no longer belongs to the source.
 
---check reports its findings without writing. Use -q for the exit status alone.
-The check exits 1 for a stale entry without a matching keep record, an
-unmatched entry in a complete pull, a binding with a confirmed missing target,
-or a conflict over what the source's bindings reach. A complete pull meets the
-prune requirements and has no unassessed entries. A keep record fails when the
-proposal or observation changes, even after an upgrade; review it before using
---keep again. Additions alone pass, so a document that binds only part of the
-source can pass the check.
+--check writes nothing. Use -q for the exit status alone. Exit 1 means a stale
+entry without a matching keep record, an unmatched entry in a complete pull,
+a confirmed missing target, a binding through which the kind refuses every
+call, or a conflict over what the source's bindings reach. A complete pull
+meets the prune requirements and has no unassessed entries. A changed proposal
+or observation fails its keep record. Review it before using --keep again, even
+after an upgrade. Additions alone pass, so you can bind only part of a source.
 
 An unassessed binding passes with a note when the puller reports that every
 part it judged is current (judgedPartsCurrent). For example, the OpenAPI kinds
