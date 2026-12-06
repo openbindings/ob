@@ -8,10 +8,44 @@
 
 use super::diagnosed::{self, CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Shown};
 use openbindings::{JsonRef, JsonValue, Pointer};
-use std::{cell::RefCell, future::Future, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    future::Future,
+    rc::Rc,
+    time::Duration,
+};
 
 tokio::task_local! {
     static CURRENT: Record;
+    static DISPATCHES: Rc<Cell<usize>>;
+}
+
+/// Requests handed to the transport for the operation, across attempts.
+#[derive(Default)]
+pub struct Dispatches(Rc<Cell<usize>>);
+
+impl Dispatches {
+    pub fn any(&self) -> bool {
+        self.0.get() != 0
+    }
+
+    pub fn observe<F: Future>(&self, call: F) -> impl Future<Output = F::Output> {
+        DISPATCHES.scope(self.0.clone(), call)
+    }
+}
+
+/// Count a request while its transport runs. Keep the count on cancellation
+/// unless the completed transport establishes that it sent nothing.
+pub fn dispatch_started() -> impl FnOnce(bool) {
+    let count = DISPATCHES.try_with(Rc::clone).ok();
+    if let Some(count) = &count {
+        count.set(count.get() + 1);
+    }
+    move |sent| {
+        if !sent && let Some(count) = count {
+            count.set(count.get() - 1);
+        }
+    }
 }
 
 /// Isolate one attempt's observations and masking, including nested delegate
@@ -206,6 +240,8 @@ pub struct Carried {
 /// sent no request, such as one refused first, has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Exchange {
+    /// The host policy that stopped this attempt before its next request.
+    pub stop_reason: Option<&'static str>,
     pub hops: Vec<Hop>,
     /// Method and masked path of the last dispatched request, for the failure line.
     pub request: Option<String>,
@@ -427,6 +463,10 @@ impl Exchange {
             let previous = exchange.hops.last()?;
             (previous.origin != origin).then(|| previous.origin.clone())
         })
+    }
+
+    pub fn stopped(reason: &'static str) {
+        CURRENT.with(|record| record.exchange.borrow_mut().stop_reason = Some(reason));
     }
 
     pub fn record(hop: Hop) {

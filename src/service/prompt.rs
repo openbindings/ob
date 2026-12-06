@@ -95,6 +95,17 @@ impl TerminalInput {
 pub(super) async fn terminal_chunk() -> Result<Vec<u8>> {
     TERMINAL.lock().await.next().await
 }
+/// Finish a visible prompt line if its read ends before the terminal echoes
+/// a newline. A hidden prompt already does this when it restores echo.
+struct OpenPrompt(bool);
+impl Drop for OpenPrompt {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = writeln!(crate::output::stderr());
+        }
+    }
+}
+
 pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
     // Concurrent calls, such as a delegate's queries, may each ask. Holding
     // the terminal from the question to its answer keeps every answer with
@@ -128,6 +139,7 @@ pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
         write!(err, "{question}")?;
         err.flush()?;
     }
+    let mut open = OpenPrompt(!hide && !question.ends_with('\n'));
     let mut line = vec![];
     loop {
         let mut chunk = reader.next().await?;
@@ -136,6 +148,7 @@ pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
         }
         let complete = chunk.is_empty() || chunk.contains(&b'\n');
         if let Some(n) = chunk.iter().position(|b| *b == b'\n') {
+            open.0 = false;
             reader.remaining = chunk.split_off(n + 1);
         }
         if line.len() + chunk.len() > openbindings::JsonLimits::default().max_bytes {

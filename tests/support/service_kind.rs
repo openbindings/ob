@@ -311,8 +311,13 @@ impl BindingInvoker for Fixture {
                     };
                     io.send(output(&count.to_string())).await?;
                 }
-                "wait" => std::future::pending::<()>().await,
+                "wait-before-dispatch" => std::future::pending::<()>().await,
+                "wait" => {
+                    crate::kinds::dispatch_started()(true);
+                    std::future::pending::<()>().await
+                }
                 "wait-after-output" => {
+                    crate::kinds::dispatch_started()(true);
                     io.send(output("1")).await?;
                     std::future::pending::<()>().await;
                 }
@@ -546,6 +551,7 @@ impl BindingInvoker for Fixture {
                 }
                 _ if matches!(self.0, KIND | RECORDED_KIND) => tasks(&r, io).await?,
                 _ => {
+                    crate::kinds::dispatch_started()(true);
                     while let Some(v) = io.next().await {
                         io.send(v).await?;
                     }

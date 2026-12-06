@@ -45,8 +45,10 @@ mod openapi_r3;
 mod provider;
 
 pub use diagnosed::{CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Shown, credential_parts};
+
 pub use exchange::{
-    Bound, CONNECT_FAILED, Carried, Exchange, Hop, Response, field_display, may_ask, observe_call,
+    Bound, CONNECT_FAILED, Carried, Dispatches, Exchange, Hop, Response, dispatch_started,
+    field_display, may_ask, observe_call,
 };
 pub use input::{InputMismatch, Takes};
 pub use openapi_r3::{checks_written_data, options as openapi_options};

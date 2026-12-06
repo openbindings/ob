@@ -146,7 +146,15 @@ impl Native {
         };
         let started = std::time::Instant::now();
         let outcome = match client {
-            Ok(client) => advanced::execute(&client, &request, cancellation).await,
+            Ok(client) => {
+                let dispatched = crate::kinds::dispatch_started();
+                let outcome = advanced::execute(&client, &request, cancellation).await;
+                dispatched(
+                    outcome.dispatch() == DispatchEvidence::Dispatched
+                        && outcome.host_error_detail() != Some(CONNECT_FAILED),
+                );
+                outcome
+            }
             Err(failure) => unsent(failure, &cancellation),
         };
         let bound = limits.reached(&outcome, started.elapsed());
@@ -327,6 +335,7 @@ fn hop(
 async fn confirm_redirect(previous: &str, origin: &str) -> Option<String> {
     let sent = format!("the earlier request to {previous} was already sent");
     if !Exchange::may_ask() || !prompt::interactive() {
+        Exchange::stopped("body-resend-needs-confirmation");
         return Some(format!(
             "redirect would resend the request body to {origin} and needs confirmation at a terminal; {sent}. Refresh the source if the publisher moved, or set server.baseUrl to the new base URL in context."
         ));
@@ -336,10 +345,16 @@ async fn confirm_redirect(previous: &str, origin: &str) -> Option<String> {
     );
     match service::confirm_call(&question).await {
         Ok(true) => None,
-        Ok(false) => Some(format!("redirect of the request body was declined; {sent}")),
-        Err(_) => Some(format!(
-            "could not read confirmation to redirect the request body; {sent}"
-        )),
+        Ok(false) => {
+            Exchange::stopped("body-resend-declined");
+            Some(format!("redirect of the request body was declined; {sent}"))
+        }
+        Err(_) => {
+            Exchange::stopped("body-resend-confirmation-unreadable");
+            Some(format!(
+                "could not read confirmation to redirect the request body; {sent}"
+            ))
+        }
     }
 }
 

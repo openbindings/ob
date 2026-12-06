@@ -75,13 +75,14 @@ and asks. --yes grants that approval even with --no-input.
 The clock pauses for a person answering a challenge, confirming execution
 or typing --context - at a terminal. A deadline reading the document
 means ob could not read it (exit 2). ob reports a wait for the context
-store lock. A deadline waiting for that lock means nothing was sent
-(ERR_CONTEXT_LOCKED, exit 2). Otherwise a deadline after the document
-read cancels the call (ERR_CANCELLED, exit 1 or 4 with --preflight).
+store lock. A deadline waiting for that lock gives ERR_CONTEXT_LOCKED.
+A call cancelled before dispatch exits 2 and says nothing was sent.
+After dispatch a deadline gives ERR_CANCELLED and exits 1. A deadline
+awaiting a preflight answer exits 4.
 
-On Unix, Ctrl-C (exit 130) and SIGTERM (exit 143) end an invocation with
-ERR_CANCELLED. ob says whether the call may have taken effect. Windows
-handles Ctrl-C and has no SIGTERM.
+Ctrl-C ends an invocation with ERR_CANCELLED. After dispatch it exits
+130. On Unix, SIGTERM also ends the invocation and exits 143 after
+dispatch.
 
 Without --timeout, ob sets no deadline for the whole call. Reading a
 document by URL has a 30-second limit. The call's deadline can shorten

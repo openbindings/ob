@@ -1168,7 +1168,7 @@ fn termination_before_dispatch_says_nothing_was_sent() {
     let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(143));
+    assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8(out.stdout).unwrap().ends_with(
         "{\"kind\":\"error\",\"binding\":\"listTasks.http\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n"
     ));
@@ -1203,13 +1203,14 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
         closed.out,
         "{\"kind\":\"input_closed\",\"binding\":\"b\"}\n{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"complete\"}\n"
     );
-    d.echo("echo", "fixture.echo", "");
-    // The call opened before the input proved unreadable: it may have taken effect.
+    d.echo("wait-before-dispatch", "fixture.echo", "");
+    // The input reader encounters malformed JSON before a request can leave.
     let invalid_stream = d.run(
         &["invoke", "echo", "echo", "--input", "-", "--frames"],
         "1 [",
     );
-    assert_eq!(invalid_stream.code, 1);
+    assert_eq!(invalid_stream.code, 2);
+    assert!(invalid_stream.err.contains("nothing was sent"));
     let frames: Vec<serde_json::Value> = invalid_stream
         .out
         .lines()
@@ -1803,7 +1804,9 @@ fn verification_occurs_on_the_side_that_actually_delivers_a_value() {
     d.run(&[&args[..], &["--input", "-"]].concat(), exact)
         .exact(0, &format!("{exact}\n"), "using binding b\n");
     d.echo("cancelled", "fixture.echo", "");
-    assert_eq!(d.run(&args, "").code, 1);
+    let cancelled = d.run(&args, "");
+    assert_eq!(cancelled.code, 2);
+    assert!(cancelled.err.contains("nothing was sent"));
     d.echo("preflight-cancelled", "fixture.echo", "");
     assert_eq!(d.run(&[&args[..], &["--preflight"]].concat(), "").code, 4);
 }
@@ -2539,7 +2542,7 @@ fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
         1,
         "",
         &format!(
-            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}hint: if the description has changed, ob source pull echo --check lists differences from the document\n",
+            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}hint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
             lines(13, "value")
         ),
     );
@@ -2610,7 +2613,7 @@ fn a_withheld_output_is_named_at_its_deepest_failing_location() {
         r#""output":{"anyOf":[{"type":"object","properties":{"satellites":{"type":"array","items":{"properties":{"orbit":{"properties":{"planet":{"type":"object"}}}}}}}},{"type":"string"}]}"#,
     );
     let galaxy = r#"{"satellites":[{"orbit":{"planet":null}}]}"#;
-    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: the value is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: if the description has changed, ob source pull echo --check lists differences from the document\n";
+    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: the value is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n";
     d.run(&["invoke", "echo", "echo", "--input", galaxy], "")
         .exact(1, "", failed);
     d.run(
@@ -2680,7 +2683,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&[], "").exact(
         1,
         "1\n",
-        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\nhint: if the description has changed, ob source pull echo --check lists differences from the document\n",
+        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
     );
 }
 /// The first value from -, a pipe or a device is read and checked before the
@@ -2735,11 +2738,16 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
         "1\n2\n3\n",
         "using binding b\n",
     );
+    d.echo(
+        "wait-before-dispatch",
+        "fixture.echo",
+        r#""input":{"type":"integer"}"#,
+    );
     let later = echo(&["--input", "-"], &format!("{spaces}1 {{x"));
-    assert_eq!(later.code, 1);
+    assert_eq!(later.code, 2);
     assert_eq!(
         later.err,
-        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 30003; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
+        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 30003; ob cancelled the call; nothing was sent (ERR_CANCELLED)\n"
     );
     // A value too long for one read is found whole.
     let long = format!("\"{}\"", "x".repeat(30_000));
@@ -2757,9 +2765,9 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
         .unwrap();
     let held = child.stdin.take();
     Run::from_output(child.wait_with_output().unwrap()).exact(
-        1,
+        2,
         "",
-        "error: the 1s deadline for the call passed (ERR_CANCELLED)\n",
+        "error: the 1s deadline for the call passed; nothing was sent (ERR_CANCELLED)\n",
     );
     drop(held);
     // Before the binding is asked what it needs: the value's failure is the
@@ -3331,7 +3339,10 @@ fn a_queue_explains_its_failure_and_sets_aside_an_expired_lease() {
         report["diagnostic"],
         serde_json::json!({"kind":"fixture.queue","queue":"inbox"})
     );
-    assert_eq!(report["message"], "The inbox is closed.");
+    assert_eq!(
+        report["message"],
+        "b could not reach its service: The inbox is closed."
+    );
     assert_eq!(report["mayHaveTakenEffect"], false);
 
     // The challenge can supply its constant once the expired lease is set aside.

@@ -96,13 +96,14 @@ Exit status:
   1    call failed and may have taken effect, or no document is
        published at the origin given
   2    nothing sent: bad arguments, an unreadable document or input,
-       no usable binding, or a service the binding could not reach
+       no usable binding, a service the binding could not reach, or a
+       cancellation before dispatch
   3    refused: the document or initial input failed a check, a
        binding choice or approval is needed, or the binding refused
        the call or needs context
   4    with --preflight, the binding could not answer
-  130  cancelled (Ctrl-C)
-  143  cancelled by SIGTERM (Unix)
+  130  cancelled after dispatch (Ctrl-C)
+  143  cancelled after dispatch by SIGTERM (Unix)
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_context() -> Command {
