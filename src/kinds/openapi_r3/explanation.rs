@@ -104,7 +104,7 @@ pub(super) fn explain<T: Transport>(
 }
 
 fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) {
-    explanation.request_unauthorized = true;
+    explanation.request_rejected = Some("needs credentials after the service answered 401");
     let facts = Exchange::response_facts();
     let fields = explanation
         .diagnostic

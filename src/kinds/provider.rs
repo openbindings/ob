@@ -114,8 +114,8 @@ pub struct Explanation {
     pub hints: Vec<String>,
     pub unreached: bool,
     pub service_answered: bool,
-    /// The kind established that this attempt's request was rejected.
-    pub request_unauthorized: bool,
+    /// The kind's words for a challenge after a request it established was rejected.
+    pub request_rejected: Option<&'static str>,
     pub rejected: Option<Rejected>,
     pub note: Option<String>,
     /// Kind-specific facts. The provider labels these with its kind.

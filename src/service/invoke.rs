@@ -767,7 +767,7 @@ async fn execute(
                 let carrier = call.provider.carrier(&error);
                 let challenge = error.context_required().filter(|_| carrier.is_none());
                 if let Some(challenge) = challenge {
-                    if explanation.request_unauthorized {
+                    if explanation.request_rejected.is_some() {
                         call.deadline.dispatches.rejected_last();
                         call.deadline
                             .reprompt_diagnostic
@@ -1479,13 +1479,13 @@ impl Call<'_> {
     /// The ob context set command that stores what the source needs; it
     /// replaces the stored object, so it says what that object lacks and
     /// holds beside the challenge.
-    fn set_stores(&self, replaced: Option<Replaced>, unauthorized: bool) -> String {
+    fn set_stores(&self, replaced: Option<Replaced>, after_rejection: bool) -> String {
         let set = format!(
             "ob context set {} {} -",
             copyable(self.opts.doc),
             text::shell(self.binding.source_key())
         );
-        if unauthorized && let Some(stored) = self.stored.get() {
+        if after_rejection && let Some(stored) = self.stored.get() {
             let names: Vec<_> = context::members(stored)
                 .into_iter()
                 .map(|(name, _)| quoted(&name))
@@ -1745,7 +1745,7 @@ impl Call<'_> {
         ch: &ContextChallenge,
         context: Option<&Context>,
         rejected: Option<String>,
-        unauthorized: bool,
+        rejection: Option<&str>,
     ) -> Error {
         let provided = context.is_some();
         let hint = match self.provider.origin() {
@@ -1766,15 +1766,15 @@ impl Call<'_> {
                 let supply = match self.one_call() {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-                    None if !unauthorized && rejected.is_none() && self.choice_only(ch) => {
+                    None if rejection.is_none() && rejected.is_none() && self.choice_only(ch) => {
                         format!("{} stores the choice", self.choice_set())
                     }
-                    None => self.set_stores(replaced, unauthorized),
+                    None => self.set_stores(replaced, rejection.is_some()),
                 };
                 // Preflight answers from the context the call would get, so
                 // after the service rejected it, preflight finds nothing
                 // missing: the detail line says what to replace instead.
-                if unauthorized || rejected.is_some() {
+                if rejection.is_some() || rejected.is_some() {
                     supply
                 } else {
                     let no_input = if self.opts.no_input {
@@ -1789,9 +1789,9 @@ impl Call<'_> {
                 }
             }
         };
-        let message = if unauthorized && !provided {
+        let message = if let Some(reason) = rejection.filter(|_| !provided) {
             format!(
-                "{} needs credentials after the service answered 401: {}",
+                "{} {reason}: {}",
                 text::visible(self.binding.key()),
                 text::visible(
                     ch.message()
@@ -1881,7 +1881,7 @@ impl Call<'_> {
         explanation: Option<&kinds::Explanation>,
         held: &mut Held,
     ) -> Result<Context> {
-        let unauthorized = explanation.is_some_and(|e| e.request_unauthorized);
+        let rejection = explanation.and_then(|e| e.request_rejected);
         let rejected = match explanation.and_then(|e| e.rejected.as_ref()) {
             Some(Rejected { said, held: places }) => {
                 held.withhold(places)?;
@@ -1898,7 +1898,7 @@ impl Call<'_> {
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {
-                let mut err = self.missing(ch, context, rejected, unauthorized);
+                let mut err = self.missing(ch, context, rejected, rejection);
                 err.details.insert(0, changes(&place));
                 return Err(err);
             }
@@ -1906,10 +1906,10 @@ impl Call<'_> {
             Unasked::Lacking => false,
         };
         if !self.opts.may_ask() {
-            return Err(self.missing(ch, context, rejected, unauthorized));
+            return Err(self.missing(ch, context, rejected, rejection));
         }
         if self.asked.get() >= ASKS {
-            let mut err = self.missing(ch, context, rejected, unauthorized);
+            let mut err = self.missing(ch, context, rejected, rejection);
             err.details.push(format!(
                 "ob asked {ASKS} times in this call and asks no more"
             ));
@@ -1950,7 +1950,7 @@ impl Call<'_> {
             // No value was given: nothing is sent or stored, and the call
             // stops with the challenge and how to supply it.
             Err(unanswered) if unanswered.code == prompt::UNANSWERED => {
-                let mut err = self.missing(ch, context, rejected, unauthorized);
+                let mut err = self.missing(ch, context, rejected, rejection);
                 err.details.insert(0, unanswered.message);
                 return Err(err);
             }
