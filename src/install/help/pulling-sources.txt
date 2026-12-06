@@ -42,9 +42,9 @@ What pull writes, and what it leaves to you:
     output may fail), dangerous (a caller may fail depending on how it was
     written, or the kind cannot classify the change) or non-breaking.
     --apply=<entry> applies the named one. Plain --apply leaves kept bindings
-    and source entries in place whatever their class. It also leaves proposals
-    on an operation others rely on if they are breaking or dangerous, remove
-    its input or output, or are incompatible under ob compat's profile.
+    and source entries in place. It holds a proposal carrying the input or
+    output of an operation others rely on if it is breaking or dangerous,
+    removes that slot, or is incompatible under ob compat's profile.
     Others rely on it, as its row says (affected, in JSON), when other bindings
     carry its calls, a dependency or alias names it, or no binding through
     this source carries its calls. Only --apply=<entry> applies these, alone

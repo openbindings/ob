@@ -403,7 +403,7 @@ fn rename_hint(
         (false, false) => format!("{pull}{add} and, {when}, {pull} --prune"),
     };
     format!(
-        "the source may have renamed {old} to {new}. If so, in your editor {edit}add {new} to the aliases of {old}, then run {finish}. An alias means others may rely on the operation, so pull holds breaking and dangerous proposals for it unless you take one with --apply=<entry>."
+        "the source may have renamed {old} to {new}. If so, in your editor {edit}add {new} to the aliases of {old}, then run {finish}. An alias means others may rely on the operation. Plain --apply holds breaking or dangerous proposals that carry its input or output. Take one with --apply=<entry>."
     )
 }
 

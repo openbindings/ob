@@ -93,8 +93,8 @@ it held. Keeping an operation's old key among its aliases lets callers
 that know the old name still find it, and, for an operation a pull wrote,
 lets a later pull still match it when the source moves its target, where
 the source's kind matches operations by name. An alias means others may rely
-on the operation, so pull holds breaking and dangerous proposals for it
-unless you take one with --apply=<entry>. For a built-in OpenAPI kind,
+on the operation. Plain --apply holds breaking or dangerous proposals that
+carry its input or output. Take one with --apply=<entry>. For OpenAPI,
 pull can follow a renamed schema through the references that
 already point to it. See 'ob help pulling-sources'.
 
