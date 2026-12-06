@@ -127,7 +127,7 @@ and is not kept.
 
 ### Changed
 
-- OpenAPI invocation and preflight prepare the selected operation. Pull still checks the full description.
+- The built-in OpenAPI kinds adopt the round 7 adapter and client (openapi#51 and #52, openapi-client#109). Invocation and preflight prepare the selected operation. Pull still checks the full description.
 
 - Source commands look up the stored context record before hashing the source data. Checking a large embedded description skips that hash when there is no record for the document and source.
 
@@ -139,7 +139,7 @@ and is not kept.
 
 - An OpenAPI response media mismatch now explains which selector accepts a declared representation, when removing the selector preserves the output, or when the service returned a type its description did not declare.
 
-- The built-in OpenAPI kinds use the round 6 SDK, adapter and client
+- The built-in OpenAPI kinds include the round 6 SDK, adapter and client fixes
   (sdk#138, openapi#49 and #50, and openapi-client#108). Pull judges authored
   request media and explains its choice among successful response media. A single
   OA31-025 warning lists excluded webhooks by name, with the usual text
