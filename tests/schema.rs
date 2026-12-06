@@ -1210,8 +1210,9 @@ mod http {
 #[cfg(unix)]
 #[test]
 fn interrupting_bundle_returns_the_shells_cancelled_status_and_no_document() {
-    use std::os::unix::process::ExitStatusExt;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ob"));
+    command
         .env(
             "OB_CONFIG_DIR",
             std::env::temp_dir().join(format!("ob-test-config-{}", std::process::id())),
@@ -1219,9 +1220,17 @@ fn interrupting_bundle_returns_the_shells_cancelled_status_and_no_document() {
         .args(["bundle", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    // A run in the background starts its commands ignoring Ctrl-C, which ob
+    // leaves as it is, as under nohup; this case is about the default.
+    // SAFETY: signal is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     stdin
         .write_all(br#"{"openbindings":"0.2.0","operations":{"pending":"#)
