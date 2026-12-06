@@ -24,12 +24,19 @@ tokio::task_local! {
 #[derive(Default)]
 pub struct Dispatches(Rc<DispatchState>);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InFlight {
+    pub origin: String,
+    pub request: MaskedRequest,
+    pub repeat_hint: Option<&'static str>,
+}
+
 #[derive(Default)]
 struct DispatchState {
     count: Cell<usize>,
     effects: Cell<usize>,
     last_may_have_taken_effect: Cell<bool>,
-    in_flight: RefCell<Option<(String, MaskedRequest)>>,
+    in_flight: RefCell<Option<InFlight>>,
 }
 
 impl Dispatches {
@@ -47,7 +54,7 @@ impl Dispatches {
         }
     }
 
-    pub fn in_flight(&self) -> Option<(String, MaskedRequest)> {
+    pub fn in_flight(&self) -> Option<InFlight> {
         self.0.in_flight.borrow().clone()
     }
 
@@ -64,6 +71,7 @@ pub fn dispatch_started(
     path: &str,
     credentials: &str,
     safe: bool,
+    repeat_hint: Option<&'static str>,
 ) -> impl FnOnce(bool) + use<> {
     let state = DISPATCHES.try_with(Rc::clone).ok();
     if let Some(state) = &state {
@@ -71,7 +79,11 @@ pub fn dispatch_started(
         state.effects.set(state.effects.get() + usize::from(!safe));
         state.last_may_have_taken_effect.set(!safe);
         let request = Exchange::masked_request(method, path, credentials);
-        state.in_flight.replace(Some((origin.to_owned(), request)));
+        state.in_flight.replace(Some(InFlight {
+            origin: origin.to_owned(),
+            request,
+            repeat_hint,
+        }));
     }
     move |sent| {
         if let Some(state) = state {
@@ -773,17 +785,18 @@ mod tests {
         dispatches
             .observe(async {
                 let start =
-                    || dispatch_started("https://service.test", "POST", "/items", "", false);
+                    || dispatch_started("https://service.test", "POST", "/items", "", false, None);
                 let finish = start();
                 assert_eq!(
                     dispatches.in_flight(),
-                    Some((
-                        "https://service.test".into(),
-                        MaskedRequest {
+                    Some(InFlight {
+                        origin: "https://service.test".into(),
+                        request: MaskedRequest {
                             full: "POST /items".into(),
                             preview: None
-                        }
-                    ))
+                        },
+                        repeat_hint: None,
+                    })
                 );
                 finish(false);
                 assert!(!dispatches.any());
@@ -796,7 +809,8 @@ mod tests {
                 assert!(!dispatches.may_have_taken_effect());
 
                 start()(true);
-                let safe = dispatch_started("https://service.test", "GET", "/items", "", true);
+                let safe =
+                    dispatch_started("https://service.test", "GET", "/items", "", true, None);
                 assert!(dispatches.any());
                 assert!(dispatches.may_have_taken_effect());
                 safe(true);

@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- OpenAPI transport failures and in-flight deadlines give a next step for the request method. A deadline also names --timeout.
+
 - OpenAPI help shows how to select the top-level servers from the embedded description.
 
 - `ob invoke -F json` reports an unexpected empty OpenAPI success in a versioned note on standard error.

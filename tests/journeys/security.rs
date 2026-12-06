@@ -430,7 +430,10 @@ fn elect_servers() {
     single["sources"]["kiln"]["data"]["document"]["servers"] = json!([spec["servers"][0]]);
     j.file(DOC, single.to_string());
     let source = j.run(&["show", DOC, "sources/kiln", "-Fjson"], 0).json();
-    assert_eq!(source["data"]["document"]["servers"], json!([spec["servers"][0]]));
+    assert_eq!(
+        source["data"]["document"]["servers"],
+        json!([spec["servers"][0]])
+    );
     let shown = j.run(&["show", DOC, "sources/kiln"], 0);
     assert!(
         shown.out.contains("variables") && shown.out.contains("red"),

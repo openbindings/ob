@@ -157,10 +157,17 @@ fn transport_hint(
     explanation: &mut Explanation,
 ) {
     let hint = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
-        Some("request dispatch failed") => Some("no usable response arrived and the request may have reached the service. An idempotent method can be sent again. Otherwise check the service's state first (RFC 9110 §9.2.2)".into()),
-        Some("response body delivery failed") if Exchange::response_facts().safe_method => Some("the status arrived and reading the content failed. A safe read can be repeated".into()),
-        Some("response body delivery failed") => Some("the status arrived and reading the content failed, so the operation may have taken effect. A safe read can be repeated".into()),
-        Some("connection refused") if exchange.hops.len() == 1 && exchange.hops[0].proxy.is_none() => {
+        Some("request dispatch failed") => Some(format!(
+            "no usable response arrived. {}",
+            Exchange::response_facts().repeat_hint
+        )),
+        Some("response body delivery failed") => Some(format!(
+            "the status arrived and reading the content failed. {}",
+            Exchange::response_facts().repeat_hint
+        )),
+        Some("connection refused")
+            if exchange.hops.len() == 1 && exchange.hops[0].proxy.is_none() =>
+        {
             hints.and_then(CallHints::supplied_destination)
         }
         _ => None,

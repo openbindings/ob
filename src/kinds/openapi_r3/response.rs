@@ -9,7 +9,7 @@ pub(in crate::kinds) struct ResponseFacts {
     pub(super) media_type: Option<String>,
     pub(super) unauthorized: Option<Unauthorized>,
     pub(super) authenticate: Vec<String>,
-    pub(super) safe_method: bool,
+    pub(super) repeat_hint: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +41,7 @@ pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
         authenticate: authenticate(outcome)
             .map(|value| shown(&String::from_utf8_lossy(value)))
             .collect(),
-        safe_method: safe_method(request.method().as_str()),
+        repeat_hint: repeat_hint(request.method().as_str()),
         media_type,
         empty_note: empty_note(request, outcome),
         insufficient_scope: (outcome.status() == Some(403)
@@ -85,6 +85,17 @@ fn unauthorized(outcome: &Outcome) -> Option<Unauthorized> {
 
 pub fn safe_method(method: &str) -> bool {
     matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE")
+}
+
+/// Advice about repeating one request (RFC 9110 §9.2.1 and §9.2.2).
+pub fn repeat_hint(method: &str) -> &'static str {
+    if safe_method(method) {
+        "The request asked for no change and can be sent again."
+    } else if matches!(method, "PUT" | "DELETE") {
+        "The request may have taken effect. Sending it again has the same intended effect as sending it once."
+    } else {
+        "The request may have taken effect. Check the service's state before sending it again."
+    }
 }
 
 fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<EmptyNote> {

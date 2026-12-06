@@ -158,9 +158,8 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     host.expect(wire(), Reply::disconnect());
     let dropped = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
     dropped.says(&[
-        "no usable response arrived and the request may have reached the service",
-        "An idempotent method can be sent again",
-        "check the service's state first (RFC 9110 §9.2.2)",
+        "no usable response arrived",
+        "The request asked for no change and can be sent again.",
     ]);
     let error: serde_json::Value =
         serde_json::from_str(dropped.err.lines().last().unwrap()).unwrap();
@@ -181,7 +180,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     let cut = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
     cut.says(&[
         "the status arrived and reading the content failed",
-        "A safe read can be repeated",
+        "The request asked for no change and can be sent again.",
     ]);
     assert!(!cut.err.contains("may have taken effect"));
     let error: serde_json::Value = serde_json::from_str(cut.err.lines().last().unwrap()).unwrap();
@@ -475,7 +474,43 @@ fn respond_to_a_call() {
     assert_eq!(error["diagnostic"]["request"], "GET /kiln?label=<masked>");
     assert_eq!(error["mayHaveTakenEffect"], false);
     assert!(!timed.err.contains("may have taken effect"));
-    timed.says(&["nothing took effect"]);
+    timed.says(&[
+        "nothing took effect",
+        "a longer --timeout",
+        "The request asked for no change and can be sent again.",
+    ]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for uncertain requests"]
+fn repeat_advice_follows_the_request_method() {
+    let j = Journey::new("explain repeating an uncertain call", 1);
+    let host = &j.servers[0];
+    let methods = ["put", "delete", "post", "patch"];
+    let paths: serde_json::Map<_, _> = methods
+        .iter()
+        .map(|m| (format!("/{m}"), json!({(*m):empty(m)})))
+        .collect();
+    add(&j, &api("3.1.1", &host.url, paths.into()));
+    for method in methods {
+        for reply in [
+            Reply::disconnect(),
+            Reply::new(200, "x").advertised_length(12),
+        ] {
+            host.expect(
+                Wire::new(method.to_uppercase().as_str(), format!("/{method}"), "*/*"),
+                reply,
+            );
+            let result = call(&j, method, &[], 1);
+            result.says(&["may have taken effect"]);
+            if matches!(method, "put" | "delete") {
+                result.says(&["the same intended effect as sending it once"]);
+            } else {
+                result.says(&["Check the service's state before sending it again"]);
+            }
+        }
+    }
     j.finish();
 }
 

@@ -211,7 +211,7 @@ pub(super) fn run(
                     };
                     let mut error = Error::new(status, "ERR_CANCELLED", message);
                     error.report.diagnostic = deadline.reprompt_diagnostic.take();
-                    deadline.describe_in_flight(&mut error);
+                    deadline.describe_in_flight(&mut error, false);
                     Err(error)
                 }
                 _ = deadline.passed() => {
@@ -494,7 +494,7 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
         "ERR_CANCELLED",
         format!("the {given}deadline for the call passed{effect}"),
     );
-    deadline.describe_in_flight(&mut error);
+    deadline.describe_in_flight(&mut error, true);
     error
 }
 fn context_locked(deadline: &Deadline, given: &str) -> Error {
@@ -572,18 +572,26 @@ struct Deadline {
     dispatches: kinds::Dispatches,
 }
 impl Deadline {
-    fn describe_in_flight(&self, error: &mut Error) {
-        if let (Some(kind), Some((origin, request))) =
-            (self.kind.borrow().as_ref(), self.dispatches.in_flight())
-        {
+    fn describe_in_flight(&self, error: &mut Error, timed_out: bool) {
+        let kind = self.kind.borrow();
+        let (Some(kind), Some(flight)) = (kind.as_ref(), self.dispatches.in_flight()) else {
+            return;
+        };
+        let origin = flight.origin;
+        let request = flight.request;
+        error
+            .details
+            .push(format!("{} to {origin}", request.line()));
+        error.report.diagnostic = Some(serde_json::Map::from_iter([
+            ("kind".into(), kind.clone().into()),
+            ("origin".into(), origin.into()),
+            ("request".into(), request.full.into()),
+        ]));
+        if timed_out {
             error
-                .details
-                .push(format!("{} to {origin}", request.line()));
-            error.report.diagnostic = Some(serde_json::Map::from_iter([
-                ("kind".into(), kind.clone().into()),
-                ("origin".into(), origin.into()),
-                ("request".into(), request.full.into()),
-            ]));
+                .hints
+                .push("a longer --timeout gives the service more time".into());
+            error.hints.extend(flight.repeat_hint.map(str::to_owned));
         }
     }
 
@@ -2745,7 +2753,7 @@ mod tests {
         runtime().ok().unwrap().block_on(INVOKE_DEADLINE.scope(
             deadline.clone(),
             deadline.dispatches.observe(async {
-                let sent = kinds::dispatch_started("fixture", "write", "/value", "", false);
+                let sent = kinds::dispatch_started("fixture", "write", "/value", "", false, None);
                 sent(true);
                 let error = lock_time_left().unwrap_err();
                 assert_eq!(error.code, "ERR_CONTEXT_LOCKED");

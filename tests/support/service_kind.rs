@@ -313,15 +313,25 @@ impl BindingInvoker for Fixture {
                 }
                 "wait-before-dispatch" => std::future::pending::<()>().await,
                 "wait" => {
-                    crate::kinds::dispatch_started("https://service.test", "POST", "/", "", false)(
-                        true,
-                    );
+                    crate::kinds::dispatch_started(
+                        "https://service.test",
+                        "POST",
+                        "/",
+                        "",
+                        false,
+                        None,
+                    )(true);
                     std::future::pending::<()>().await
                 }
                 "wait-after-output" => {
-                    crate::kinds::dispatch_started("https://service.test", "POST", "/", "", false)(
-                        true,
-                    );
+                    crate::kinds::dispatch_started(
+                        "https://service.test",
+                        "POST",
+                        "/",
+                        "",
+                        false,
+                        None,
+                    )(true);
                     io.send(output("1")).await?;
                     std::future::pending::<()>().await;
                 }
@@ -555,9 +565,14 @@ impl BindingInvoker for Fixture {
                 }
                 _ if matches!(self.0, KIND | RECORDED_KIND) => tasks(&r, io).await?,
                 _ => {
-                    crate::kinds::dispatch_started("https://service.test", "POST", "/", "", false)(
-                        true,
-                    );
+                    crate::kinds::dispatch_started(
+                        "https://service.test",
+                        "POST",
+                        "/",
+                        "",
+                        false,
+                        None,
+                    )(true);
                     while let Some(v) = io.next().await {
                         io.send(v).await?;
                     }
