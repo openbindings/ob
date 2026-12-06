@@ -157,7 +157,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         report["message"]
             .as_str()
             .unwrap()
-            .contains("connection or TLS")
+            .contains("connection refused")
     );
     j.finish();
 }

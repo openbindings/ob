@@ -863,8 +863,7 @@ fn kept_schema_follows_the_proposed_name_and_reports_an_ambiguous_one() {
     ambiguous["operations"]["B"]["output"] = json!({"$ref":"#/schemas/Other"});
     ambiguous["operations"]["C"] = ambiguous["operations"]["B"].clone();
     ambiguous["operations"]["C"]["output"] = json!({"$ref":"#/schemas/S"});
-    ambiguous["bindings"]["C.api"] =
-        json!({"operation":"C","source":"api","data":{"path":"/c","method":"get","input":{}}});
+    ambiguous["bindings"]["C.api"] = json!({"operation":"C","source":"api","data":{"path":"/c","method":"get","responseMedia":"application/json","input":{}}});
     let api = &mut ambiguous["sources"]["api"]["data"]["document"];
     api["paths"]["/c"] = api["paths"]["/b"].clone();
     api["paths"]["/c"]["get"]["operationId"] = json!("C");
