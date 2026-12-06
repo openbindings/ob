@@ -16,6 +16,22 @@ and is not kept.
 
 ### Added
 
+- The OpenAPI kinds explain a 403 Bearer challenge with
+  `error="insufficient_scope"` and name the operation's declared scopes for
+  the selected alternative.
+
+- The OpenAPI kinds name the status when a successful call yields no value
+  and its empty response is unexpected for that status.
+
+- Invoke's JSON error report carries the challenge, whether supplied context
+  was rejected, located value-check problems, candidate bindings and a
+  suggested name when available. The OpenAPI diagnostic identifies the request
+  deadline, the content's media type and the schemes of rejected credentials.
+
+- `ob validate --kinds` warns at each OpenAPI output map entry that names a
+  header the response view always omits. The warning preserves the binding's
+  verdict.
+
 - Pull and `--check` show the source's notices for each existing entry in
   text and JSON. The built-in OpenAPI kinds report when the source marks a
   binding's operation deprecated.
@@ -98,6 +114,13 @@ and is not kept.
   name kind changes and server changes the built-in OpenAPI kinds can compare.
 - Source help shows a CI drift check and explains partial pull reports and
   which changes to a relied-on operation plain `--apply` holds.
+- Invoke and preflight say when the kind narrows a stored security choice
+  for an operation. The context help explains how a stored choice and an explicit
+  choice apply.
+
+- Browser sign-in uses the command in `BROWSER`. A `%s` argument placeholder
+  takes the URL. Without one, ob appends the URL. If the command fails, ob
+  uses the platform opener.
 
 - The built-in OpenAPI kinds take the round 5 adapter and client fixes
   (openapi#46, openapi-client#106 and #107). Pull writes `responseMedia` for
@@ -310,9 +333,10 @@ and is not kept.
   kinds explain a redirect that stops before resending a body and a connection
   that drops before a response. Output checks and rejected credentials include
   the masked request, origin, status and cross-origin redirect when available.
-- A withheld output suggests comparing the live description. An unusable
-  OpenAPI member map suggests checking the binding, and an unreachable
-  destination suggests setting context for the source.
+- A withheld output suggests comparing the live description with the recorded
+  location passed to both `--from` and `--location`. An unusable OpenAPI
+  member map suggests checking the binding, and an unreachable destination
+  suggests setting context for the source.
 - On a tie between failing `oneOf` alternatives, ob prefers a matching
   `const` or single-value `enum` property. Credential prompts preserve
   paragraph breaks and punctuation. A context dry run says “would store”.

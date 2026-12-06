@@ -163,6 +163,7 @@ impl Native {
             &request,
             &url,
             hop(&request, origin, &outcome, bound, proxy),
+            &outcome,
         );
         outcome
     }
@@ -188,9 +189,10 @@ impl Transport for Native {
 /// string under it is one, keyed by origin and scheme.
 const CREDENTIALS: &str = "/credentials";
 
-fn record_request(request: &PreparedRequest, url: &Url, hop: Hop) {
+fn record_request(request: &PreparedRequest, url: &Url, hop: Hop, outcome: &Outcome) {
     let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
     Exchange::record_request(hop, request.method().as_str(), path, CREDENTIALS);
+    crate::kinds::observe_openapi_response(request, outcome);
 }
 
 /// Note what a request carries that no diagnostics ob shows may repeat:
@@ -569,7 +571,12 @@ mod tests {
                         },
                     )
                     .await;
-                record_request(&request, &url, hop(&request, origin, &outcome, None, None));
+                record_request(
+                    &request,
+                    &url,
+                    hop(&request, origin, &outcome, None, None),
+                    &outcome,
+                );
                 outcome
             })
         }
@@ -634,6 +641,7 @@ mod tests {
                 }
                 let why = provider.explain(
                     crate::kinds::CallEnd::Invocation {
+                        completed_without_output: false,
                         error: error.as_ref(),
                         control: &observed,
                     },
@@ -738,7 +746,7 @@ mod tests {
             while let Some(event) = output.next().await {
                 if let openbindings_invocation::OutputEvent::Error(e) = event { error = Some(e); }
             }
-            provider.explain(crate::kinds::CallEnd::Invocation {error: error.as_ref(), control: &observed}, None)
+            provider.explain(crate::kinds::CallEnd::Invocation {completed_without_output: false, error: error.as_ref(), control: &observed}, None)
         })
         .await;
         assert_eq!(

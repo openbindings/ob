@@ -48,7 +48,7 @@ pub(super) fn registry() -> Registry {
         if origin == "built-in" {
             provider = provider
                 .with_explanation(std::rc::Rc::new(move |end, hints| {
-                    let CallEnd::Invocation { error, control } = end else {
+                    let CallEnd::Invocation { error, control, .. } = end else {
                         return Explanation::default();
                     };
                     let unmatched = error.is_some_and(|e| e.code() == "fixture.status");

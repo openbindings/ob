@@ -656,6 +656,7 @@ fn select<'a>(
         stored: Default::default(),
         candidates: Default::default(),
         replaced: Default::default(),
+        narrowed: Default::default(),
         asked: Default::default(),
         looked_elsewhere: Default::default(),
     })
@@ -707,7 +708,7 @@ async fn execute(
                     call,
                     context: context.as_ref(),
                 };
-                let outcome = crate::install::answer::run(
+                let (outcome, outputs) = crate::install::answer::run(
                     answer,
                     call.deadline.dispatches.observe(drive(
                         invocation,
@@ -719,6 +720,7 @@ async fn execute(
                 )
                 .await?;
                 let end = kinds::CallEnd::Invocation {
+                    completed_without_output: outcome.is_none() && outputs == 0,
                     error: outcome.as_ref(),
                     control: &observed,
                 };
@@ -744,6 +746,8 @@ async fn execute(
                     let next = call.acquire(&challenge, context.as_ref(), rejected, &mut held);
                     context = Some(next.await.map_err(|mut e| {
                         if e.code == error.code() {
+                            e.report.context_rejected = context.is_some();
+                            e.report.challenge = Some(challenge.value().value().clone());
                             e.report.diagnostic = explanation.diagnostic;
                             e.hints.extend(explanation.hints);
                             e.details.extend(
@@ -778,7 +782,7 @@ async fn execute(
                         err.hints.extend(input_hint(opts, op));
                     }
                     if unsent {
-                        err.hints.extend(call.other_bindings(op, registry));
+                        call.other_bindings(op, registry, &mut err);
                     }
                     return Err(err);
                 }
@@ -852,8 +856,9 @@ fn named_bindings(registry: &Registry, op: &Operation, opts: &Options<'_>) -> Re
                     ),
                 );
                 let through: Vec<Binding> = through.into_iter().cloned().collect();
+                err.report.candidates = through.iter().map(|b| b.key().to_owned()).collect();
                 if opts.frames {
-                    let keys: Vec<_> = through.iter().map(Binding::key).collect();
+                    let keys = &err.report.candidates;
                     err.frame.data = Some(
                         JsonValue::from_serializable(&std::collections::BTreeMap::from([(
                             "candidates",
@@ -906,7 +911,7 @@ fn selection_error(
                 err.message.push_str(&format!("; {key} has no bindings"));
                 err.hints = crate::compare::bind(opts.doc, &[op.key()]);
             } else {
-                err.hints = next_calls(registry, op, &all, opts, named);
+                next_calls(&mut err, registry, op, &all, opts, named);
             }
             return err;
         }
@@ -924,6 +929,7 @@ fn selection_error(
             }
         }
         if let Some(key) = crate::names::closest(name, names) {
+            err.report.suggestion = Some(key.to_owned());
             err.hints
                 .push(format!("did you mean {}?", text::visible(key)));
         } else if all.is_empty() {
@@ -931,6 +937,7 @@ fn selection_error(
             err.hints = crate::compare::bind(opts.doc, &[op.key()]);
         } else {
             // With no close match, the error lists what there is to name.
+            err.report.candidates = all.iter().map(|b| b.key().to_owned()).collect();
             err.details = binding_rows(registry, &all);
         }
         return err;
@@ -984,11 +991,11 @@ fn selection_error(
         };
         let mut err = Error::new(NO_BINDING, code, message);
         err.details = details;
-        err.hints = if all.is_empty() {
-            crate::compare::bind(opts.doc, &[op.key()])
+        if all.is_empty() {
+            err.hints = crate::compare::bind(opts.doc, &[op.key()]);
         } else {
-            next_calls(registry, op, &all, opts, named)
-        };
+            next_calls(&mut err, registry, op, &all, opts, named);
+        }
         return err;
     }
     let candidates: Vec<_> = all
@@ -1003,6 +1010,7 @@ fn selection_error(
             candidates.len()
         ),
     );
+    err.report.candidates = candidates.iter().map(|b| b.key().to_owned()).collect();
     err.details = binding_rows(registry, &candidates);
     err.hints = candidates.iter().map(|b| opts.retry(b)).collect();
     err
@@ -1011,25 +1019,28 @@ fn selection_error(
 /// again through each of the operation's bindings it can invoke (STYLE S6),
 /// or, with none, ob kind, which lists what it can.
 fn next_calls(
+    err: &mut Error,
     registry: &Registry,
     op: &Operation,
     all: &[Binding],
     opts: &Options<'_>,
     named: &[String],
-) -> Vec<String> {
+) {
     let named: Vec<_> = named
         .iter()
         .filter_map(|name| op.document().binding(name))
         .collect();
-    let calls: Vec<_> = all
+    for b in all
         .iter()
         .filter(|b| registry.can_act_on(b.source().kind()))
-        .map(|b| opts.retry_after(b, named.iter().map(Binding::source_key)))
-        .collect();
-    if calls.is_empty() {
-        vec!["ob kind shows the kinds this ob supports, and for what".into()]
-    } else {
-        calls
+    {
+        err.report.candidates.push(b.key().to_owned());
+        err.hints
+            .push(opts.retry_after(b, named.iter().map(Binding::source_key)));
+    }
+    if err.hints.is_empty() {
+        err.hints
+            .push("ob kind shows the kinds this ob supports, and for what".into());
     }
 }
 /// One detail row per binding: its key, source and kind, and what is
@@ -1088,6 +1099,7 @@ struct Call<'a> {
     /// ob has said that an answer it gave from what it holds replaced a
     /// choice the context made.
     replaced: Cell<bool>,
+    narrowed: Cell<bool>,
     /// How many times ob has asked a person for context in this call.
     asked: Cell<usize>,
     /// ob has looked for context stored for this source's entry under
@@ -1202,19 +1214,19 @@ impl Call<'_> {
     /// so the same command through each of the operation's other bindings
     /// ob can invoke is a safe next try (the invoke page's Errors), once it
     /// leaves out what was given for this source: a hint for each.
-    fn other_bindings(&self, op: &Operation, registry: &Registry) -> Vec<String> {
+    fn other_bindings(&self, op: &Operation, registry: &Registry, error: &mut Error) {
         let used = self.binding.source_key();
-        ordered_bindings(op)
+        for b in ordered_bindings(op)
             .iter()
             .filter(|b| b.key() != self.binding.key() && registry.can_act_on(b.source().kind()))
-            .map(|b| {
-                format!(
-                    "{} calls it through source {}",
-                    self.opts.retry_after(b, std::iter::once(used)),
-                    text::visible(b.source_key())
-                )
-            })
-            .collect()
+        {
+            error.report.candidates.push(b.key().to_owned());
+            error.hints.push(format!(
+                "{} calls it through source {}",
+                self.opts.retry_after(b, std::iter::once(used)),
+                text::visible(b.source_key())
+            ));
+        }
     }
     /// How the caller can supply the kind's destination setting.
     fn elsewhere(&self, context: Option<&Context>) -> Option<String> {
@@ -1542,7 +1554,10 @@ impl Call<'_> {
                 let next = match self.moved(held).await? {
                     Some(moved) => Some(moved),
                     None => match self.unasked(ch, held) {
-                        Unasked::Next(answer) => Some(held.answered(answer)?),
+                        Unasked::Next(answer) => {
+                            self.say_replaced(context.as_ref(), &answer, false);
+                            Some(held.answered(answer)?)
+                        }
                         Unasked::Changes(place) => {
                             unchosen = Some(changes(&place));
                             None
@@ -1578,6 +1593,7 @@ impl Call<'_> {
                 crate::output::unless_gone(written).map_err(Error::output)?;
                 if let Some(ch) = &challenge {
                     let mut err = self.unmet(ch, context.as_ref());
+                    err.report.challenge = Some(ch.value().value().clone());
                     err.details.splice(0..0, unchosen);
                     return Err(err);
                 }
@@ -1723,18 +1739,31 @@ impl Call<'_> {
     }
     /// Say once when an answer ob gives without asking replaces a choice
     /// this attempt carried. The kind names the choice.
-    fn say_replaced(&self, carried: Option<&Context>, answer: &prompt::Answer) {
-        let Some(carried) = carried.filter(|_| !self.replaced.get()) else {
+    fn say_replaced(
+        &self,
+        carried: Option<&Context>,
+        answer: &prompt::Answer,
+        after_rejection: bool,
+    ) {
+        let said = if after_rejection {
+            &self.replaced
+        } else {
+            &self.narrowed
+        };
+        let Some(carried) = carried.filter(|_| !said.get()) else {
             return;
         };
         let source = self.binding.source().data();
-        let words = self.provider.replaced(
-            source.as_ref(),
-            carried.value().value(),
-            answer.value.value().value(),
-        );
+        let (was, now) = (carried.value().value(), answer.value.value().value());
+        let words = if after_rejection {
+            self.provider.replaced(source.as_ref(), was, now)
+        } else {
+            self.stored
+                .get()
+                .and_then(|_| self.provider.narrowed(source.as_ref(), was, now))
+        };
         if let Some(words) = words {
-            self.replaced.set(true);
+            said.set(true);
             self.warnings.warn(format!(
                 "ob answered the challenge of {} from the context it holds: {}",
                 text::visible(self.binding.key()),
@@ -1771,9 +1800,7 @@ impl Call<'_> {
         }
         let given = match self.unasked(ch, held) {
             Unasked::Next(answer) => {
-                if rejected.is_some() {
-                    self.say_replaced(context, &answer);
-                }
+                self.say_replaced(context, &answer, rejected.is_some());
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {
@@ -2189,7 +2216,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     advice: &Advice<'_>,
     op: &Operation,
     sent: &input::Sent,
-) -> Result<Option<InvocationError>> {
+) -> Result<(Option<InvocationError>, usize)> {
     let opts = advice.call.opts;
     let frames = opts.frames;
     let control = invocation.control();
@@ -2242,7 +2269,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     let written = writeln!(out, "{{\"kind\":\"complete\"{}}}", binding());
                     crate::output::unless_gone(written).map_err(Error::undelivered)?;
                 }
-                return Ok(None);
+                return Ok((None, outputs));
             }
             Some(OutputEvent::InputClosed) => {
                 if frames {
@@ -2267,7 +2294,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     };
                     return Err(invalid_value(&e, &failure, (n, value.as_ref()), op, advice));
                 }
-                return Ok(Some(e));
+                return Ok((Some(e), outputs));
             }
             _ => {
                 return Err(Error::new(
@@ -2309,16 +2336,20 @@ fn invalid_value(
             text::visible(op.key())
         ),
     );
-    let details = input::details(match failure.evidence() {
-        ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => opts
-            .output_problems
-            .take()
-            .unwrap_or_else(|| crate::values::judged_output(outcome, None, op.document())),
-        ValidationEvidence::Evaluation(outcome) => {
-            crate::values::judged(outcome, value, op.document())
-        }
-        ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
-    });
+    let details = input::details(
+        match failure.evidence() {
+            ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => {
+                opts.output_problems
+                    .take()
+                    .unwrap_or_else(|| crate::values::judged_output(outcome, None, op.document()))
+            }
+            ValidationEvidence::Evaluation(outcome) => {
+                crate::values::judged(outcome, value, op.document())
+            }
+            ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
+        },
+        &mut error.report,
+    );
     match failure.direction() {
         Direction::Input => error.details = listed_input(opts, op, details),
         Direction::Output => {

@@ -51,6 +51,7 @@ pub use exchange::{
     field_display, may_ask, observe_call, unconnected,
 };
 pub use input::{InputMismatch, Takes};
+pub use openapi_r3::observe_openapi_response;
 pub use openapi_r3::{checks_written_data, options as openapi_options};
 pub use provider::{
     BindingCheck, BindingProblem, CallEnd, CallHints, Carrier, Explained, Explanation, KindFailure,

@@ -7,6 +7,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Response, Url};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::process::{Command, Stdio};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -300,29 +301,47 @@ async fn wait(
         Err(_) => Ok(None),
     }
 }
-/// Ask the system to open the loopback address; whether it did is not known.
+/// Run the chosen opener off the callback loop, including its fallback.
 fn launch(url: &str) {
-    use std::process::{Command, Stdio};
+    let browser = std::env::var("BROWSER")
+        .ok()
+        .and_then(|spec| browser_command(&spec, url));
     #[cfg(target_os = "macos")]
-    let mut command = Command::new("/usr/bin/open");
+    let mut platform = Command::new("/usr/bin/open");
     #[cfg(target_os = "windows")]
-    let mut command = {
+    let mut platform = {
         let mut cmd = Command::new("rundll32.exe");
         cmd.arg("url.dll,FileProtocolHandler");
         cmd
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let mut command = Command::new("xdg-open");
-    if let Ok(mut child) = command
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
+    let mut platform = Command::new("xdg-open");
+    platform.arg(url);
+    std::thread::spawn(move || open_with(browser, platform));
+}
+
+fn browser_command(spec: &str, url: &str) -> Option<Command> {
+    let words = shlex::split(spec)?;
+    let (program, args) = words.split_first()?;
+    let mut command = Command::new(program);
+    command.args(args.iter().map(|arg| arg.replace("%s", url)));
+    if !args.iter().any(|arg| arg.contains("%s")) {
+        command.arg(url);
+    }
+    Some(command)
+}
+
+fn open_with(browser: Option<Command>, platform: Command) {
+    for mut command in browser.into_iter().chain([platform]) {
+        if command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            break;
+        }
     }
 }
 enum Reply {
@@ -455,6 +474,49 @@ async fn callback(listener: &TcpListener, grant: &Grant, authorization: Url) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browser_takes_the_url_as_an_argument() {
+        let url = "http://127.0.0.1:2345/start";
+        for (spec, expected) in [
+            (
+                r#"'a browser' "new tab" --url=%s"#,
+                vec!["new tab".to_owned(), format!("--url={url}")],
+            ),
+            (
+                r#"'a browser' --new"#,
+                vec!["--new".to_owned(), url.to_owned()],
+            ),
+        ] {
+            let command = browser_command(spec, url).unwrap();
+            assert_eq!(command.get_program(), "a browser");
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                expected
+                    .iter()
+                    .map(std::ffi::OsStr::new)
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert!(browser_command("", url).is_none());
+        assert!(browser_command("'unterminated", url).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn successful_browser_skips_the_platform_and_failed_browser_uses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("opened");
+        let platform = || {
+            let mut cmd = Command::new("touch");
+            cmd.arg(&marker);
+            cmd
+        };
+        open_with(Some(Command::new("true")), platform());
+        assert!(!marker.exists());
+        open_with(Some(Command::new("false")), platform());
+        assert!(marker.exists());
+    }
+
     #[test]
     fn the_sign_in_question_names_the_hosts_the_annotation_gives() {
         let hosts = |v: Value| super::hosts(&v);

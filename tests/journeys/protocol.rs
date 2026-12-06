@@ -42,6 +42,15 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         assert_eq!(report["mayHaveTakenEffect"], false);
     }
     let wire = || Wire::new("GET", "/read", "*/*").field("x-key", SECRET);
+    let missing = call(&j, "read", &["--frames", "-Fjson"], 3);
+    let report: serde_json::Value =
+        serde_json::from_str(missing.err.lines().last().unwrap()).unwrap();
+    let frame: serde_json::Value =
+        serde_json::from_str(missing.out.lines().last().unwrap()).unwrap();
+    assert_eq!(report["challenge"], frame["error"]["data"]);
+    assert!(report["challenge"]["schema"].is_object());
+    assert!(report.get("contextRejected").is_none());
+    assert!(report.get("diagnostic").is_none());
     host.expect(wire(), Reply::new(401, "expired"));
     let rejected = call(&j, "read", &["--context", "@ctx", "-Fjson"], 3);
     let error: serde_json::Value =
@@ -52,6 +61,9 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert_eq!(d["request"], "GET /read");
     assert_eq!(d["origin"], host.url);
     assert_eq!(d["status"], 401);
+    assert_eq!(d["schemes"], json!(["key"]));
+    assert_eq!(error["contextRejected"], true);
+    assert!(error["challenge"]["schema"].is_object());
 
     host.expect(wire(), Reply::disconnect());
     let dropped = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
@@ -96,6 +108,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             assert_eq!(d["origin"], host.url);
             assert_eq!(d["status"], 503);
             assert_eq!(d["retryAfter"], "120");
+            assert!(d.get("mediaType").is_none());
             assert_eq!(d["content"], format!("{}<masked>", "x".repeat(1020)));
             assert_eq!(d["contentLength"], content.len());
         }
@@ -121,13 +134,16 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     }
     host.expect(
         Wire::new("GET", "/read", "*/*").field("x-key", SECRET),
-        Reply::new(503, "first\u{2028}last".as_bytes()).field("Retry-After", SECRET),
+        Reply::new(503, "first\u{2028}last".as_bytes())
+            .field("Retry-After", SECRET)
+            .field("Content-Type", "text/plain"),
     );
     let result = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
     assert!(!result.err.contains('\u{2028}'));
     let report: serde_json::Value =
         serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["diagnostic"]["retryAfter"], "<masked>");
+    assert_eq!(report["diagnostic"]["mediaType"], "text/plain");
     assert_eq!(report["diagnostic"]["content"], "first\u{2028}last");
 
     // An unused loopback port exercises the native client and ob's reachability decision.
@@ -407,18 +423,31 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     );
     let report = call(&j, "read", &["-Fjson"], 1);
     report.says(&[&format!(
-        "ob source add {DOC} kiln --from {location} --replace --dry-run"
+        "ob source add {DOC} kiln --from {location} --location {location} --replace --dry-run"
     )]);
     let error: serde_json::Value =
         serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
     let d = &error["diagnostic"];
     assert_eq!(error["code"], "ERR_OPERATION_VALIDATION_FAILED");
+    assert_eq!(error["problems"][0]["location"]["pointer"], "");
+    assert!(error["problems"][0]["code"].is_string());
     assert_eq!(d["kind"], KIND31);
     assert_eq!(d["origin"], end.url);
     assert_eq!(d["redirectedFrom"], start.url);
     assert_eq!(d["status"], 200);
     assert_eq!(d["request"], "GET /changed?label=<masked>");
     assert!(report.out.is_empty());
+
+    let mut doc = j.obi();
+    doc["sources"]["kiln"]["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("location");
+    j.file(DOC, doc.to_string());
+    start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
+    call(&j, "read", &[], 1).says(&[&format!(
+        "ob source add {DOC} kiln --from DESCRIPTION --location DESCRIPTION --replace --dry-run"
+    )]);
     j.finish();
 }
 
@@ -465,6 +494,92 @@ fn a_oneof_tie_follows_a_matching_fixed_member() {
             1,
         )
         .says(&["oneOf/1", r#""sigma" is missing"#]);
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for successful empty replies"]
+fn only_an_unexpected_empty_success_gets_a_note() {
+    let j = Journey::new("read a successful response with no value", 1);
+    let host = &j.servers[0];
+    let mut op = output("read", JSON, json!({"type":"object"}));
+    let mut paths = json!({"/read":{"get":op}});
+    op["operationId"] = "head".into();
+    paths["/head"] = json!({"head":op});
+    let mut range = output("range", JSON, json!({"type":"object"}));
+    range["responses"] =
+        json!({"2XX":{"description":"Reading","content":{(JSON):{"schema":{"type":"object"}}}}});
+    paths["/range"] = json!({"get":range});
+    let mut delete = empty("remove");
+    delete["responses"]["default"] = json!({"description":"Error","content":{(JSON):{}}});
+    paths["/delete"] = json!({"delete":delete});
+    add(&j, &api("3.1.1", &host.url, paths));
+    for (id, method, path, status, expected) in [
+        (
+            "read",
+            "GET",
+            "/read",
+            200,
+            Some("the description declares content for this status"),
+        ),
+        (
+            "read",
+            "GET",
+            "/read",
+            204,
+            Some("the description does not declare this status"),
+        ),
+        (
+            "range",
+            "GET",
+            "/range",
+            201,
+            Some("the description declares content for this status"),
+        ),
+        ("head", "HEAD", "/head", 200, None),
+        ("remove", "DELETE", "/delete", 204, None),
+        (
+            "remove",
+            "DELETE",
+            "/delete",
+            201,
+            Some("the description does not declare this status"),
+        ),
+    ] {
+        host.expect(Wire::new(method, path, JSON), Reply::new(status, ""));
+        let result = call(&j, id, &["--frames"], 0);
+        let frames: Vec<serde_json::Value> = result
+            .out
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(frames.last().unwrap()["kind"], "complete");
+        assert!(frames.iter().all(|f| f["kind"] != "output"));
+        match expected {
+            Some(words) => {
+                result.says(&[&format!("status {status} returned no content ({words})")])
+            }
+            None => assert!(
+                !result.err.contains("returned no content"),
+                "{}",
+                result.err
+            ),
+        }
+    }
+    // A header-only output map can produce an object without the response body.
+    // Even an empty object is an output value.
+    let mut doc = j.obi();
+    doc["bindings"]["read.kiln"]["data"]["output"] = json!({"header":{"x-trace":"trace"}});
+    j.file(DOC, doc.to_string());
+    for bytes in ["", r#"{"ignored":true}"#] {
+        host.expect(
+            Wire::new("GET", "/read", JSON),
+            Reply::new(200, bytes).field("Content-Type", JSON),
+        );
+        let report = call(&j, "read", &[], 0);
+        assert_eq!(report.json(), json!({}));
+        assert!(!report.err.contains("returned no content"));
     }
     j.finish();
 }

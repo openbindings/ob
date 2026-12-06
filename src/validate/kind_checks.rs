@@ -215,6 +215,22 @@ impl Checks {
             let mut issues = Vec::new();
             let mut warnings = Vec::new();
             let mut reason = None;
+            let provider = registry.get(&kind);
+            if listing.is_some()
+                && source_data.is_some()
+                && let (Some(provider), Some(data)) = (provider, value)
+            {
+                for (node, message) in provider.binding_notes(data) {
+                    let place = loaded.place(&node.location());
+                    let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
+                    checks.warnings.push(Warning::new(format!(
+                        "{}: {} (at {pointer})",
+                        loaded.shown(),
+                        text::visible(&message)
+                    )));
+                    warnings.push((node, message));
+                }
+            }
             match (schema, value) {
                 (Err(why), _) => reason = Some(why.clone()),
                 (Ok(None), None) => {}
@@ -226,7 +242,6 @@ impl Checks {
                     // The kind's rule beyond its schema, such as a target the
                     // source's embedded document must hold.
                     ValueOutcome::Satisfies => {
-                        let provider = registry.get(&kind);
                         let check = match (provider, &source_data) {
                             (Some(provider), Some(_)) => provider.check_binding(doc, key),
                             _ => BindingCheck::Met,
@@ -408,9 +423,6 @@ impl Checks {
                 fields.push(("location", location(&at)));
             } else if issues.is_empty() {
                 fields.push(("outcome", Json::string("satisfies")));
-                if !warnings.is_empty() {
-                    fields.push(("warnings", located(loaded, warnings)));
-                }
             } else {
                 checks.failed += 1;
                 if part == "source" {
@@ -421,6 +433,9 @@ impl Checks {
                     fields.push(("outcome", Json::string("fails")));
                     fields.push(("problems", problems));
                 }
+            }
+            if !warnings.is_empty() {
+                fields.push(("warnings", located(loaded, warnings)));
             }
             if listing.is_some_and(|output| output.report.is_some()) {
                 checks.rows.push(Json::Object(fields));

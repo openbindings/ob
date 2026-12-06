@@ -4337,3 +4337,42 @@ fn a_name_that_identifies_no_operation_has_one_code_in_every_command() {
         assert!(!error(args).contains("(ERR_"), "{args:?}");
     }
 }
+
+#[test]
+fn unexposed_output_headers_warn_at_each_map_entry_beside_the_verdict() {
+    let dir = Dir::new();
+    let mut doc = serde_json::json!({
+        "openbindings":"0.2.0","operations":{"signIn":{}},
+        "sources":{"s":{"kind":"local.openapi-3.1.r3","data":{"document":{
+            "openapi":"3.1.0","info":{"title":"Test","version":"1"},
+            "paths":{"/login":{"post":{"responses":{"204":{"description":"done"}}}}}
+        }}}},
+        "bindings":{"b":{"operation":"signIn","source":"s","data":{"method":"post","path":"/login",
+            "output":{"header":{"Set-Cookie":"cookie","content-length":"size","x-trace":"trace"}}}}}
+    });
+    for (path, method, verdict) in [
+        ("/login", "post", "satisfies"),
+        ("/missing", "post", "fails"),
+        ("/login", "invalid", "fails"),
+    ] {
+        doc["bindings"]["b"]["data"]["method"] = method.into();
+        doc["bindings"]["b"]["data"]["path"] = path.into();
+        dir.write("login", doc.to_string());
+        let run = dir.run(&["validate", "login", "--kinds", "-Fjson"]);
+        assert_eq!(run.code, i32::from(verdict == "fails"), "{}", run.stderr);
+        satisfies_report_schema(&run);
+        let report = run.json();
+        let binding = &report["documents"][0]["kinds"][1];
+        assert_eq!(binding["outcome"], verdict);
+        let warnings = binding["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 2);
+        for name in ["Set-Cookie", "content-length"] {
+            let pointer = format!("/bindings/b/data/output/header/{name}");
+            assert!(warnings.iter().any(|w| w["location"]["pointer"] == pointer
+                && w["message"].as_str().unwrap().contains("OA31-123")));
+            assert!(run.stderr.contains(&pointer));
+        }
+    }
+    let plain = dir.run(&["validate", "login"]);
+    assert!(!plain.stderr.contains("OA31-123"));
+}

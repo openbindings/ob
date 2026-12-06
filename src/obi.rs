@@ -74,6 +74,7 @@ pub(crate) struct Problem {
     /// text only.
     pub(crate) details: Vec<String>,
     pub(crate) hints: Vec<String>,
+    pub(crate) suggestion: Option<String>,
     /// For a document ob could not read, why, and the HTTP status when a
     /// server answered: a JSON report's alone.
     pub(crate) unread: Option<(Unread, Option<u16>)>,
@@ -96,6 +97,7 @@ impl Problem {
             message,
             details: Vec::new(),
             hints: Vec::new(),
+            suggestion: None,
             unread: None,
         }
     }

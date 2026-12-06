@@ -38,6 +38,12 @@ impl Json {
         Self::String(text.into())
     }
 
+    pub(crate) fn compact(&self) -> String {
+        let mut json = String::new();
+        self.render(&mut json, 0);
+        crate::text::compact(&json)
+    }
+
     fn scalar(&self) -> bool {
         matches!(
             self,

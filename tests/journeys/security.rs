@@ -147,6 +147,28 @@ fn context_and_schemes() {
     let refused = call(&j, "bear", &[], 3);
     refused.says(&["401", "bear", "context set"]);
     assert!(!refused.err.contains("--preflight"));
+    let mut shared = context.clone();
+    shared["security"] = json!(["bear", "tag"]);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&shared.to_string()),
+        0,
+    );
+    let narrowed = "the stored security choice (bear and tag) narrows to tag";
+    for args in [vec!["--preflight"], vec![]] {
+        if args.is_empty() {
+            service.expect(
+                Wire::new("GET", "/tag", "*/*").field("x-kiln-key", HEADER),
+                Reply::new(204, ""),
+            );
+        }
+        let report = call(&j, "tag", &args, 0);
+        assert_eq!(report.err.matches(narrowed).count(), 1, "{}", report.err);
+    }
+    j.file("shared.json", shared.to_string());
+    let refused = call(&j, "tag", &["--context", "@shared.json"], 3);
+    refused.says(&["CONTEXT_REQUIRED"]);
+    assert!(!refused.err.contains(narrowed));
     j.run(&["context", "remove", DOC, "kiln"], 0);
     call(&j, "bear", &[], 3).says(&["CONTEXT_REQUIRED"]);
     j.finish();
@@ -599,5 +621,64 @@ fn pulled_sign_in_and_basic_prompts() {
         0,
     )
     .says(&["Sign in through your browser at 127.0.0.1"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a bearer challenge"]
+fn a_forbidden_response_names_the_elected_operations_scopes() {
+    let mut j = Journey::new("read an insufficient scope challenge", 1);
+    j.protect(&[TOKEN, "server-private-realm"]);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.1", &host.url, json!({"/items":{"get":empty("items")}}));
+    spec["components"] = json!({"securitySchemes":{
+        "oidc":{"type":"openIdConnect","openIdConnectUrl":"https://issuer.test/openid"},
+        "unused":{"type":"openIdConnect","openIdConnectUrl":"https://other.test/openid"}
+    }});
+    spec["security"] = json!([{"oidc":["items:read","list"]},{"unused":["admin"]}]);
+    add(&j, &spec);
+    j.file(
+        "ctx",
+        json!({"security":["oidc"],"credentials":{(&host.url):{"oidc":TOKEN}}}).to_string(),
+    );
+    let preflight = call(&j, "items", &["--context", "@ctx", "--preflight"], 0);
+    assert!(preflight.json()["challenge"].is_null());
+    for (status, field, matched) in [
+        (
+            403,
+            Some(r#"Bearer realm="server-private-realm", error="insufficient_scope""#),
+            true,
+        ),
+        (403, None, false),
+        (403, Some(r#"Basic error="insufficient_scope""#), false),
+        (503, Some(r#"Bearer error="insufficient_scope""#), false),
+    ] {
+        let mut reply = Reply::new(status, "");
+        if let Some(header) = field {
+            reply = reply.field("WWW-Authenticate", header);
+        }
+        host.expect(
+            Wire::new("GET", "/items", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+            reply,
+        );
+        let result = call(&j, "items", &["--context", "@ctx", "-Fjson"], 1);
+        let report: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "openbindings.openapi.status");
+        let d = &report["diagnostic"];
+        if matched {
+            assert_eq!(d["bearerError"], "insufficient_scope");
+            assert_eq!(d["scopes"], json!(["items:read", "list"]));
+            assert!(
+                report["details"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.as_str().unwrap().contains("items:read"))
+            );
+        } else {
+            assert!(d.get("bearerError").is_none() && d.get("scopes").is_none());
+        }
+    }
     j.finish();
 }

@@ -2,6 +2,9 @@
 mod description;
 mod explanation;
 mod findings;
+mod response;
+pub(super) use response::ResponseFacts;
+pub use response::observe_openapi_response;
 mod validation;
 
 use super::{Exchange, KindFailure, Provider, ProviderError, Registry, Takes};
@@ -103,6 +106,7 @@ fn reelected(
     source: Option<&JsonValue>,
     carried: &JsonValue,
     answer: &JsonValue,
+    narrowing_only: bool,
 ) -> Option<String> {
     let set = |value: JsonRef<'_>| -> Option<BTreeSet<String>> {
         (value.elements()?)
@@ -112,16 +116,26 @@ fn reelected(
     let elected = carried.get("security")?;
     let chosen = set(answer.get("security")?)?;
     let elected = set(elected);
-    if elected.as_ref() == Some(&chosen) {
+    if elected.as_ref() == Some(&chosen)
+        || narrowing_only && !elected.as_ref().is_some_and(|was| chosen.is_subset(was))
+    {
         return None;
     }
     let declared = declared_schemes(source);
-    let was = match elected {
-        Some(set) if set.iter().all(|name| declared.contains(name)) => {
-            format!("{}, which the context elected", names(&set))
-        }
-        _ => "the alternative the context elected".to_owned(),
-    };
+    let previous = elected
+        .filter(|set| set.is_subset(&declared))
+        .as_ref()
+        .map(names);
+    if narrowing_only {
+        let stored = previous.map(|was| format!(" ({was})")).unwrap_or_default();
+        return Some(format!(
+            "the stored security choice{stored} narrows to {}",
+            names(&chosen)
+        ));
+    }
+    let was = previous
+        .map(|name| format!("{name}, which the context elected"))
+        .unwrap_or_else(|| "the alternative the context elected".into());
     let now = match chosen.is_empty() {
         true => "the anonymous alternative".to_owned(),
         false => format!("the security alternative {}", names(&chosen)),
@@ -200,6 +214,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .marked_local_preflight()
             .marked_own_errors()
             .with_binding_check(check.clone())
+            .with_binding_notes(validation::notes)
             .with_target_input(Rc::new(|_, data| {
                 data.get("input").is_none().then(|| Takes {
                     types: vec!["object".into()],
@@ -211,7 +226,12 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             }))
             .with_choices(&["security", "server"])
             .with_choice_display(public_choice)
-            .with_replaced(Rc::new(reelected));
+            .with_replaced(Rc::new(|source, was, now| {
+                reelected(source, was, now, false)
+            }))
+            .with_narrowed(Rc::new(|source, was, now| {
+                reelected(source, was, now, true)
+            }));
         registry.register(match base_url {
             true => provider.with_destination(BASE_URL, BASE_URL_AT),
             false => provider,

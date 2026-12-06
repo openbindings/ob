@@ -11,11 +11,15 @@ you which object to supply.
 
 Credentials go under credentials, then the origin, then the OpenAPI
 security scheme's name. The security array chooses one of the operation's
-alternatives by its scheme names.
+alternatives by its scheme names. A stored security choice adapts to the
+alternatives each operation offers. A security choice in --context is used
+whole and is refused if the operation does not offer it.
 
 These kinds send bearer tokens over plain HTTP only to loopback hosts
 (localhost, 127.0.0.0/8 and ::1).
 OAuth 2.0 and OpenID Connect access tokens count as bearer tokens here.
+ob requests the operation's declared scopes when it runs browser sign-in.
+It never checks scopes on a token it already holds.
 API keys and Basic credentials can go over plain HTTP to any host.
 
 For a bearer scheme named bearerAuth at https://api.example.com, this is
@@ -73,7 +77,9 @@ Responses and invocation diagnostics
 By default, a 2xx response supplies its content as output. The binding's
 failure member can accept other statuses. A 401 can lead to a challenge
 for new credentials. An unmapped status can end the call with
-openbindings.openapi.status.
+openbindings.openapi.status. When a 403 carries a Bearer challenge with
+error="insufficient_scope", ob names the scopes declared for the selected
+alternative. The JSON diagnostic gives bearerError and scopes.
 
 When available after a failure, ob shows the final status, the Retry-After
 value and a masked content excerpt. ob makes no retry and does not wait
@@ -85,14 +91,17 @@ their decoded forms where applicable.
 With ob invoke -F json, the diagnostic block's kind field names the kind
 that carried the call. On refusal, reason is the qualified reason code and
 class is its OA31-135 class when known. limit names a setting that stopped
-the call. clientCause gives the client's code and message, and reason for
-a known native failure.
+the call. For a request deadline, limit is request-deadline and limitSeconds
+gives its duration. clientCause gives the client's code and message, and
+reason for a known native failure.
 
 origin names the last destination. request gives the method and masked
 path when sent. proxy, redirectedFrom and hostLimit identify the route
 and any limit ob reached. A final response can give status, retryAfter
 as received, and redirectOrigin for a stopped redirect. content is the
-masked UTF-8 excerpt. contentLength counts delivered bytes, including for
-non-text content. ob masks before cutting content at 1024 bytes and
-retryAfter at 64. When retryAfter is cut, retryAfterLength gives its
+masked UTF-8 excerpt. mediaType gives its Content-Type when available.
+After credentials are rejected, status and schemes identify the response
+and the schemes the request carried. contentLength counts delivered bytes,
+including for non-text content. ob masks before cutting content at 1024
+bytes and retryAfter at 64. When retryAfter is cut, retryAfterLength gives its
 original byte count.
