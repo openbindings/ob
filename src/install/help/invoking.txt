@@ -70,11 +70,7 @@ ob context set command or --context for one call.
 Since set replaces what is stored, the hint names the members the stored
 object lacks and those it holds that the challenge does not ask for.
 
-After browser sign-in, ob remembers the public OAuth client ID under
-oauth-client-ids in its per-user config, beside delegate registrations.
-OB_CONFIG_DIR sets the directory. The next sign-in to the same authorization
-endpoint with the same token server origin offers it. Press Enter to use
-it, or type another ID. ob context remove leaves these client IDs in place.
+See the kind's help for how sign-in uses remembered client IDs.
 
 If a kind would run something the source or binding names, ob describes it
 and asks. --yes grants that approval even with --no-input. A kind may ask

@@ -22,6 +22,13 @@ ob requests the operation's declared scopes when it runs browser sign-in.
 It never checks scopes on a token it already holds.
 API keys and Basic credentials can go over plain HTTP to any host.
 
+After successful browser sign-in, ob remembers the public OAuth client ID
+under oauth-client-ids in its per-user config, beside delegate registrations.
+OB_CONFIG_DIR sets the config directory. ob offers the ID on the next sign-in
+for the exact authorization endpoint and the same token server origin.
+Press Enter to accept it or type another ID. ob context remove leaves these
+client IDs in place.
+
 For a bearer scheme named bearerAuth at https://api.example.com, this is
 the shape of the object. Replace the example string with your token:
 

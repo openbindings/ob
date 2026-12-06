@@ -193,8 +193,8 @@ files 0600 and no access list. ob refuses the store, or a file in it, that
 another user owns or that its mode or an access list opens to others,
 with the chmod that repairs it; the directories above it are not checked.
 OB_CONFIG_DIR points ob at another directory for all its per-user state
-(stored context, delegate registrations and remembered OAuth client IDs),
-so a CI job can use a throwaway store.
+(stored context, delegate registrations and client IDs a kind's sign-in
+remembers), so a CI job can use a throwaway store.
 
 Stored context and --context are never sent to a delegate, which
 acquires its own context (ob help delegation), so context stored for a

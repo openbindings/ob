@@ -725,6 +725,19 @@ fn pulled_sign_in_and_basic_prompts() {
         1,
     );
     j.protect(&[BASIC, ENCODED, TOKEN]);
+    let kind_help = j.run(&["help", "openapi"], 0).out;
+    for detail in [
+        "under oauth-client-ids in its per-user config",
+        "OB_CONFIG_DIR sets the config directory",
+        "the exact authorization endpoint and the same token server origin",
+        "Press Enter to accept it",
+        "ob context remove leaves these",
+    ] {
+        assert!(kind_help.contains(detail), "missing {detail:?}");
+    }
+    let invoking_help = j.run(&["help", "invoking"], 0).out;
+    assert!(invoking_help.contains("the kind's help for how sign-in uses remembered client IDs"));
+    assert!(!invoking_help.contains("oauth-client-ids"));
     let host = &j.servers[0];
     let mut basic = empty("account");
     basic["security"] = json!([{"basic":[]}]);
