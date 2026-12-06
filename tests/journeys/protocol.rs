@@ -50,6 +50,27 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         assert_eq!(report["mayHaveTakenEffect"], false);
         assert!(report.get("diagnostic").is_none());
     }
+    let mut relative = spec.clone();
+    relative["servers"] = json!([{"url":"/base"}]);
+    let mut doc = j.obi();
+    doc["sources"]["kiln"]["data"]["document"] = relative;
+    j.file("relative.obi.json", doc.to_string());
+    let base = j.run(
+        &[
+            "invoke",
+            "relative.obi.json",
+            "read",
+            "--preflight",
+            "-Fjson",
+            "--no-input",
+        ],
+        3,
+    );
+    let report: serde_json::Value = serde_json::from_str(base.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "openbindings.openapi.server-base-url"
+    );
     let wire = || Wire::new("GET", "/read", "*/*").field("x-key", SECRET);
     let missing = call(&j, "read", &["--frames", "-Fjson"], 3);
     let report: serde_json::Value =

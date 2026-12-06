@@ -825,7 +825,7 @@ async fn execute(
                             .set(explanation.diagnostic.clone());
                     }
                     let next = call
-                        .acquire(&challenge, context.as_ref(), Some(&explanation), &mut held)
+                        .acquire(&challenge, context.as_ref(), &explanation, &mut held)
                         .await;
                     call.deadline.reprompt_diagnostic.take();
                     context = Some(next.map_err(|mut e| {
@@ -1730,7 +1730,7 @@ impl Call<'_> {
                         _ if self.opts.may_ask() => {
                             let why = self.explain_challenge(ch, context.as_ref());
                             Some(
-                                self.acquire(ch, context.as_ref(), Some(&why), held)
+                                self.acquire(ch, context.as_ref(), &why, held)
                                     .await
                                     .map_err(|mut error| {
                                         if error.code == "CONTEXT_REQUIRED" {
@@ -1992,15 +1992,12 @@ impl Call<'_> {
         &self,
         ch: &ContextChallenge,
         context: Option<&Context>,
-        explanation: Option<&kinds::Explanation>,
+        explanation: &kinds::Explanation,
         held: &mut Held,
     ) -> Result<Context> {
-        let rejection = explanation.is_some_and(|e| e.request_rejected);
-        let refused = explanation.map_or_else(
-            || self.explain_challenge(ch, context).context_refused,
-            |e| e.context_refused || e.rejected.is_some(),
-        );
-        let rejected = match explanation.and_then(|e| e.rejected.as_ref()) {
+        let rejection = explanation.request_rejected;
+        let refused = explanation.context_refused || explanation.rejected.is_some();
+        let rejected = match &explanation.rejected {
             Some(Rejected { said, held: places }) => {
                 held.withhold(places)?;
                 Some(text::visible(said).into_owned())
@@ -2053,10 +2050,8 @@ impl Call<'_> {
         if let Some(rejected) = &rejected {
             writeln!(crate::output::stderr(), "  {rejected}")?;
         }
-        if let Some(explanation) = explanation {
-            for line in &explanation.details {
-                writeln!(crate::output::stderr(), "  {}", text::visible(line))?;
-            }
+        for line in &explanation.details {
+            writeln!(crate::output::stderr(), "  {}", text::visible(line))?;
         }
         // A delegate gets the answer itself, and once (ob delegate --help).
         if self.provider.origin() != "built-in" {

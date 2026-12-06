@@ -86,6 +86,13 @@ fn context_and_schemes() {
         Some(&context.to_string()),
         0,
     );
+    let choice = call(&j, "choose", &["--preflight", "-Fjson"], 3);
+    let report: serde_json::Value =
+        serde_json::from_str(choice.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "openbindings.openapi.security-choice"
+    );
     let list = j.run(&["context", "list", DOC, "-F", "json"], 0).json();
     assert_eq!(
         list["contexts"][0]["context"]["credentials"][&service.url]["bear"],

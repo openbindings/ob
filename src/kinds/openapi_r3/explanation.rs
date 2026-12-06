@@ -183,15 +183,18 @@ fn challenge_reason(
             "server-choice"
         };
     }
+    let Some(context) = context else {
+        return "missing";
+    };
     let selected = context
-        .and_then(|c| c.get("security"))
+        .get("security")
         .and_then(JsonRef::elements)
         .map(|names| names.filter_map(JsonRef::as_str).collect::<BTreeSet<_>>());
-    let credentials = context.and_then(|c| c.get("credentials"));
+    let credentials = context.get("credentials");
     let branches = root.get("oneOf").and_then(JsonRef::elements);
     let mut offered = false;
     let mut satisfied = 0;
-    let mut elsewhere = false;
+    let mut missing_schemes = BTreeSet::new();
     for branch in branches
         .into_iter()
         .flatten()
@@ -225,27 +228,34 @@ fn challenge_reason(
         };
         let entry = credentials.and_then(|c| c.get(origin));
         let mut missing = names
-            .iter()
+            .into_iter()
             .filter(|name| entry.and_then(|e| e.get(name)).is_none())
             .peekable();
         if missing.peek().is_none() {
             satisfied += 1;
-        } else if !elsewhere {
-            elsewhere = credentials
-                .and_then(JsonRef::members)
-                .into_iter()
-                .flatten()
-                .any(|other| {
-                    other.name.as_str() != Some(origin)
-                        && missing.clone().any(|name| other.value.get(name).is_some())
-                });
+        } else {
+            missing_schemes.extend(missing);
         }
     }
     if selected.is_some() && !offered {
         "security-not-offered"
     } else if satisfied > 1 {
         "security-choice"
-    } else if elsewhere {
+    } else if !missing_schemes.is_empty()
+        && credentials
+            .and_then(JsonRef::members)
+            .into_iter()
+            .flatten()
+            .any(|origin| {
+                origin.value.members().into_iter().flatten().any(|scheme| {
+                    scheme
+                        .name
+                        .as_str()
+                        .is_some_and(|name| missing_schemes.contains(name))
+                })
+            })
+    {
+        // A missing scheme was supplied, but outside the elected origin.
         "credential-origin"
     } else {
         "missing"
