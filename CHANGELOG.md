@@ -125,6 +125,16 @@ and is not kept.
 
 ### Changed
 
+- OpenAPI invocation and preflight prepare the selected operation. Pull still checks the full description.
+
+- OpenAPI pull judges text bodies as strings, preserves multipart media choices across unambiguous member renames, and reuses existing operation mappings and schema names when it can identify their new targets.
+
+- OpenAPI pull explains which optional parameters and form members their styles cannot send. A refusal for a nested value names the member or item and, where applicable, how to send the rest.
+
+- OpenAPI pull names ignored response keys, empty success statuses whose output comes from the default response, and a sole loopback server declared by a description with a remote origin.
+
+- An OpenAPI response media mismatch now explains which selector accepts a declared representation, when removing the selector preserves the output, or when the service returned a type its description did not declare.
+
 - The built-in OpenAPI kinds use the round 6 SDK, adapter and client
   (sdk#138, openapi#49 and #50, and openapi-client#108). Pull judges authored
   request media and explains its choice among successful response media. A single
@@ -374,6 +384,10 @@ and is not kept.
   what it needs, including referenced schemas.
 
 ### Fixed
+
+- A supplied OpenAPI multipart body that produces no parts now refuses the call with `cannotBeSent` before sending. The [3.0](https://github.com/openbindings/spec/blob/8df8412a7e62632d9bee211d804381a82d6ed520/binding-specs/openapi-3.0/openbindings.openapi-3.0.md) and [3.2](https://github.com/openbindings/spec/blob/8df8412a7e62632d9bee211d804381a82d6ed520/binding-specs/openapi-3.2/openbindings.openapi-3.2.md) kind texts both incorporate the [3.1 multipart rule](https://github.com/openbindings/spec/blob/6137a6706c96733213f2824cd3814f6457d38fb0/binding-specs/openapi-3.1/openbindings.openapi-3.1.md).
+
+- OpenAPI pull names the Path Item and missing file when it cannot read a mounted reference, including a relative reference with no recorded location.
 
 - When an operation name is missing from a document with sources, invoke gives the pull check command after any suggested spelling.
 
