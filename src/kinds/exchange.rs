@@ -123,6 +123,7 @@ struct Record {
     /// The context the call carried, which a request's credentials came
     /// from ([Carried::context]). Never part of the [Exchange] ob reads.
     held: RefCell<Option<JsonValue>>,
+    unconfigured_source: RefCell<Option<String>>,
     credential_location: Cell<&'static str>,
     /// What the call's requests carried as credentials beyond what the
     /// context held, such as a header's whole value. Never part of the
@@ -406,12 +407,27 @@ impl Exchange {
                 response: RefCell::default(),
                 may_ask,
                 held: RefCell::new(held),
+                unconfigured_source: RefCell::default(),
                 credential_location: Cell::default(),
                 withheld: RefCell::default(),
                 sent: RefCell::default(),
             },
             call,
         )
+    }
+
+    /// Name the source for the first request of this attempt when the caller
+    /// has neither stored nor supplied context for it.
+    pub fn unconfigured_source(source: &str) {
+        let _ =
+            CURRENT.try_with(|record| record.unconfigured_source.replace(Some(source.to_owned())));
+    }
+
+    pub fn take_unconfigured_source() -> Option<String> {
+        CURRENT
+            .try_with(|record| record.unconfigured_source.take())
+            .ok()
+            .flatten()
     }
 
     /// Hold the context the call carries, where its requests' credentials

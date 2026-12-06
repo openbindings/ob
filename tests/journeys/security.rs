@@ -518,6 +518,56 @@ fn elect_servers() {
 }
 
 #[test]
+#[ignore = "requires loopback origins for context-bound destinations"]
+fn a_copy_names_its_own_destination_before_an_unsafe_call() {
+    let j = Journey::new("call a copy without borrowing its source context", 2);
+    let declared = &j.servers[0];
+    let chosen = &j.servers[1];
+    add(
+        &j,
+        &api(
+            "3.1.0",
+            &declared.url,
+            json!({"/items":{"post":empty("write"),"get":empty("read")}}),
+        ),
+    );
+    let ctx = json!({"server":{"baseUrl":chosen.url}}).to_string();
+    j.input(&["context", "set", DOC, "kiln", "-"], Some(&ctx), 0);
+    j.file("copy.obi.json", j.obi().to_string());
+    j.file("context.json", &ctx);
+    let notice = format!(
+        "sending POST to {}, the description's server. No context is stored or given for source kiln in this document",
+        declared.url
+    );
+    declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+    let copied = j.run(&["invoke", "copy.obi.json", "write", "--no-input"], 0);
+    copied.says(&[&format!("using binding write.kiln\n{notice}")]);
+    declared.expect(Wire::new("GET", "/items", "*/*"), Reply::new(204, ""));
+    assert!(
+        !j.run(&["invoke", "copy.obi.json", "read"], 0)
+            .err
+            .contains("sending GET")
+    );
+    for args in [
+        vec![DOC, "write"],
+        vec!["copy.obi.json", "write", "--context", "@context.json"],
+    ] {
+        chosen.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+        assert!(
+            !j.run(&[&["invoke"][..], &args].concat(), 0)
+                .err
+                .contains("sending POST")
+        );
+    }
+    assert!(
+        !j.run(&["invoke", "copy.obi.json", "write", "--preflight"], 0)
+            .err
+            .contains("sending POST")
+    );
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires loopback sockets for credential redirects"]
 fn combined_credentials() {
     let mut j = Journey::new("follow redirects with a compound security requirement", 2);

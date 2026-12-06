@@ -149,6 +149,15 @@ impl Native {
         let (outcome, dispatched) = match client {
             Ok(client) => {
                 let method = request.method();
+                if let Some(line) = crate::kinds::openapi_sending_notice(method.as_str(), &origin) {
+                    use std::io::Write;
+                    if writeln!(crate::output::stderr(), "{line}").is_err() {
+                        return unsent(
+                            "could not write the destination before sending".into(),
+                            &cancellation,
+                        );
+                    }
+                }
                 let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
                 let dispatched = crate::kinds::dispatch_started(
                     &origin,
