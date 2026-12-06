@@ -42,6 +42,7 @@
         "additionalProperties": false
       }
     },
+    "problemsComplete": { "const": false, "description": "The evaluator's explanation of the withheld output is incomplete." },
     "candidates": { "type": "array", "items": { "type": "string" } },
     "suggestion": { "type": "string" },
     "diagnostic": {

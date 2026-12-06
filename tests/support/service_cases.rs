@@ -253,7 +253,7 @@ fn j22_preflight_context_storage_replacement_and_masking() {
         .exact(0, LIST, "using binding listTasks.http\n");
     d.run(&["context", "list"], "").exact(
         0,
-        "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    no\n",
+        "DOCUMENT         SOURCE    STALE   MEMBERS\ntasks.obi.json   httpApi   no      apiKey\n",
         "",
     );
     // Given a document and a source, that one record (choice 71); a
@@ -261,12 +261,12 @@ fn j22_preflight_context_storage_replacement_and_masking() {
     // can read the document and it has the source; one it cannot read is
     // an error (choice 73).
     let one =
-        "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    no\n";
+        "DOCUMENT         SOURCE    STALE   MEMBERS\ntasks.obi.json   httpApi   no      apiKey\n";
     d.run(&["context", "list", "tasks.obi.json", "httpApi"], "")
         .exact(0, one, "");
     d.run(&["context", "list", "tasks.obi.json"], "")
         .exact(0, one, "");
-    let none = "DOCUMENT   SOURCE   MEMBERS   STALE\n";
+    let none = "DOCUMENT   SOURCE   STALE   MEMBERS\n";
     d.run(&["context", "list", "tasks.obi.json", "mcpServer"], "")
         .exact(0, none, "");
     d.run(&["context", "list", "other.obi.json"], "").exact(
@@ -2076,7 +2076,11 @@ fn stored_context_survives_equivalent_spellings_of_the_same_entry() {
         d.invoke(&["listTasks"])
             .exact(0, LIST, "using binding listTasks.http\n");
         let r = d.run(&["context", "list", "tasks.obi.json", "httpApi"], "");
-        assert!(r.out.ends_with("   no\n"), "{spelling}: {}", r.out);
+        assert!(
+            r.out.ends_with("   no      apiKey\n"),
+            "{spelling}: {}",
+            r.out
+        );
     }
 }
 #[test]
@@ -2136,7 +2140,7 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
     d.run(&["context", "list", "tasks.obi.json", "httpApi"], "")
         .exact(
             0,
-            "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    yes\n",
+            "DOCUMENT         SOURCE    STALE   MEMBERS\ntasks.obi.json   httpApi   yes     apiKey\n",
             stale,
         );
     let one = d.run(
@@ -2170,7 +2174,7 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
     .unwrap();
     d.run(&["context", "list", "gone.obi.json", "httpApi"], "").exact(
         0,
-        "DOCUMENT        SOURCE    MEMBERS   STALE\ngone.obi.json   httpApi   apiKey    yes\n",
+        "DOCUMENT        SOURCE    STALE   MEMBERS\ngone.obi.json   httpApi   yes     apiKey\n",
         "hint: ob context remove gone.obi.json httpApi removes stale context, which no call uses\n",
     );
     d.run(
@@ -2431,7 +2435,7 @@ fn context_reports_use_the_report_layout() {
     assert_eq!(rows[0].find("SOURCE"), rows[1].find("httpApi"), "{}", r.out);
     // Names at every depth, decoded; never a value.
     assert!(
-        rows[1].contains(" nested (empty, items), scopes, secret "),
+        rows[1].ends_with(" nested (empty, items), scopes, secret"),
         "{}",
         r.out
     );
@@ -2469,7 +2473,7 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
     .unwrap();
     d.run(&["context", "list"], "").exact(
         0,
-        "DOCUMENT                  SOURCE    MEMBERS   STALE\nother.obi.json            httpApi   apiKey    no\ntasks.obi.json            httpApi   apiKey    yes\nhttps://api.example.com   httpApi   apiKey    not checked\n",
+        "DOCUMENT                  SOURCE    STALE         MEMBERS\nother.obi.json            httpApi   no            apiKey\ntasks.obi.json            httpApi   yes           apiKey\nhttps://api.example.com   httpApi   not checked   apiKey\n",
         "hint: ob context remove tasks.obi.json httpApi removes stale context, which no call uses\n",
     );
     let json = d.run(&["context", "list", "-F", "json"], "");
@@ -2490,7 +2494,7 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
     let r = d.run(&["context", "list"], "");
     assert!(
         r.out
-            .contains("other.obi.json            httpApi   apiKey    yes\n"),
+            .contains("other.obi.json            httpApi   yes           apiKey\n"),
         "{}",
         r.out
     );
@@ -3669,7 +3673,7 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
     .unwrap();
     list("tasks.obi.json", Some("httpApi")).exact(
         0,
-        "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    yes\n",
+        "DOCUMENT         SOURCE    STALE   MEMBERS\ntasks.obi.json   httpApi   yes     apiKey\n",
         "hint: ob context remove tasks.obi.json httpApi removes stale context, which no call uses\n",
     );
     remove("tasks.obi.json", "httpApi").exact(
@@ -3684,7 +3688,7 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
         "",
         "already absent: context for tasks.obi.json httpApi\n",
     );
-    let empty = "DOCUMENT   SOURCE   MEMBERS   STALE\n";
+    let empty = "DOCUMENT   SOURCE   STALE   MEMBERS\n";
     list("tasks.obi.json", Some("httpApi")).exact(0, empty, "");
     list("tasks.obi.json", None).exact(0, empty, "");
     // A mistyped source.
@@ -4077,7 +4081,7 @@ fn context_list_shows_a_dash_for_an_object_with_no_members() {
         .exact(0, "", "stored context for echo s\n");
     d.run(&["context", "list"], "").exact(
         0,
-        "DOCUMENT   SOURCE   MEMBERS   STALE\necho       s        -         no\n",
+        "DOCUMENT   SOURCE   STALE   MEMBERS\necho       s        no      -\n",
         "",
     );
 }

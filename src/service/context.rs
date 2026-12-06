@@ -50,14 +50,17 @@ pub(crate) async fn supplied(arg: &str, option: &'static str) -> Result<Context>
 /// The entry stored context belongs to. A source the document does not
 /// have gets its likely correction, or else the list of the sources it has,
 /// as an unknown operation gets the list of operations.
-fn key(doc: &str, source: &str, warnings: &Warnings) -> Result<Key> {
+fn key(doc: &str, source: &str, warnings: &Warnings) -> Result<(Key, String)> {
     let loaded = read(doc, warnings)?;
     let entry = entry(doc, &loaded, source)?;
     let kind = entry
         .get("kind")
         .and_then(|v| v.as_str())
         .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
-    Key::new(doc, source, kind, entry.get("data"))
+    Ok((
+        Key::new(doc, source, kind, entry.get("data"))?,
+        kind.to_owned(),
+    ))
 }
 /// The document `doc`, read as every context command reads one, each
 /// failure keeping its own status and code, as every other command's read
@@ -187,7 +190,7 @@ fn changes(stored: &Stored) -> Vec<String> {
         ("removed", &stored.removed),
     ] {
         if !names.is_empty() {
-            let shown: Vec<_> = names.iter().map(|n| text::visible(n)).collect();
+            let shown: Vec<_> = names.iter().map(|n| shown_path(n)).collect();
             clauses.push(format!(
                 "{verb} {} member{}: {}",
                 names.len(),
@@ -197,6 +200,29 @@ fn changes(stored: &Stored) -> Vec<String> {
         }
     }
     clauses
+}
+
+/// A removed member may be named by a JSON Pointer with a URL as one
+/// of its tokens. Strip URL credentials before repeating that token.
+fn shown_path(name: &str) -> String {
+    if !name.starts_with('/') {
+        return text::visible(name).into_owned();
+    }
+    let mut shown = String::new();
+    for token in name.split('/').skip(1) {
+        shown.push('/');
+        let decoded = token.replace("~1", "/").replace("~0", "~");
+        if let Ok(url) = url::Url::parse(&decoded)
+            && (!url.username().is_empty() || url.password().is_some())
+        {
+            shown.push_str(&super::challenge::token(
+                &url.origin().ascii_serialization(),
+            ));
+        } else {
+            shown.push_str(token);
+        }
+    }
+    text::visible(&shown).into_owned()
 }
 /// The members of `choice`, a choice made for an operation, that the
 /// operation needs stored for it: each that `source`, the context stored
@@ -364,13 +390,17 @@ pub(super) fn run(
             );
         }
         CommandId::ContextSet => {
-            let (key, chosen) = match operation() {
+            let registry = registry();
+            let (key, chosen, kind) = match operation() {
                 Some(name) => {
                     let (key, operation, choices) =
-                        for_operation(doc, source, name, registry, warnings)?;
-                    (key, Some((operation, choices)))
+                        for_operation(doc, source, name, &registry, warnings)?;
+                    (key, Some((operation, choices)), None)
                 }
-                None => (key(doc, source, warnings)?, None),
+                None => {
+                    let (key, kind) = key(doc, source, warnings)?;
+                    (key, None, Some(kind))
+                }
             };
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
@@ -386,6 +416,13 @@ pub(super) fn run(
                 }
                 None => store.set(&key, &value, dry_run)?,
             };
+            if let Some(kind) = kind
+                && let Some(provider) = registry.get(&kind)
+            {
+                for message in provider.context_warnings(value.value().value()) {
+                    warnings.warn(message);
+                }
+            }
             stored_message(&stored, doc, source, dry_run)?;
         }
         CommandId::ContextRemove if let Some(name) = operation() => {
@@ -422,7 +459,7 @@ fn for_operation(
     doc: &str,
     source: &str,
     name: &str,
-    registry: impl FnOnce() -> crate::kinds::Registry,
+    registry: &Registry,
     warnings: &Warnings,
 ) -> Result<(Key, String, &'static [&'static str])> {
     let loaded = read(doc, warnings)?;
@@ -433,7 +470,8 @@ fn for_operation(
         .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
     let key = Key::new(doc, source, kind, entry.get("data"))?;
     let operation = operation(doc, &loaded, name, source)?;
-    let choices = (registry().get(kind))
+    let choices = registry
+        .get(kind)
         .map(crate::kinds::Provider::choices)
         .unwrap_or_default();
     if choices.is_empty() {
@@ -658,18 +696,6 @@ fn named_members(object: JsonRef<'_>, provider: Option<&Provider>) -> String {
         .collect();
     shown.join(", ")
 }
-/// Column widths for a table whose cells are shown in full: a long path
-/// pushes its column out rather than its row (INVENTORY S8-2).
-fn full_widths<const N: usize>(rows: &[[String; N]]) -> Vec<usize> {
-    (0..N)
-        .map(|i| {
-            rows.iter()
-                .map(|row| row[i].chars().count())
-                .max()
-                .unwrap_or(0)
-        })
-        .collect()
-}
 /// Whether stored context still matches its source's entry, so a call uses it.
 pub(super) enum Freshness<'a> {
     Current {
@@ -862,8 +888,8 @@ fn list(
         let mut table = vec![[
             "DOCUMENT".to_owned(),
             "SOURCE".into(),
-            "MEMBERS".into(),
             "STALE".into(),
+            "MEMBERS".into(),
         ]];
         for (record, members, _, _, stale, gone) in &rows {
             let members = members.clone();
@@ -887,15 +913,21 @@ fn list(
             table.push([
                 text::visible(&as_typed(&record.document)).into_owned(),
                 text::visible(&record.source).into_owned(),
+                stale,
                 if members.is_empty() {
                     "-".into()
                 } else {
                     members
                 },
-                stale,
             ]);
         }
-        let widths = full_widths(&table);
+        let widths = [0, 1, 2].map(|i| {
+            table
+                .iter()
+                .map(|row| row[i].chars().count())
+                .max()
+                .unwrap_or_default()
+        });
         for row in table {
             writeln!(out, "{}", crate::output::row(&row, &widths)).map_err(Error::output)?;
         }

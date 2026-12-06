@@ -47,6 +47,12 @@ pub(super) fn explain<T: Transport>(
             } else if explanation.rejected.is_some() {
                 explanation.diagnostic = Some(exchange_fields(&exchange));
             }
+            if error.is_some_and(|e| e.context_required().is_some())
+                && let [hop] = exchange.hops.as_slice()
+                && hop.status == Some(401)
+            {
+                explain_unauthorized(&mut explanation, &mut exchange);
+            }
             if explanation.rejected.is_some() {
                 if let (Some(fields), Some(hop)) =
                     (&mut explanation.diagnostic, exchange.rejected())
@@ -95,6 +101,50 @@ pub(super) fn explain<T: Transport>(
             explanation
         }
     }
+}
+
+fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) {
+    explanation.request_unauthorized = true;
+    let facts = Exchange::response_facts();
+    let fields = explanation
+        .diagnostic
+        .get_or_insert_with(|| exchange_fields(exchange));
+    if let Some(unauthorized) = facts.unauthorized {
+        exchange.diagnosed = Some(unauthorized.response);
+        if !unauthorized.authenticate.is_empty() {
+            for value in &unauthorized.authenticate {
+                explanation
+                    .details
+                    .push(format!("WWW-Authenticate: {value}"));
+            }
+            fields.insert("wwwAuthenticate".into(), unauthorized.authenticate.into());
+        }
+        if unauthorized.invalid_token {
+            fields.insert("bearerError".into(), "invalid_token".into());
+        }
+        if let Some(d) = &exchange.diagnosed {
+            if let Some(value) = &d.retry_after {
+                fields.insert("retryAfter".into(), value.text.clone().into());
+            }
+            if let Some(content) = &d.content {
+                if let Some(media) = facts.media_type {
+                    fields.insert("mediaType".into(), media.into());
+                }
+                let length = match content {
+                    Content::Text(shown) => {
+                        fields.insert("content".into(), shown.text.clone().into());
+                        shown.bytes
+                    }
+                    Content::Octets(bytes) => *bytes,
+                };
+                fields.insert("contentLength".into(), length.into());
+            }
+        }
+    }
+    if explanation.rejected.is_none() {
+        explanation.details.splice(0..0, exchange.said());
+    }
+    explanation.details.extend(exchange.content());
 }
 
 fn explain_scope(explanation: &mut Explanation, exchange: &Exchange, success: bool) {
@@ -161,6 +211,16 @@ fn describe(
         let code = refusal.code();
         fields.insert("reason".into(), qualified(code).into());
         words = format!("{code}: {message}");
+        if code == "credentials-origin-invalid"
+            && let Some(key) = hints
+                .and_then(CallHints::context)
+                .and_then(|context| super::invalid_credential_origins(context).next())
+        {
+            explanation
+                .details
+                .push(format!("credentials key: {}", crate::text::quoted(&key)));
+            fields.insert("credentialOrigin".into(), key.into());
+        }
         if let Some(class) = diagnostic.class() {
             fields.insert("class".into(), class.as_str().into());
             explanation

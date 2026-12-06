@@ -27,6 +27,7 @@ pub(super) async fn prepare(
     args: &[String],
     operation: &Operation,
     previous: Vec<Input>,
+    diagnose: impl Fn(&mut Outcome),
 ) -> Result<Vec<Input>> {
     let mut previous = previous.into_iter();
     let mut inputs = vec![];
@@ -68,7 +69,7 @@ pub(super) async fn prepare(
                     } else {
                         format!("value {n} in {}", text::visible(path))
                     };
-                    check(schema(), value, &name, operation)
+                    check(schema(), value, &name, operation, &diagnose)
                 })
                 .await?;
             } else {
@@ -82,7 +83,7 @@ pub(super) async fn prepare(
             } else {
                 option
             };
-            check(schema(), &v, &name, operation)?;
+            check(schema(), &v, &name, operation, &diagnose)?;
             count += 1;
             Input::Inline(v)
         };
@@ -101,7 +102,13 @@ pub(super) async fn prepare(
             unreachable!("a stream's argument");
         };
         if let Some(value) = stream.first().await? {
-            check(schema(), &value, &format!("input {place}"), operation)?;
+            check(
+                schema(),
+                &value,
+                &format!("input {place}"),
+                operation,
+                &diagnose,
+            )?;
             break;
         }
     }
@@ -143,9 +150,15 @@ async fn scan(
         }
     }
 }
-fn check(schema: &Side, value: &JsonValue, name: &str, operation: &Operation) -> Result<()> {
+fn check(
+    schema: &Side,
+    value: &JsonValue,
+    name: &str,
+    operation: &Operation,
+    diagnose: &impl Fn(&mut Outcome),
+) -> Result<()> {
     let op = text::visible(operation.key());
-    let outcome = schema.check(value, operation.document());
+    let mut outcome = schema.check(value, operation.document());
     let (code, problem) = match outcome {
         Outcome::Satisfies | Outcome::NoSchema => return Ok(()),
         Outcome::Fails(_) => ("ERR_OPERATION_VALIDATION_FAILED", "fails"),
@@ -158,6 +171,7 @@ fn check(schema: &Side, value: &JsonValue, name: &str, operation: &Operation) ->
     );
     err.hints
         .extend(values::scalar_hint(&outcome, "input", operation.key()));
+    diagnose(&mut outcome);
     err.details = details(outcome, &mut err.report);
     Err(err)
 }

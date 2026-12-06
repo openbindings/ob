@@ -99,6 +99,16 @@ impl<S: LocalService> Journey<S> {
     }
     #[cfg(unix)]
     pub fn terminal(&self, args: &[&str], steps: &[(&str, &str)], code: i32) -> Report {
+        self.terminal_with_env(args, steps, code, &[])
+    }
+    #[cfg(unix)]
+    pub fn terminal_with_env(
+        &self,
+        args: &[&str],
+        steps: &[(&str, &str)],
+        code: i32,
+        env: &[(&str, &str)],
+    ) -> Report {
         let mut command = Command::new("python3");
         command
             .arg(
@@ -107,6 +117,7 @@ impl<S: LocalService> Journey<S> {
             )
             .arg(&self.binary)
             .args(args)
+            .envs(env.iter().copied())
             .env(
                 "OB_SERVICE_TTY_STEPS",
                 serde_json::to_string(steps).unwrap(),

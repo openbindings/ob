@@ -173,12 +173,79 @@ fn context_and_schemes() {
     );
     let report = call(&j, "public", &["--input", "@page.json"], 0);
     assert!(!report.err.contains("narrows to"), "{}", report.err);
+    j.input(
+        &["context", "set", DOC, "kiln", "--operation", "public", "-"],
+        Some(r#"{"security":["tag"]}"#),
+        0,
+    );
+    call(&j, "public", &["--preflight"], 0)
+        .says(&["the stored security choice (tag) narrows to the anonymous alternative"]);
     j.file("shared.json", shared.to_string());
     let refused = call(&j, "tag", &["--context", "@shared.json"], 3);
     refused.says(&["CONTEXT_REQUIRED"]);
     assert!(!refused.err.contains(narrowed));
     j.run(&["context", "remove", DOC, "kiln"], 0);
     call(&j, "bear", &[], 3).says(&["CONTEXT_REQUIRED"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback origin for OpenAPI credentials"]
+fn context_lists_short_rows_and_names_noncanonical_credential_keys() {
+    let mut j = Journey::new(
+        "inspect stored context without padding or credential leaks",
+        1,
+    );
+    j.protect(&[TOKEN, "private-user", "private-password"]);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.2", &host.url, json!({"/read":{"get":empty("read")}}));
+    spec["components"] = json!({
+        "securitySchemes":{"bear":{"type":"http","scheme":"bearer"}}
+    });
+    spec["security"] = json!([{"bear":[]}]);
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["sources"]["tiny"] = doc["sources"]["kiln"].clone();
+    j.file(DOC, doc.to_string());
+
+    let slash = format!("{}/", host.url);
+    let private = host.url.replace("://", "://private-user:private-password@");
+    for (key, expected) in [(&slash, &slash), (&private, &host.url)] {
+        let value = json!({"credentials":{(key):{"bear":TOKEN}}}).to_string();
+        let saved = j.input(&["context", "set", DOC, "kiln", "-"], Some(&value), 0);
+        saved.says(&[&format!(
+            r#"credentials key "{expected}" is not a canonical origin"#
+        )]);
+        assert!(!saved.err.contains("private-"));
+        let refused = call(&j, "read", &["-Fjson"], 3);
+        refused.says(&["credentials-origin-invalid", expected]);
+        let report: serde_json::Value =
+            serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["diagnostic"]["credentialOrigin"], *expected);
+        assert!(!refused.err.contains("private-"));
+    }
+
+    for (source, input) in [
+        (
+            "kiln",
+            json!({"credentials":{(&host.url):{("long".repeat(60)):TOKEN}}}),
+        ),
+        ("tiny", json!({"server":{}})),
+    ] {
+        j.input(
+            &["context", "set", DOC, source, "-"],
+            Some(&input.to_string()),
+            0,
+        );
+    }
+    let list = j.run(&["context", "list", DOC], 0);
+    let mut lines = list.out.lines();
+    let header = lines.next().unwrap();
+    assert!(header.find("STALE").unwrap() < header.find("MEMBERS").unwrap());
+    let long = lines.find(|line| line.contains("kiln")).unwrap();
+    let short = list.out.lines().find(|line| line.contains("tiny")).unwrap();
+    assert!(short.ends_with("server {}"));
+    assert!(short.len() + 150 < long.len());
     j.finish();
 }
 
@@ -629,6 +696,41 @@ fn pulled_sign_in_and_basic_prompts() {
         0,
     )
     .says(&["Sign in through your browser at 127.0.0.1"]);
+    j.file(
+        "browser.py",
+        r#"import http.client
+import sys
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+start = urlsplit(sys.argv[1])
+connection = http.client.HTTPConnection(start.netloc, timeout=5)
+connection.request("GET", start.path)
+reply = connection.getresponse()
+assert reply.status == 302
+authorization = parse_qs(urlsplit(reply.getheader("Location")).query)
+reply.read()
+callback = urlsplit(authorization["redirect_uri"][0])
+query = urlencode(dict(state=authorization["state"][0], error="access_denied",
+                       error_description="The resource owner declined.\nFixture denial."))
+connection.close()
+connection = http.client.HTTPConnection(callback.netloc, timeout=5)
+connection.request("GET", callback.path + "?" + query)
+assert connection.getresponse().status == 200
+"#,
+    );
+    j.terminal_with_env(
+        &["invoke", DOC, "login"],
+        &[
+            ("for login? [y/N] ", "y"),
+            ("(Enter to cancel): ", "journey-public-client"),
+        ],
+        3,
+        &[("BROWSER", "python3 browser.py")],
+    )
+    .says(&[
+        r#"authorization was declined ("access_denied")"#,
+        r#"The resource owner declined.\nFixture denial."#,
+    ]);
     j.finish();
 }
 
@@ -674,6 +776,7 @@ fn a_forbidden_response_names_the_elected_operations_scopes() {
             serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
         assert_eq!(report["code"], "openbindings.openapi.status");
         let d = &report["diagnostic"];
+        assert_eq!(report["mayHaveTakenEffect"], false);
         if matched {
             assert_eq!(d["bearerError"], "insufficient_scope");
             assert_eq!(d["scopes"], json!(["items:read", "list"]));

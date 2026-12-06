@@ -14,7 +14,7 @@ use openbindings_invocation::{
 };
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     future::Future,
     rc::Rc,
     time::{Duration, Instant},
@@ -202,12 +202,16 @@ pub(super) fn run(
                     control.cancel();
                     // The signal's own status (130, 143), as shells expect, whether or not
                     // a request left; the message says which.
-                    let message = if deadline.dispatches.any() {
+                    let message = if deadline.dispatches.may_have_taken_effect() {
                         "cancelled; the call may have taken effect"
+                    } else if deadline.dispatches.any() {
+                        "cancelled; nothing took effect"
                     } else {
                         "cancelled; nothing was sent"
                     };
-                    Err(Error::new(status, "ERR_CANCELLED", message))
+                    let mut error = Error::new(status, "ERR_CANCELLED", message);
+                    error.report.diagnostic = deadline.reprompt_diagnostic.take();
+                    Err(error)
                 }
                 _ = deadline.passed() => {
                     control.cancel();
@@ -229,7 +233,7 @@ pub(super) fn run(
             error.frame.binding = opts.first_binding.take();
             error.report.binding = opts.selected_binding.take();
             error.report.may_have_taken_effect.get_or_insert(
-                deadline.dispatches.any()
+                deadline.dispatches.may_have_taken_effect()
                     && !opts.preflight
                     && !matches!(error.code.as_str(), "ERR_REFUSED" | "CONTEXT_REQUIRED"),
             );
@@ -285,24 +289,26 @@ async fn call(
         )
         .with_validation_detail(Detail::Explain);
         let call = select(opts, &op, &registry, &invoker, deadline, warnings)?;
-        inputs = input::prepare(&opts.inputs, &op, inputs)
-            .await
-            .map_err(|mut e| {
-                if e.code.is_empty() {
-                    e.report.code = Some("ERR_INPUT_UNREADABLE");
-                }
-                // A hint that says how to write the value is the next step already.
-                if e.code == "ERR_OPERATION_VALIDATION_FAILED" && e.hints.is_empty() {
-                    e.hints.extend(input_hint(opts, &op));
-                }
-                if matches!(
-                    e.code.as_str(),
-                    "ERR_OPERATION_VALIDATION_FAILED" | "ERR_SCHEMA_UNRESOLVED"
-                ) {
-                    e.details = listed_input(opts, &op, e.details);
-                }
-                e
-            })?;
+        inputs = input::prepare(&opts.inputs, &op, inputs, |outcome| {
+            call.explain_input_omissions(outcome, control);
+        })
+        .await
+        .map_err(|mut e| {
+            if e.code.is_empty() {
+                e.report.code = Some("ERR_INPUT_UNREADABLE");
+            }
+            // A hint that says how to write the value is the next step already.
+            if e.code == "ERR_OPERATION_VALIDATION_FAILED" && e.hints.is_empty() {
+                e.hints.extend(input_hint(opts, &op));
+            }
+            if matches!(
+                e.code.as_str(),
+                "ERR_OPERATION_VALIDATION_FAILED" | "ERR_SCHEMA_UNRESOLVED"
+            ) {
+                e.details = listed_input(opts, &op, e.details);
+            }
+            e
+        })?;
         if !opts.preflight {
             // A deprecated operation or binding is warned of before the call
             // (choice 79): the document says it may go away.
@@ -483,14 +489,28 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
         (4, "")
     } else if !deadline.dispatches.any() {
         (2, "; nothing was sent")
-    } else {
+    } else if deadline.dispatches.may_have_taken_effect() {
         (1, TAKEN_EFFECT)
+    } else {
+        (1, "; nothing took effect")
     };
-    Error::new(
+    let mut error = Error::new(
         status,
         "ERR_CANCELLED",
         format!("the {given}deadline for the call passed{effect}"),
-    )
+    );
+    if let (Some(kind), Some((origin, request))) = (
+        deadline.kind.borrow().as_ref(),
+        deadline.dispatches.in_flight(),
+    ) {
+        error.details.push(format!("{request} to {origin}"));
+        error.report.diagnostic = Some(serde_json::Map::from_iter([
+            ("kind".into(), kind.clone().into()),
+            ("origin".into(), origin.into()),
+            ("request".into(), request.into()),
+        ]));
+    }
+    error
 }
 /// What ob's own sentence about a call that had opened and did not complete
 /// ends with, before any words it relays (choice 79): only ERR_REFUSED
@@ -549,6 +569,8 @@ struct Deadline {
     /// passes now is a read failure, not a call that may have taken effect.
     reading: Cell<bool>,
     waiting_for_lock: Cell<bool>,
+    kind: RefCell<Option<String>>,
+    reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
     /// Requests the operation dispatched or whose transport is still running.
     dispatches: kinds::Dispatches,
 }
@@ -561,6 +583,8 @@ impl Deadline {
             changed: tokio::sync::Notify::new(),
             reading: Cell::new(false),
             waiting_for_lock: Cell::new(false),
+            kind: RefCell::default(),
+            reprompt_diagnostic: Cell::default(),
             dispatches: Default::default(),
         }
     }
@@ -645,6 +669,7 @@ fn select<'a>(
                 "the selected kind cannot invoke",
             )
         })?;
+    deadline.kind.replace(Some(provider.kind().to_owned()));
     Ok(Call {
         opts,
         operation: op.key().to_owned(),
@@ -742,9 +767,17 @@ async fn execute(
                 let carrier = call.provider.carrier(&error);
                 let challenge = error.context_required().filter(|_| carrier.is_none());
                 if let Some(challenge) = challenge {
-                    let rejected = explanation.rejected;
-                    let next = call.acquire(&challenge, context.as_ref(), rejected, &mut held);
-                    context = Some(next.await.map_err(|mut e| {
+                    if explanation.request_unauthorized {
+                        call.deadline.dispatches.rejected_last();
+                        call.deadline
+                            .reprompt_diagnostic
+                            .set(explanation.diagnostic.clone());
+                    }
+                    let next = call
+                        .acquire(&challenge, context.as_ref(), Some(&explanation), &mut held)
+                        .await;
+                    call.deadline.reprompt_diagnostic.take();
+                    context = Some(next.map_err(|mut e| {
                         if e.code == error.code() {
                             e.report.context_rejected = context.is_some();
                             e.report.challenge = Some(challenge.value().value().clone());
@@ -1209,6 +1242,29 @@ impl Held {
     }
 }
 impl Call<'_> {
+    fn explain_input_omissions(
+        &self,
+        outcome: &mut crate::values::Outcome,
+        control: &CancellationToken,
+    ) {
+        let crate::values::Outcome::Fails(problems) = outcome else {
+            return;
+        };
+        let mut omitted = None;
+        for problem in problems {
+            if problem.keyword == "additionalProperties"
+                && let Some(pointer) = problem.pointer.as_str()
+                && let Some(name) = pointer.strip_prefix('/').filter(|name| !name.contains('/'))
+            {
+                let name = name.replace("~1", "/").replace("~0", "~");
+                let names = omitted
+                    .get_or_insert_with(|| self.provider.input_omissions(&self.binding, control));
+                if let Some(explanation) = names.get(&name) {
+                    problem.message.clone_from(explanation);
+                }
+            }
+        }
+    }
     /// A binding that could not reach its service, as what its kind
     /// reported when the call ended, sent nothing,
     /// so the same command through each of the operation's other bindings
@@ -1423,12 +1479,24 @@ impl Call<'_> {
     /// The ob context set command that stores what the source needs; it
     /// replaces the stored object, so it says what that object lacks and
     /// holds beside the challenge.
-    fn set_stores(&self, replaced: Option<Replaced>) -> String {
+    fn set_stores(&self, replaced: Option<Replaced>, unauthorized: bool) -> String {
         let set = format!(
             "ob context set {} {} -",
             copyable(self.opts.doc),
             text::shell(self.binding.source_key())
         );
+        if unauthorized && let Some(stored) = self.stored.get() {
+            let names: Vec<_> = context::members(stored)
+                .into_iter()
+                .map(|(name, _)| quoted(&name))
+                .collect();
+            if !names.is_empty() {
+                return format!(
+                    "{set} replaces the stored object. Carry forward the parts of {} the replacement should keep",
+                    text::series(&names, "and")
+                );
+            }
+        }
         match replaced {
             Some(replaced) => format!(
                 "{set} stores it in place of the stored object{}",
@@ -1677,6 +1745,7 @@ impl Call<'_> {
         ch: &ContextChallenge,
         context: Option<&Context>,
         rejected: Option<String>,
+        unauthorized: bool,
     ) -> Error {
         let provided = context.is_some();
         let hint = match self.provider.origin() {
@@ -1697,15 +1766,15 @@ impl Call<'_> {
                 let supply = match self.one_call() {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-                    None if rejected.is_none() && self.choice_only(ch) => {
+                    None if !unauthorized && rejected.is_none() && self.choice_only(ch) => {
                         format!("{} stores the choice", self.choice_set())
                     }
-                    None => self.set_stores(replaced),
+                    None => self.set_stores(replaced, unauthorized),
                 };
                 // Preflight answers from the context the call would get, so
                 // after the service rejected it, preflight finds nothing
                 // missing: the detail line says what to replace instead.
-                if rejected.is_some() {
+                if unauthorized || rejected.is_some() {
                     supply
                 } else {
                     let no_input = if self.opts.no_input {
@@ -1720,7 +1789,20 @@ impl Call<'_> {
                 }
             }
         };
-        let mut err = Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, provided));
+        let message = if unauthorized && !provided {
+            format!(
+                "{} needs credentials after the service answered 401: {}",
+                text::visible(self.binding.key()),
+                text::visible(
+                    ch.message()
+                        .as_str()
+                        .unwrap_or("the binding requires context")
+                )
+            )
+        } else {
+            self.needs(ch, provided)
+        };
+        let mut err = Error::new(3, "CONTEXT_REQUIRED", message);
         err.details.extend(rejected);
         err.details.extend(self.other_entry_note(provided));
         err = err.hint(hint);
@@ -1759,9 +1841,19 @@ impl Call<'_> {
         let words = if after_rejection {
             self.provider.replaced(source.as_ref(), was, now)
         } else {
-            self.stored
+            let choice = self
+                .candidates
                 .get()
-                .and_then(|_| self.provider.narrowed(source.as_ref(), was, now, challenge))
+                .and_then(|choices| choices.get(&self.operation));
+            self.stored.get().and_then(|_| {
+                self.provider.narrowed(
+                    source.as_ref(),
+                    was,
+                    now,
+                    challenge,
+                    choice.map(|ctx| ctx.value().value()),
+                )
+            })
         };
         if let Some(words) = words {
             said.set(true);
@@ -1786,13 +1878,14 @@ impl Call<'_> {
         &self,
         ch: &ContextChallenge,
         context: Option<&Context>,
-        rejected: Option<Rejected>,
+        explanation: Option<&kinds::Explanation>,
         held: &mut Held,
     ) -> Result<Context> {
-        let rejected = match rejected {
+        let unauthorized = explanation.is_some_and(|e| e.request_unauthorized);
+        let rejected = match explanation.and_then(|e| e.rejected.as_ref()) {
             Some(Rejected { said, held: places }) => {
-                held.withhold(&places)?;
-                Some(text::visible(&said).into_owned())
+                held.withhold(places)?;
+                Some(text::visible(said).into_owned())
             }
             None => None,
         };
@@ -1805,7 +1898,7 @@ impl Call<'_> {
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {
-                let mut err = self.missing(ch, context, rejected);
+                let mut err = self.missing(ch, context, rejected, unauthorized);
                 err.details.insert(0, changes(&place));
                 return Err(err);
             }
@@ -1813,10 +1906,10 @@ impl Call<'_> {
             Unasked::Lacking => false,
         };
         if !self.opts.may_ask() {
-            return Err(self.missing(ch, context, rejected));
+            return Err(self.missing(ch, context, rejected, unauthorized));
         }
         if self.asked.get() >= ASKS {
-            let mut err = self.missing(ch, context, rejected);
+            let mut err = self.missing(ch, context, rejected, unauthorized);
             err.details.push(format!(
                 "ob asked {ASKS} times in this call and asks no more"
             ));
@@ -1837,6 +1930,11 @@ impl Call<'_> {
         if let Some(rejected) = &rejected {
             writeln!(crate::output::stderr(), "  {rejected}")?;
         }
+        if let Some(explanation) = explanation {
+            for line in &explanation.details {
+                writeln!(crate::output::stderr(), "  {}", text::visible(line))?;
+            }
+        }
         // A delegate gets the answer itself, and once (ob delegate --help).
         if self.provider.origin() != "built-in" {
             writeln!(
@@ -1852,7 +1950,7 @@ impl Call<'_> {
             // No value was given: nothing is sent or stored, and the call
             // stops with the challenge and how to supply it.
             Err(unanswered) if unanswered.code == prompt::UNANSWERED => {
-                let mut err = self.missing(ch, context, rejected);
+                let mut err = self.missing(ch, context, rejected, unauthorized);
                 err.details.insert(0, unanswered.message);
                 return Err(err);
             }
@@ -1911,7 +2009,7 @@ impl Call<'_> {
         let hint = if only_choice {
             format!("{} stores the choice", self.choice_set())
         } else {
-            self.set_stores(stored.as_ref().and_then(|s| Replaced::of(s, ch)))
+            self.set_stores(stored.as_ref().and_then(|s| Replaced::of(s, ch)), false)
         };
         let warning = Warning::new(format!(
             "the answer for source {} was not stored, so the next call needs it again",
@@ -1993,6 +2091,9 @@ struct Advice<'a> {
 }
 
 impl kinds::CallHints for Advice<'_> {
+    fn context(&self) -> Option<&JsonValue> {
+        self.context.map(|ctx| ctx.value().value())
+    }
     fn destination(&self) -> Option<String> {
         self.call.elsewhere(self.context)
     }
@@ -2174,7 +2275,10 @@ fn terminal(
     // A call that could not reach a delegate, for want of context ob never
     // sends one, says so in its own sentence, whatever its code.
     let sentence = carrier.and_then(|c| c.unasked.clone()).unwrap_or(sentence);
-    let sentence = if status == 1 && opened && answered.is_none() {
+    let may_have_taken_effect = status == 1
+        && opened
+        && (!call.deadline.dispatches.any() || call.deadline.dispatches.may_have_taken_effect());
+    let sentence = if may_have_taken_effect && answered.is_none() {
         sentence + TAKEN_EFFECT
     } else {
         sentence
@@ -2198,7 +2302,7 @@ fn terminal(
         error.report.diagnostic.clone_from(&why.diagnostic);
         error.hints.extend(why.hints.iter().cloned());
     }
-    error.report.may_have_taken_effect = Some(opened && status == 1);
+    error.report.may_have_taken_effect = Some(may_have_taken_effect);
     error.frame.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     if let Some(why) = explanation {
@@ -2327,6 +2431,12 @@ fn invalid_value(
     // what the binding did on opening is its kind's (help: Checks).
     let consequence = match failure.direction() {
         Direction::Input => " and was not sent; the call had opened, so it may have taken effect",
+        Direction::Output
+            if advice.call.deadline.dispatches.any()
+                && !advice.call.deadline.dispatches.may_have_taken_effect() =>
+        {
+            ""
+        }
         Direction::Output => TAKEN_EFFECT,
     };
     let mut error = Error::new(
@@ -2337,23 +2447,40 @@ fn invalid_value(
             text::visible(op.key())
         ),
     );
-    let details = input::details(
-        match failure.evidence() {
-            ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => {
-                opts.output_problems
-                    .take()
-                    .unwrap_or_else(|| crate::values::judged_output(outcome, None, op.document()))
-            }
-            ValidationEvidence::Evaluation(outcome) => {
-                crate::values::judged(outcome, value, op.document())
-            }
-            ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
-        },
-        &mut error.report,
-    );
+    let mut outcome = match failure.evidence() {
+        ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => opts
+            .output_problems
+            .take()
+            .unwrap_or_else(|| crate::values::judged_output(outcome, None, op.document())),
+        ValidationEvidence::Evaluation(outcome) => {
+            crate::values::judged(outcome, value, op.document())
+        }
+        ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
+    };
+    if failure.direction() == Direction::Input {
+        advice
+            .call
+            .explain_input_omissions(&mut outcome, &CancellationToken::new());
+    }
+    let mut details = input::details(outcome, &mut error.report);
     match failure.direction() {
         Direction::Input => error.details = listed_input(opts, op, details),
         Direction::Output => {
+            if let ValidationEvidence::Evaluation(openbindings::ValueOutcome::Fails {
+                problems_complete: false,
+                problems,
+                ..
+            }) = failure.evidence()
+            {
+                error.report.problems_complete = Some(false);
+                // The SDK reports incomplete evidence for other reasons too.
+                let message = if explanation_size(problems) >= SDK_EXPLANATION_PROBLEM_LIMIT {
+                    "the problem list stopped at the evaluator's limit"
+                } else {
+                    "the evaluator could not list every problem"
+                };
+                details.push(message.into());
+            }
             let why = advice
                 .call
                 .provider
@@ -2369,6 +2496,22 @@ fn invalid_value(
         }
     }
     error
+}
+
+// The SDK's evaluator caps the total across the root and all alternatives.
+const SDK_EXPLANATION_PROBLEM_LIMIT: usize = 100;
+
+fn explanation_size(problems: &[openbindings::ValueProblem]) -> usize {
+    problems.len()
+        + problems
+            .iter()
+            .map(|problem| match &problem.details {
+                Some(openbindings::ValueProblemDetails::Alternatives { problems }) => {
+                    problems.iter().map(|branch| explanation_size(branch)).sum()
+                }
+                _ => 0,
+            })
+            .sum::<usize>()
 }
 /// The lines under a value's error, at most ten in text, as warnings are
 /// capped (STYLE S5), then how many more and the ob validate command that
