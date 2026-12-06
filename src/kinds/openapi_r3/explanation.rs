@@ -91,7 +91,9 @@ fn describe(
         }
         if let Some(hints) = hints {
             match code {
-                "target-absent" => explanation.hints.push(hints.check_source()),
+                "target-absent" | "member-map-unusable" => {
+                    explanation.hints.push(hints.check_source())
+                }
                 "document-retrieval-unimplemented" => {
                     if let (Some(command), Some(location)) =
                         (hints.add_source(), hints.source_location("location"))

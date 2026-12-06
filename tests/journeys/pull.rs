@@ -205,6 +205,12 @@ fn refuse_expression() {
         Reply::new(204, ""),
     );
     call(&j, "read", &["--input", r#"{"tray":4}"#], 0);
+    doc["bindings"]["read.kiln"]["data"]["input"] = json!({"query":{"gone":"tray"}});
+    j.file(DOC, doc.to_string());
+    call(&j, "read", &["--input", r#"{"tray":4}"#], 3).says(&[
+        "member-map-unusable",
+        &format!("ob source pull {DOC} kiln --check"),
+    ]);
     doc["bindings"]["read.kiln"]["data"]["input"] =
         Value::String(r#"{"query":{"native":tray}}"#.into());
     j.file(DOC, doc.to_string());
