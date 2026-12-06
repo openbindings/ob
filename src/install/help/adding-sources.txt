@@ -87,9 +87,11 @@ bindings with. The built-in OpenAPI kinds hold the description in the
 source, with a location when ob knows it, so
 --check compares with that copy, and a job that checks such a source
 against the API re-adds it with --dry-run, which says whether the source
-would change (ob source add --help). If you added a local bundle with
---location, refresh from the bundled file with the same location. The URL
-may still serve the split description. ob kind <kind> lists the kind's forms.
+would change (ob source add --help). If you added a local bundle, the
+location may still serve the split description. In CI, bundle the location
+afresh and compare it with --from <bundle> in the dry run, using the same
+--location. Use that bundle to refresh the source. ob kind <kind> lists
+the kind's forms.
 
 The document gains one source and no operations or bindings; ob source
 pull adds those, and a hint gives that command. Add needs this ob to

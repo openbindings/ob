@@ -313,7 +313,7 @@ mod tests {
     /// A description served by another origin moves the base its relative
     /// servers resolve against: the warning names the origin calls and
     /// their credentials go to, and the hint keeps the URL given as the
-    /// location. Absolute servers move nothing, and keep the one sentence.
+    /// location. Absolute servers still report the location used for refreshes.
     #[test]
     fn a_redirect_that_moves_relative_servers_names_where_calls_go() {
         let moved = || {
@@ -326,8 +326,8 @@ mod tests {
         assert_eq!(
             crate::output::lines(&[warning]),
             [
-                "warning: http://a.test/docs was served by http://cdn.test/ledger.json, after a redirect; that URL is source ledger's location, which its relative servers resolve against, so calls through them, and their credentials, go to http://cdn.test",
-                "hint: use --location to choose the recorded URL and the base for relative servers:",
+                "warning: http://a.test/docs was served by http://cdn.test/ledger.json, after a redirect; ob recorded that URL as source ledger's location, which refresh hints read from; relative servers resolve against it, so calls through them, and their credentials, go to http://cdn.test",
+                "hint: to record a different URL, use --location:",
                 "    ob source add cdn.obi.json ledger --from http://a.test/docs --location http://a.test/docs --replace",
             ]
         );
@@ -357,7 +357,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "warning: http://a.test/docs was served by http://cdn.test/ledger.json, after a redirect; relative servers resolve against the location given with --location (http://a.test/docs)"
+                "warning: http://a.test/docs was served by http://cdn.test/ledger.json, after a redirect; ob recorded http://a.test/docs as source ledger's location, which refresh hints read from; relative servers resolve against the location given with --location"
             ]
         );
         let warning = redirected(
@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(
             crate::output::lines(&[warning]),
             [
-                "warning: http://a.test/docs was served by http://cdn.test/ledger.json, after a redirect"
+                "warning: http://a.test/docs was served by http://cdn.test/ledger.json, after a redirect; ob recorded http://a.test/docs as source ledger's location, which refresh hints read from"
             ]
         );
     }

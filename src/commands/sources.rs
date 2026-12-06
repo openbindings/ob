@@ -123,8 +123,8 @@ Options:
       --pull                   Pull what the source offers in the same
                                write
       --prefix <prefix>        With --pull, store the prefix for later pulls
-      --yes                    Run a check that executes something without
-                               asking
+      --yes                    Approve running what the source or binding
+                               names, without asking
       --context <@FILE|->      Context for the kind's check, a JSON
                                object, in place of the stored context
       --dry-run                Write nothing; print the change
@@ -157,6 +157,7 @@ Examples:
       --from https://api.example.com/openapi.yaml --replace --pull
 
   # In CI: fail when an embedded source's description has changed
+  # For a local bundle, see ob help adding-sources.
   ob source add tasks.obi.json httpApi \
       --from https://api.example.com/openapi.json --replace --dry-run \
       -F json | jq -e '.change == "no-change"' > /dev/null &&
@@ -235,8 +236,8 @@ Options:
       --check                  Write nothing; exit 1 when the check fails
   -q, --quiet                  With --check, print nothing; answer
                                through the exit status
-      --yes                    Run a pull that executes something without
-                               asking
+      --yes                    Approve running what the source or binding
+                               names, without asking
       --context <@FILE|->      Context for this run, a JSON object, in
                                place of the stored context
       --dry-run                Write nothing; print the change
@@ -259,6 +260,7 @@ Examples:
   ob source pull tasks.obi.json --check
 
   # In CI: also fail when an embedded source's description has changed
+  # For a local bundle, see ob help adding-sources.
   ob source add tasks.obi.json httpApi \
       --from https://api.example.com/openapi.json --replace --dry-run \
       -F json | jq -e '.change == "no-change"' > /dev/null &&

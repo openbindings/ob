@@ -107,6 +107,11 @@ and is not kept.
 
 ### Changed
 
+- Source refresh hints include `--keep-context` when the kind can carry an existing context record safely.
+- A redirect warning names the recorded source location and how it is used for refreshes and any relative servers.
+- Source help explains how to check a bundled description in CI and why a shared named schema cannot be kept with `--keep`.
+- Pull hints distinguish a named apply from applying additions, group passing sources in one hint, and count affected bindings in grouped warnings.
+
 - The `ob show` overview includes the first line of each operation's
   description when it fits beside the operation.
 - `ob source add --from URL` accepts `--location`. Without it, ob records

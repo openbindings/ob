@@ -66,6 +66,7 @@ struct Pulled {
     /// when it does: the document holds data for it, and this ob runs the
     /// kind's check, which ob source add needs.
     re_add: bool,
+    keep_context: bool,
     /// The pull run again once the proposals a conflict waited on were applied.
     after: Option<After>,
     /// For each entry the latest report omits, in its order, what a conflict
@@ -108,6 +109,7 @@ struct Observed {
     used: Option<Context>,
     form: Option<Form>,
     re_add: bool,
+    keep_context: bool,
     schemas: data::Schemas,
 }
 /// Why a source was not pulled: the reason a skipped row's JSON gives, and
@@ -614,6 +616,7 @@ fn stage(
         used,
         form,
         re_add,
+        keep_context,
         schemas,
     } = observed;
     reserve(remaining, result.value().value().text().len())?;
@@ -669,6 +672,7 @@ fn stage(
         used,
         form,
         re_add,
+        keep_context,
         after: None,
         differs,
         meets: vec![],
@@ -947,12 +951,21 @@ impl Command<'_> {
             (None, data::Schemas::of(&kind_description))
         };
         let builtin = provider.origin() == "built-in";
-        let mut ctx = if !builtin {
+        let stored = if !builtin || again {
             None
-        } else if explicit.is_some() || again {
-            explicit.cloned()
-        } else {
+        } else if explicit.is_none() {
             context::load(path, key, source.value()).map_err(unreadable)?
+        } else if re_add && provider.credentials_stay_bound() {
+            // With explicit context the store is only consulted for advice.
+            context::load(path, key, source.value()).ok().flatten()
+        } else {
+            None
+        };
+        let keep_context = re_add && provider.credentials_stay_bound() && stored.is_some();
+        let mut ctx = if builtin {
+            explicit.cloned().or(stored)
+        } else {
+            None
         };
         let prefix = arg(m, "prefix").or(prefix(source.value(), key).map_err(unreadable)?);
         let mut request = PullRequest::new(doc.clone(), key);
@@ -990,6 +1003,7 @@ impl Command<'_> {
                         used,
                         form,
                         re_add,
+                        keep_context,
                         schemas,
                     });
                 }
@@ -1554,6 +1568,9 @@ fn apply(
             }
             plan.batch(removals)?;
         }
+        if !flag(m, "dry-run") && result.forgotten.contains(&row.key) {
+            p.keep_context = false;
+        }
         if let Some(ctx) = p.stored.take()
             && one(m, "obi") != "-"
             && !flag(m, "dry-run")
@@ -1569,6 +1586,7 @@ fn apply(
                 context::destination(one(m, "obi"), &row.key, source)?
             ))?
         {
+            p.keep_context = p.re_add && row.provider.is_some_and(Provider::credentials_stay_bound);
             result.stored.push((row.key.clone(), ctx));
         }
     }

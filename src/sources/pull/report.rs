@@ -156,6 +156,7 @@ pub(super) fn render(
             fields.extend(details(p, mode));
             let hints = SourceCommands {
                 prior: prior.unwrap_or_default(),
+                keep_context: p.keep_context,
                 ..SourceCommands::new(one(m, "obi"), &row.key)
             };
             let explained = row.explain(
@@ -1302,6 +1303,7 @@ struct Steps {
     proposals: Vec<String>,
     prune: Vec<String>,
     compared: Vec<String>,
+    passed: Vec<String>,
     repair_refresh: Vec<String>,
     /// Whether a pull that writes says how to take the description at a
     /// source's location (ob source pull's own run).
@@ -1328,13 +1330,17 @@ impl Named {
             "need"
         };
         match &self.held {
-            None => format!("applies the proposal {waiting} {need}, then pulls again"),
+            None => format!(
+                "applies the proposal {waiting} {need}; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)"
+            ),
             Some((risk, operations)) => {
                 let change = risk.does(operations);
                 if self.waiting.is_empty() {
                     change
                 } else {
-                    format!("{change}, which {waiting} {need}, then pulls again")
+                    format!(
+                        "{change}, which {waiting} {need}; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)"
+                    )
                 }
             }
         }
@@ -1521,21 +1527,28 @@ impl Steps {
                     json::quoted(&form.title)
                 ));
             }
-            let commands = SourceCommands::new(one(m, "obi"), &row.key);
+            let commands = SourceCommands {
+                keep_context: p.keep_context,
+                ..SourceCommands::new(one(m, "obi"), &row.key)
+            };
             let mut hints = row
                 .explain(SourceFinding::ReAdd { check: true }, &commands)
                 .hints;
             if hints.is_empty() {
-                let add = commands.add(&format!(
+                let add = commands.readd(&format!(
                     " --kind {} --replace --data '<data>' --dry-run",
                     text::shell(&row.kind)
                 ));
-                hints.push(format!("to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    {add}"));
+                hints.push(format!("to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    {add}{}", commands.readd_note()));
             }
+            self.passed.push(text::visible(&row.key).into_owned());
             self.compared.push(format!("{what}; {}", hints.join("\n")));
         }
         if mode != Mode::Check && self.refresh && p.re_add {
-            let commands = SourceCommands::new(one(m, "obi"), &row.key);
+            let commands = SourceCommands {
+                keep_context: p.keep_context,
+                ..SourceCommands::new(one(m, "obi"), &row.key)
+            };
             self.compared.extend(
                 row.explain(SourceFinding::ReAdd { check: false }, &commands)
                     .hints,
@@ -1664,7 +1677,13 @@ impl Steps {
                 command(&self.prune, "--prune")
             ));
         }
-        let compared = if self.repair_refresh.is_empty() {
+        let compared = if self.passed.len() > 1 {
+            notes.hint(format!(
+                "the check passed for {}; ob source pull {doc} '<source>' --check prints the re-add command for one source",
+                series(&self.passed)
+            ));
+            self.repair_refresh
+        } else if self.repair_refresh.is_empty() {
             self.compared
         } else {
             self.repair_refresh
@@ -1772,27 +1791,33 @@ fn warnings(
     }
     let commands = SourceCommands::new(one(m, "obi"), &row.key);
     for (code, items) in losses {
-        let n = items.len();
-        let explained = row.explain(
-            SourceFinding::Loss {
-                code: &code,
-                bindings: n,
-            },
-            &commands,
-        );
+        let n = items
+            .iter()
+            .map(|(binding, _)| binding)
+            .collect::<BTreeSet<_>>()
+            .len();
+        let binding_count = if n == 1 {
+            "1 binding".into()
+        } else {
+            format!("{n} bindings")
+        };
+        let explained = row.explain(SourceFinding::Loss { code: &code }, &commands);
         let code = text::visible(&code);
         let message = &items[0].1;
-        let warning = if n == 1 {
+        let warning = if items.len() == 1 {
             Warning::new(format!("{key}: {}: {message} ({code})", items[0].0))
         } else if explained.sentence.is_none() && items.iter().all(|(_, m)| m == message) {
             alike(
-                format!("{key}: {n} bindings: {message} ({code})"),
+                format!("{key}: {binding_count}: {message} ({code})"),
                 items.into_iter().map(|(binding, _)| binding).collect(),
             )
         } else {
             let heading = match explained.sentence {
-                Some(s) => format!("{key}: {s} ({code})"),
-                None => format!("{key}: {n} notices, including: {message} ({code})"),
+                Some(s) if n > 1 => format!("{key}: {binding_count} {s} ({code})"),
+                _ if n > 1 => {
+                    format!("{key}: {binding_count} have notices, including: {message} ({code})")
+                }
+                _ => format!("{key}: {binding_count} has notices, including: {message} ({code})"),
             };
             alike(
                 heading,

@@ -1207,8 +1207,8 @@ fn a_completion_script_describes_an_option_as_its_page_does() {
         (
             "source; and __fish_seen_subcommand_from pull",
             "yes",
-            "--yes[Run a pull that executes something without asking]",
-            "Run a pull that executes something without asking",
+            "--yes[Approve running what the source or binding names, without asking]",
+            "Approve running what the source or binding names, without asking",
         ),
         (
             "source; and __fish_seen_subcommand_from pull",

@@ -14,7 +14,6 @@ pub enum SourceFinding<'a> {
     },
     Loss {
         code: &'a str,
-        bindings: usize,
     },
     Omission(&'a OmittedEntry),
     UnmatchedBinding {
@@ -29,6 +28,8 @@ pub trait SourceHints {
     fn source(&self) -> &str;
     fn check(&self) -> String;
     fn add(&self, options: &str) -> String;
+    fn readd(&self, options: &str) -> String;
+    fn readd_note(&self) -> &'static str;
     fn retry_add(&self, options: &str) -> String;
     fn pull(&self, options: &str) -> String;
     fn prior_details(&self, hint: &str) -> &[String];

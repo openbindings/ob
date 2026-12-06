@@ -200,6 +200,23 @@ fn rename_a_shared_schema() {
     doc["operations"]["tiles"]["output"]["$ref"] = json!("#/schemas/Earthenware");
     j.file(DOC, doc.to_string());
     j.run(&["source", "pull", DOC, "--check"], 0);
+    let renamed = doc.clone();
+    doc["schemas"]["Earthenware"]["minimum"] = json!(5);
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "--check"], 1)
+        .says(&["schemas/Earthenware: The proposed schema removes"]);
+    j.run(
+        &["source", "pull", DOC, "kiln", "--keep=schemas/Earthenware"],
+        2,
+    )
+    .says(&["--keep takes a binding key"]);
+    let help = j.run(&["help", "pulling-sources"], 0);
+    assert!(
+        help.out
+            .contains("A shared named schema adapted by hand stays stale in --check")
+    );
+    j.file(DOC, renamed.to_string());
+
     spec["components"]["schemas"]["Tile"]["minimum"] = json!(2);
     replace(&j, &spec, &[]);
     j.run(&["source", "pull", DOC, "--check"], 1)

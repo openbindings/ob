@@ -589,6 +589,24 @@ fn move_and_refresh_context() {
             &[("Move it to moved.obi? [y/N] ", "y")],
             0,
         );
+    let location = format!("{}/description", host.url);
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+            "--location",
+            &location,
+        ],
+        0,
+    );
+    let refresh = ["source", "pull", DOC, "kiln"];
+    let plain = j.run(&refresh, 0);
+    assert!(!plain.err.contains("--keep-context"));
         fs::rename(j.path("moved.obi"), j.path(DOC)).unwrap();
         host.expect(wire(), Reply::new(204, ""));
         j.terminal(
@@ -600,6 +618,13 @@ fn move_and_refresh_context() {
     spec["info"]["version"] = json!("2");
     j.file("next.json", spec.to_string());
     let replace = [
+    j.run(&refresh, 0).says(&[
+        "--replace --pull --keep-context",
+        "--keep-context carries the stored context",
+        "without it removes the record",
+    ]);
+    j.run(&[&refresh[..], &["--check"]].concat(), 0)
+        .says(&["--replace --dry-run --keep-context"]);
         "source",
         "add",
         DOC,

@@ -473,7 +473,7 @@ fn a_conflict_over_two_schemas_names_the_next_once_the_first_is_applied() {
     };
     let hint = |schema: &str| {
         format!(
-            "hint: ob source pull c.json httpApi --apply=schemas/{schema} applies the proposal operations/replaceTask needs, then pulls again\n"
+            "hint: ob source pull c.json httpApi --apply=schemas/{schema} applies the proposal operations/replaceTask needs; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)\n"
         )
     };
     let conflict =
@@ -547,7 +547,7 @@ fn a_named_apply_settles_the_conflict_and_leaves_the_new_offer_for_a_plain_pull(
     assert!(
         r.stdout.contains("\n  conflict    operations/searchTasks with schemas/Task: ")
             && !r.stderr.contains("warning: httpApi: conflict")
-            && r.stderr.contains("\nhint: ob source pull c.json httpApi --apply=schemas/Task applies the proposal operations/searchTasks needs, then pulls again\n"),
+            && r.stderr.contains("\nhint: ob source pull c.json httpApi --apply=schemas/Task applies the proposal operations/searchTasks needs; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)\n"),
         "{}",
         r.stderr
     );
