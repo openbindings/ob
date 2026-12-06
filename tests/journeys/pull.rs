@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 fn explain_exclusions() {
     let j = Journey::new("pull the usable part of a publisher's catalogue", 1);
     let host = &j.servers[0];
-    let mut dup = empty("dup");
+    let mut dup = empty("shelf_pong");
     let param = json!({"in":"query","name":"shelf","schema":{"type":"string"}});
     dup["parameters"] = json!([param, param]);
     let mut both = empty("both");
@@ -53,7 +53,7 @@ fn explain_exclusions() {
         report.err
     );
     let doc = j.obi();
-    for key in ["dup", "withoutId", "both", "fragment"] {
+    for key in ["shelf_pong", "withoutId", "both", "fragment"] {
         assert!(doc["operations"].get(key).is_none(), "{key}");
     }
     let grouped = j
@@ -67,6 +67,11 @@ fn explain_exclusions() {
             .iter()
             .any(|v| v["status"] == "excluded" && v.to_string().contains("OA31-098"))
     );
+    let missing = call(&j, "shelf_pong", &[], 2);
+    missing.says(&[
+        "did you mean shelf_ping?",
+        &format!("ob source pull {DOC} --check lists anything the sources leave out"),
+    ]);
     // Exercise loss reporting again on a fresh pull, where every binding is added.
     j.run(&["init", "copy.obi"], 0);
     let added = j

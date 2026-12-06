@@ -1339,10 +1339,15 @@ fn an_operation_in_a_parts_shape_is_told_its_name() {
         ] {
             let run = dir.run(args);
             assert_eq!(run.code, 2, "{args:?}: {}", run.stderr);
+            let pull = if args[0] == "invoke" {
+                "hint: ob source pull tasks.obi.json --check lists anything the sources leave out\n"
+            } else {
+                ""
+            };
             assert_eq!(
                 run.stderr,
                 format!(
-                    "error: no operation named {} in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\n{hint}",
+                    "error: no operation named {} in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\n{hint}{pull}",
                     serde_json::to_string(typed).unwrap()
                 ),
                 "{args:?}"
@@ -4267,7 +4272,7 @@ fn a_name_that_identifies_no_operation_has_one_code_in_every_command() {
         ),
         (
             &["invoke", "tasks.obi.json", "craeteTask"],
-            close("tasks.obi.json", "createTask"),
+            close("tasks.obi.json", "createTask") + "hint: ob source pull tasks.obi.json --check lists anything the sources leave out\n",
         ),
         (
             &["show", "tasks.obi.json", "craeteTask"],

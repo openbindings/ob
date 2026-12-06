@@ -3531,7 +3531,7 @@ fn an_unknown_operation_lists_the_operations_there_are() {
     d.invoke(&["listTask"]).exact(
         2,
         "",
-        "error: no operation named \"listTask\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean listTasks?\n",
+        "error: no operation named \"listTask\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean listTasks?\nhint: ob source pull tasks.obi.json --check lists anything the sources leave out\n",
     );
     for sources in ["", r#","sources":{}"#] {
         fs::write(

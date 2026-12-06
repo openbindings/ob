@@ -359,6 +359,8 @@ and is not kept.
 
 ### Fixed
 
+- When an operation name is missing from a document with sources, invoke gives the pull check command after any suggested spelling.
+
 - When a description URL serves an HTML page, `source add --from` asks for the raw description URL.
 
 - Description ingestion gives the YAML parser’s cause for empty input, an under-indented quoted continuation, and other reported syntax errors.
