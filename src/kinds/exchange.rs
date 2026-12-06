@@ -111,6 +111,7 @@ struct Record {
     /// The context the call carried, which a request's credentials came
     /// from ([Carried::context]). Never part of the [Exchange] ob reads.
     held: RefCell<Option<JsonValue>>,
+    credential_location: Cell<&'static str>,
     /// What the call's requests carried as credentials beyond what the
     /// context held, such as a header's whole value. Never part of the
     /// [Exchange] ob reads.
@@ -345,6 +346,7 @@ impl Exchange {
                 response: RefCell::default(),
                 may_ask,
                 held: RefCell::new(held),
+                credential_location: Cell::default(),
                 withheld: RefCell::default(),
                 sent: RefCell::default(),
             },
@@ -355,8 +357,11 @@ impl Exchange {
     /// Hold the context the call carries, where its requests' credentials
     /// come from, so what ob keeps of a response never shows them. Nothing
     /// outside a record.
-    pub fn hold(context: Option<JsonValue>) {
-        let _ = CURRENT.try_with(|record| *record.held.borrow_mut() = context);
+    pub fn hold(context: Option<JsonValue>, credential_location: &'static str) {
+        let _ = CURRENT.try_with(|record| {
+            *record.held.borrow_mut() = context;
+            record.credential_location.set(credential_location);
+        });
     }
 
     /// Note values a request of the call carried as credentials beyond what
@@ -486,15 +491,15 @@ impl Exchange {
     }
 
     /// Display one field of a rejected output with the same bound and
-    /// masking as a response header. A kind may keep credentials anywhere
-    /// in its context, so include the strings in the whole object.
+    /// masking as a response header. Until the kind names its credential
+    /// location, mask every string it was given in context.
     pub fn field_display() -> impl Fn(&str) -> String {
         Self::field_display_with_limit(FIELD_SHOWN)
     }
 
     pub(super) fn field_display_with_limit(bound: usize) -> impl Fn(&str) -> String {
         let forms = CURRENT
-            .try_with(|record| record.mask_forms(Some("")))
+            .try_with(|record| record.mask_forms(Some(record.credential_location.get())))
             .unwrap_or_default();
         move |field| {
             Shown::of(field.as_bytes(), &forms, bound)
@@ -927,7 +932,7 @@ mod tests {
     async fn kept(hops: Vec<Hop>, context: &str, whole: &[&str], ended: Response<'_>) -> Exchange {
         let context = JsonValue::parse(context).unwrap();
         Exchange::observe(false, async {
-            Exchange::hold(Some(context));
+            Exchange::hold(Some(context), "/credentials");
             Exchange::withhold(whole.iter().map(|value| value.to_string()));
             hops.into_iter().for_each(Exchange::record);
             Exchange::diagnose(ended);

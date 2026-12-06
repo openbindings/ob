@@ -307,12 +307,15 @@ impl<T: BindingInvoker + 'static> BindingInvoker for Observed<T> {
     ) -> Self::Invoke<'_> {
         let held = request.context.as_ref().map(|c| c.value().value().clone());
         let call = self.0.handle_invoke(request, io, control);
+        let call = async move {
+            Exchange::hold(held, "/credentials");
+            call.await
+        };
         Box::pin(async move {
             if Exchange::is_observed() {
-                Exchange::hold(held);
                 call.await
             } else {
-                super::observe_call(true, held, call).await
+                super::observe_call(true, None, call).await
             }
         })
     }
