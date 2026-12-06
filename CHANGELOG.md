@@ -349,6 +349,10 @@ and is not kept.
 
 ### Fixed
 
+- `ob source pull --keep` refuses an OpenAPI binding whose selected response
+  media matches no successful response. The refusal names the repair proposal.
+  An existing keep record for that proposal no longer makes `--check` pass.
+
 - Grouped pull warnings include a count and a sentence in the heading, including OpenAPI form members that take Base64.
 
 - The show overview aligns operation descriptions and uses COLUMNS or the terminal width to fit them.

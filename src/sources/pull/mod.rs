@@ -48,7 +48,7 @@ impl Row<'_> {
 struct Pulled {
     /// Original binding proposals with a keep record, by entry label and whether it matches.
     kept: BTreeMap<String, Comparison>,
-    missing_targets: BTreeMap<String, MissingTarget>,
+    keep_problems: BTreeMap<String, KeepProblem>,
     report: PullReport,
     selective_snapshot: Option<ConformantDocument>,
     additions: Additions,
@@ -79,9 +79,32 @@ struct Pulled {
     /// The kind's schemas of the data the run may write.
     schemas: data::Schemas,
 }
-struct MissingTarget {
+struct KeepProblem {
     code: String,
     message: String,
+    cause: KeepCause,
+}
+enum KeepCause {
+    MissingTarget,
+    UnusableBinding { apply: Option<String> },
+}
+impl KeepProblem {
+    fn missing_target(&self) -> bool {
+        matches!(self.cause, KeepCause::MissingTarget)
+    }
+    fn refusal(&self, label: &str) -> Error {
+        let error = Error::refuse(format!(
+            "cannot keep {label}: {}; nothing was written",
+            text::visible(self.message.trim_end_matches('.'))
+        ))
+        .coded(self.code.clone());
+        match &self.cause {
+            KeepCause::UnusableBinding {
+                apply: Some(command),
+            } => error.hint(format!("apply the proposal with {command}")),
+            _ => error,
+        }
+    }
 }
 /// A titled alternative of the kind's source-data schema: its title, as
 /// the kind wrote it.
@@ -646,13 +669,13 @@ fn stage(
     let mut additions = Additions::select(&result, full.document(), m)?;
     let proposals = proposal::offered(&report, full.document());
     additions.find_unneeded(&report, full.document(), &proposals);
-    let missing_targets = missing_targets(row, &report, &full, m);
+    let keep_problems = keep_problems(row, &report, &full, m);
     let kept = row.records.compare(
         pending,
         &report,
         &proposals,
         full.document(),
-        &missing_targets,
+        &keep_problems,
     )?;
     let selective_snapshot =
         if !proposals.is_empty() && !many(m, "apply").is_empty() && additions.has_unselected() {
@@ -663,7 +686,7 @@ fn stage(
         };
     Ok(Pulled {
         kept,
-        missing_targets,
+        keep_problems,
         report,
         selective_snapshot,
         additions,
@@ -683,16 +706,15 @@ fn stage(
     })
 }
 
-/// An exhaustive pull can leave a missing target unassessed if it finds a
-/// replacement for the target but cannot repair the binding. Ask the kind
-/// about the binding as written before letting a keep record cover it.
-fn missing_targets(
+/// A kind can identify a binding that refuses every call even in a partial
+/// inventory. Confirming a missing target still requires an exhaustive pull.
+fn keep_problems(
     row: &Row,
     report: &PullReport,
     document: &ConformantDocument,
     m: &ArgMatches,
-) -> BTreeMap<String, MissingTarget> {
-    let Some(provider) = row.provider.filter(|_| report.exhaustive()) else {
+) -> BTreeMap<String, KeepProblem> {
+    let Some(provider) = row.provider else {
         return BTreeMap::new();
     };
     let hints = SourceCommands::new(one(m, "obi"), &row.key);
@@ -709,14 +731,35 @@ fn missing_targets(
             let ("bindings", key) = proposal::target(&entry) else {
                 return None;
             };
-            let missing = match provider.check_binding(document, &key) {
+            let label = format!("bindings/{key}");
+            for notice in entry.notices().into_iter().flatten() {
+                if let Some(message) = row
+                    .explain(SourceFinding::BindingNotice(&notice), &hints)
+                    .unusable_binding
+                {
+                    let apply = entry
+                        .proposal()
+                        .map(|_| hints.pull(&format!(" --apply={}", text::shell(&label))));
+                    return Some((
+                        label,
+                        KeepProblem {
+                            code: word(notice.code()),
+                            message,
+                            cause: KeepCause::UnusableBinding { apply },
+                        },
+                    ));
+                }
+            }
+            if !report.exhaustive() {
+                return None;
+            }
+            // A pull can find a replacement for an absent target and still be
+            // unable to repair the binding. Check the binding as written.
+            let (code, message) = match provider.check_binding(document, &key) {
                 crate::kinds::BindingCheck::Problem(problem)
                     if absent(&problem.code, &problem.message) =>
                 {
-                    MissingTarget {
-                        code: problem.code,
-                        message: problem.message,
-                    }
+                    (problem.code, problem.message)
                 }
                 _ => {
                     let code = word(entry.reason_code()?);
@@ -724,10 +767,17 @@ fn missing_targets(
                     if !absent(&code, &message) {
                         return None;
                     }
-                    MissingTarget { code, message }
+                    (code, message)
                 }
             };
-            Some((format!("bindings/{key}"), missing))
+            Some((
+                label,
+                KeepProblem {
+                    code,
+                    message,
+                    cause: KeepCause::MissingTarget,
+                },
+            ))
         })
         .collect()
 }
@@ -1334,11 +1384,11 @@ fn kept_match<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a Comparison>
         None
     }
 }
-fn missing_target<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a MissingTarget> {
+fn keep_problem<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a KeepProblem> {
     let openbindings_source_pull::ExistingTarget::Binding(key) = e.target() else {
         return None;
     };
-    pull.missing_targets
+    pull.keep_problems
         .get(&format!("bindings/{}", key.as_str()?))
 }
 fn binding_judged_parts_current(entry: &ExistingEntry) -> bool {
@@ -1363,7 +1413,7 @@ fn verdict(pull: &Pulled) -> Status {
     report.existing().into_iter().flatten().fold(
         if conflict { Status::No } else { Status::Done },
         |status, row| {
-            if missing_target(pull, &row).is_some() {
+            if keep_problem(pull, &row).is_some() {
                 return status.and(Status::No);
             }
             status.and(match row.status() {

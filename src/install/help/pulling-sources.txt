@@ -92,8 +92,10 @@ only. A shared named schema adapted by hand stays stale in --check while
 it differs from the source. Repeat --keep or preview with --dry-run.
 A current binding needs no record. For an unassessed binding, ob records the
 observation. --check says "kept, not assessed" on a match. A confirmed missing
-target gives exit 3. Other unmatched or missing bindings, invalid names and
---keep with --check give exit 2. Name a binding with only one of --keep,
+target gives exit 3. If the kind reports that every call through the binding
+is refused, --keep also exits 3. Use --apply=bindings/<key> to take the
+repair the source proposes. Other unmatched or missing bindings, invalid names
+and --keep with --check give exit 2. Name a binding with only one of --keep,
 --apply=<entry> or --add per run.
 
 Plain --apply leaves a kept binding in place even when its proposal
@@ -105,9 +107,10 @@ record whose binding no longer belongs to the source.
 
 --check reports its findings without writing. Use -q for the exit status alone.
 The check exits 1 for a stale entry without a matching keep record, an
-unmatched entry in a complete pull, a binding with a confirmed missing target,
-or a conflict over what the source's bindings reach. A complete pull meets the
-prune requirements and has no unassessed entries. A keep record fails when the
+unmatched entry in a complete pull, a confirmed missing target, a binding
+through which the kind refuses every call, or a conflict over what the
+source's bindings reach. A complete pull meets the prune requirements and has
+no unassessed entries. A keep record fails when the
 proposal or observation changes, even after an upgrade; review it before using
 --keep again. Additions alone pass, so a document that binds only part of the
 source can pass the check.

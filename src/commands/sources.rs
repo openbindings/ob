@@ -211,8 +211,9 @@ named proposal.
 
 Use --keep=bindings/<key> to keep an adapted binding. For a binding the
 source cannot assess, ob records the pull's observation. The check passes
-with "kept, not assessed" while that observation matches. A binding with a
-confirmed missing target fails the check and cannot be kept.
+with "kept, not assessed" while that observation matches. If the target is
+confirmed missing or the kind reports that every call through the binding
+is refused, --check fails and --keep refuses the binding.
 
 --check shows what a pull would do without writing. A check can pass when
 you bind only part of a source. See 'ob help pulling-sources' for its verdicts.
@@ -269,13 +270,15 @@ Examples:
 Exit status:
   0    pulled or no change; with --check, the check passed
   1    with --check: a stale entry without a matching record, an unmatched
-       entry in a complete pull, a binding with a confirmed missing target,
-       or a conflict over what the source's bindings reach
+       entry in a complete pull, a confirmed missing target, a binding through
+       which the kind refuses every call, or a conflict over what the
+       source's bindings reach
   2    bad arguments, an unknown source or entry, or unreadable input
   3    refused, nothing written: the document cannot be changed, a named
-       source cannot be pulled, --keep names a binding with a confirmed
-       missing target, or pruning needs an exhaustive pull with no
-       implementation-unsupported omissions
+       source cannot be pulled, --keep names a binding whose target is
+       confirmed missing or through which the kind refuses every call,
+       or pruning needs an exhaustive pull with no implementation-unsupported
+       omissions
   4    no failure, but a source was skipped, or --check found an
        unassessed entry without a passing note or an unmatched entry
        in an incomplete pull

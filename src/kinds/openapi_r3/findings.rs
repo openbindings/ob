@@ -44,6 +44,11 @@ pub(super) fn explain(
             explained.sentence = Some("have form members that take canonical Base64".into());
         }
         SourceFinding::Loss { .. } => {}
+        SourceFinding::BindingNotice(notice) => {
+            if notice.code().as_str() == Some("openbindings.openapi.response-media-unmatched") {
+                explained.unusable_binding = notice.message().as_str().map(str::to_owned);
+            }
+        }
         SourceFinding::Omission(loss) => {
             if loss.reason_code().as_str() == Some("openbindings.openapi.binding-key-occupied") {
                 let details = loss.details();

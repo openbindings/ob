@@ -327,6 +327,93 @@ fn selected_success_media() {
 }
 
 #[test]
+#[ignore = "requires loopback to call the repaired binding"]
+fn an_unusable_response_media_cannot_be_kept() {
+    let j = Journey::new("repair a response selection that refuses every call", 1);
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api(
+            "3.1.1",
+            &host.url,
+            json!({
+                "/reading":{"get":output("reading", JSON, json!({"type":"integer"}))}
+            }),
+        ),
+    );
+    let pull =
+        |opts: &[&str], code| j.run(&[&["source", "pull", DOC, "kiln"][..], opts].concat(), code);
+    let keep = "--keep=bindings/reading.kiln";
+    let apply = "--apply=bindings/reading.kiln";
+    // Omitting the selector still allows calls. Record the proposal that
+    // restores it, so the later check has a genuinely matching keep record.
+    let mut doc = j.obi();
+    doc["bindings"]["reading.kiln"]["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("responseMedia");
+    j.file(DOC, doc.to_string());
+    pull(&[keep], 0);
+    let kept = pull(&["--check", "-Fjson"], 0).json();
+    assert_eq!(kept["sources"][0]["kept"][0]["matches"], true);
+    let proposal = &kept["sources"][0]["report"]["existing"][0]["proposal"];
+    assert_eq!(proposal["data"]["responseMedia"], JSON);
+    let mut saved = j.obi();
+    saved["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!("text/plain");
+    for existing_record in [false, true] {
+        let mut before = saved.clone();
+        if !existing_record {
+            before["sources"]["kiln"]
+                .as_object_mut()
+                .unwrap()
+                .remove("x-ob-pull");
+        }
+        j.file(DOC, before.to_string());
+        let check = pull(&["--check"], 1);
+        check.says(&[
+            "stale",
+            "Every call through the binding as written is refused.",
+        ]);
+        assert!(!check.err.contains("--keep"), "{}", check.err);
+        let report = pull(&["--check", "-Fjson"], 1).json();
+        let source = &report["sources"][0];
+        let entry = &source["report"]["existing"][0];
+        assert_eq!(entry["binding"], "reading.kiln");
+        assert_eq!(entry["status"], "stale");
+        assert_eq!(&entry["proposal"], proposal);
+        assert!(
+            entry["notices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["code"] == "openbindings.openapi.response-media-unmatched")
+        );
+        assert!(source.get("kept").is_none());
+        assert!(source.get("missingTargets").is_none());
+        let refused = pull(&[keep], 3);
+        refused.says(&[
+            "cannot keep bindings/reading.kiln",
+            "OA31-105",
+            "nothing was written",
+            "openbindings.openapi.response-media-unmatched",
+            &format!("ob source pull {DOC} kiln {apply}"),
+        ]);
+        assert_eq!(j.obi(), before);
+    }
+    call(&j, "reading", &[], 3).says(&["response-media-unmatched", "refusal class: unusable"]);
+    pull(&[apply], 0);
+    assert!(j.obi()["sources"]["kiln"].get("x-ob-pull").is_none());
+    let repaired = pull(&["--check", "-Fjson"], 0).json();
+    assert_eq!(
+        repaired["sources"][0]["report"]["existing"],
+        json!([{"binding":"reading.kiln","status":"current"}])
+    );
+    host.expect(Wire::new("GET", "/reading", JSON), json_reply(&json!(42)));
+    assert_eq!(call(&j, "reading", &[], 0).json(), 42);
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for a binary file part"]
 fn discord_binary_part() {
     let j = Journey::new("send a message with a binary attachment", 1);

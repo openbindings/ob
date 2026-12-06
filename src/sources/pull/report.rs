@@ -220,7 +220,7 @@ pub(super) fn render(
                     .filter(|label| {
                         label.starts_with("bindings/")
                             && !p.kept.contains_key(*label)
-                            && !p.missing_targets.contains_key(*label)
+                            && !p.keep_problems.contains_key(*label)
                     });
                 if let Some(first) = bindings.next() {
                     let entry = if bindings.next().is_some() {
@@ -242,7 +242,7 @@ pub(super) fn render(
                     };
                     (e.status() == ExistingStatus::Unassessed
                         && map == "bindings"
-                        && missing_target(p, &e).is_none()
+                        && keep_problem(p, &e).is_none()
                         && needs_review)
                         .then(|| format!("bindings/{key}"))
                 });
@@ -700,22 +700,27 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
             .filter(|e| {
                 binding_judged_parts_current(e)
                     && kept_match(p, e).is_none()
-                    && missing_target(p, e).is_none()
+                    && keep_problem(p, e).is_none()
             })
             .map(|entry| format!("bindings/{}", proposal::target(&entry).1))
             .collect();
         if !passed.is_empty() {
             fields.push(("passedUnassessed", strings(passed)));
         }
-        if !p.missing_targets.is_empty() {
-            let missing = p.missing_targets.iter().map(|(entry, problem)| {
+        let missing: Vec<_> = p
+            .keep_problems
+            .iter()
+            .filter(|(_, problem)| problem.missing_target())
+            .map(|(entry, problem)| {
                 Json::Object(vec![
                     ("entry", Json::string(entry)),
                     ("code", Json::string(&problem.code)),
                     ("message", Json::string(&problem.message)),
                 ])
-            });
-            fields.push(("missingTargets", Json::Array(missing.collect())));
+            })
+            .collect();
+        if !missing.is_empty() {
+            fields.push(("missingTargets", Json::Array(missing)));
         }
     }
     let kept: Vec<_> = kept_proposals(p)
@@ -979,8 +984,10 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
     {
         detail.push_str(&format!(" ({})", word(code)));
     }
-    if let Some(problem) = p.missing_targets.get(&label) {
-        if e.reason_code().and_then(|code| code.as_str()) != Some(&problem.code) {
+    if let Some(problem) = p.keep_problems.get(&label) {
+        if problem.missing_target()
+            && e.reason_code().and_then(|code| code.as_str()) != Some(&problem.code)
+        {
             detail.push_str(&format!("; {} ({})", problem.message, problem.code));
         }
     } else if mode == Mode::Check && binding_judged_parts_current(e) && !p.kept.contains_key(&label)
@@ -1118,7 +1125,8 @@ impl Totals {
                     self.unmatched_other |= map != "bindings";
                 }
                 ExistingStatus::Unassessed
-                    if mode == Mode::Check && missing_target(p, &e).is_some() =>
+                    if mode == Mode::Check
+                        && keep_problem(p, &e).is_some_and(KeepProblem::missing_target) =>
                 {
                     self.unassessed_missing_targets += 1;
                 }

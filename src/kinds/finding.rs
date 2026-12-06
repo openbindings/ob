@@ -1,7 +1,7 @@
 //! Local explanations of findings returned by the kind's SDK roles.
 use super::SourceNote;
 use openbindings::JsonRef;
-use openbindings_source_pull::{OmittedEntry, PullReport};
+use openbindings_source_pull::{OmittedEntry, PullNotice, PullReport};
 
 pub enum SourceFinding<'a> {
     Check {
@@ -16,6 +16,7 @@ pub enum SourceFinding<'a> {
         code: &'a str,
     },
     Omission(&'a OmittedEntry),
+    BindingNotice(&'a PullNotice),
     UnmatchedBinding {
         key: &'a str,
     },
@@ -43,6 +44,8 @@ pub struct FindingExplanation {
     /// An earlier ingestion warning included in the pull warning.
     pub replaces_hint: Option<String>,
     pub target_absent: bool,
+    /// The kind's explanation when it refuses every call through this binding.
+    pub unusable_binding: Option<String>,
     /// Schema keys for which the source found several reference correspondences.
     pub ambiguous_schemas: Vec<String>,
 }

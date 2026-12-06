@@ -57,7 +57,7 @@ impl Records {
         report: &PullReport,
         proposals: &[ProposalEdit],
         full: &Document,
-        missing_targets: &BTreeMap<String, MissingTarget>,
+        keep_problems: &BTreeMap<String, KeepProblem>,
     ) -> Result<BTreeMap<String, Comparison>> {
         let mut kept = BTreeMap::new();
         if pending.is_empty() && self.saved.is_empty() {
@@ -78,13 +78,9 @@ impl Records {
                 continue;
             }
             let label = format!("bindings/{name}");
-            if let Some(problem) = missing_targets.get(&label) {
+            if let Some(problem) = keep_problems.get(&label) {
                 if requested {
-                    return Err(Error::refuse(format!(
-                        "cannot keep {label}: {}; nothing was written",
-                        text::visible(problem.message.trim_end_matches('.'))
-                    ))
-                    .coded(problem.code.clone()));
+                    return Err(problem.refusal(&label));
                 }
                 continue;
             }
