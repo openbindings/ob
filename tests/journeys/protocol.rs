@@ -318,3 +318,50 @@ fn exchange_failures() {
     wrong.says(&["object"]);
     j.finish();
 }
+
+#[test]
+#[ignore = "requires a loopback origin for a withheld output"]
+fn a_oneof_tie_follows_a_matching_fixed_member() {
+    let j = Journey::new("locate a problem in the matching alert variant", 1);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.0.3",
+        &host.url,
+        json!({"/alerts":{"post":output("alert", JSON, json!({"type":"object"}))}}),
+    );
+    body(
+        &mut spec["paths"]["/alerts"]["post"],
+        JSON,
+        json!({"type":"object"}),
+    );
+    add(&j, &spec);
+    let mut doc = j.obi();
+    let alternatives =
+        json!({"oneOf":[{"$ref":"#/schemas/Threshold"},{"$ref":"#/schemas/Anomaly"}]});
+    doc["schemas"] = json!({
+        "Threshold": {"properties":{"kind":{"enum":["threshold"]}},"required":["kind","limit"]},
+        "Anomaly": {"properties":{"kind":{"enum":["anomaly"]}},"required":["kind","sigma"]}
+    });
+    doc["operations"]["alert"]["input"]["properties"]["body"] = alternatives.clone();
+    doc["operations"]["alert"]["output"] = alternatives;
+    let value = json!({"kind":"anomaly","limit":3});
+    for fixed in [json!({"enum":["anomaly"]}), json!({"const":"anomaly"})] {
+        doc["schemas"]["Anomaly"]["properties"]["kind"] = fixed;
+        j.file(DOC, doc.to_string());
+        let input = json!({"body":value}).to_string();
+        call(&j, "alert", &["--input", &input], 3).says(&["oneOf/1", r#""sigma" is missing"#]);
+        let good = json!({"kind":"anomaly","sigma":3});
+        host.expect(
+            Wire::new("POST", "/alerts", JSON).body(JSON, good.to_string()),
+            json_reply(&value),
+        );
+        call(
+            &j,
+            "alert",
+            &["--input", &json!({"body":good}).to_string()],
+            1,
+        )
+        .says(&["oneOf/1", r#""sigma" is missing"#]);
+    }
+    j.finish();
+}

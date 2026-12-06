@@ -21,6 +21,7 @@ use std::{
 };
 
 struct Options<'a> {
+    output_problems: super::evaluator::OutputProblems,
     doc: &'a str,
     operation: &'a str,
     bindings: Vec<String>,
@@ -47,6 +48,7 @@ impl<'a> Options<'a> {
                 .collect()
         };
         Self {
+            output_problems: Default::default(),
             doc: arg(m, "obi"),
             operation: arg(m, "operation"),
             bindings: many("binding"),
@@ -275,7 +277,7 @@ async fn call(
         let registry = kinds(wanted).await?;
         let invoker = DefaultOperationInvoker::new(
             &registry,
-            Evaluator::new(&op),
+            Evaluator::new(&op, opts.output_problems.clone()),
             ExternalSchemas::default(),
         )
         .with_validation_detail(Detail::Explain);
@@ -2273,9 +2275,10 @@ fn invalid_value(
         ),
     );
     let details = input::details(match failure.evidence() {
-        ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => {
-            crate::values::judged_output(outcome, op.document())
-        }
+        ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => opts
+            .output_problems
+            .take()
+            .unwrap_or_else(|| crate::values::judged_output(outcome, None, op.document())),
         ValidationEvidence::Evaluation(outcome) => {
             crate::values::judged(outcome, value, op.document())
         }
