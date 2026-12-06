@@ -56,9 +56,9 @@ pub(super) fn explain(
                 ));
             }
         }
-        SourceFinding::ReAdd { check, from } => {
+        SourceFinding::ReAdd { check } => {
             if data.and_then(|d| d.get("document")).is_some() {
-                explained.hints.extend(readd(location, from, check, hints));
+                explained.hints.extend(readd(location, check, hints));
             }
         }
         SourceFinding::Pull { report, can_add } => {
@@ -91,98 +91,47 @@ pub(super) fn explain(
     explained
 }
 
-fn readd(
-    location: Option<&str>,
-    from: Option<&str>,
-    check: bool,
-    hints: &dyn SourceHints,
-) -> Option<String> {
+fn readd(location: Option<&str>, check: bool, hints: &dyn SourceHints) -> Option<String> {
     let option = if check { "--dry-run" } else { "--pull" };
-    let add = |from: &str, location: &str| {
-        hints.add(&format!(" --from {from}{location} --replace {option}"))
-    };
+    let add =
+        |from: &str, base: &str| hints.add(&format!(" --from {from}{base} --replace {option}"));
     let purpose = if check {
         "compare a newer copy of the description"
     } else {
         "refresh the embedded description"
     };
-    let Some(location) = location else {
+    let Some(url) = location.filter(|uri| text::is_url(uri)) else {
         return check.then(|| {
+            let (base, setup) = match location {
+                Some(uri) if text::public_url(uri) == uri => {
+                    (format!(" --location {}", text::shell(uri)), "")
+                }
+                Some(_) => (
+                    format!(" --location {}", shell_variable("LOCATION")),
+                    "set LOCATION to the stored location, then ",
+                ),
+                None => (String::new(), ""),
+            };
             format!(
-                "to {purpose}, re-add it from its file with {option}:\n    {}",
-                add("'<file>'", "")
+                "to {purpose}, {setup}re-add it from its file with {option}:\n    {}",
+                add("'<file>'", &base)
             )
         });
     };
-    let public = text::public_url(location) == location;
-    if from == Some("file") || !text::is_url(location) && from.is_none() {
-        let located = text::is_url(location);
-        if !check && !located {
-            return None;
-        }
-        let (base, setup) = if public {
-            (text::shell(location).into_owned(), "")
-        } else {
-            (
-                shell_variable("LOCATION"),
-                "set LOCATION to the stored location, then ",
-            )
-        };
-        let caution = if located {
-            "the location may hold a different description, such as the unbundled copy. To "
-        } else {
-            "to "
-        };
+    if text::public_url(url) != url {
+        let from = shell_variable("DESCRIPTION_URL");
+        let base = format!(" --location {}", shell_variable("LOCATION"));
         return Some(format!(
-            "{caution}{purpose}, {setup}re-add it from its file with {option}:\n    {}",
-            add("'<file>'", &format!(" --location {base}"))
+            "set DESCRIPTION_URL to a fresh URL for the description and LOCATION to a URL without a query, then run:\n    {}",
+            add(&from, &base)
         ));
     }
-
-    let fetch = from.filter(|uri| text::is_url(uri) && text::public_url(uri) == *uri);
-    let (url, base, setup) = match (fetch, public, from) {
-        (Some(url), false, _) => {
-            let url = text::shell(url).into_owned();
-            (
-                url.clone(),
-                url,
-                "the stored location holds a query. To use the original URL as the recorded location, run:\n    ",
-            )
-        }
-        (Some(url), true, _) => (
-            text::shell(url).into_owned(),
-            text::shell(location).into_owned(),
-            "",
-        ),
-        (None, true, Some("private-url")) => (
-            shell_variable("DESCRIPTION_URL"),
-            text::shell(location).into_owned(),
-            "set DESCRIPTION_URL to the URL to read, then run:\n    ",
-        ),
-        (None, false, _) => (
-            shell_variable("DESCRIPTION_URL"),
-            shell_variable("LOCATION"),
-            "set DESCRIPTION_URL to a fresh URL for the description and LOCATION to a URL without a query, then run:\n    ",
-        ),
-        (None, true, _) => {
-            let url = text::shell(location).into_owned();
-            (url.clone(), url, "")
-        }
-    };
-    let command = add(&url, &format!(" --location {base}"));
-    if !setup.is_empty() {
-        return Some(format!("{setup}{command}"));
-    }
-    let caution = if from.is_none() {
-        format!(
-            "\n    If you added a local copy, the location may hold a different description. Re-add the file instead:\n    {}",
-            add("'<file>'", &format!(" --location {base}"))
-        )
-    } else {
-        String::new()
-    };
+    let url = text::shell(url);
+    let base = format!(" --location {url}");
+    let command = add(&url, &base);
+    let file = add("'<file>'", &base);
     Some(format!(
-        "to {purpose} with {option}:\n    {command}{caution}"
+        "to {purpose} with {option}:\n    {command}\n    If you added a local copy, the location may hold a different description. Re-add the file instead:\n    {file}"
     ))
 }
 

@@ -26,7 +26,7 @@ pub(super) fn run(
     let from = arg(m, "from")
         .map(|from| from::ingest(m, from, warnings, &crate::installed_kinds::builtins()))
         .transpose()?;
-    let named = from.as_ref().map(|(from, _)| from.kind).or(arg(m, "kind"));
+    let named = from.as_ref().map(|from| from.kind).or(arg(m, "kind"));
     let registry = &installed(named.map(|kind| vec![kind.to_owned()]).as_deref())?;
     let rt = runtime()?;
     let provider = select(m, named, registry, &rt)?;
@@ -44,8 +44,8 @@ pub(super) fn run(
     if pull && (provider.puller().is_none() || desc.pull().is_none()) {
         return Err(pull::unpullable(registry, provider.kind(), key));
     }
-    let (data, noted, provenance) = match from {
-        Some((from, provenance)) => {
+    let (data, noted) = match from {
+        Some(from) => {
             let schema = desc.source_data();
             if let Some(schema) = &schema {
                 let prepared = prompt::prepare(provider, schema)?;
@@ -54,14 +54,9 @@ pub(super) fn run(
             (
                 Some(from.data),
                 from.warnings.into_iter().map(Warning::from).collect(),
-                provenance,
             )
         }
-        None => (
-            proposed_data(provider, desc.source_data(), m)?,
-            vec![],
-            None,
-        ),
+        None => (proposed_data(provider, desc.source_data(), m)?, vec![]),
     };
     let old = doc.value().get("sources").and_then(|s| s.get(key));
     // Without --replace or a terminal to confirm at, a source already under
@@ -152,7 +147,6 @@ pub(super) fn run(
             provider,
             schema: desc.source_data(),
             noted,
-            provenance,
             registry,
             explicit,
         },
@@ -186,7 +180,6 @@ struct Checked<'a> {
     schema: Option<JsonValue>,
     /// What reading a description for --from warns of.
     noted: Vec<Warning>,
-    provenance: Option<String>,
     /// The kinds this ob supports, which --pull pulls with.
     registry: &'a Registry,
     /// The --context given, which --pull pulls with too.
@@ -266,11 +259,7 @@ fn extensions(old: JsonRef<'_>, source: Document) -> Result<(Document, Vec<Strin
     let mut discarded = Vec::new();
     let members = old.members().into_iter().flatten();
     for member in members {
-        let Some(name) = member
-            .name
-            .as_str()
-            .filter(|name| name.starts_with("x-") && *name != from::FROM)
-        else {
+        let Some(name) = member.name.as_str().filter(|name| name.starts_with("x-")) else {
             continue;
         };
         match source.value().get(name) {
@@ -635,24 +624,6 @@ fn write_checked(
     let mut discarded = Vec::new();
     if let Some(old) = old {
         (source, discarded) = extensions(old, source)?;
-    }
-    let prior_from = old.and_then(|old| old.get(from::FROM)?.as_str());
-    let same_data = (checked.provenance.is_some() || prior_from.is_some())
-        && old.is_some_and(|old| {
-            context::same(old.get("kind"), source.value().get("kind"))
-                && context::same(old.get("data"), source.value().get("data"))
-        });
-    // A refresh of the same description needs no patch just to annotate an
-    // older entry. Keep its existing hint for the same input or no --from.
-    let provenance = match (checked.provenance.as_deref(), arg(m, "from")) {
-        (Some(_), _) if same_data && prior_from.is_none() => None,
-        (None, input) if same_data && (input.is_none() || input == prior_from) => prior_from,
-        (from, _) => from,
-    };
-    if let Some(provenance) = provenance {
-        source = source
-            .set(&format!("/{}", from::FROM), &string(provenance)?)
-            .map_err(|e| Error::usage(e.to_string()))?;
     }
     let identical = old.is_some_and(|old| old.to_owned().semantic_eq(source.value()) == Some(true));
     if !identical

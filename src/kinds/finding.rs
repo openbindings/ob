@@ -19,7 +19,6 @@ pub enum SourceFinding<'a> {
     Omission(&'a OmittedEntry),
     ReAdd {
         check: bool,
-        from: Option<&'a str>,
     },
 }
 

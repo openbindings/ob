@@ -142,6 +142,21 @@ fn the_overview_shows_only_the_first_line_of_an_operation_description() {
     json.code(0);
     let shown: serde_json::Value = serde_json::from_str(json.out()).unwrap();
     assert_eq!(shown, doc);
+
+    let fixed = "     neither realized nor consumed   ".len();
+    for room in [19, 20] {
+        let key = "x".repeat(80 - fixed - room);
+        let doc = json!({"openbindings":"0.2.0", "operations": {
+            (&key): {"description":"Describe the operation in detail."}
+        }});
+        d.put("limit.json", doc.to_string());
+        let shown = d.run(&["show", "limit.json"], "");
+        shown.code(0);
+        assert_eq!(shown.out().contains("Describe the"), room == 20);
+        let part = d.run(&["show", "limit.json", &key], "");
+        part.code(0);
+        assert!(part.out().contains("Describe the operation in detail."));
+    }
 }
 #[test]
 fn j1_j2_show_the_published_copy_and_both_sample_overviews() {

@@ -2125,19 +2125,27 @@ fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
     assert!(!notes(&piped).contains("--from"), "{}", notes(&piped));
 }
 
-/// A local description keeps its location when refreshed, including a URL
-/// where the publisher might still serve the split description.
 #[test]
-fn refresh_hints_keep_a_file_and_its_location() {
+fn refresh_hints_use_the_stored_location() {
     let work = Work::new();
     work.run(&["init", "doc.obi.json"], 0);
     work.file(
         "bundle.yaml",
         tasks_yaml("3.1.0", Some("https://api.example.test/v1")),
     );
+    let caution = "If you added a local copy, the location may hold a different description. Re-add the file instead:";
+    let (description_url, shell_location) = if cfg!(windows) {
+        (
+            r#""$env:DESCRIPTION_URL""#,
+            r#" --location "$env:LOCATION""#,
+        )
+    } else {
+        (r#""$DESCRIPTION_URL""#, r#" --location "$LOCATION""#)
+    };
     for location in [
         None,
         Some("file:///specs/api.yaml"),
+        Some("file:///specs/api.yaml?key=secret"),
         Some("https://api.example.test/openapi.yaml"),
         Some("https://api.example.test/openapi.yaml?key=secret"),
     ] {
@@ -2147,41 +2155,55 @@ fn refresh_hints_keep_a_file_and_its_location() {
             args.extend(["--location".into(), location.into()]);
         }
         let added = run_owned(&work, &args, 0);
-        let caution = "the location may hold a different description, such as the unbundled copy";
         assert!(!notes(&added).contains(caution));
-        let is_url = location.is_some_and(|url| url.starts_with("https:"));
-        for (options, shows_file) in [
-            (&["--check"][..], true),
-            (&[][..], is_url),
-            (&["--dry-run"][..], is_url),
-        ] {
-            let mode = if options.contains(&"--check") {
-                "--dry-run"
-            } else {
-                "--pull"
-            };
+        for options in [&["--check"][..], &[][..], &["--dry-run"][..]] {
+            let check = options.contains(&"--check");
+            let mode = if check { "--dry-run" } else { "--pull" };
             let output = work.run(
                 &[&["source", "pull", "doc.obi.json", "api"], options].concat(),
                 0,
             );
             let said = notes(&output);
-            assert_eq!(said.contains(caution), is_url, "{said}");
+            let add = |from: &str, base: &str| {
+                format!("ob source add doc.obi.json api --from {from}{base} --replace {mode}")
+            };
             assert!(!said.contains("key=secret"), "{said}");
-            if shows_file {
-                let operand = match location {
-                    Some(uri) if uri.contains('?') && cfg!(windows) => {
-                        r#" --location "$env:LOCATION""#.to_owned()
-                    }
-                    Some(uri) if uri.contains('?') => r#" --location "$LOCATION""#.to_owned(),
-                    Some(uri) => format!(" --location {uri}"),
-                    None => String::new(),
-                };
-                let command = format!(
-                    "ob source add doc.obi.json api --from '<file>'{operand} --replace {mode}"
-                );
-                assert!(said.contains(&command), "{said}");
-            } else {
-                assert!(!said.contains("--from"), "{said}");
+            match location {
+                Some(uri) if uri.starts_with("https:") && uri.contains('?') => {
+                    assert!(
+                        said.contains("set DESCRIPTION_URL to a fresh URL"),
+                        "{said}"
+                    );
+                    assert!(
+                        said.contains(&add(description_url, shell_location)),
+                        "{said}"
+                    );
+                    assert!(!said.contains(caution), "{said}");
+                }
+                Some(uri) if uri.starts_with("https:") => {
+                    let base = format!(" --location {uri}");
+                    let hint = format!(
+                        "{}\n    {caution}\n    {}",
+                        add(uri, &base),
+                        add("'<file>'", &base)
+                    );
+                    assert!(said.contains(&hint), "{said}");
+                }
+                Some(uri) if check && uri.contains('?') => {
+                    assert!(
+                        said.contains("set LOCATION to the stored location"),
+                        "{said}"
+                    );
+                    assert!(said.contains(&add("'<file>'", shell_location)), "{said}");
+                }
+                location if check => {
+                    let base = location
+                        .map(|uri| format!(" --location {uri}"))
+                        .unwrap_or_default();
+                    assert!(said.contains(&add("'<file>'", &base)), "{said}");
+                    assert!(!said.contains(caution), "{said}");
+                }
+                _ => assert!(!said.contains("--from"), "{said}"),
             }
         }
         let before = work.read("doc.obi.json");
@@ -2190,19 +2212,6 @@ fn refresh_hints_keep_a_file_and_its_location() {
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["change"], "no-change");
         assert_eq!(work.read("doc.obi.json"), before);
-        if is_url {
-            // A file imported before ob recorded its provenance is also
-            // unchanged when the description and location still match.
-            let mut legacy = written(&work, "doc.obi.json");
-            legacy["sources"]["api"]
-                .as_object_mut()
-                .unwrap()
-                .remove("x-ob-source-from");
-            work.file("doc.obi.json", legacy.to_string());
-            let output = run_owned(&work, &args, 0);
-            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(report["change"], "no-change", "{report}");
-        }
     }
 }
 

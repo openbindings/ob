@@ -4,10 +4,6 @@ use crate::kinds::{DescriptionHints, DescriptionInput, Ingested, Retrieval};
 use crate::network;
 use std::io::Read;
 
-/// The input of an embedded description when its location alone cannot
-/// reproduce the add. This source extension carries no local paths or secrets.
-pub(super) const FROM: &str = "x-ob-source-from";
-
 struct Hints<'a>(&'a ArgMatches);
 impl DescriptionHints for Hints<'_> {
     fn piped(&self, location: &str) -> String {
@@ -37,7 +33,7 @@ pub(super) fn ingest(
     from: &str,
     warnings: &Warnings,
     builtins: &Registry,
-) -> Result<(Ingested, Option<String>)> {
+) -> Result<Ingested> {
     let named = arg(m, "kind");
     let readers = builtins.description_readers(named);
     let shown = shown(from);
@@ -124,25 +120,7 @@ pub(super) fn ingest(
             hints: &hints,
         };
         match reader.ingest(&input) {
-            Ok(Some(ingested)) => {
-                let origin = location.and_then(|location| {
-                    if served.is_none() && obi::is_url(location) {
-                        Some("file".to_owned())
-                    } else if served.is_some()
-                        && (chosen.is_some_and(|l| Some(l) != served || l != from)
-                            || text::public_url(location) != location && location != from)
-                    {
-                        Some(if text::public_url(from) == from {
-                            from.to_owned()
-                        } else {
-                            "private-url".to_owned()
-                        })
-                    } else {
-                        None
-                    }
-                });
-                return Ok((ingested, origin));
-            }
+            Ok(Some(ingested)) => return Ok(ingested),
             Ok(None) => {}
             Err(error) => {
                 first_error.get_or_insert_with(|| error.into());

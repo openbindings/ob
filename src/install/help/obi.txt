@@ -116,7 +116,7 @@ What ob show includes
 
 The overview gives the name and versions, the description, and a list
 of each map's entries. Each operation shows its aliases, bindings,
-dependencies, and the first line of its description, cut to fit.
+dependencies, and the first line of its description when it fits.
 
   operation    key, tags, aliases, description, deprecation, schemas,
                examples, bindings and dependencies

@@ -377,7 +377,7 @@ fn table(out: &mut impl Write, rows: &[(Vec<String>, Option<&str>)]) -> io::Resu
         let row = crate::output::row(cells, &widths);
         write!(out, "  {row}")?;
         let room = 80_usize.saturating_sub(5 + row.chars().count());
-        if let Some(description) = description.filter(|_| room >= 4) {
+        if let Some(description) = description.filter(|_| room >= 20) {
             let visible = text::visible(description);
             if visible.chars().count() <= room {
                 write!(out, "   {visible}")?;

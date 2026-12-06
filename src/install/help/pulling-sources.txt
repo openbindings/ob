@@ -118,9 +118,10 @@ can judge around an unread schema. Other unassessed entries without a keep
 record and unmatched entries in an incomplete pull give no verdict (exit 4).
 A failure anywhere in the run takes precedence and gives exit 1.
 
---check compares operations, schemas and binding data using the source
-data the document holds. An embedded description is checked as stored.
-Use the re-add hint to preview a newer description with --replace --dry-run.
+--check compares operations, schemas and binding data using the stored
+source data. To preview a newer description, run the re-add command the
+hint gives for each source. For a description at a URL, use
+ob source add <obi> <key> --from <url> --location <location> --replace --dry-run
 A pull with --dry-run prints the diff and says what would change.
 
 A kind may need context to read a source, such as a token: built-in support

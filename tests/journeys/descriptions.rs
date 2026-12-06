@@ -268,33 +268,36 @@ fn signed_location_hint() {
 fn a_refresh_through_a_signed_redirect_keeps_the_explicit_location() {
     let j = Journey::new("record a stable location for a signed description", 1);
     let host = &j.servers[0];
-    let from = format!("{}/releases/latest", host.url);
-    let base = format!("{}/docs/kiln.yaml", host.url);
+    let from_path = "/releases/latest";
+    let base_path = "/docs/kiln.yaml";
+    let from = format!("{}{from_path}", host.url);
+    let base = format!("{}{base_path}", host.url);
     let signed = "/signed/kiln.yaml?signature=private-query";
     let contents = "openapi: 3.1.0\ninfo: {title: Kilns, version: '1'}\nservers: [{url: './v1'}]\npaths:\n  /ware: {get: {operationId: list, responses: {204: {description: OK}}}}\n";
-    let expect_fetch = || {
+    let expect_fetch = |path| {
         host.expect(
-            description_request("/releases/latest"),
+            description_request(path),
             Reply::new(302, "").field("Location", signed),
         );
         host.expect(description_request(signed), Reply::new(200, contents));
     };
     let args = ["source", "add", DOC, "kiln", "--from", &from];
-    expect_fetch();
+    expect_fetch(from_path);
     let default = j.run(&args, 0);
-    default.says(&["holds a query", "--location"]);
+    default.says(&[
+        "holds a query",
+        &format!("--from {from} --location {from} --replace"),
+    ]);
     assert!(!default.err.contains("private-query"));
     assert_eq!(
         j.obi()["sources"]["kiln"]["data"]["location"],
         format!("{}{signed}", host.url)
     );
     let hint = j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
-    hint.says(&[&format!(
-        "--from {from} --location {from} --replace --dry-run"
-    )]);
+    hint.says(&["set DESCRIPTION_URL to a fresh URL", "--replace --dry-run"]);
     assert!(!hint.err.contains("private-query"));
 
-    expect_fetch();
+    expect_fetch(from_path);
     let override_args = [&args[..], &["--location", &base, "--replace"]].concat();
     j.run(&[&override_args[..], &["--pull"]].concat(), 0)
         .says(&[
@@ -306,12 +309,25 @@ fn a_refresh_through_a_signed_redirect_keeps_the_explicit_location() {
     assert_eq!(saved["sources"]["kiln"]["data"]["location"], base);
     let hint = j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
     hint.says(&[&format!(
-        "--from {from} --location {base} --replace --dry-run"
+        "--from {base} --location {base} --replace --dry-run"
     )]);
-    expect_fetch();
+    expect_fetch(base_path);
     let preview = j
         .run(
-            &[&override_args[..], &["--dry-run", "-F", "json"]].concat(),
+            &[
+                "source",
+                "add",
+                DOC,
+                "kiln",
+                "--from",
+                &base,
+                "--location",
+                &base,
+                "--replace",
+                "--dry-run",
+                "-F",
+                "json",
+            ],
             0,
         )
         .json();
