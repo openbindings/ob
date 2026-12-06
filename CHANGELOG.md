@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- OpenAPI pull explains when it reads a wildcard success response as JSON. On `--check`, one heading per source counts the affected bindings and lists them under the adapter's messages. JSON includes the notice on each binding.
+
 - Invoke JSON value problems include the retained evidence for every failing alternative, with the closest first.
 
 - Document admission refusals point to the limits. When reading a source description, ob also explains how to reduce it.

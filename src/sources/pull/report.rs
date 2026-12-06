@@ -84,11 +84,27 @@ pub(super) fn render(
         .max()
         .unwrap_or(0);
     // Each source's entry rows, the label column measured over them all.
-    let entries: Vec<_> = rows
+    let reports: Vec<_> = rows
         .iter()
-        .map(|row| row.pulled.as_ref().map(|p| entries(p, mode, bare_apply)))
+        .map(|row| {
+            let p = row.pulled.as_ref()?;
+            let hints = SourceCommands {
+                prior: prior.unwrap_or_default(),
+                keep_context: p.keep_context,
+                ..SourceCommands::new(one(m, "obi"), &row.key)
+            };
+            let explained = row.explain(
+                SourceFinding::Pull {
+                    report: &p.report,
+                    can_add: p.re_add,
+                },
+                &hints,
+            );
+            let entries = entries(p, mode, bare_apply, explained.counted_binding_notice);
+            Some((entries, hints, explained))
+        })
         .collect();
-    let labels = label_width(entries.iter().flatten().flatten());
+    let labels = label_width(reports.iter().flatten().flat_map(|(entries, _, _)| entries));
     let mut notes = Notes::default();
     let mut sources = Vec::new();
     let mut totals = Totals::default();
@@ -99,7 +115,7 @@ pub(super) fn render(
         ..Steps::default()
     };
     let mut prefix_reach = None;
-    for (row, entries) in rows.iter().zip(&entries) {
+    for (row, report_rows) in rows.iter().zip(reports) {
         for key in &row.records.orphaned {
             if mode.written()
                 && doc
@@ -160,20 +176,8 @@ pub(super) fn render(
                 }
             }
         }
-        if let (Some(p), Some(entries)) = (&row.pulled, entries) {
+        if let (Some(p), Some((entries, hints, explained))) = (&row.pulled, report_rows) {
             fields.extend(details(p, mode));
-            let hints = SourceCommands {
-                prior: prior.unwrap_or_default(),
-                keep_context: p.keep_context,
-                ..SourceCommands::new(one(m, "obi"), &row.key)
-            };
-            let explained = row.explain(
-                SourceFinding::Pull {
-                    report: &p.report,
-                    can_add: p.re_add,
-                },
-                &hints,
-            );
             notes.replaces.extend(explained.replaces_hint);
             for hint in explained.hints {
                 notes.hint(hint);
@@ -189,7 +193,7 @@ pub(super) fn render(
                 "{key:<width$}   {kind}   {}",
                 completeness(&p.report, &through, explained.sentence.as_deref())
             )?;
-            for (status, detail) in entries {
+            for (status, detail) in &entries {
                 writeln!(
                     report(io, m),
                     "  {status:<labels$}{}",
@@ -840,9 +844,13 @@ fn label_width<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> usize {
 }
 /// One row for each entry of the source, the same in every mode: what was
 /// applied, pruned, then each existing entry by status, then each addition.
-fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
+fn entries(p: &Pulled, mode: Mode, bare_apply: bool, counted: Option<&str>) -> Vec<Entry> {
     let mut rows = Vec::new();
     let existing: Vec<_> = p.report.existing().into_iter().flatten().collect();
+    let grouped = counted
+        .filter(|_| mode == Mode::Check)
+        .and_then(|code| counted_notices(&existing, code).map(|rows| (code, rows)));
+
     for label in &p.applied {
         let verb = if mode.written() {
             "applied"
@@ -894,12 +902,20 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
         }
         for entry in existing.iter().filter(|e| e.status() == status) {
             rows.extend(existing_entry(p, entry, mode, bare_apply));
-            entry_notices(&mut rows, entry, "notice");
+            entry_notices(
+                &mut rows,
+                entry,
+                "notice",
+                grouped.as_ref().map(|(code, _)| *code),
+            );
         }
+    }
+    if let Some((_, notices)) = grouped {
+        rows.extend(notices);
     }
     if let Some(after) = &p.after {
         for entry in after.report.existing().into_iter().flatten() {
-            entry_notices(&mut rows, &entry, "notice after apply");
+            entry_notices(&mut rows, &entry, "notice after apply", None);
         }
     }
     let makes = if mode.written() { "added" } else { "would add" };
@@ -940,15 +956,52 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
     }
     rows
 }
+/// List each distinct adapter message once, keeping its binding names underneath.
+fn counted_notices(entries: &[ExistingEntry], code: &str) -> Option<Vec<Entry>> {
+    let mut bindings = BTreeSet::new();
+    let mut messages = Alike::default();
+    for entry in entries {
+        let Some(notices) = entry.notices() else {
+            continue;
+        };
+        let openbindings_source_pull::ExistingTarget::Binding(key) = entry.target() else {
+            continue;
+        };
+        for notice in notices.filter(|n| n.code().as_str() == Some(code)) {
+            let label = format!("bindings/{}", word(key));
+            bindings.insert(label.clone());
+            messages.add(word(notice.message()), label);
+        }
+    }
+    if bindings.len() < 2 {
+        return None;
+    }
+    let mut rows = vec![("notice", format!("{} bindings ({code})", bindings.len()))];
+    for (message, labels) in messages.0 {
+        rows.push(("", message));
+        let shown =
+            crate::output::capped(&labels, |n| format!("and {n} more; -F json lists them all"));
+        rows.extend(shown.iter().map(|label| ("", format!("  {label}"))));
+    }
+    Some(rows)
+}
 /// Keep notices with their source and entry, in the puller's words and order.
-fn entry_notices(rows: &mut Vec<Entry>, entry: &ExistingEntry, label: &'static str) {
+fn entry_notices(
+    rows: &mut Vec<Entry>,
+    entry: &ExistingEntry,
+    label: &'static str,
+    counted: Option<&str>,
+) {
     let Some(notices) = entry.notices() else {
         return;
     };
     let (map, key) = proposal::target(entry);
     for notice in notices {
-        let message = word(notice.message());
         let code = word(notice.code());
+        if map == "bindings" && counted == Some(&code) {
+            continue;
+        }
+        let message = word(notice.message());
         rows.push((label, format!("{map}/{key}: {message} ({code})")));
     }
 }
