@@ -294,8 +294,9 @@ and is not kept.
 - Pull and check suggest `--prefix` for operation and schema key collisions.
   An occupied binding key also explains how to rename the existing binding,
   including when that omission prevents pruning.
-- Pull and check group repeated notices and omissions in text. JSON still
-  lists every entry.
+- Pull and check count repeated omissions with no item name in one warning
+  when their status, rule and message match. The JSON pull report lists each
+  omission.
 - `ob show` and `ob validate` suggest `ob source add --from` for recognised
   YAML descriptions.
 

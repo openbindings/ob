@@ -744,15 +744,13 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
         }
         for entry in existing.iter().filter(|e| e.status() == status) {
             rows.extend(existing_entry(p, entry, mode, bare_apply));
+            entry_notices(&mut rows, entry, "notice");
         }
     }
-    entry_notices(&mut rows, existing, "notice");
     if let Some(after) = &p.after {
-        entry_notices(
-            &mut rows,
-            after.report.existing().into_iter().flatten(),
-            "notice after apply",
-        );
+        for entry in after.report.existing().into_iter().flatten() {
+            entry_notices(&mut rows, &entry, "notice after apply");
+        }
     }
     let makes = if mode.written() { "added" } else { "would add" };
     let additions_to_list = added(p);
@@ -792,47 +790,16 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool) -> Vec<Entry> {
     }
     rows
 }
-/// Keep the puller's order within each reason and its words for each entry.
-fn entry_notices(
-    rows: &mut Vec<Entry>,
-    entries: impl IntoIterator<Item = ExistingEntry>,
-    label: &'static str,
-) {
-    let mut groups = Alike::default();
-    for entry in entries {
-        for notice in entry.notices().into_iter().flatten() {
-            let (map, key) = proposal::target(&entry);
-            groups.add(
-                word(notice.code()),
-                (format!("{map}/{key}"), word(notice.message())),
-            );
-        }
-    }
-    for (code, notices) in groups.0 {
-        let detail = if let [(entry, message)] = notices.as_slice() {
-            format!("{entry}: {message} ({code})")
-        } else {
-            let n = notices.len();
-            let message = &notices[0].1;
-            let (heading, shown) = if notices.iter().all(|(_, words)| words == message) {
-                (
-                    format!("{n} entries ({code}): {message}"),
-                    sample(n, notices.iter().map(|(entry, _)| entry.clone())),
-                )
-            } else {
-                (
-                    format!("{n} entries ({code})"),
-                    sample(
-                        n,
-                        notices
-                            .iter()
-                            .map(|(entry, words)| format!("{entry}: {words}")),
-                    ),
-                )
-            };
-            format!("{heading} ({shown})")
-        };
-        rows.push((label, detail));
+/// Keep notices with their source and entry, in the puller's words and order.
+fn entry_notices(rows: &mut Vec<Entry>, entry: &ExistingEntry, label: &'static str) {
+    let Some(notices) = entry.notices() else {
+        return;
+    };
+    let (map, key) = proposal::target(entry);
+    for notice in notices {
+        let message = word(notice.message());
+        let code = word(notice.code());
+        rows.push((label, format!("{map}/{key}: {message} ({code})")));
     }
 }
 /// What a proposal changes: the kind's message for the entry when it gives
@@ -1632,7 +1599,7 @@ fn warnings(
     let key = text::visible(&row.key);
     // What the pull left out, other than as a conflict, which is a row of
     // the report whose remedy is a next step; and what the additions lose.
-    // A large description can give the same reason for hundreds of items.
+    // Count omissions that say the same thing and list the items they name.
     let mut omissions = Alike::default();
     for loss in latest(p).omitted().into_iter().flatten() {
         if loss.status() == OmittedStatus::Conflict {
@@ -1646,43 +1613,16 @@ fn warnings(
         let item = loss
             .item()
             .map(|item| text::visible(&word(item)).into_owned());
-        omissions.add(
-            (loss.status().as_str(), word(loss.reason_code()), rule),
-            (item, message),
-        );
+        omissions.add((loss.status().as_str(), rule, message), item);
     }
-    for ((status, code, rule), items) in omissions.0 {
+    for ((status, rule, message), items) in omissions.0 {
         notes.warn(match items.as_slice() {
-            [(None, message)] => Warning::new(format!("{key}: {status}{rule}: {message}")),
-            [(Some(item), message)] => {
-                Warning::new(format!("{key}: {status} {item}{rule}: {message}"))
-            }
-            _ => {
-                let heading = format!("{key}: {status} {} items{rule}", items.len());
-                let message = &items[0].1;
-                let (heading, details) = if items.iter().all(|(_, words)| words == message) {
-                    (
-                        format!("{heading}: {message}"),
-                        items
-                            .into_iter()
-                            .filter_map(|(item, _)| item)
-                            .collect::<Vec<_>>(),
-                    )
-                } else {
-                    (
-                        format!("{heading} ({})", text::visible(&code)),
-                        items
-                            .into_iter()
-                            .map(|(item, words)| match item {
-                                Some(item) => format!("{item}: {words}"),
-                                None => words,
-                            })
-                            .collect(),
-                    )
-                };
-                let shown = sample(details.len(), details.iter().cloned());
-                alike(heading, details).inline_details(shown)
-            }
+            [None] => Warning::new(format!("{key}: {status}{rule}: {message}")),
+            [Some(item)] => Warning::new(format!("{key}: {status} {item}{rule}: {message}")),
+            _ => alike(
+                format!("{key}: {status} {} items{rule}: {message}", items.len()),
+                items.into_iter().flatten().collect(),
+            ),
         });
     }
     if let Some(warning) = warning {
@@ -1801,14 +1741,14 @@ fn warnings(
 }
 /// Items a warning says the same of, by what it says, in the order first
 /// met: each way it is said, and the items in their order.
-struct Alike<S, T>(Vec<(S, Vec<T>)>);
-impl<S, T> Default for Alike<S, T> {
+struct Alike<S>(Vec<(S, Vec<Option<String>>)>);
+impl<S> Default for Alike<S> {
     fn default() -> Self {
         Self(Vec::new())
     }
 }
-impl<S: PartialEq, T> Alike<S, T> {
-    fn add(&mut self, said: S, item: T) {
+impl<S: PartialEq> Alike<S> {
+    fn add(&mut self, said: S, item: Option<String>) {
         match self.0.iter_mut().find(|(alike, _)| *alike == said) {
             Some((_, items)) => items.push(item),
             None => self.0.push((said, vec![item])),
@@ -1816,14 +1756,6 @@ impl<S: PartialEq, T> Alike<S, T> {
     }
 }
 
-fn sample(count: usize, items: impl Iterator<Item = String>) -> String {
-    const SHOWN: usize = 3;
-    let mut shown: Vec<_> = items.take(SHOWN).collect();
-    if count > SHOWN {
-        shown.push(format!("{} more; -F json lists them all", count - SHOWN));
-    }
-    series(&shown)
-}
 /// One warning for items it says the same of: `message`, then each item,
 /// as many as text shows.
 fn alike(message: String, items: Vec<String>) -> Warning {

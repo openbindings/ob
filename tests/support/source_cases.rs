@@ -1221,6 +1221,34 @@ fn pull_and_check_print_each_delegate_notice_on_a_current_binding() {
 }
 
 #[test]
+fn omission_warnings_group_by_message_even_when_the_reason_code_matches() {
+    let s = Session::new();
+    let omitted = json!([
+        {"status":"excluded","rule":"rule 1","message":"First reason.","reasonCode":"same","item":"operations/first"},
+        {"status":"excluded","rule":"rule 1","message":"Second reason.","reasonCode":"same","item":"operations/second"},
+        {"status":"excluded","rule":"rule 1","message":"First reason.","reasonCode":"same","item":"operations/third"},
+        {"status":"excluded","rule":"rule 1","message":"Second reason.","reasonCode":"same","item":"operations/fourth"}
+    ]);
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"omitted":omitted,"existing":[{"binding":"b","status":"current"}]}),
+        json!({}),
+    );
+    let check = s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+    assert!(
+        check.stderr.starts_with(
+            "warning: s: excluded 2 items under rule 1: First reason.\n  operations/first\n  operations/third\nwarning: s: excluded 2 items under rule 1: Second reason.\n  operations/second\n  operations/fourth\nhint: "
+        ),
+        "{}",
+        check.stderr
+    );
+    let json = s
+        .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(json["sources"][0]["report"]["omitted"], omitted);
+}
+
+#[test]
 fn changed_observations_fail_a_kept_binding() {
     let s = Session::new();
     let entry = json!({"binding":"b","status":"unassessed","reasonCode":"limit","message":"not read","judgedPartsCurrent":true});

@@ -1511,7 +1511,7 @@ fn an_occupied_generated_binding_key_has_a_remedy_even_when_prune_refuses() {
 }
 
 #[test]
-fn pull_groups_webhooks_and_deprecation_notices_but_keeps_each_json_row() {
+fn pull_groups_webhook_omissions_and_shows_each_deprecation_notice() {
     let work = Work::new();
     let paths = (0..5)
         .map(|i| {
@@ -1537,28 +1537,30 @@ fn pull_groups_webhooks_and_deprecation_notices_but_keeps_each_json_row() {
     );
     let args = ["source", "pull", "doc.obi", "--check"];
     let check = work.run(&args, 0);
+    let warning = "api: excluded 5 items under OA31-025: A webhook describes requests the API makes, which are not targets of the kind.";
     let warnings: Vec<_> = notes(&check)
         .lines()
-        .filter(|line| line.contains("A webhook"))
+        .take_while(|line| !line.starts_with("hint:"))
         .collect();
-    assert_eq!(warnings.len(), 1, "{}", notes(&check));
-    assert!(warnings[0].contains("excluded 5 items under OA31-025"));
+    assert_eq!(warnings, [format!("warning: {warning}")]);
     let text = String::from_utf8(check.stdout).unwrap();
-    let notices: Vec<_> = text
-        .lines()
-        .filter(|line| line.contains("deprecated-operation"))
-        .collect();
-    assert_eq!(notices.len(), 1, "{text}");
-    for word in [
-        "5 entries",
-        "bindings/read0.api",
-        "bindings/read2.api",
-        "2 more; -F json lists them all",
-    ] {
-        assert!(notices[0].contains(word), "{text}");
+    let lines: Vec<_> = text.lines().map(str::trim).collect();
+    assert_eq!(text.matches("deprecated-operation").count(), 5, "{text}");
+    for i in 0..5 {
+        let entry = format!("current     bindings/read{i}.api");
+        let notice = format!(
+            "notice      bindings/read{i}.api: The source marks GET /read{i} deprecated. (openbindings.openapi.deprecated-operation)"
+        );
+        assert!(
+            lines
+                .windows(2)
+                .any(|pair| pair == [entry.as_str(), notice.as_str()]),
+            "{text}"
+        );
     }
     let raw = work.run(&[&args[..], &["-F", "json"]].concat(), 0);
     let json: Value = serde_json::from_slice(&raw.stdout).unwrap();
+    assert_eq!(json["warnings"], json!([{"message":warning,"details":[]}]));
     let report = &json["sources"][0]["report"];
     assert_eq!(report["omitted"].as_array().unwrap().len(), 5);
     assert_eq!(
@@ -2260,7 +2262,11 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
     );
     let said = notes(&work.run(&args, 0)).to_owned();
     assert!(
-        said.contains("\nwarning: api: excluded 12 items under OA31-027: Another Paths key equals this one once template names are disregarded, so both are unusable (OA31-027). (operations/g0a, operations/g0b, operations/g1a and 9 more; -F json lists them all)\n"),
+        said.contains("\nwarning: api: excluded 12 items under OA31-027: Another Paths key equals this one once template names are disregarded, so both are unusable (OA31-027).\n  operations/g0a\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("\n  and 2 more; -F json lists them all\n"),
         "{said}"
     );
 }

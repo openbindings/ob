@@ -141,11 +141,10 @@ ID), appliedProposals, appliedAdditions, pruned, affected, contested,
 compatibility, differs, reportAfterApply (the pull after --apply),
 droppedAnnotations and skipped, with its code; --check has no change or patch.
 
-Pull and --check group notices and repeated omissions. JSON lists every entry.
+Pull and --check show each notice by entry and count repeated omissions.
 kept lists each entry (the binding label) and whether its proposal or
 observation matches the record (matches). A matching observation adds note
-("kept, not assessed"). In a check, passedUnassessed lists binding labels
-that pass with a note. The kind's report keeps the entries and their reasons.
-missingTargets lists bindings the kind confirmed have no target and why.
+("kept, not assessed"). passedUnassessed lists bindings that pass a check
+with a note. missingTargets lists bindings confirmed missing a target and why.
 
 See 'ob help adding-sources' for refreshes and their contextChanges report.

@@ -239,7 +239,6 @@ pub(crate) struct Warning {
     hints: Vec<String>,
     /// Whether text shows only the first [SHOWN] details.
     capped: bool,
-    inline_details: Option<String>,
 }
 impl Warning {
     pub(crate) fn new(message: impl Into<String>) -> Self {
@@ -248,7 +247,6 @@ impl Warning {
             details: Vec::new(),
             hints: Vec::new(),
             capped: false,
-            inline_details: None,
         }
     }
     pub(crate) fn detail(&mut self, line: impl Into<String>) {
@@ -272,29 +270,17 @@ impl Warning {
         self.capped = true;
         self
     }
-    /// Show a summary of the details on the warning line, with all details in JSON.
-    pub(crate) fn inline_details(mut self, shown: String) -> Self {
-        self.inline_details = Some(shown);
-        self
-    }
     /// The `warning:` line, its details and its hints (STYLE S2). A line
     /// counting one more detail would take the place of that detail, so
     /// it shows instead.
     fn print(&self, err: &mut impl Write) -> io::Result<()> {
-        let line = match self.inline_details.as_deref() {
-            Some(shown) if !shown.is_empty() => {
-                std::borrow::Cow::Owned(format!("{} ({shown})", self.message))
-            }
-            _ => std::borrow::Cow::Borrowed(self.message.as_str()),
-        };
-        let details = match (self.inline_details.is_some(), self.capped) {
-            (true, _) => std::borrow::Cow::Borrowed(&[][..]),
-            (_, true) => capped(&self.details, |n| {
+        let details = match self.capped {
+            true => capped(&self.details, |n| {
                 format!("and {n} more; -F json lists them all")
             }),
-            _ => std::borrow::Cow::Borrowed(&self.details[..]),
+            false => std::borrow::Cow::Borrowed(&self.details[..]),
         };
-        message(err, "warning", &line, &details, &self.hints)
+        message(err, "warning", &self.message, &details, &self.hints)
     }
     /// Its entry in a report, which has no hints (section 5).
     fn json(&self) -> Json {
@@ -314,7 +300,6 @@ impl From<crate::kinds::SourceNote> for Warning {
             details: note.details,
             hints: note.hints,
             capped: false,
-            inline_details: None,
         }
     }
 }
