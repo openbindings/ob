@@ -359,6 +359,8 @@ and is not kept.
 
 ### Fixed
 
+- Description ingestion gives the YAML parser’s cause for empty input, an under-indented quoted continuation, and other reported syntax errors.
+
 - A prune refusal lists the missing description files and gives the command to add the bundle.
 
 - A partial pull names missing files even when a local OpenAPI description has no recorded location.

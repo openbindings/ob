@@ -402,6 +402,15 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         (Code::InvalidYaml, Some(DiagnosticReason::Yaml(Y::TabIndentation))) => {
             "a line is indented with a tab, which YAML forbids".into()
         }
+        (Code::InvalidYaml, Some(DiagnosticReason::Yaml(Y::EmptyInput))) => {
+            "the input is empty".into()
+        }
+        (Code::InvalidYaml, Some(DiagnosticReason::Yaml(Y::QuotedScalarIndentation))) => {
+            "a continuation line in a quoted YAML scalar is under-indented".into()
+        }
+        (Code::InvalidYaml, Some(DiagnosticReason::YamlSyntax { message })) => {
+            format!("invalid YAML: {}", text::visible(message))
+        }
         (Code::InvalidYaml, _) => "the text is neither JSON nor valid YAML".into(),
         (Code::DuplicateMember, _) => {
             let first = diagnostic

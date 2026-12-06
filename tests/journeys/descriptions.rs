@@ -197,6 +197,33 @@ fn acquire_and_repair() {
 }
 
 #[test]
+fn unreadable_descriptions_name_the_yaml_cause() {
+    let j = Journey::new("correct a YAML description rejected on ingestion", 0);
+    let before = j.obi();
+    for (input, why) in [
+        ("", "the input is empty"),
+        (
+            "openapi: 3.1.0\ninfo:\n  title: 'a long\n title'\n",
+            "a continuation line in a quoted YAML scalar is under-indented",
+        ),
+        (
+            "openapi: 3.1.0\ninfo:\n  title: \"a\u{80}b\"\n",
+            "invalid YAML: ",
+        ),
+    ] {
+        let report = j.input(
+            &["source", "add", DOC, "kiln", "--from", "-"],
+            Some(input),
+            2,
+        );
+        report.says(&["cannot read standard input: at line", "column", why]);
+        assert!(!report.err.contains("neither JSON nor valid YAML"));
+        assert_eq!(j.obi(), before);
+    }
+    j.finish();
+}
+
+#[test]
 fn check_names_the_missing_path_item_file_without_a_location() {
     let j = Journey::new("check a split description added from a file", 0);
     let spec = api(
