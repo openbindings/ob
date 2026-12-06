@@ -200,10 +200,12 @@ pub(super) fn run(
                 signal = cancellation_signal() => {
                     let status = signal?;
                     control.cancel();
-                    let (status, message) = if !deadline.dispatches.any() {
-                        (2, "cancelled; nothing was sent")
+                    // The signal's own status (130, 143), as shells expect, whether or not
+                    // a request left; the message says which.
+                    let message = if deadline.dispatches.any() {
+                        "cancelled; the call may have taken effect"
                     } else {
-                        (status, "cancelled; the call may have taken effect")
+                        "cancelled; nothing was sent"
                     };
                     Err(Error::new(status, "ERR_CANCELLED", message))
                 }

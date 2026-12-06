@@ -32,9 +32,9 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         let cancelled = j.terminal(
             &["invoke", DOC, "read", "-Fjson"],
             &[("key (not echoed):", "<Ctrl-C>")],
-            2,
+            130,
         );
-        cancelled.says(&["First paragraph.\n    \n    Second paragraph!\\u0009End."]);
+        cancelled.says(&["First paragraph.\n\n    Second paragraph!\\u0009End."]);
         let report: serde_json::Value =
             serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
         assert_eq!(report["code"], "ERR_CANCELLED");

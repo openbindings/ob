@@ -1168,7 +1168,7 @@ fn termination_before_dispatch_says_nothing_was_sent() {
     let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(143));
     assert!(String::from_utf8(out.stdout).unwrap().ends_with(
         "{\"kind\":\"error\",\"binding\":\"listTasks.http\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n"
     ));

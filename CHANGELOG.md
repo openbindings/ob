@@ -274,8 +274,10 @@ and is not kept.
 
 ### Fixed
 
-- Invoke reports a cancellation before the first request as nothing sent
-  (exit 2). After dispatch, it reports that the call may have taken effect.
+- Invoke counts a call as dispatched when its first request leaves, not when
+  it starts, so a cancellation at a credential prompt says nothing was sent.
+  A deadline or binding that cancels before dispatch exits 2; Ctrl-C and
+  SIGTERM keep 130 and 143.
 - Invoke uses the same error headline in JSON and text. The built-in OpenAPI
   kinds explain a redirect that stops before resending a body and a connection
   that drops before a response. Output checks and rejected credentials include
@@ -292,6 +294,9 @@ and is not kept.
 
 - Invoke reads a replaced file and its kept context together if a source
   replacement wins the race with context lookup.
+
+- On Unix, SIGTERM ends an invocation with a final cancellation frame and
+  exit 143. SIGINT and SIGTERM say whether the call may have taken effect.
 
 - Context store readers and writers report a contended lock after 250 ms.
   Invoke bounds the wait by its call deadline (`ERR_CONTEXT_LOCKED`).

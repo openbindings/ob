@@ -6,15 +6,15 @@ Exit status
        is published there
   2    ob could not do what was asked as given: bad arguments, a name or
        file that does not exist, input it cannot read, or an invocation
-       cancelled before dispatch
+       its deadline or binding cancelled before dispatch
   3    refused: ob understood the request and declined it. A refused
        edit leaves that document as it was. Output a binding printed
        before ERR_REFUSED stays printed. A call that ends with
        CONTEXT_REQUIRED or ERR_REFUSED may have sent a request.
   4    no verdict: a check could not decide, or ob source pull skipped
        a source and may have written changes
-  130  cancelled (for invoke, after dispatch)
-  143  invoke cancelled by SIGTERM after dispatch (Unix)
+  130  cancelled
+  143  invoke cancelled by SIGTERM (Unix)
 
 Scripts read ob as they read grep: 0 yes, 1 no, 2 trouble. Statuses 3
 and 4 separate a refusal and no verdict from both. Where a check gives

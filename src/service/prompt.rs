@@ -760,8 +760,13 @@ impl<'a> Walk<'a> {
                 description
                     .split('\n')
                     .map(text::visible)
+                    .enumerate()
+                    .map(|(n, line)| match (n, line.is_empty()) {
+                        (0, _) | (_, true) => line.into_owned(),
+                        _ => format!("    {line}"),
+                    })
                     .collect::<Vec<_>>()
-                    .join("\n    ")
+                    .join("\n")
             )?;
         }
         Ok(())
