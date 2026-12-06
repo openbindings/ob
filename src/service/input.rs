@@ -43,6 +43,11 @@ pub(super) async fn prepare(
         let option = values::label("--input", position, "");
         // How a value that is not JSON names the argument (STYLE S4).
         let label = values::label("--input", position, arg);
+        let position_of = |n| ValuePosition {
+            side: "input",
+            position: if streams.is_empty() { count + n } else { n },
+            argument: (!streams.is_empty()).then_some(i + 1),
+        };
         let input = if arg == "-" {
             streams.push((i, count + 1));
             Input::Stream(Stream::new(
@@ -69,7 +74,7 @@ pub(super) async fn prepare(
                     } else {
                         format!("value {n} in {}", text::visible(path))
                     };
-                    check(schema(), value, &name, operation, &diagnose)
+                    check(schema(), value, &name, position_of(n), operation, &diagnose)
                 })
                 .await?;
             } else {
@@ -83,7 +88,7 @@ pub(super) async fn prepare(
             } else {
                 option
             };
-            check(schema(), &v, &name, operation, &diagnose)?;
+            check(schema(), &v, &name, position_of(1), operation, &diagnose)?;
             count += 1;
             Input::Inline(v)
         };
@@ -106,6 +111,11 @@ pub(super) async fn prepare(
                 schema(),
                 &value,
                 &format!("input {place}"),
+                ValuePosition {
+                    side: "input",
+                    position: place,
+                    argument: None,
+                },
                 operation,
                 &diagnose,
             )?;
@@ -154,6 +164,7 @@ fn check(
     schema: &Side,
     value: &JsonValue,
     name: &str,
+    position: ValuePosition,
     operation: &Operation,
     diagnose: &impl Fn(&mut Outcome),
 ) -> Result<()> {
@@ -169,6 +180,7 @@ fn check(
         code,
         format!("{name} {problem} the input schema of {op}; nothing was sent"),
     );
+    err.report.value = Some(position);
     err.hints
         .extend(values::scalar_hint(&outcome, "input", operation.key()));
     diagnose(&mut outcome);

@@ -3,11 +3,23 @@
   "title": "ob invoke error, format version 1",
   "type": "object",
   "required": ["formatVersion", "code", "message", "mayHaveTakenEffect"],
+  "dependentRequired": { "binding": ["source"], "source": ["binding"] },
   "properties": {
     "formatVersion": { "const": 1 },
     "code": { "type": "string", "minLength": 1 },
     "message": { "type": "string" },
     "binding": { "type": "string" },
+    "source": { "type": "string", "description": "Source key of the selected binding." },
+    "value": {
+      "type": "object",
+      "required": ["side", "position"],
+      "properties": {
+        "side": { "enum": ["input", "output"] },
+        "position": { "type": "integer", "minimum": 1, "description": "One-based position on this side, or within argument when given." },
+        "argument": { "type": "integer", "minimum": 1, "description": "One-based input argument when an earlier stream's length is still unknown." }
+      },
+      "additionalProperties": false
+    },
     "mayHaveTakenEffect": { "type": "boolean" },
     "details": { "type": "array", "items": { "type": "string" } },
     "contextRejected": { "const": true, "description": "The binding asked for context again after the call supplied context." },

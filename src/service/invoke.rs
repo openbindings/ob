@@ -31,7 +31,7 @@ struct Options<'a> {
     json: bool,
     /// Selected binding until the first caller-visible frame, including across retries.
     first_binding: Cell<Option<String>>,
-    selected_binding: Cell<Option<String>>,
+    selected_binding: Cell<Option<(String, String)>>,
     preflight: bool,
     yes: bool,
     /// Ask nothing, even at a terminal (choice 79).
@@ -232,7 +232,10 @@ pub(super) fn run(
         })
         .map_err(|mut error| {
             error.frame.binding = opts.first_binding.take();
-            error.report.binding = opts.selected_binding.take();
+            if let Some((binding, source)) = opts.selected_binding.take() {
+                error.report.binding = Some(binding);
+                error.report.source = Some(source);
+            }
             error.report.may_have_taken_effect.get_or_insert(
                 deadline.dispatches.may_have_taken_effect()
                     && !opts.preflight
@@ -676,7 +679,10 @@ fn select<'a>(
             }
             error
         })?;
-    opts.selected_binding.set(Some(binding.key().to_owned()));
+    opts.selected_binding.set(Some((
+        binding.key().to_owned(),
+        binding.source_key().to_owned(),
+    )));
     if opts.frames {
         opts.first_binding.set(Some(binding.key().to_owned()));
     }
@@ -2663,6 +2669,11 @@ fn invalid_value(
             text::visible(op.key())
         ),
     );
+    error.report.value = Some(ValuePosition {
+        side,
+        position: n,
+        argument: None,
+    });
     let mut outcome = match failure.evidence() {
         ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => opts
             .output_problems

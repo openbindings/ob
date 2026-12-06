@@ -210,6 +210,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             assert_eq!(report["formatVersion"], 1);
             assert_eq!(report["code"], "openbindings.openapi.status");
             assert_eq!(report["binding"], "read.kiln");
+            assert_eq!(report["source"], "kiln");
             assert!(report.get("status").is_none());
             let d = &report["diagnostic"];
             assert_eq!(d["kind"], KIND31);
@@ -552,6 +553,7 @@ fn a_withheld_output_discloses_the_explanation_cap() {
         let result = call(&j, "values", &["-Fjson"], 1);
         let error: serde_json::Value =
             serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(error["value"], json!({"side":"output","position":1}));
         if incomplete {
             result.says(&["the problem list stopped at the evaluator's limit"]);
             assert_eq!(error["problemsComplete"], false);
@@ -624,6 +626,10 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
         ),
     ] {
         let report = call(&j, op, &["--input", input, "-Fjson"], 3);
+        let error: serde_json::Value =
+            serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+        assert_eq!(error["value"], json!({"side":"input","position":1}));
+        assert_eq!(error["source"], "kiln");
         report.says(&["nothing was sent", location, rule, "input leaves it out"]);
         assert!(!report.err.contains("did you mean id?"));
     }
