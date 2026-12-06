@@ -149,6 +149,7 @@ pub(super) fn report(
             hint_document(path),
             text::shell(source)
         );
+        let mut new_needs = 0;
         for ((binding, op), was) in bindings.into_iter().zip(prior) {
             let now = pair
                 .as_ref()
@@ -158,11 +159,14 @@ pub(super) fn report(
                 ("binding", Json::string(binding)),
                 ("operation", Json::string(op)),
             ];
+            let added = before
+                .as_ref()
+                .is_some_and(|doc| doc.binding(binding).is_none());
             match (was, now) {
                 (
-                    Some(ContextNeed::NoChallenge),
+                    prior @ (None | Some(ContextNeed::NoChallenge)),
                     Some(need @ (ContextNeed::OperationChoice | ContextNeed::Source)),
-                ) => {
+                ) if added || prior.is_some() => {
                     let command = if need == ContextNeed::OperationChoice {
                         format!("{command} --operation {} -", text::shell(op))
                     } else {
@@ -173,12 +177,16 @@ pub(super) fn report(
                     } else {
                         "newly needs"
                     };
-                    writeln!(
-                        io.err(),
-                        "{} through {} {verb} context according to preflight. Supply it with {command}",
-                        text::visible(op),
-                        text::visible(binding)
-                    )?;
+                    if added {
+                        new_needs += 1;
+                    } else {
+                        writeln!(
+                            io.err(),
+                            "{} through {} {verb} context according to preflight. Supply it with {command}",
+                            text::visible(op),
+                            text::visible(binding)
+                        )?;
+                    }
                     fields.push(("status", Json::string("newly-required")));
                     fields.push(("command", Json::string(&command)));
                 }
@@ -187,17 +195,38 @@ pub(super) fn report(
                 // as a binding whose target moved, stays unknown.
                 (_, Some(ContextNeed::NoChallenge)) => continue,
                 (None, _) | (_, None) => {
-                    writeln!(
-                        io.err(),
-                        "preflight for {} through {}: unknown whether context is newly required",
-                        text::visible(op),
-                        text::visible(binding)
-                    )?;
+                    if !added {
+                        writeln!(
+                            io.err(),
+                            "preflight for {} through {}: unknown whether context is newly required",
+                            text::visible(op),
+                            text::visible(binding)
+                        )?;
+                    }
                     fields.push(("status", Json::string("unknown")));
                 }
                 _ => continue,
             }
             changes.push(Json::Object(fields));
+        }
+        if new_needs > 0 {
+            let noun = if new_needs == 1 {
+                "binding"
+            } else {
+                "bindings"
+            };
+            let verb = if flag(m, "dry-run") {
+                "would need"
+            } else if new_needs == 1 {
+                "needs"
+            } else {
+                "need"
+            };
+            writeln!(
+                io.err(),
+                "{new_needs} new {noun} of source {} {verb} context according to preflight. -F json lists each binding and its command",
+                text::visible(source)
+            )?;
         }
     }
     if !changes.is_empty() {

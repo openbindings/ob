@@ -1615,7 +1615,8 @@ fn a_refresh_says_nothing_of_context_a_new_binding_does_not_need() {
             0,
         );
         assert!(notes(&refresh).contains("write.api"), "{}", notes(&refresh));
-        let said = notes(&refresh).contains("preflight for write through write.api");
+        assert!(!notes(&refresh).contains("preflight for write through write.api"));
+        let said = notes(&refresh).contains("1 new binding of source api needs context");
         assert_eq!(said, secured, "{}", notes(&refresh));
     }
 }

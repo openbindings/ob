@@ -329,6 +329,8 @@ and is not kept.
 
 ### Fixed
 
+- A source refresh counts added bindings that need context. The JSON report lists each binding and its command.
+
 - A prefix check names the old binding to remove and gives the refresh command for its source.
 - Applying an unmatched binding names the edit that keeps its public input and shows any rename candidates the puller supplied.
 
