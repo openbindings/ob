@@ -266,50 +266,66 @@ fn exclude_nonobject_form() {
 
 #[test]
 fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
-    let j = Journey::new("pull the binding the ambiguity hint identifies", 0);
-    for (source, shape) in [("catalog", "string"), ("orders", "number")] {
-        let schema = json!({"$ref":"#/components/schemas/Item"});
-        let mut paths = json!({"/item":{"get":output("getItem",JSON,schema.clone())}});
-        if source == "orders" {
-            paths["/list"] = json!({"get":output("listOrders",JSON,schema)});
+    for twin in [false, true] {
+        let j = Journey::new("pull the binding the ambiguity hint identifies", 0);
+        for (source, shape) in [("catalog", "string"), ("orders", "number")] {
+            let schema = json!({"$ref":"#/components/schemas/Item"});
+            let mut paths = json!({"/item":{"get":output("getItem",JSON,schema.clone())}});
+            if twin && source == "orders" {
+                paths["/list"] = json!({"get":output("listOrders",JSON,schema)});
+            }
+            let mut spec = api("3.1.1", "http://127.0.0.1", paths);
+            spec["components"] = json!({"schemas":{"Item":{"type":shape}}});
+            j.file("service.json", spec.to_string());
+            j.run(&["source", "add", DOC, source, "--from", "service.json"], 0);
+            j.run(
+                &[
+                    "source",
+                    "pull",
+                    DOC,
+                    source,
+                    "--add",
+                    &format!("getItem.{source}"),
+                ],
+                0,
+            );
         }
-        let mut spec = api("3.1.1", "http://127.0.0.1", paths);
-        spec["components"] = json!({"schemas":{"Item":{"type":shape}}});
-        j.file("service.json", spec.to_string());
-        j.run(&["source", "add", DOC, source, "--from", "service.json"], 0);
-        j.run(
-            &[
-                "source",
-                "pull",
-                DOC,
-                source,
-                "--add",
-                &format!("getItem.{source}"),
-            ],
-            0,
+        j.run(&["source", "pull", DOC, "orders", "--prefix", "orders."], 0);
+        let report = j.run(
+            &["source", "pull", DOC, "--check"],
+            if twin { 4 } else { 1 },
         );
+        report.says(&[
+            "remove bindings/getItem.orders",
+            &format!("ob source add {DOC} orders"),
+        ]);
+        assert!(!report.err.contains(&format!("ob source add {DOC} catalog")));
+        if twin {
+            report.says(&["schema-reference-ambiguous"]);
+        } else {
+            report.says(&["schemas/Item is contested"]);
+            assert!(
+                !report
+                    .err
+                    .to_lowercase()
+                    .contains("use --prefix when first pulling")
+            );
+            assert!(j.obi()["schemas"].get("orders.Item").is_none());
+        }
+        let mut doc = j.obi();
+        doc["bindings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("getItem.orders");
+        j.file(DOC, doc.to_string());
+        j.run(&["source", "pull", DOC, "orders"], 0);
+        j.run(&["source", "pull", DOC, "--check"], 0);
+        assert_eq!(
+            j.obi()["bindings"]["orders.getItem.orders"]["operation"],
+            "orders.getItem"
+        );
+        j.finish();
     }
-    j.run(&["source", "pull", DOC, "orders", "--prefix", "orders."], 0);
-    let report = j.run(&["source", "pull", DOC, "--check"], 4);
-    report.says(&[
-        "schema-reference-ambiguous",
-        "remove bindings/getItem.orders",
-        &format!("ob source add {DOC} orders"),
-    ]);
-    assert!(!report.err.contains(&format!("ob source add {DOC} catalog")));
-    let mut doc = j.obi();
-    doc["bindings"]
-        .as_object_mut()
-        .unwrap()
-        .remove("getItem.orders");
-    j.file(DOC, doc.to_string());
-    j.run(&["source", "pull", DOC, "orders"], 0);
-    j.run(&["source", "pull", DOC, "--check"], 0);
-    assert_eq!(
-        j.obi()["bindings"]["orders.getItem.orders"]["operation"],
-        "orders.getItem"
-    );
-    j.finish();
 }
 
 #[test]

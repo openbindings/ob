@@ -359,6 +359,8 @@ and is not kept.
 
 ### Fixed
 
+- A check of sources contesting one schema names the unprefixed binding to remove and the prefixed source to pull.
+
 - Source replacement reports kind and server changes in `replacementNotes` in JSON and prints them after a writing replace.
 
 - Pull checks and previews name kept records for bindings that are current again.

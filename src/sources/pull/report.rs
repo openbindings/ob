@@ -202,6 +202,7 @@ pub(super) fn render(
                     doc,
                     &row.key,
                     &explained.ambiguous_schemas,
+                    &steps.contested,
                     &mut prefix_reach,
                     &hints,
                 );
@@ -294,6 +295,7 @@ pub(super) fn render(
                 .map(|a| a.operation.as_str())
                 .collect();
             if !key_collision
+                && stored_prefix(doc, &row.key).is_none()
                 && !shared.is_empty()
                 && added(p).iter().any(|(a, _)| {
                     a.reused() && a.operation().as_str().is_some_and(|op| shared.contains(op))
@@ -487,22 +489,28 @@ fn rename_hint(
     )
 }
 
-/// A source pulled with a prefix can still have an older binding through
-/// an unprefixed operation. Name it only when the pull could not distinguish
-/// the prefixed and unprefixed schemas and that operation reaches the latter.
+fn stored_prefix<'a>(doc: &'a Document, key: &str) -> Option<&'a str> {
+    doc.value()
+        .get("sources")?
+        .get(key)?
+        .get(PULL_SETTINGS)?
+        .get("prefix")?
+        .as_str()
+        .filter(|p| !p.is_empty())
+}
+
+/// An old binding on an unprefixed operation can keep a schema shared
+/// between sources, or make its prefixed and unprefixed names ambiguous.
 fn prefixed_binding_hints(
     doc: &Document,
     source: &str,
     schemas: &[String],
+    contested: &Contested,
     reach: &mut Option<Reach>,
     commands: &SourceCommands<'_>,
 ) -> Vec<String> {
     let root = doc.value().view();
-    let Some(prefix) = root
-        .get("sources")
-        .and_then(|s| s.get(source)?.get(PULL_SETTINGS)?.get("prefix")?.as_str())
-        .filter(|p| !p.is_empty())
-    else {
+    let Some(prefix) = stored_prefix(doc, source) else {
         return vec![];
     };
     let ambiguous: BTreeSet<_> = schemas.iter().map(String::as_str).collect();
@@ -511,20 +519,28 @@ fn prefixed_binding_hints(
         .filter(|key| ambiguous.contains(format!("{prefix}{key}").as_str()))
         .map(|key| label("schemas", key))
         .collect();
-    if old.is_empty() {
-        return vec![];
-    }
-    if reach.is_none() {
-        *reach = Reach::of(doc).ok();
-    }
-    let Some(reach) = reach else {
-        return vec![];
-    };
-    let ops: BTreeSet<_> = reach
-        .operations(&old.iter().map(String::as_str).collect::<Vec<_>>())
-        .into_iter()
-        .map(|(op, _)| op)
+    let mut ops: BTreeSet<_> = contested
+        .split
+        .iter()
+        .filter(|(_, sources)| sources.contains(source))
+        .map(|(op, _)| op.clone())
         .collect();
+    if !old.is_empty() {
+        if reach.is_none() {
+            *reach = Reach::of(doc).ok();
+        }
+        if let Some(reach) = reach {
+            ops.extend(
+                reach
+                    .operations(&old.iter().map(String::as_str).collect::<Vec<_>>())
+                    .into_iter()
+                    .map(|(op, _)| op),
+            );
+        }
+    }
+    if ops.is_empty() {
+        return vec![];
+    }
     let mut hints = Vec::new();
     for (binding, entry) in super::entries(root, "bindings") {
         if entry.get("source").and_then(JsonRef::as_str) == Some(source)
@@ -549,15 +565,7 @@ fn shared_prefix_hints(
     notes: &mut Notes,
 ) -> Result<()> {
     let root = doc.value().view();
-    let sources = root.get("sources");
-    let stored = |key: &str| {
-        sources?
-            .get(key)?
-            .get(PULL_SETTINGS)?
-            .get("prefix")?
-            .as_str()
-    };
-    let Some(prefix) = stored(&row.key) else {
+    let Some(prefix) = stored_prefix(doc, &row.key) else {
         return Ok(());
     };
     for loss in latest(pull)
@@ -598,7 +606,7 @@ fn shared_prefix_hints(
                 continue;
             };
             if owner != row.key
-                && stored(owner) == Some(prefix)
+                && stored_prefix(doc, owner) == Some(prefix)
                 && ((map == "bindings" && binding == key)
                     || entry
                         .get("operation")
@@ -1388,7 +1396,8 @@ struct Contested {
     /// Each operation that reaches one and is bound through two or more of
     /// the sources that contest it: under names of their own it can hold the
     /// schema of only one.
-    split: BTreeSet<String>,
+    split: BTreeMap<String, BTreeSet<String>>,
+    has_prefix: bool,
 }
 impl Contested {
     fn find(rows: &[Row], contests: &BTreeMap<String, BTreeSet<String>>, doc: &Document) -> Self {
@@ -1430,11 +1439,19 @@ impl Contested {
             for operation in item.affected.iter().map(|a| &a.operation) {
                 let through = bound.get(operation).into_iter().flatten();
                 let contesting = through.filter(|source| sources.contains(**source));
-                if contesting.count() > 1 {
-                    found.split.insert(operation.clone());
+                if contesting.clone().count() > 1 {
+                    found
+                        .split
+                        .entry(operation.clone())
+                        .or_default()
+                        .extend(contesting.map(|s| (*s).to_owned()));
                 }
             }
         }
+        found.has_prefix = found
+            .sources
+            .iter()
+            .any(|s| stored_prefix(doc, s).is_some());
         found
     }
     /// A pull of one source takes its shape of a contested schema and leaves
@@ -1446,16 +1463,18 @@ impl Contested {
         }
         let mut split = String::new();
         if !self.split.is_empty() {
-            let operations: Vec<_> = self.split.iter().cloned().collect();
+            let operations: Vec<_> = self.split.keys().cloned().collect();
             let bind = if self.sources.len() == 2 {
                 "both"
             } else {
                 "several sources"
             };
-            split = format!(
-                ", and split {}, which {bind} bind. Use --prefix when first pulling a source to keep its names separate",
-                few(&operations)
-            );
+            split = format!(", and split {}, which {bind} bind", few(&operations));
+            if !self.has_prefix {
+                split.push_str(
+                    ". Use --prefix when first pulling a source to keep its names separate",
+                );
+            }
         }
         Some(format!(
             "to settle {}, give each source's schema a name of its own in your editor{split}",
