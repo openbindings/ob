@@ -266,6 +266,24 @@ fn the_last_invoke_error_line_satisfies_its_published_schema() {
         validator.evaluate(&report),
         ValueOutcome::Satisfies
     ));
+    let mut error = parse(report.text());
+    for (location, valid) in [
+        (json!({"pointer":"/title"}), true),
+        (
+            json!({"pointer":"/title","line":1,"column":10,"offset":9}),
+            true,
+        ),
+        (json!({"pointer":"/title","line":1}), false),
+        (json!({}), false),
+    ] {
+        error["problems"] =
+            json!([{"location":location,"code":"type","message":"5 is not a string"}]);
+        let report = JsonValue::from_serializable(&error).unwrap();
+        assert_eq!(
+            matches!(validator.evaluate(&report), ValueOutcome::Satisfies),
+            valid
+        );
+    }
 }
 
 /// Choice 76: every stdout report schema requires the run's warnings, by the one
