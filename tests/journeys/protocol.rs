@@ -931,3 +931,58 @@ fn an_extra_input_member_names_the_constant_header() {
     call(&j, "read", &["--input", "{}"], 0);
     j.finish();
 }
+
+#[test]
+#[ignore = "requires a loopback socket for an output that fails a union"]
+fn incomplete_union_branches_do_not_win_by_showing_fewer_problems() {
+    let j = Journey::new(
+        "choose a branch from incomplete and complete union evidence",
+        1,
+    );
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api(
+            "3.1.1",
+            &host.url,
+            json!({"/items":{"get":output("read",JSON,json!({"type":"object"}))}}),
+        ),
+    );
+    let mut doc = j.obi();
+    let branch = |n| {
+        json!({"properties":{
+            "a":{"const":n},
+            "b":{"const":n}
+        }})
+    };
+    for keyword in ["anyOf", "oneOf"] {
+        for (branches, nearest, complete) in [
+            ((0..64).map(branch).collect::<Vec<_>>(), 0, false),
+            (
+                vec![branch(0), json!({"properties":{"a":{"const":1}}})],
+                1,
+                true,
+            ),
+        ] {
+            doc["operations"]["read"]["output"] = json!({(keyword):branches});
+            j.file(DOC, doc.to_string());
+            host.expect(
+                Wire::new("GET", "/items", JSON),
+                json_reply(&json!({"a":-1, "b":-1})),
+            );
+            let report = call(&j, "read", &["-Fjson"], 1);
+            report.says(&[&format!("{keyword}/{nearest}")]);
+            let error: serde_json::Value =
+                serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+            assert_eq!(
+                error.get("problemsComplete").and_then(|v| v.as_bool()),
+                (!complete).then_some(false)
+            );
+            assert_eq!(
+                error["problems"].as_array().unwrap().len(),
+                if complete { 1 } else { 2 }
+            );
+        }
+    }
+    j.finish();
+}
