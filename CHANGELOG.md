@@ -297,8 +297,7 @@ and is not kept.
 - Pull and check group repeated notices and omissions in text. JSON still
   lists every entry.
 - `ob show` and `ob validate` suggest `ob source add --from` for recognised
-  YAML descriptions. Description ingestion explains YAML tab indentation
-  errors at the parser's location.
+  YAML descriptions.
 
 - An invocation that returns a value outside an enum shows the masked,
   bounded value and caps a long list of choices.

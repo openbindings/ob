@@ -1597,31 +1597,6 @@ fn show_and_validate_suggest_ingesting_a_recognised_yaml_description() {
     assert!(!notes(&work.run(&["show", "ordinary.yaml"], 2)).contains("--from"));
 }
 
-#[test]
-fn yaml_ingestion_names_a_tab_indent_at_the_parser_location() {
-    let work = Work::new();
-    work.run(&["init", "doc.obi"], 0);
-    let yaml = "openapi: 3.0.3\ninfo:\n  title: T\n  version: '1'\npaths:\n  /a:\n\tget:\n      responses:\n        '200':\n          description: OK\n";
-    work.file("api.yaml", yaml);
-    let args = ["source", "add", "doc.obi", "api", "--from", "api.yaml"];
-    let output = work.run(&args, 2);
-    assert!(
-        notes(&output).contains("at line 7, column 2, YAML forbids tabs for indentation"),
-        "{}",
-        notes(&output)
-    );
-    work.file(
-        "api.yaml",
-        "openapi: 3.0.3\npaths: [unclosed\n#\tThis tab is in a comment\n",
-    );
-    let output = work.run(&args, 2);
-    assert!(
-        notes(&output).contains("the text is neither JSON nor valid YAML"),
-        "{}",
-        notes(&output)
-    );
-}
-
 fn run_owned(work: &Work, args: &[String], code: i32) -> Output {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     work.run(&args, code)

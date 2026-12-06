@@ -1106,7 +1106,6 @@ dependencies = [
  "dynamic-openapi-client-reqwest",
  "fluent-uri",
  "getrandom 0.4.3",
- "granit-parser",
  "http",
  "hyper-util",
  "libc",
