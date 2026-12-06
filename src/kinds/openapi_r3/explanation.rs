@@ -95,7 +95,7 @@ pub(super) fn explain<T: Transport>(
             }
             explanation
         }
-        CallEnd::WithheldOutput => {
+        CallEnd::WithheldOutput { keep_context } => {
             let exchange = Exchange::current().unwrap_or_default();
             let mut explanation = Explanation {
                 details: exchange.said().into_iter().collect(),
@@ -113,9 +113,10 @@ pub(super) fn explain<T: Transport>(
                     ),
                     None => ("the description file", " --from '<file>'".into()),
                 };
+                let (compare, note) = hints.compare_source(&options, keep_context);
                 explanation.hints.extend([
                     format!("if the operation in the OBI differs from its embedded description, {}", hints.check_source()),
-                    format!("if {description} may have changed, {} compares a fresh description with the embedded copy", hints.compare_source(&options)),
+                    format!("if {description} may have changed, {compare} compares a fresh description with the embedded copy{note}"),
                     format!("if both checks find no change, the publisher's description may be wrong. Edit the operation's output and run {} to keep the binding. See ob help pulling-sources", hints.keep_binding()),
                 ]);
             }

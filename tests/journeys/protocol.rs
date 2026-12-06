@@ -652,11 +652,14 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     let label = "private-query";
     j.protect(&[label]);
     let (start, end) = (&j.servers[0], &j.servers[1]);
-    let spec = api(
+    let mut spec = api(
         "3.1.1",
         &start.url,
         json!({"/read":{"get":output("read",JSON,json!({"type":"object"}))}}),
     );
+    spec["components"] = json!({"securitySchemes":{
+        "key":{"type":"apiKey","in":"header","name":"X-Key"}
+    }});
     j.file("service.json", spec.to_string());
     let location = format!("{}/description", start.url);
     j.run(
@@ -689,6 +692,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         ),
         &format!("ob source pull {DOC} kiln --keep=bindings/read.kiln"),
     ]);
+    assert!(!report.err.contains("--keep-context"));
     let offline = report
         .err
         .find("differs from its embedded description")
@@ -732,6 +736,16 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     let hidden = call(&j, "read", &[], 1);
     hidden.says(&["--from '<url>' --location '<url>' --replace --dry-run"]);
     assert!(!hidden.err.contains("fixture-location-query"));
+    let stored = json!({"credentials":{(&start.url):{"key":"fixture-stored-key"}}}).to_string();
+    j.input(&["context", "set", DOC, "kiln", "-"], Some(&stored), 0);
+    j.file("explicit.json", "{}");
+    for options in [&[][..], &["--context", "@explicit.json"][..]] {
+        start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
+        call(&j, "read", options, 1).says(&[
+            "--from '<url>' --location '<url>' --replace --dry-run --keep-context",
+            "--keep-context carries the stored context to the new source entry",
+        ]);
+    }
     j.finish();
 }
 

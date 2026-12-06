@@ -31,7 +31,9 @@ pub enum CallEnd<'a> {
         error: Option<&'a InvocationError>,
         control: &'a openbindings_invocation::InvocationControl,
     },
-    WithheldOutput,
+    WithheldOutput {
+        keep_context: bool,
+    },
     Challenge(&'a ContextChallenge),
     Preflight(&'a BindingRequest, &'a CancellationToken),
 }
@@ -43,7 +45,7 @@ pub trait CallHints {
     }
     fn destination(&self) -> Option<String>;
     fn supplied_destination(&self) -> Option<String>;
-    fn compare_source(&self, options: &str) -> String;
+    fn compare_source(&self, options: &str, keep_context: bool) -> (String, &'static str);
     fn keep_binding(&self) -> String;
     fn check_source(&self) -> String;
     fn add_source(&self) -> Option<String>;

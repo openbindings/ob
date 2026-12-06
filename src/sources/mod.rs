@@ -68,19 +68,10 @@ impl SourceHints for SourceCommands<'_> {
         )
     }
     fn readd(&self, options: &str) -> String {
-        let keep = if self.keep_context {
-            " --keep-context"
-        } else {
-            ""
-        };
-        self.add(&format!("{options}{keep}"))
+        readd_command(&self.add(""), options, self.keep_context)
     }
     fn readd_note(&self) -> &'static str {
-        if self.keep_context {
-            "\n    --keep-context carries the stored context to the new source entry. Replacing the entry without it removes the record unless you confirm keeping it at a terminal."
-        } else {
-            ""
-        }
+        readd_note(self.keep_context)
     }
     fn retry_add(&self, options: &str) -> String {
         match self.attempt {
@@ -105,6 +96,19 @@ impl SourceHints for SourceCommands<'_> {
             .iter()
             .find_map(|w| w.details_for_hint(hint))
             .unwrap_or_default()
+    }
+}
+
+pub(crate) fn readd_command(add: &str, options: &str, keep_context: bool) -> String {
+    let keep = if keep_context { " --keep-context" } else { "" };
+    format!("{add}{options}{keep}")
+}
+
+pub(crate) fn readd_note(keep_context: bool) -> &'static str {
+    if keep_context {
+        "\n    --keep-context carries the stored context to the new source entry. Replacing the entry without it removes the record unless you confirm keeping it at a terminal."
+    } else {
+        ""
     }
 }
 

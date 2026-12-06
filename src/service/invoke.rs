@@ -2183,6 +2183,29 @@ struct Advice<'a> {
     initial_context: Option<&'a Context>,
 }
 
+impl Advice<'_> {
+    async fn stored_for_readd(&self) -> bool {
+        if !self.call.provider.credentials_stay_bound() {
+            return false;
+        }
+        if self.call.stored.get().is_some() {
+            return true;
+        }
+        // With explicit context, the call did not look at the store. Check it
+        // for the hint alone, without asking to unlock a credential.
+        let (Some(_), Ok(Some(key))) = (self.call.opts.context, self.call.key()) else {
+            return false;
+        };
+        read_on_worker(move || {
+            Ok(store::Store::configured()?
+                .lookup_for_refresh(&key, &key)
+                .is_some_and(|(old, _)| old.is_some()))
+        })
+        .await
+        .unwrap_or(false)
+    }
+}
+
 impl kinds::CallHints for Advice<'_> {
     fn context(&self) -> Option<&JsonValue> {
         self.context.map(|ctx| ctx.value().value())
@@ -2213,14 +2236,17 @@ impl kinds::CallHints for Advice<'_> {
             "the refused destination came from context member {at} in {from}"
         ))
     }
-    fn compare_source(&self, options: &str) -> String {
+    fn compare_source(&self, options: &str, keep: bool) -> (String, &'static str) {
         let add = self.add_source().unwrap_or_else(|| {
             format!(
                 "ob source add '<file>' {}",
                 text::shell(self.call.binding.source_key())
             )
         });
-        format!("{add}{options} --replace --dry-run")
+        (
+            crate::sources::readd_command(&add, &format!("{options} --replace --dry-run"), keep),
+            crate::sources::readd_note(keep),
+        )
     }
     fn keep_binding(&self) -> String {
         let doc = self.call.opts.doc;
@@ -2531,16 +2557,30 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     // but never delivered, an output never printed. ob wrote
                     // the input, so it words the failure from it; an output
                     // it never received.
-                    let (n, value) = match failure.direction() {
+                    let (n, value, keep_context) = match failure.direction() {
                         Direction::Input => {
                             let count = sent.count();
                             let n =
                                 count - control.undelivered_inputs().unwrap_or(0).min(count) + 1;
-                            (n, sent.value(n))
+                            (n, sent.value(n), false)
                         }
-                        Direction::Output => (outputs + 1, None),
+                        Direction::Output => {
+                            let keep = if pending.is_some() {
+                                advice.call.provider.credentials_stay_bound()
+                            } else {
+                                advice.stored_for_readd().await
+                            };
+                            (outputs + 1, None, keep)
+                        }
                     };
-                    return Err(invalid_value(&e, &failure, (n, value.as_ref()), op, advice));
+                    return Err(invalid_value(
+                        &e,
+                        &failure,
+                        (n, value.as_ref()),
+                        op,
+                        advice,
+                        keep_context,
+                    ));
                 }
                 return Ok((Some(e), outputs));
             }
@@ -2563,6 +2603,7 @@ fn invalid_value(
     (n, value): (usize, Option<&JsonValue>),
     op: &Operation,
     advice: &Advice<'_>,
+    keep_context: bool,
 ) -> Error {
     let opts = advice.call.opts;
     let side = failure.direction().as_str();
@@ -2624,10 +2665,10 @@ fn invalid_value(
                 };
                 details.push(message.into());
             }
-            let why = advice
-                .call
-                .provider
-                .explain(kinds::CallEnd::WithheldOutput, Some(advice));
+            let why = advice.call.provider.explain(
+                kinds::CallEnd::WithheldOutput { keep_context },
+                Some(advice),
+            );
             error.report.diagnostic = why.diagnostic;
             error.details = details;
             error.details.extend(why.details);
