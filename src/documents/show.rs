@@ -373,11 +373,31 @@ fn table(out: &mut impl Write, rows: &[(Vec<String>, Option<&str>)]) -> io::Resu
         return writeln!(out, "  none");
     }
     let widths = crate::output::widths(rows.iter().map(|(cells, _)| cells.as_slice()));
-    for (cells, description) in rows {
-        let row = crate::output::row(cells, &widths);
+    if rows.iter().all(|(_, description)| description.is_none()) {
+        for (cells, _) in rows {
+            writeln!(out, "  {}", output::row(cells, &widths))?;
+        }
+        return Ok(());
+    }
+    let rendered: Vec<_> = rows
+        .iter()
+        .map(|(cells, description)| (crate::output::row(cells, &widths), description))
+        .collect();
+    let column = rendered
+        .iter()
+        .map(|(line, _)| line.chars().count())
+        .max()
+        .unwrap_or(0);
+    let room = output::columns().saturating_sub(5 + column);
+    for (row, description) in rendered {
         write!(out, "  {row}")?;
-        let room = 80_usize.saturating_sub(5 + row.chars().count());
         if let Some(description) = description.filter(|_| room >= 20) {
+            write!(
+                out,
+                "{:padding$}",
+                "",
+                padding = column - row.chars().count()
+            )?;
             let visible = text::visible(description);
             if visible.chars().count() <= room {
                 write!(out, "   {visible}")?;

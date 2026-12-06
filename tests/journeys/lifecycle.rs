@@ -492,3 +492,34 @@ fn merge_only_selected_keep_records_and_clear_orphans_on_write() {
     assert!(j.obi()["sources"]["kiln"].get("x-ob-pull").is_none());
     j.finish();
 }
+
+#[test]
+fn show_aligns_descriptions_at_the_requested_width() {
+    let j = Journey::new("read the descriptions of two operations", 0);
+    let mut spec = api(
+        "3.1.1",
+        "http://127.0.0.1",
+        json!({"/a":{"get":empty("a")},"/longer":{"get":empty("longer")}}),
+    );
+    let long = format!("Label {}", "é".repeat(100));
+    spec["paths"]["/a"]["get"]["description"] = json!(long);
+    spec["paths"]["/longer"]["get"]["description"] = json!("Label two");
+    add(&j, &spec);
+    let wide = j.at_columns(&["show", DOC], "200");
+    let columns: Vec<_> = wide
+        .out
+        .lines()
+        .filter_map(|line| line.find("Label"))
+        .collect();
+    assert_eq!(columns.len(), 2);
+    assert_eq!(columns[0], columns[1]);
+    assert!(wide.out.contains(&long));
+    let narrow = j.at_columns(&["show", DOC], "70");
+    assert!(
+        narrow
+            .out
+            .lines()
+            .any(|line| line.ends_with("...") && line.chars().count() == 70)
+    );
+    j.finish();
+}

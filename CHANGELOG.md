@@ -329,6 +329,8 @@ and is not kept.
 
 ### Fixed
 
+- The show overview aligns operation descriptions and uses COLUMNS or the terminal width to fit them.
+
 - Merge imports keep records for the selected bindings and preserves destination records outside the selection.
 - Merge names the differing members of a binding or source in text and in the JSON conflict.
 - A writing pull reports the count of keep records it cleared. A check explains how to clear each orphan.
