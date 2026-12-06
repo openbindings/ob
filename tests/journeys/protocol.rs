@@ -893,3 +893,41 @@ fn only_an_unexpected_empty_success_gets_a_note() {
     }
     j.finish();
 }
+
+#[test]
+#[ignore = "requires loopback for the call that uses the binding's constant"]
+fn an_extra_input_member_names_the_constant_header() {
+    let j = Journey::new("explain why the binding owns a required header", 1);
+    let host = &j.servers[0];
+    let mut read = empty("read");
+    read["parameters"] = json!([
+        {"in":"header","name":"X-Api-Version","required":true,"schema":{"type":"string","enum":["2"]}},
+        {"in":"query","name":"q","schema":{"type":"string"}}
+    ]);
+    add(&j, &api("3.1.1", &host.url, json!({"/items":{"get":read}})));
+    assert_eq!(
+        j.obi()["bindings"]["read.kiln"]["data"]["input"]["header"]["X-Api-Version"]["const"],
+        "2"
+    );
+    let explanation = r#"The binding sends the header parameter "X-Api-Version" as a constant. The operation's input leaves it out."#;
+    let report = call(
+        &j,
+        "read",
+        &["--input", r#"{"X-Api-Version":"2"}"#, "-Fjson"],
+        3,
+    );
+    report.says(&["nothing was sent"]);
+    let error: serde_json::Value =
+        serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        error["problems"][0]["location"]["pointer"],
+        "/X-Api-Version"
+    );
+    assert_eq!(error["problems"][0]["message"], explanation);
+    host.expect(
+        Wire::new("GET", "/items", "*/*").field("x-api-version", "2"),
+        Reply::new(204, ""),
+    );
+    call(&j, "read", &["--input", "{}"], 0);
+    j.finish();
+}
