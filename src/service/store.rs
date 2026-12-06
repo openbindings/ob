@@ -286,11 +286,19 @@ impl Key {
         kind: &str,
         data: Option<openbindings::JsonRef<'_>>,
     ) -> Result<Self> {
-        Ok(Self {
-            document: document_name(doc)?,
+        Ok(Self::at(document_name(doc)?, source, kind, data))
+    }
+    fn at(
+        document: String,
+        source: &str,
+        kind: &str,
+        data: Option<openbindings::JsonRef<'_>>,
+    ) -> Self {
+        Self {
+            document,
             source: source.into(),
             entry: Some(super::entry::digest(kind, data)),
-        })
+        }
     }
     /// Whether two keys name one entry: the same document and source, and
     /// the same kind and data.
@@ -305,6 +313,15 @@ impl Key {
             && self.source == record.source
             && self.entry.is_some()
             && self.entry == record.entry
+    }
+    fn found(&self, record: &Record, at: &Place) -> Result<Option<Found>> {
+        if !self.matches(record) {
+            return Ok(None);
+        }
+        record
+            .found(at)
+            .map(Some)
+            .map_err(|unread| unread.stored_for(&self.document, &self.source))
     }
 }
 /// The choices stored for each operation of a source, by its key: what a
@@ -669,11 +686,26 @@ impl Store {
             backend.read(id)
         }
     }
-    pub fn get(&self, key: &Key) -> Result<Option<Context>> {
-        Ok(match self.lookup(key)? {
-            Lookup::Found(found) => Some(found.context),
-            Lookup::OtherEntry | Lookup::Absent => None,
-        })
+    /// Hash the source data only when this document and source have a record.
+    pub fn get(
+        &self,
+        path: &str,
+        source: &str,
+        kind: &str,
+        data: Option<openbindings::JsonRef<'_>>,
+    ) -> Result<Option<Context>> {
+        let document = document_name(path)?;
+        let snapshot = {
+            let Some(_lock) = self.lock(false)? else {
+                return Ok(None);
+            };
+            self.read_for(&document, source)?
+        };
+        let Some((record, at)) = snapshot else {
+            return Ok(None);
+        };
+        let key = Key::at(document, source, kind, data);
+        Ok(key.found(&record, &at)?.map(|found| found.context))
     }
     pub fn lookup(&self, key: &Key) -> Result<Lookup> {
         let Some(_lock) = self.lock(false)? else {
@@ -799,15 +831,18 @@ impl Store {
         Some((old.then(|| found.clone()), new.then_some(found)))
     }
 
+    fn read_for(&self, document: &str, source: &str) -> Result<Option<(Record, Place)>> {
+        self.read(&record_id(document, source))
+            .map_err(|unread| unread.stored_for(document, source))
+    }
     fn lookup_locked(&self, key: &Key) -> Result<Lookup> {
-        let found = || -> Read<Lookup> {
-            Ok(match self.read(&record_id(&key.document, &key.source))? {
-                Some((r, at)) if key.matches(&r) => Lookup::Found(r.found(&at)?),
-                Some(_) => Lookup::OtherEntry,
-                None => Lookup::Absent,
-            })
+        let Some((record, at)) = self.read_for(&key.document, &key.source)? else {
+            return Ok(Lookup::Absent);
         };
-        found().map_err(|unread| unread.stored_for(&key.document, &key.source))
+        Ok(match key.found(&record, &at)? {
+            Some(found) => Lookup::Found(found),
+            None => Lookup::OtherEntry,
+        })
     }
     /// Store `value` as the whole object for the entry (ob context set). The
     /// choices stored for its operations are kept: they are no member of
@@ -1627,6 +1662,8 @@ mod records {
         )
         .unwrap();
         let key = Key::new(path, "s", "k", Some(data.view())).ok().unwrap();
+        let read = |data| store.get(path, "s", "k", data).ok().unwrap();
+        assert!(read(Some(data.view())).is_none());
         drop(store.lock(true).ok().unwrap());
         let earlier = serde_json::json!({
             "document": key.document,
@@ -1644,6 +1681,7 @@ mod records {
             store.lookup(&key).ok().unwrap(),
             Lookup::OtherEntry
         ));
+        assert!(read(Some(data.view())).is_none());
         let (listed, unlisted) = store.list(None, |k, _, _| k.same_entry(&key)).ok().unwrap();
         assert_eq!((listed, unlisted.len()), (vec![false], 0));
         let stored = store
@@ -1672,15 +1710,10 @@ mod records {
                 .unwrap()
                 .is_none()
         );
+        assert!(read(Some(data.view())).is_none());
+        let null = value("null");
         assert_eq!(
-            store
-                .get(&new_key)
-                .ok()
-                .flatten()
-                .unwrap()
-                .value()
-                .value()
-                .text(),
+            read(Some(null.view())).unwrap().value().value().text(),
             r#"{"token":"new"}"#
         );
     }

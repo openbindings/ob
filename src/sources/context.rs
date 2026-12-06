@@ -32,15 +32,18 @@ pub(super) fn same(a: Option<JsonRef<'_>>, b: Option<JsonRef<'_>>) -> bool {
         _ => false,
     }
 }
-fn key(path: &str, id: &str, source: JsonRef<'_>) -> Result<crate::service::store::Key> {
-    let kind = source
+fn kind(source: JsonRef<'_>) -> Result<&str> {
+    source
         .get("kind")
         .and_then(JsonRef::as_str)
-        .ok_or_else(|| Error::refuse("source has no exact kind"))?;
+        .ok_or_else(|| Error::refuse("source has no exact kind"))
+}
+
+fn key(path: &str, id: &str, source: JsonRef<'_>) -> Result<crate::service::store::Key> {
     Ok(crate::service::store::Key::new(
         path,
         id,
-        kind,
+        kind(source)?,
         source.get("data"),
     )?)
 }
@@ -49,7 +52,12 @@ pub(super) fn load(path: &str, id: &str, source: JsonRef<'_>) -> Result<Option<C
     if path == "-" {
         return Ok(None);
     }
-    Ok(crate::service::store::Store::configured()?.get(&key(path, id, source)?)?)
+    Ok(crate::service::store::Store::configured()?.get(
+        path,
+        id,
+        kind(source)?,
+        source.get("data"),
+    )?)
 }
 /// A dry run's warning for each source of `keys` in `old` whose stored
 /// context the edit would remove, in the words every edit uses (STYLE S5).

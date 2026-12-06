@@ -129,6 +129,8 @@ and is not kept.
 
 - OpenAPI invocation and preflight prepare the selected operation. Pull still checks the full description.
 
+- Source commands look up the stored context record before hashing the source data. Checking a large embedded description skips that hash when there is no record for the document and source.
+
 - OpenAPI pull judges text bodies as strings, preserves multipart media choices across unambiguous member renames, and reuses existing operation mappings and schema names when it can identify their new targets.
 
 - OpenAPI pull explains which optional parameters and form members their styles cannot send. A refusal for a nested value names the member or item and, where applicable, how to send the rest.
