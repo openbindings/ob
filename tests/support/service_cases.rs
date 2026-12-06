@@ -569,7 +569,7 @@ fn j18_j21_terminal_challenge_never_echoes_the_answer() {
             ("[Y/n] ", "y"),
         ],
     );
-    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
+    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
     d.invoke(&["listTasks"])
         .exact(0, LIST, "using binding listTasks.http\n");
 }
@@ -639,7 +639,7 @@ fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
         ("not echoed):", "private-fixture-key"),
         ("[Y/n] ", "n"),
     ];
-    let asked = "listTasks.http needs context; fixture.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  fixture.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] n\n";
+    let asked = "listTasks.http needs context; fixture.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  fixture.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] n\n";
     let warning = "warning: the answer for source httpApi was not stored, so the next call needs it again\nhint: ob context set tasks.obi.json httpApi - stores it\n";
     terminal(
         &d,
@@ -1837,7 +1837,7 @@ fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
     // The delegate's words are its own, and the answer goes to it once.
     assert!(
         run.err.contains(
-            "\nb needs context; delegate d_91c2 says: The Tasks API needs an access token or an API key.\n  what you enter for source s goes to delegate d_91c2, for this attempt only\n  1) Access token   2) API key\n> 2\n  delegate d_91c2 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\n"
+            "\nb needs context; delegate d_91c2 says: The Tasks API needs an access token or an API key.\n  what you enter for source s goes to delegate d_91c2, for this attempt only\n  1) Access token   2) API key\n> 2\n  delegate d_91c2 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\n"
         ),
         "{}",
         run.err
@@ -1967,7 +1967,7 @@ fn j18_invocation_succeeds_after_the_referenced_schema_was_embedded() {
             ("[Y/n] ", "y"),
         ],
     );
-    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
+    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
 }
 
 #[cfg(unix)]
@@ -2188,7 +2188,7 @@ fn only_a_write_only_value_is_typed_without_echo() {
     r.exact(
         0,
         "\"eu-west\"\n",
-        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in\n  region: eu-west\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in.\n  region: eu-west\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
 }
 /// A prompt names a member as its schema does: by the member's title, or
@@ -2223,7 +2223,7 @@ fn a_prompt_names_a_member_by_its_schema_title() {
     .exact(
         0,
         "[\"token\",\"region\"]\n",
-        "using binding b\nb needs context; fixture.echo says: Sign in to the service.\n  fixture.echo says of token: The token alone, without the Bearer prefix\n  Personal token (token; not echoed):\n  region: eu\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+        "using binding b\nb needs context; fixture.echo says: Sign in to the service.\n  fixture.echo says of token: The token alone, without the Bearer prefix.\n  Personal token (token; not echoed):\n  region: eu\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
 }
 /// An answer that fails the schema its challenge gives it, here an empty or
@@ -2295,7 +2295,7 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     terminal(&d, &["invoke", "echo", "echo"], &region).exact(
         0,
         "\"eu-west\"\n",
-        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in\n  region: eu-west\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; added 1 member: region; kept 1 member: apiKey\n",
+        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in.\n  region: eu-west\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; added 1 member: region; kept 1 member: apiKey\n",
     );
     assert_eq!(
         reveal(&d),
@@ -2360,7 +2360,7 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     terminal(&d, &["invoke", "echo", "echo"], &region).exact(
         0,
         "\"eu-west\"\n",
-        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in\n  region: eu-west\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; replaced the context stored when s had a different kind or data\n",
+        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in.\n  region: eu-west\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; replaced the context stored when s had a different kind or data\n",
     );
     assert_eq!(reveal(&d), serde_json::json!({"region": "eu-west"}));
     terminal(&d, &["invoke", "echo", "echo"], &[]).exact(0, "\"eu-west\"\n", "using binding b\n");
@@ -3413,7 +3413,7 @@ fn an_empty_answer_is_asked_again_once_and_never_sent() {
     r.exact(
         3,
         "",
-        "using binding b\nb needs context; fixture.echo says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  fixture.echo says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\n  API key needs a value; enter it, or press Enter again to stop\n  API key (apiKey; not echoed):\nerror: b needs context that is not stored for s: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n  no value was given for API key\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it\n",
+        "using binding b\nb needs context; fixture.echo says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  fixture.echo says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\n  API key needs a value; enter it, or press Enter again to stop\n  API key (apiKey; not echoed):\nerror: b needs context that is not stored for s: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n  no value was given for API key\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it\n",
     );
     assert_eq!(d.stored("echo", "s"), None);
 }

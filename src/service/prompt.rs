@@ -734,16 +734,21 @@ impl<'a> Walk<'a> {
     /// What the schema says of a member, as `from`'s words, on a line of its
     /// own.
     fn describe(&self, name: &str, spec: JsonRef<'_>) -> Result<()> {
-        let description = (spec.get("description").and_then(JsonRef::as_str))
-            .unwrap_or("")
-            .trim_end_matches('.');
+        let description = spec
+            .get("description")
+            .and_then(JsonRef::as_str)
+            .unwrap_or("");
         if !description.is_empty() {
             writeln!(
                 crate::output::stderr(),
                 "  {} says of {}: {}",
                 text::visible(self.from),
                 text::visible(name),
-                text::visible(description)
+                description
+                    .split('\n')
+                    .map(text::visible)
+                    .collect::<Vec<_>>()
+                    .join("\n    ")
             )?;
         }
         Ok(())

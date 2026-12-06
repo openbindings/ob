@@ -93,7 +93,7 @@ fn a_nested_challenge_is_asked_for_value_by_value() {
     assert_eq!(
         r.err,
         format!(
-            "using binding call\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://api.test.\n  1) api_key   2) basic\n> 2\ntyped-before-the-prompt\n  fixture.echo says of basic: A user name and password, sent in the Authorization header as HTTP Basic\n  username (not echoed):\n  password (not echoed):\n{DECLINED}"
+            "using binding call\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://api.test.\n  1) api_key   2) basic\n> 2\ntyped-before-the-prompt\n  fixture.echo says of basic: A user name and password, sent in the Authorization header as HTTP Basic.\n  username (not echoed):\n  password (not echoed):\n{DECLINED}"
         )
     );
     // The context interface's oauth2 annotation, two members down, still
@@ -148,7 +148,7 @@ fn constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu() {
         r.err
     );
     assert!(
-        r.err.contains("for https://a.test.\n  1) api_key   2) basic\n> 1\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares\n  api_key (not echoed):\n"),
+        r.err.contains("for https://a.test.\n  1) api_key   2) basic\n> 1\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares.\n  api_key (not echoed):\n"),
         "{}",
         r.err
     );
@@ -166,7 +166,7 @@ fn constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu() {
     assert_eq!(r.value()["origin"], "https://b.test", "{}", r.err);
     assert_eq!(
         r.err,
-        "using binding call\ncall needs context; fixture.echo says: Choose the operation server to send the request to.\n  server: 1) https://a.test   2) https://b.test   3) A base URL of the caller's own\n> 2\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; for operation call: server\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://b.test.\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares\n  api_key (not echoed):\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; added 1 member: credentials; for operation call: added 1 member: security, kept 1 member: server\n"
+        "using binding call\ncall needs context; fixture.echo says: Choose the operation server to send the request to.\n  server: 1) https://a.test   2) https://b.test   3) A base URL of the caller's own\n> 2\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; for operation call: server\ncall needs context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://b.test.\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares.\n  api_key (not echoed):\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; added 1 member: credentials; for operation call: added 1 member: security, kept 1 member: server\n"
     );
 }
 
@@ -192,7 +192,7 @@ fn what_ob_cannot_walk_is_asked_for_privately_and_a_constant_is_not_asked() {
         0,
         "[\"token\"]\n",
         &format!(
-            "using binding b\nb needs context; fixture.echo says: Sign in.\n  fixture.echo says of token: The token alone\n  Token (token; not echoed):\n{declined}"
+            "using binding b\nb needs context; fixture.echo says: Sign in.\n  fixture.echo says of token: The token alone.\n  Token (token; not echoed):\n{declined}"
         ),
     );
     d.echo("partly-titled", "fixture.echo", "");
@@ -291,7 +291,7 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
     );
     assert_eq!(r.value()["origin"], "https://own.test", "{}", r.err);
     assert!(
-        r.err.contains("\n  fixture.echo says of baseUrl: An absolute http or https URL with no userinfo, query or fragment; it replaces the operation's servers\n  A base URL of the caller's own (baseUrl): https://own.test\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; kept 1 member: server; for operation call: server\n"),
+        r.err.contains("\n  fixture.echo says of baseUrl: An absolute http or https URL with no userinfo, query or fragment; it replaces the operation's servers.\n  A base URL of the caller's own (baseUrl): https://own.test\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; kept 1 member: server; for operation call: server\n"),
         "{}",
         r.err
     );
@@ -576,7 +576,7 @@ fn after_a_rejection_ob_asks_again_for_exactly_the_credentials_carried() {
         assert_eq!(r.value()["security"], serde_json::json!(["api_key"]));
         assert_eq!(
             r.err,
-            "using binding key\nkey needs context; fixture.echo says: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test.\n  the server at https://api.test rejected the credentials for api_key, answering 401\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares\n  api_key (not echoed):\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; updated 1 member: credentials; kept 2 members: note, security\n"
+            "using binding key\nkey needs context; fixture.echo says: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test.\n  the server at https://api.test rejected the credentials for api_key, answering 401\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares.\n  api_key (not echoed):\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; updated 1 member: credentials; kept 2 members: note, security\n"
         );
         assert_eq!(
             d.stored_json("api", "s"),
