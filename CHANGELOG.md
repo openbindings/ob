@@ -16,6 +16,10 @@ and is not kept.
 
 ### Added
 
+- The OpenAPI kinds explain a 403 Bearer challenge with
+  `error="insufficient_scope"` and name the operation's declared scopes for
+  the selected alternative.
+
 - The OpenAPI kinds name the status when a successful call yields no value
   and its empty response is unexpected for that status.
 

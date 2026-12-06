@@ -58,6 +58,7 @@ pub(super) fn explain<T: Transport>(
                 }
                 explanation.details.extend(explanation.note.clone());
             }
+            explain_scope(&mut explanation, &exchange, error.is_none());
             explanation
         }
         CallEnd::WithheldOutput => {
@@ -68,6 +69,7 @@ pub(super) fn explain<T: Transport>(
                 diagnostic: exchange.hops.last().map(|_| exchange_fields(&exchange)),
                 ..Default::default()
             };
+            explain_scope(&mut explanation, &exchange, false);
             if let Some(hints) = hints
                 && let Some(command) = hints.add_source()
             {
@@ -92,6 +94,30 @@ pub(super) fn explain<T: Transport>(
             }
             explanation
         }
+    }
+}
+
+fn explain_scope(explanation: &mut Explanation, exchange: &Exchange, success: bool) {
+    let Some(scopes) = Exchange::response_facts().insufficient_scope else {
+        return;
+    };
+    let mut line = "the server reported insufficient_scope for the bearer token".to_owned();
+    if !scopes.is_empty() {
+        let names: Vec<_> = scopes.iter().map(|s| crate::text::quoted(s)).collect();
+        line.push_str(&format!(" (declared scopes: {})", names.join(", ")));
+    }
+    if success {
+        explanation.note = Some(match explanation.note.take() {
+            Some(note) => format!("{line} ({note})"),
+            None => line,
+        });
+    } else {
+        explanation.details.push(line);
+        let fields = explanation
+            .diagnostic
+            .get_or_insert_with(|| exchange_fields(exchange));
+        fields.insert("bearerError".into(), "insufficient_scope".into());
+        fields.insert("scopes".into(), scopes.into());
     }
 }
 

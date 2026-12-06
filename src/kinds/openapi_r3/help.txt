@@ -18,6 +18,8 @@ whole and is refused if the operation does not offer it.
 These kinds send bearer tokens over plain HTTP only to loopback hosts
 (localhost, 127.0.0.0/8 and ::1).
 OAuth 2.0 and OpenID Connect access tokens count as bearer tokens here.
+ob requests the operation's declared scopes when it runs browser sign-in.
+It never checks scopes on a token it already holds.
 API keys and Basic credentials can go over plain HTTP to any host.
 
 For a bearer scheme named bearerAuth at https://api.example.com, this is
@@ -75,7 +77,9 @@ Responses and invocation diagnostics
 By default, a 2xx response supplies its content as output. The binding's
 failure member can accept other statuses. A 401 can lead to a challenge
 for new credentials. An unmapped status can end the call with
-openbindings.openapi.status.
+openbindings.openapi.status. When a 403 carries a Bearer challenge with
+error="insufficient_scope", ob names the scopes declared for the selected
+alternative. The JSON diagnostic gives bearerError and scopes.
 
 When available after a failure, ob shows the final status, the Retry-After
 value and a masked content excerpt. ob makes no retry and does not wait

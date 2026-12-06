@@ -623,3 +623,62 @@ fn pulled_sign_in_and_basic_prompts() {
     .says(&["Sign in through your browser at 127.0.0.1"]);
     j.finish();
 }
+
+#[test]
+#[ignore = "requires a loopback socket for a bearer challenge"]
+fn a_forbidden_response_names_the_elected_operations_scopes() {
+    let mut j = Journey::new("read an insufficient scope challenge", 1);
+    j.protect(&[TOKEN, "server-private-realm"]);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.1", &host.url, json!({"/items":{"get":empty("items")}}));
+    spec["components"] = json!({"securitySchemes":{
+        "oidc":{"type":"openIdConnect","openIdConnectUrl":"https://issuer.test/openid"},
+        "unused":{"type":"openIdConnect","openIdConnectUrl":"https://other.test/openid"}
+    }});
+    spec["security"] = json!([{"oidc":["items:read","list"]},{"unused":["admin"]}]);
+    add(&j, &spec);
+    j.file(
+        "ctx",
+        json!({"security":["oidc"],"credentials":{(&host.url):{"oidc":TOKEN}}}).to_string(),
+    );
+    let preflight = call(&j, "items", &["--context", "@ctx", "--preflight"], 0);
+    assert!(preflight.json()["challenge"].is_null());
+    for (status, field, matched) in [
+        (
+            403,
+            Some(r#"Bearer realm="server-private-realm", error="insufficient_scope""#),
+            true,
+        ),
+        (403, None, false),
+        (403, Some(r#"Basic error="insufficient_scope""#), false),
+        (503, Some(r#"Bearer error="insufficient_scope""#), false),
+    ] {
+        let mut reply = Reply::new(status, "");
+        if let Some(header) = field {
+            reply = reply.field("WWW-Authenticate", header);
+        }
+        host.expect(
+            Wire::new("GET", "/items", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+            reply,
+        );
+        let result = call(&j, "items", &["--context", "@ctx", "-Fjson"], 1);
+        let report: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "openbindings.openapi.status");
+        let d = &report["diagnostic"];
+        if matched {
+            assert_eq!(d["bearerError"], "insufficient_scope");
+            assert_eq!(d["scopes"], json!(["items:read", "list"]));
+            assert!(
+                report["details"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.as_str().unwrap().contains("items:read"))
+            );
+        } else {
+            assert!(d.get("bearerError").is_none() && d.get("scopes").is_none());
+        }
+    }
+    j.finish();
+}
