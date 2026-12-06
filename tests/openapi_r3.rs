@@ -1574,6 +1574,49 @@ fn pull_groups_webhook_omissions_and_shows_each_deprecation_notice() {
     );
 }
 
+/// A refresh that pulls in an operation of a source without security says
+/// nothing of the new binding's context, which preflight expects to need none
+/// (AL-069). Where the source declares a scheme, the new binding's need is
+/// still reported as unknown.
+#[test]
+fn a_refresh_says_nothing_of_context_a_new_binding_does_not_need() {
+    let work = Work::new();
+    let mut write = get();
+    write["operationId"] = json!("write");
+    for secured in [false, true] {
+        let mut before = api("3.1.0", "http://127.0.0.1", json!({"/items":{"get":get()}}));
+        if secured {
+            before["components"] =
+                json!({"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}});
+            before["security"] = json!([{"key":[]}]);
+        }
+        let mut after = before.clone();
+        after["paths"]["/items"]["post"] = write.clone();
+        let binding = json!({"path":"/items", "method":"get"});
+        work.file(
+            "doc.obi",
+            document(KIND_31, json!({"document":before}), binding).to_string(),
+        );
+        work.file("api.json", after.to_string());
+        let refresh = work.run(
+            &[
+                "source",
+                "add",
+                "doc.obi",
+                "api",
+                "--from",
+                "api.json",
+                "--replace",
+                "--pull",
+            ],
+            0,
+        );
+        assert!(notes(&refresh).contains("write.api"), "{}", notes(&refresh));
+        let said = notes(&refresh).contains("preflight for write through write.api");
+        assert_eq!(said, secured, "{}", notes(&refresh));
+    }
+}
+
 #[test]
 fn show_and_validate_suggest_ingesting_a_recognised_yaml_description() {
     let work = Work::new();

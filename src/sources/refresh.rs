@@ -182,6 +182,10 @@ pub(super) fn report(
                     fields.push(("status", Json::string("newly-required")));
                     fields.push(("command", Json::string(&command)));
                 }
+                // A binding that will be asked for nothing needs no new context,
+                // whatever was known of it before. One preflight cannot judge, such
+                // as a binding whose target moved, stays unknown.
+                (_, Some(ContextNeed::NoChallenge)) => continue,
                 (None, _) | (_, None) => {
                     writeln!(
                         io.err(),

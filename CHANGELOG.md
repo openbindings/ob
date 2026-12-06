@@ -299,6 +299,9 @@ and is not kept.
   omission.
 - `ob show` and `ob validate` suggest `ob source add --from` for recognised
   YAML descriptions.
+- A refresh no longer says it is unknown whether context is newly required
+  for a binding preflight expects to need nothing, such as one it adds from a
+  source without security.
 
 - An invocation that returns a value outside an enum shows the masked,
   bounded value and caps a long list of choices.
