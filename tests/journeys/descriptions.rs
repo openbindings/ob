@@ -162,7 +162,13 @@ fn acquire_and_repair() {
     ]);
     assert_eq!(j.obi()["sources"]["kiln"]["data"]["location"], url);
     j.run(&["source", "pull", DOC, "kiln", "--prune"], 3)
-        .says(&["pruning needs an exhaustive pull", "1 file"]);
+        .says(&[
+            "pruning needs an exhaustive pull",
+            "1 file",
+            &format!("{}/specs/parts/pots.yaml", host.url),
+            "redocly bundle",
+            &format!("--location {url} --replace --pull"),
+        ]);
     doc["paths"]["/pots"] = json!({"get":empty("pots")});
     host.expect(description_request(path), json_reply(&doc));
     j.run(&[&args[..], &["--replace", "--pull"]].concat(), 0);
@@ -187,6 +193,110 @@ fn acquire_and_repair() {
         assert_eq!(j.obi(), saved);
     }
     assert_ne!(before, saved);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback for a redirect to an HTML page"]
+fn description_url_serves_html() {
+    let j = Journey::new("find the raw description behind a documentation page", 2);
+    let origin = &j.servers[0];
+    let site = &j.servers[1];
+    let start = format!("{}/start", origin.url);
+    let page = format!("{}/docs", site.url);
+    let args = ["source", "add", DOC, "kiln", "--from", &start];
+    let before = j.obi();
+    origin.expect(
+        description_request("/start"),
+        Reply::new(301, "").field("Location", &page),
+    );
+    site.expect(
+        description_request("/docs"),
+        Reply::new(200, "<html>API documentation</html>")
+            .field("Content-Type", "Text/HTML; charset=utf-8"),
+    );
+    j.run(&args, 2).says(&[
+        &format!("{page} served an HTML page"),
+        "give --from the URL of the raw source description",
+    ]);
+    assert_eq!(before, j.obi());
+    // A readable description still imports when its publisher mislabels it.
+    let spec = api("3.1.1", &origin.url, json!({}));
+    origin.expect(
+        description_request("/start"),
+        Reply::new(200, spec.to_string()).field("Content-Type", "text/html"),
+    );
+    j.run(&args, 0);
+    j.finish();
+}
+
+#[test]
+fn unreadable_descriptions_name_the_yaml_cause() {
+    let j = Journey::new("correct a YAML description rejected on ingestion", 0);
+    let before = j.obi();
+    for (input, why) in [
+        ("", "the input is empty"),
+        (
+            "openapi: 3.1.0\ninfo:\n  title: 'a long\n title'\n",
+            "a continuation line in a quoted YAML scalar is under-indented",
+        ),
+        (
+            "openapi: 3.1.0\ninfo:\n  title: \"a\u{80}b\"\n",
+            "invalid YAML: ",
+        ),
+    ] {
+        let report = j.input(
+            &["source", "add", DOC, "kiln", "--from", "-"],
+            Some(input),
+            2,
+        );
+        report.says(&["cannot read standard input: at line", "column", why]);
+        assert!(!report.err.contains("neither JSON nor valid YAML"));
+        assert_eq!(j.obi(), before);
+    }
+    j.finish();
+}
+
+#[test]
+fn check_names_the_missing_path_item_file_without_a_location() {
+    let j = Journey::new("check a split description added from a file", 0);
+    let spec = api(
+        "3.0.4",
+        "http://127.0.0.1",
+        json!({
+            "/pots":{"$ref":"parts/paths.yaml#/pots"}, "/status":{"get":empty("status")}
+        }),
+    );
+    add(&j, &spec);
+    let before = j.obi();
+    let check = j.run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0);
+    check.says(&["parts/paths.yaml", "redocly bundle"]);
+    let report = check.json();
+    assert!(
+        report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["details"] == json!(["parts/paths.yaml"]))
+    );
+    let prune = j.run(&["source", "pull", DOC, "kiln", "--prune"], 3);
+    let bundle = format!("ob source add {DOC} kiln --from '<file>' --replace --pull");
+    prune.says(&["parts/paths.yaml", "redocly bundle", &bundle]);
+    assert!(!prune.err.contains("--keep-context"));
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(r#"{"server":{"url":"http://127.0.0.1"}}"#),
+        0,
+    );
+    let keep = format!("{bundle} --keep-context");
+    for (option, code) in [("--check", 0), ("--prune", 3)] {
+        j.run(&["source", "pull", DOC, "kiln", option], code)
+            .says(&[&keep, "--keep-context carries the stored context"]);
+    }
+    let combined = add(&j, &spec);
+    combined.says(&[&keep]);
+    assert_eq!(combined.err.matches("redocly bundle").count(), 1);
+    assert_eq!(j.obi(), before);
     j.finish();
 }
 

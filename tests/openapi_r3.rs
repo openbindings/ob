@@ -2457,9 +2457,34 @@ fn replacement_preview_summarises_server_and_kind_changes() {
             assert!(summary.contains("would replace source api"), "{summary}");
             assert_eq!(summary.contains(&kind), kind_changes, "{summary}");
             assert_eq!(summary.contains(&server), server_changes, "{summary}");
+            if !format.is_empty() {
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                let expected: Vec<_> = [(&kind, kind_changes), (&server, server_changes)]
+                    .into_iter()
+                    .filter_map(|(note, changed)| changed.then_some(note))
+                    .collect();
+                if expected.is_empty() {
+                    assert!(report.get("replacementNotes").is_none());
+                } else {
+                    assert_eq!(report["replacementNotes"], json!(expected));
+                }
+            }
             assert_eq!(work.read("doc.obi.json"), before);
         }
     }
+    // A source added with --data may hold the description as text.
+    let mut doc: Value = serde_json::from_str(&before).unwrap();
+    doc["sources"]["api"]["data"]["document"] = json!(tasks_yaml("3.1.0", Some(old)));
+    work.file("doc.obi.json", doc.to_string());
+    let written = work.run(&[&preview[..preview.len() - 1], &["-Fjson"]].concat(), 0);
+    let report: Value = serde_json::from_slice(&written.stdout).unwrap();
+    assert_eq!(
+        report["replacementNotes"],
+        json!([
+            format!("kind changed from {KIND_31} to {KIND_30}"),
+            format!("server changed from {old} to {new}")
+        ])
+    );
 }
 
 #[test]

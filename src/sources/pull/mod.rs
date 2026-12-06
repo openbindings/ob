@@ -85,12 +85,12 @@ struct KeepProblem {
     cause: KeepCause,
 }
 enum KeepCause {
-    MissingTarget,
+    MissingTarget { hints: Vec<String> },
     UnusableBinding { apply: Option<String> },
 }
 impl KeepProblem {
     fn missing_target(&self) -> bool {
-        matches!(self.cause, KeepCause::MissingTarget)
+        matches!(self.cause, KeepCause::MissingTarget { .. })
     }
     fn refusal(&self, label: &str) -> Error {
         let error = Error::refuse(format!(
@@ -99,6 +99,7 @@ impl KeepProblem {
         ))
         .coded(self.code.clone());
         match &self.cause {
+            KeepCause::MissingTarget { hints } => hints.iter().cloned().fold(error, Error::hint),
             KeepCause::UnusableBinding {
                 apply: Some(command),
             } => error.hint(format!("apply the proposal with {command}")),
@@ -646,7 +647,11 @@ fn stage(
     reserve(remaining, schemas.bytes())?;
     let report = result.report();
     if flag(m, "prune") && !can_prune(&report) {
-        let error = prune_refusal(row, &report, m);
+        let commands = SourceCommands {
+            keep_context,
+            ..SourceCommands::new(one(m, "obi"), &row.key)
+        };
+        let error = prune_refusal(row, &report, re_add, &commands);
         // The hint describes the command with --prune omitted. Only a pull
         // without --add can name several sources.
         let mut without_prune = m.clone();
@@ -669,7 +674,7 @@ fn stage(
     let mut additions = Additions::select(&result, full.document(), m)?;
     let proposals = proposal::offered(&report, full.document());
     additions.find_unneeded(&report, full.document(), &proposals);
-    let keep_problems = keep_problems(row, &report, &full, m);
+    let keep_problems = keep_problems(row, &report, &full, pending, one(m, "obi"));
     let kept = row.records.compare(
         pending,
         &report,
@@ -712,12 +717,13 @@ fn keep_problems(
     row: &Row,
     report: &PullReport,
     document: &ConformantDocument,
-    m: &ArgMatches,
+    pending: &BTreeSet<String>,
+    path: &str,
 ) -> BTreeMap<String, KeepProblem> {
     let Some(provider) = row.provider else {
         return BTreeMap::new();
     };
-    let hints = SourceCommands::new(one(m, "obi"), &row.key);
+    let hints = SourceCommands::new(path, &row.key);
     let absent = |code: &str, message: &str| {
         row.explain(SourceFinding::Check { code, message }, &hints)
             .target_absent
@@ -726,61 +732,119 @@ fn keep_problems(
         .existing()
         .into_iter()
         .flatten()
-        .filter(|e| e.status() != ExistingStatus::Current)
         .filter_map(|entry| {
             let ("bindings", key) = proposal::target(&entry) else {
                 return None;
             };
-            let label = format!("bindings/{key}");
-            for notice in entry.notices().into_iter().flatten() {
-                if let Some(message) = row
-                    .explain(SourceFinding::BindingNotice(&notice), &hints)
-                    .unusable_binding
-                {
-                    let apply = entry
-                        .proposal()
-                        .map(|_| hints.pull(&format!(" --apply={}", text::shell(&label))));
-                    return Some((
-                        label,
-                        KeepProblem {
-                            code: word(notice.code()),
-                            message,
-                            cause: KeepCause::UnusableBinding { apply },
-                        },
-                    ));
-                }
-            }
-            if !report.exhaustive() {
+            if entry.status() == ExistingStatus::Current
+                && !pending.contains(&key)
+                && !row.records.contains(&key)
+            {
                 return None;
             }
-            // A pull can find a replacement for an absent target and still be
-            // unable to repair the binding. Check the binding as written.
-            let (code, message) = match provider.check_binding(document, &key) {
-                crate::kinds::BindingCheck::Problem(problem)
-                    if absent(&problem.code, &problem.message) =>
-                {
-                    (problem.code, problem.message)
+            let label = format!("bindings/{key}");
+            let missing = || {
+                let mut remedies = report::retarget_hints(row, &key, &hints);
+                if entry.status() == ExistingStatus::Unmatched && can_prune(report) {
+                    remedies.push(format!(
+                        "to remove unmatched bindings, run {}",
+                        hints.pull(" --prune")
+                    ));
                 }
-                _ => {
-                    let code = word(entry.reason_code()?);
-                    let message = word(entry.message()?);
-                    if !absent(&code, &message) {
+                KeepCause::MissingTarget { hints: remedies }
+            };
+            let unusable = || KeepCause::UnusableBinding {
+                apply: entry
+                    .proposal()
+                    .map(|_| hints.pull(&format!(" --apply={}", text::shell(&label)))),
+            };
+            let notice = entry.notices().into_iter().flatten().find_map(|notice| {
+                let message = row
+                    .explain(SourceFinding::BindingNotice(&notice), &hints)
+                    .unusable_binding?;
+                Some((word(notice.code()), message))
+            });
+            let (code, message, cause) = if let Some((code, message)) = notice {
+                (code, message, unusable())
+            } else if let crate::kinds::BindingCheck::Problem(problem) =
+                provider.check_binding(document, &key)
+            {
+                let cause = if absent(&problem.code, &problem.message) {
+                    if !report.exhaustive() {
                         return None;
                     }
-                    (code, message)
+                    missing()
+                } else {
+                    unusable()
+                };
+                (problem.code, problem.message, cause)
+            } else {
+                let code = word(entry.reason_code()?);
+                let message = word(entry.message()?);
+                if !report.exhaustive() || !absent(&code, &message) {
+                    return None;
                 }
+                (code, message, missing())
             };
             Some((
                 label,
                 KeepProblem {
                     code,
                     message,
-                    cause: KeepCause::MissingTarget,
+                    cause,
                 },
             ))
         })
         .collect()
 }
+
+#[test]
+fn kind_check_only_visits_noncurrent_or_kept_bindings() {
+    use std::{cell::RefCell, rc::Rc};
+
+    let doc = Document::parse(
+        r#"{
+        "openbindings":"0.2.0", "operations":{"op":{}},
+        "sources":{"s":{"kind":"test@1","x-ob-pull":{"kept":{"saved":"digest"}}}},
+        "bindings":{
+            "ordinary":{"operation":"op","source":"s"}, "named":{"operation":"op","source":"s"},
+            "saved":{"operation":"op","source":"s"}, "gone":{"operation":"op","source":"s"}
+        }
+    }"#,
+    )
+    .unwrap();
+    let report = PullReport::from_json(JsonValue::parse(r#"{
+        "added":[], "exhaustive":true, "existing":[
+            {"binding":"ordinary","status":"current"}, {"binding":"named","status":"current"},
+            {"binding":"saved","status":"current"},
+            {"binding":"gone","status":"unmatched","reasonCode":"absent","message":"Target removed."}
+        ]
+    }"#).unwrap()).unwrap();
+    let checked = Rc::new(RefCell::new(Vec::new()));
+    let calls = checked.clone();
+    let provider = crate::source_cases::test_registry()
+        .get("test@1")
+        .unwrap()
+        .clone()
+        .with_binding_check(Rc::new(move |_, key| {
+            calls.borrow_mut().push(key.to_owned());
+            crate::kinds::BindingCheck::Met
+        }));
+    let row = Row {
+        key: "s".into(),
+        kind: "test@1".into(),
+        provider: Some(&provider),
+        records: kept::Records::read(doc.value().at("/sources/s").unwrap(), "s", &doc).unwrap(),
+        data: None,
+        pulled: None,
+        prefix_changed: false,
+        skipped: None,
+    };
+    let pending = BTreeSet::from(["named".to_owned()]);
+    keep_problems(&row, &report, &conformant(&doc).unwrap(), &pending, "doc");
+    assert_eq!(*checked.borrow(), ["named", "saved", "gone"]);
+}
+
 /// For each entry `report` omits, in its order, which schemas of the
 /// operation a conflict meets (`existing`, `operations/<key>`) the item
 /// offers differently, so the conflict's row and the report say what differs;
@@ -1344,31 +1408,32 @@ fn can_prune(report: &PullReport) -> bool {
             .flatten()
             .all(|loss| loss.status() != OmittedStatus::ImplementationUnsupported)
 }
-fn prune_refusal(row: &Row, report: &PullReport, m: &ArgMatches) -> Error {
+fn prune_refusal(
+    row: &Row,
+    report: &PullReport,
+    can_add: bool,
+    commands: &SourceCommands,
+) -> Error {
     let mut error = Error::refuse(format!(
         "cannot prune {}: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written",
         text::visible(&row.key)
     ));
+    let explained = row.explain(SourceFinding::Pull { report, can_add }, commands);
     if report.limitation().is_some() {
         error = error.detail(report::completeness(
             report,
             "",
-            row.explain(
-                SourceFinding::Pull {
-                    report,
-                    can_add: false,
-                },
-                &SourceCommands::new(one(m, "obi"), &row.key),
-            )
-            .sentence
-            .as_deref(),
+            explained.sentence.as_deref(),
         ));
     }
-    let commands = SourceCommands::new(one(m, "obi"), &row.key);
+    if let Some(warning) = explained.warning {
+        error.details.extend(warning.details);
+        error.hints.extend(warning.hints);
+    }
     for loss in report.omitted().into_iter().flatten() {
         if loss.status() == OmittedStatus::ImplementationUnsupported {
             error = error.detail(report::omitted(&loss));
-            for hint in row.explain(SourceFinding::Omission(&loss), &commands).hints {
+            for hint in row.explain(SourceFinding::Omission(&loss), commands).hints {
                 if !error.hints.contains(&hint) {
                     error.hints.push(hint);
                 }

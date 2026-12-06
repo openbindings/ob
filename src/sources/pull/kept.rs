@@ -15,10 +15,15 @@ pub(super) enum Comparison {
 pub(super) struct Records {
     saved: BTreeMap<String, String>,
     pub orphaned: Vec<String>,
+    pub current: Vec<String>,
     pub cleared: usize,
 }
 
 impl Records {
+    pub fn contains(&self, binding: &str) -> bool {
+        self.saved.contains_key(binding)
+    }
+
     pub fn read(source: JsonRef<'_>, key: &str, doc: &Document) -> Result<Self> {
         let mut records = Self::default();
         let Some(kept) = source.get(PULL_SETTINGS).and_then(|s| s.get("kept")) else {
@@ -71,16 +76,19 @@ impl Records {
                 continue;
             }
             let requested = pending.remove(&name);
-            if !requested && !self.saved.contains_key(&name) {
-                continue;
-            }
-            if e.status() == ExistingStatus::Current {
+            if !requested && !self.contains(&name) {
                 continue;
             }
             let label = format!("bindings/{name}");
             if let Some(problem) = keep_problems.get(&label) {
                 if requested {
                     return Err(problem.refusal(&label));
+                }
+                continue;
+            }
+            if e.status() == ExistingStatus::Current {
+                if self.contains(&name) {
+                    self.current.push(name);
                 }
                 continue;
             }

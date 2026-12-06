@@ -131,7 +131,15 @@ fn keep_apply_prune_and_replace() {
     let before = j.obi();
     replace(&j, &spec, &["--dry-run"]).says(&["retire.kiln", "/old"]);
     assert_eq!(j.obi(), before);
-    replace(&j, &spec, &[]);
+    let preview = replace(&j, &spec, &["--dry-run", "-Fjson"]);
+    assert_eq!(
+        preview.json()["replacementNotes"],
+        json!([format!(
+            "server would change from {} to {}",
+            old.url, new.url
+        )])
+    );
+    replace(&j, &spec, &[]).says(&[&format!("server changed from {} to {}", old.url, new.url)]);
     let report = pull(&["--check", "-F", "json"], 1).json();
     assert_eq!(report["sources"][0]["kept"][0]["matches"], false);
     pull(&["--prune"], 0).says(&["retire.kiln"]);
@@ -499,13 +507,22 @@ fn merge_only_selected_keep_records_and_clear_orphans_on_write() {
     );
     add(&j, &spec);
     let mut doc = j.obi();
-    doc["sources"]["kiln"]["x-ob-pull"] = json!({"kept":{"gone":"orphan"}});
+    doc["sources"]["kiln"]["x-ob-pull"] =
+        json!({"kept":{"gone":"orphan","ping.kiln":"old-proposal"}});
     j.file(DOC, doc.to_string());
-    j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
-        .says(&["kept record for gone", "a writing pull clears"]);
+    for mode in ["--check", "--dry-run"] {
+        j.run(&["source", "pull", DOC, "kiln", mode], 0).says(&[
+            "kept record for gone",
+            "bindings/ping.kiln is current",
+            "no longer needed",
+            "A writing pull clears it",
+        ]);
+        assert_eq!(j.obi(), doc);
+    }
     let written = j.run(&["source", "pull", DOC, "kiln"], 0);
-    written.says(&["cleared 1 kept record"]);
+    written.says(&["cleared 2 kept records"]);
     assert!(!written.err.contains("kept record for gone"));
+    assert!(!written.err.contains("no longer needed"));
     assert!(j.obi()["sources"]["kiln"].get("x-ob-pull").is_none());
     j.finish();
 }

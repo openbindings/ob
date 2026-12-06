@@ -82,20 +82,23 @@ impl DescriptionReader for Reader {
         data: JsonRef<'_>,
         hints: &dyn crate::kinds::SourceHints,
     ) -> Option<Warning> {
-        let document = data.get("document")?;
         let location = data.get("location").and_then(JsonRef::as_str);
-        let bytes = document
-            .as_str()
-            .unwrap_or_else(|| document.text())
-            .as_bytes();
-        let description = parse(bytes, location, &super::options()).ok()?;
-        References::read(&description)
+        References::from_data(data)?
             .warning()
             .map(|warning| warning.hints(vec![bundle(location, |opts| hints.add(opts))]))
     }
 
-    fn replacement_note(&self, old: JsonRef<'_>, new: JsonRef<'_>) -> Option<String> {
-        server_change(old, new)
+    fn may_require_credentials(&self, data: JsonRef<'_>) -> bool {
+        super::declared_schemes(data).is_none_or(|schemes| !schemes.is_empty())
+    }
+
+    fn replacement_note(
+        &self,
+        old: JsonRef<'_>,
+        new: JsonRef<'_>,
+        change_verb: &str,
+    ) -> Option<String> {
+        server_change(old, new, change_verb)
     }
 
     fn ingest(&self, input: &DescriptionInput<'_>) -> Result<Option<Ingested>> {
@@ -296,21 +299,21 @@ fn parse(
     builder.build(entry)
 }
 
-fn server_change(old: JsonRef<'_>, new: JsonRef<'_>) -> Option<String> {
-    let options = super::options();
-    let location = |data: JsonRef<'_>| {
-        data.get("location")
-            .and_then(JsonRef::as_str)
-            .map(str::to_owned)
-    };
-    let read = |data: JsonRef<'_>, base: Option<&str>| {
-        let document = data.get("document")?;
-        parse(document.text().as_bytes(), base, &options).ok()
-    };
-    let old_base = location(old);
-    let new_base = location(new);
-    let before = read(old, old_base.as_deref())?;
-    let after = read(new, new_base.as_deref())?;
+fn embedded(data: JsonRef<'_>) -> Option<OpenApi> {
+    let document = data.get("document")?;
+    let location = data.get("location").and_then(JsonRef::as_str);
+    let bytes = document
+        .as_str()
+        .unwrap_or_else(|| document.text())
+        .as_bytes();
+    parse(bytes, location, &super::options()).ok()
+}
+
+fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<String> {
+    let old_base = old.get("location").and_then(JsonRef::as_str);
+    let new_base = new.get("location").and_then(JsonRef::as_str);
+    let before = embedded(old)?;
+    let after = embedded(new)?;
     let operations = before
         .operations()
         .map(|op| ((op.path().to_owned(), op.method()), op))
@@ -337,32 +340,30 @@ fn server_change(old: JsonRef<'_>, new: JsonRef<'_>) -> Option<String> {
                     (Some(a), Some(b)) => same_json(a, b),
                     _ => false,
                 };
-            effective(a, old_base.as_deref()) != effective(b, new_base.as_deref())
-                || !same_variables
+            effective(a, old_base) != effective(b, new_base) || !same_variables
         };
         if let ([a], [b]) = (prior.as_slice(), now.as_slice())
             && changed(a, b)
         {
-            let a = effective(a, old_base.as_deref());
-            let b = effective(b, new_base.as_deref());
+            let a = effective(a, old_base);
+            let b = effective(b, new_base);
             if a != b && text::public_url(&a) != text::public_url(&b) {
                 return Some(format!(
-                    "server would change from {} to {}",
+                    "server {verb} from {} to {}",
                     text::public_url(&a),
                     text::public_url(&b)
                 ));
             }
-            return Some("server choices would change".into());
+            return Some(format!("server choices {verb}"));
         }
         if prior.len() != now.len() || prior.iter().zip(&now).any(|(a, b)| changed(a, b)) {
-            return Some("server choices would change".into());
+            return Some(format!("server choices {verb}"));
         }
     }
-    let declared = |data: JsonRef<'_>| data.get("document")?.get("servers").map(|v| v.to_owned());
-    match (declared(old), declared(new)) {
+    match (before.root().get("servers"), after.root().get("servers")) {
         (None, None) => None,
-        (Some(a), Some(b)) if a.semantic_eq(&b) == Some(true) => None,
-        _ => Some("server declarations would change".into()),
+        (Some(a), Some(b)) if same_json(a.raw(), b.raw()) => None,
+        _ => Some(format!("server declarations {verb}")),
     }
 }
 
@@ -398,6 +399,15 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         (Code::InvalidJson, _) => "the text is not valid JSON".into(),
         (Code::InvalidYaml, Some(DiagnosticReason::Yaml(Y::TabIndentation))) => {
             "a line is indented with a tab, which YAML forbids".into()
+        }
+        (Code::InvalidYaml, Some(DiagnosticReason::Yaml(Y::EmptyInput))) => {
+            "the input is empty".into()
+        }
+        (Code::InvalidYaml, Some(DiagnosticReason::Yaml(Y::QuotedScalarIndentation))) => {
+            "a continuation line in a quoted YAML scalar is under-indented".into()
+        }
+        (Code::InvalidYaml, Some(DiagnosticReason::YamlSyntax { message })) => {
+            format!("invalid YAML: {}", text::visible(message))
         }
         (Code::InvalidYaml, _) => "the text is neither JSON nor valid YAML".into(),
         (Code::DuplicateMember, _) => {
@@ -637,8 +647,8 @@ fn relative_server(server: &ServerDescription) -> bool {
 /// hold, as the loader names them: operations that use them cannot be
 /// called until they can be resolved (OA31-021, OA31-023; Decision 5).
 #[derive(Default)]
-struct References {
-    files: BTreeSet<String>,
+pub(super) struct References {
+    pub(super) files: BTreeSet<String>,
     relative: bool,
     /// A reference outside path discovery, whose absence can limit a schema
     /// projection without making its operation uncallable.
@@ -646,6 +656,11 @@ struct References {
 }
 
 impl References {
+    pub(super) fn from_data(data: JsonRef<'_>) -> Option<Self> {
+        let description = embedded(data)?;
+        Some(Self::read(&description))
+    }
+
     fn read(description: &OpenApi) -> Self {
         let mut found = Self::default();
         for issue in description.graph_issues() {

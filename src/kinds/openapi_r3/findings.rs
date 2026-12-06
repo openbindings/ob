@@ -1,5 +1,5 @@
 use super::{
-    description::{bundle, shell_variable},
+    description::{References, bundle, shell_variable},
     explanation::embedding_hint,
 };
 use crate::kinds::{FindingExplanation, SourceFinding, SourceHints, SourceNote};
@@ -97,7 +97,15 @@ pub(super) fn explain(
                 })
                 .collect();
             let prior = bundle(location, |opts| hints.add(opts));
-            let files = unread(report, hints.prior_details(&prior));
+            let prior_files = hints.prior_details(&prior);
+            let mut files = unread(report, prior_files);
+            if prior_files.is_empty()
+                && location.is_none()
+                && !report.exhaustive()
+                && let Some(references) = data.and_then(References::from_data)
+            {
+                files.extend(references.files);
+            }
             let n = files.len();
             if n == 0 {
                 return explained;
@@ -107,8 +115,10 @@ pub(super) fn explain(
                 "the description refers to {count} ob was not given, so what {} is left out",
                 if n == 1 { "it holds" } else { "they hold" }
             ));
-            let hint = bundle(url.filter(|_| can_add), |opts| hints.add(opts));
-            if prior == hint && !hints.prior_details(&prior).is_empty() {
+            let bundle_location = url.filter(|_| can_add);
+            let mut hint = bundle(bundle_location, |opts| hints.readd(opts));
+            hint.push_str(hints.readd_note());
+            if location == bundle_location && !prior_files.is_empty() {
                 explained.replaces_hint = Some(prior);
             }
             explained.warning = Some(SourceNote {
@@ -117,7 +127,7 @@ pub(super) fn explain(
                     text::visible(hints.source()),
                     if n == 1 { "was" } else { "were" }
                 ),
-                details: files,
+                details: files.into_iter().collect(),
                 hints: vec![hint],
             });
         }
@@ -179,7 +189,7 @@ fn readd(location: Option<&str>, check: bool, hints: &dyn SourceHints) -> Option
     ))
 }
 
-fn unread(report: &PullReport, prior: &[String]) -> Vec<String> {
+fn unread(report: &PullReport, prior: &[String]) -> BTreeSet<String> {
     let mut files: BTreeSet<_> = prior.iter().cloned().collect();
     let mut collect = |details: Option<JsonValue>| {
         let Some(details) = details else { return };
@@ -205,7 +215,7 @@ fn unread(report: &PullReport, prior: &[String]) -> Vec<String> {
     for entry in report.omitted().into_iter().flatten() {
         collect(entry.details());
     }
-    files.into_iter().collect()
+    files
 }
 
 #[test]
@@ -226,7 +236,7 @@ fn a_pull_counts_required_resources_from_the_inventory_losses_and_omissions() {
     }});
     let files = |report: &serde_json::Value| {
         let report = PullReport::from_json(JsonValue::from_serializable(report).unwrap()).unwrap();
-        unread(&report, &[])
+        unread(&report, &[]).into_iter().collect::<Vec<_>>()
     };
     assert_eq!(files(&report), ["other.json", "paths.json", "schemas.json"]);
     // Message text remains prose even when it looks like the pinned adapter's link list.

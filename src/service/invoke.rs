@@ -395,18 +395,18 @@ fn identify(opts: &Options<'_>, proof: &ConformantDocument) -> Result<Operation>
             // With no close match, the error lists what there is to call.
             if e.hints.is_empty() {
                 listing(&mut e, "it", opts.doc, proof);
-                if proof
-                    .document()
-                    .value()
-                    .get("sources")
-                    .and_then(|s| s.members())
-                    .is_some_and(|mut sources| sources.next().is_some())
-                {
-                    e.hints.push(format!(
-                        "ob source pull {} --check lists anything the sources leave out",
-                        copyable(opts.doc)
-                    ));
-                }
+            }
+            if proof
+                .document()
+                .value()
+                .get("sources")
+                .and_then(|s| s.members())
+                .is_some_and(|mut sources| sources.next().is_some())
+            {
+                e.hints.push(format!(
+                    "ob source pull {} --check lists anything the sources leave out",
+                    copyable(opts.doc)
+                ));
             }
             return Err(e);
         }

@@ -359,6 +359,29 @@ and is not kept.
 
 ### Fixed
 
+- When an operation name is missing from a document with sources, invoke gives the pull check command after any suggested spelling.
+
+- When a description URL serves an HTML page, `source add --from` asks for the raw description URL.
+
+- Description ingestion gives the YAML parser’s cause for empty input, an under-indented quoted continuation, and other reported syntax errors.
+
+- A prune refusal lists the missing description files and gives the command to add the bundle.
+  Both the check and the refusal include `--keep-context` when the replacement can carry stored context.
+
+- A partial pull names missing files even when a local OpenAPI description has no recorded location.
+
+- A check of sources contesting one schema names the unprefixed binding to remove and the prefixed source to pull.
+
+- Source replacement reports kind and server changes in `replacementNotes` in JSON and prints them after a writing replace.
+
+- Pull checks and previews name kept records for bindings that are current again.
+
+- Pull reports the preflight context count for newly added bindings, including the first pull. Replacing a description with no security schemes omits the per-binding unknown-context line.
+
+- A keep refusal for a missing target explains how to retarget the binding or prune it when eligible.
+
+- Pull refuses to keep a binding that fails its kind check and reports the failure in `--check`.
+
 - `ob source pull --keep` refuses an OpenAPI binding whose selected response
   media matches no successful response. The refusal names the repair proposal.
   An existing keep record for that proposal no longer makes `--check` pass.

@@ -4011,6 +4011,27 @@ fn an_omitted_items_warning_gives_the_rule_before_the_message() {
     );
 }
 
+/// Replay the OpenAPI puller's Path Item omission independently of its pin.
+#[test]
+fn check_relays_the_path_and_file_of_a_path_item_omission() {
+    let s = Session::new();
+    let message = r#"Pull could not read the Path Item at "/rates". The relative reference "shared.yaml#/paths/~1rates" at "/paths/~1rates/$ref" has no base (OA31-020)."#;
+    let inventory = json!({"requiredResources":["shared.yaml"]});
+    let omission = json!({"status":"implementation-unsupported",
+        "reasonCode":"openbindings.openapi.path-item-resource-missing","message":message,
+        "details":{"path":"/rates","target":"/paths/~1rates","declaration":"/paths/~1rates/$ref","inventory":inventory}});
+    s.put_result(json!({"added":[],"exhaustive":false,"existing":[{"binding":"b","status":"current"}],
+        "limitation":{"code":"openbindings.openapi.inventory-incomplete","message":"Incomplete inventory.","details":{"inventory":inventory}},
+        "omitted":[omission]}), json!({}));
+    let text = s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+    assert!(text.stderr.contains(message), "{}", text.stderr);
+    let report = s
+        .cmd(&["pull", "doc", "s", "--check", "-Fjson"])
+        .code(0)
+        .json();
+    assert_eq!(report["sources"][0]["report"]["omitted"][0], omission);
+}
+
 /// Choice 77 (item 25; e2e9-delegate F20): an addition no added binding and
 /// no proposal needs is not written, and the pull says so; one a selection
 /// left, or only a proposal not applied needs, is not such a one.

@@ -21,6 +21,7 @@ impl DescriptionHints for Hints<'_> {
 /// the file or the response said they have, if it said; and for a URL, the
 /// URI that served them.
 struct Bytes {
+    html: bool,
     bytes: Vec<u8>,
     size: Option<u64>,
     served: Option<String>,
@@ -80,6 +81,7 @@ pub(super) fn ingest(
     let mut fetched = std::collections::HashMap::new();
     let mut first_error = None;
     let mut redirect = None;
+    let mut html_page = None;
     let chosen = arg(m, "location");
     for reader in readers {
         if let Some(location) = chosen
@@ -105,6 +107,9 @@ pub(super) fn ingest(
         };
         redirect = bytes.moved.clone();
         let served = bytes.served.as_deref();
+        if bytes.html {
+            html_page = served.map(|url| text::public_url(url).into_owned());
+        }
         let location = chosen.or(served);
         let input = DescriptionInput {
             from,
@@ -130,6 +135,12 @@ pub(super) fn ingest(
     }
     if let Some(moved) = redirect {
         warnings.warn(moved);
+    }
+    if let Some(url) = html_page {
+        return Err(
+            Error::usage(format!("{url} served an HTML page; nothing was written"))
+                .hint("give --from the URL of the raw source description"),
+        );
     }
     Err(first_error.unwrap_or_else(unrecognised))
 }
@@ -178,6 +189,7 @@ fn fetch(url: &str, policy: &'static Retrieval, sign_in: impl FnOnce() -> String
             _ => Error::from(obi::Problem::from(failure)),
         })?;
     Ok(Bytes {
+        html: read.media_type == "text/html",
         moved: read.moved,
         redirected: read.redirected,
         bytes: read.fetched.bytes,
@@ -215,6 +227,7 @@ fn local(from: &str, limit: usize) -> Result<Bytes> {
     Ok(Bytes {
         bytes,
         size,
+        html: false,
         served: None,
         moved: None,
         redirected: None,

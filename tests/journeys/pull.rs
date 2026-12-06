@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 fn explain_exclusions() {
     let j = Journey::new("pull the usable part of a publisher's catalogue", 1);
     let host = &j.servers[0];
-    let mut dup = empty("dup");
+    let mut dup = empty("shelf_pong");
     let param = json!({"in":"query","name":"shelf","schema":{"type":"string"}});
     dup["parameters"] = json!([param, param]);
     let mut both = empty("both");
@@ -53,7 +53,7 @@ fn explain_exclusions() {
         report.err
     );
     let doc = j.obi();
-    for key in ["dup", "withoutId", "both", "fragment"] {
+    for key in ["shelf_pong", "withoutId", "both", "fragment"] {
         assert!(doc["operations"].get(key).is_none(), "{key}");
     }
     let grouped = j
@@ -67,6 +67,11 @@ fn explain_exclusions() {
             .iter()
             .any(|v| v["status"] == "excluded" && v.to_string().contains("OA31-098"))
     );
+    let missing = call(&j, "shelf_pong", &[], 2);
+    missing.says(&[
+        "did you mean shelf_ping?",
+        &format!("ob source pull {DOC} --check lists anything the sources leave out"),
+    ]);
     // Exercise loss reporting again on a fresh pull, where every binding is added.
     j.run(&["init", "copy.obi"], 0);
     let added = j
@@ -211,6 +216,12 @@ fn refuse_expression() {
         "member-map-unusable",
         &format!("ob source pull {DOC} kiln --check"),
     ]);
+    let check = j.run(&["source", "pull", DOC, "--check"], 1);
+    check.says(&["member-map-unusable"]);
+    assert!(!check.err.contains("--keep="));
+    j.run(&["source", "pull", DOC, "kiln", "--keep=read.kiln"], 3)
+        .says(&["member-map-unusable", "nothing was written"]);
+    assert_eq!(j.obi(), doc);
     doc["bindings"]["read.kiln"]["data"]["input"] =
         Value::String(r#"{"query":{"native":tray}}"#.into());
     j.file(DOC, doc.to_string());
@@ -260,50 +271,66 @@ fn exclude_nonobject_form() {
 
 #[test]
 fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
-    let j = Journey::new("pull the binding the ambiguity hint identifies", 0);
-    for (source, shape) in [("catalog", "string"), ("orders", "number")] {
-        let schema = json!({"$ref":"#/components/schemas/Item"});
-        let mut paths = json!({"/item":{"get":output("getItem",JSON,schema.clone())}});
-        if source == "orders" {
-            paths["/list"] = json!({"get":output("listOrders",JSON,schema)});
+    for twin in [false, true] {
+        let j = Journey::new("pull the binding the ambiguity hint identifies", 0);
+        for (source, shape) in [("catalog", "string"), ("orders", "number")] {
+            let schema = json!({"$ref":"#/components/schemas/Item"});
+            let mut paths = json!({"/item":{"get":output("getItem",JSON,schema.clone())}});
+            if twin && source == "orders" {
+                paths["/list"] = json!({"get":output("listOrders",JSON,schema)});
+            }
+            let mut spec = api("3.1.1", "http://127.0.0.1", paths);
+            spec["components"] = json!({"schemas":{"Item":{"type":shape}}});
+            j.file("service.json", spec.to_string());
+            j.run(&["source", "add", DOC, source, "--from", "service.json"], 0);
+            j.run(
+                &[
+                    "source",
+                    "pull",
+                    DOC,
+                    source,
+                    "--add",
+                    &format!("getItem.{source}"),
+                ],
+                0,
+            );
         }
-        let mut spec = api("3.1.1", "http://127.0.0.1", paths);
-        spec["components"] = json!({"schemas":{"Item":{"type":shape}}});
-        j.file("service.json", spec.to_string());
-        j.run(&["source", "add", DOC, source, "--from", "service.json"], 0);
-        j.run(
-            &[
-                "source",
-                "pull",
-                DOC,
-                source,
-                "--add",
-                &format!("getItem.{source}"),
-            ],
-            0,
+        j.run(&["source", "pull", DOC, "orders", "--prefix", "orders."], 0);
+        let report = j.run(
+            &["source", "pull", DOC, "--check"],
+            if twin { 4 } else { 1 },
         );
+        report.says(&[
+            "remove bindings/getItem.orders",
+            &format!("ob source add {DOC} orders"),
+        ]);
+        assert!(!report.err.contains(&format!("ob source add {DOC} catalog")));
+        if twin {
+            report.says(&["schema-reference-ambiguous"]);
+        } else {
+            report.says(&["schemas/Item is contested"]);
+            assert!(
+                !report
+                    .err
+                    .to_lowercase()
+                    .contains("use --prefix when first pulling")
+            );
+            assert!(j.obi()["schemas"].get("orders.Item").is_none());
+        }
+        let mut doc = j.obi();
+        doc["bindings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("getItem.orders");
+        j.file(DOC, doc.to_string());
+        j.run(&["source", "pull", DOC, "orders"], 0);
+        j.run(&["source", "pull", DOC, "--check"], 0);
+        assert_eq!(
+            j.obi()["bindings"]["orders.getItem.orders"]["operation"],
+            "orders.getItem"
+        );
+        j.finish();
     }
-    j.run(&["source", "pull", DOC, "orders", "--prefix", "orders."], 0);
-    let report = j.run(&["source", "pull", DOC, "--check"], 4);
-    report.says(&[
-        "schema-reference-ambiguous",
-        "remove bindings/getItem.orders",
-        &format!("ob source add {DOC} orders"),
-    ]);
-    assert!(!report.err.contains(&format!("ob source add {DOC} catalog")));
-    let mut doc = j.obi();
-    doc["bindings"]
-        .as_object_mut()
-        .unwrap()
-        .remove("getItem.orders");
-    j.file(DOC, doc.to_string());
-    j.run(&["source", "pull", DOC, "orders"], 0);
-    j.run(&["source", "pull", DOC, "--check"], 0);
-    assert_eq!(
-        j.obi()["bindings"]["orders.getItem.orders"]["operation"],
-        "orders.getItem"
-    );
-    j.finish();
 }
 
 #[test]
@@ -329,7 +356,7 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
     moved["get"]["operationId"] = json!("readInventory");
     spec["paths"]["/inventory"] = moved;
     j.file("service.json", spec.to_string());
-    j.run(
+    let replacement = j.run(
         &[
             "source",
             "add",
@@ -341,6 +368,7 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
         ],
         0,
     );
+    assert!(!replacement.err.contains("unknown whether context"));
     let mut doc = j.obi();
     let refused = j.run(&["source", "pull", DOC, "--apply=bindings/getItem.kiln"], 2);
     refused.says(&[
@@ -349,6 +377,13 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
         "keeping its input mapping",
         &format!("ob source pull {DOC} kiln --check"),
     ]);
+    assert_eq!(doc, j.obi());
+    j.run(&["source", "pull", DOC, "kiln", "--keep=getItem.kiln"], 3)
+        .says(&[
+            "edit the path and method in the data of bindings/getItem.kiln",
+            &format!("ob source pull {DOC} kiln --check"),
+            &format!("ob source pull {DOC} kiln --prune"),
+        ]);
     assert_eq!(doc, j.obi());
     let input = doc["operations"]["getItem"]["input"].clone();
     doc["bindings"]["getItem.kiln"]["data"]["path"] = json!("/inventory");
@@ -449,6 +484,34 @@ fn new_secured_bindings_and_form_losses_are_grouped() {
             .iter()
             .all(|v| v["status"] == "newly-required" && v["command"].is_string())
     );
+    for (file, combined) in [("combined.obi", true), ("embedded.obi", false)] {
+        j.run(&["init", file], 0);
+        let mut args = vec![
+            "source",
+            "add",
+            file,
+            "kiln",
+            "--from",
+            "service.json",
+            "-Fjson",
+        ];
+        let report = if combined {
+            args.push("--pull");
+            j.run(&args, 0)
+        } else {
+            j.run(&args, 0);
+            j.run(&["source", "pull", file, "-Fjson"], 0)
+        };
+        report.says(&["2 new bindings of source kiln need context"]);
+        let report = report.json();
+        let changes = report["contextChanges"].as_array().unwrap();
+        assert_eq!(changes.len(), 2);
+        for op in ["upload", "replace"] {
+            assert!(changes.contains(&json!({"source":"kiln","operation":op,
+                "binding":format!("{op}.kiln"),"status":"newly-required",
+                "command":format!("ob context set {file} kiln -")})));
+        }
+    }
     j.finish();
 }
 
