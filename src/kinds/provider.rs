@@ -47,6 +47,9 @@ type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
 /// Given a binding's source data, the context an attempt carried and the
 /// answer ob gives the challenge after it, what the answer replaces.
 type Replaced = Rc<dyn Fn(Option<&JsonValue>, &JsonValue, &JsonValue) -> Option<String>>;
+/// Binding data a kind can explain regardless of its verdict. Each note
+/// identifies the value it describes within that data.
+type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
 type PublicChoice = fn(&str, JsonRef<'_>) -> Option<JsonValue>;
 /// Why a delegate's operation cannot be called, None where it can.
 type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
@@ -214,6 +217,7 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
+    binding_notes: Option<BindingNotes>,
     explain: Option<Explain>,
     explain_finding: Option<super::ExplainFinding>,
     reader: Option<Rc<dyn super::DescriptionReader>>,
@@ -324,6 +328,7 @@ impl Provider {
             invoke: None,
             preflight: None,
             binding_check: None,
+            binding_notes: None,
             explain: None,
             explain_finding: None,
             reader: None,
@@ -489,6 +494,18 @@ impl Provider {
         self.binding_check
             .as_ref()
             .map_or(BindingCheck::Met, |check| check(document, binding))
+    }
+
+    #[must_use]
+    pub fn with_binding_notes(mut self, notes: BindingNotes) -> Self {
+        self.binding_notes = Some(notes);
+        self
+    }
+
+    pub fn binding_notes<'a>(&self, data: JsonRef<'a>) -> Vec<(JsonRef<'a>, String)> {
+        self.binding_notes
+            .map(|notes| notes(data))
+            .unwrap_or_default()
     }
 
     #[must_use]

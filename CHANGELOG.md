@@ -16,6 +16,10 @@ and is not kept.
 
 ### Added
 
+- `ob validate --kinds` warns at each OpenAPI output map entry that names a
+  header the response view always omits. The warning preserves the binding's
+  verdict.
+
 - Pull and `--check` show the source's notices for each existing entry in
   text and JSON. The built-in OpenAPI kinds report when the source marks a
   binding's operation deprecated.

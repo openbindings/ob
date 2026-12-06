@@ -13,6 +13,13 @@ use std::{
     rc::Rc,
 };
 
+pub(super) fn notes(data: JsonRef<'_>) -> Vec<(JsonRef<'_>, String)> {
+    let headers = data.get("output").and_then(|output| output.get("header"));
+    openbindings_openapi::unexposed_output_headers(data)
+        .filter_map(|(name, message)| Some((headers?.get(name)?, message)))
+        .collect()
+}
+
 pub(super) fn rule() -> super::super::provider::BindingRule {
     let checks = RefCell::new(Checks::default());
     Rc::new(move |document, key| checks.borrow_mut().binding(document, key))

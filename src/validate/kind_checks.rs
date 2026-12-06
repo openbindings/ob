@@ -231,6 +231,22 @@ impl Checks {
                             (Some(provider), Some(_)) => provider.check_binding(doc, key),
                             _ => BindingCheck::Met,
                         };
+                        if listing.is_some()
+                            && source_data.is_some()
+                            && let Some(provider) = provider
+                        {
+                            for (node, message) in provider.binding_notes(data) {
+                                let place = loaded.place(&node.location());
+                                let pointer =
+                                    place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
+                                checks.warnings.push(Warning::new(format!(
+                                    "{}: {} (at {pointer})",
+                                    loaded.shown(),
+                                    text::visible(&message)
+                                )));
+                                warnings.push((node, message));
+                            }
+                        }
                         let at = |pointer: &str| {
                             let at = pointer.parse::<openbindings::Pointer>().ok();
                             at.and_then(|at| data.at_pointer(&at)).unwrap_or(data)
@@ -408,9 +424,6 @@ impl Checks {
                 fields.push(("location", location(&at)));
             } else if issues.is_empty() {
                 fields.push(("outcome", Json::string("satisfies")));
-                if !warnings.is_empty() {
-                    fields.push(("warnings", located(loaded, warnings)));
-                }
             } else {
                 checks.failed += 1;
                 if part == "source" {
@@ -421,6 +434,9 @@ impl Checks {
                     fields.push(("outcome", Json::string("fails")));
                     fields.push(("problems", problems));
                 }
+            }
+            if !warnings.is_empty() {
+                fields.push(("warnings", located(loaded, warnings)));
             }
             if listing.is_some_and(|output| output.report.is_some()) {
                 checks.rows.push(Json::Object(fields));

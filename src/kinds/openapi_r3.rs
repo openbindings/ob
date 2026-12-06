@@ -200,6 +200,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .marked_local_preflight()
             .marked_own_errors()
             .with_binding_check(check.clone())
+            .with_binding_notes(validation::notes)
             .with_target_input(Rc::new(|_, data| {
                 data.get("input").is_none().then(|| Takes {
                     types: vec!["object".into()],
