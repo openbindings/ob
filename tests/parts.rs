@@ -459,7 +459,7 @@ fn every_line_of_a_description_is_indented_in_every_view() {
     status(&overview, 0);
     assert!(
         stdout(&overview).starts_with(
-            "Unnamed interface, declares OpenBindings 0.2.0\n  First.\n  error: boom\n  ::add-mask::x\n\n  Operations\n    fake   realized through fake.api\n\nOperations\n  a   realized through a.s; consumed by d\n"
+            "Unnamed interface, declares OpenBindings 0.2.0\n  First.\n  error: boom\n  ::add-mask::x\n\n  Operations\n    fake   realized through fake.api\n\nOperations\n  a   realized through a.s; consumed by d   Op.\n"
         ),
         "{}",
         stdout(&overview)

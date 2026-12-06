@@ -3,9 +3,9 @@ Task Manager, version 1.4.0, declares OpenBindings 0.2.0
 
 Operations
   createTask (acme.tasks.createTask)   realized through createTask.http, createTask.mcp
-  listTasks (acme.tasks.listTasks)     realized through listTasks.http
-  completeTask                         realized through completeTask.http
-  notifications.send                   consumed by assigneeNotifier
+  listTasks (acme.tasks.listTasks)     realized through listTasks.http   List...
+  completeTask                         realized through completeTask.http   M...
+  notifications.send                   consumed by assigneeNotifier   Send a...
 
 Sources
   httpApi     example.openapi@1   3 bindings

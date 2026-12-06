@@ -110,6 +110,39 @@ Operations
         r.out()
     );
 }
+
+#[test]
+fn the_overview_shows_only_the_first_line_of_an_operation_description() {
+    let d = Dir::new();
+    let long = "é".repeat(100);
+    let doc = json!({"openbindings":"0.2.0", "operations": {
+        "listed": {"description":"List all tasks.\r\nExplain each field."},
+        "long": {"description":long},
+        "blank": {"description":"\nA later paragraph."},
+        "plain": {}
+    }});
+    d.put("d.json", doc.to_string());
+    let shown = d.run(&["show", "d.json"], "");
+    shown.code(0);
+    assert!(
+        shown
+            .out()
+            .contains("neither realized nor consumed   List all tasks.")
+    );
+    assert!(!shown.out().contains("Explain each field."));
+    assert!(!shown.out().contains("A later paragraph."));
+    let long_line = shown
+        .out()
+        .lines()
+        .find(|line| line.starts_with("  long "))
+        .unwrap();
+    assert_eq!(long_line.chars().count(), 80);
+    assert!(long_line.ends_with("é..."));
+    let json = d.run(&["show", "d.json", "-F", "json"], "");
+    json.code(0);
+    let shown: serde_json::Value = serde_json::from_str(json.out()).unwrap();
+    assert_eq!(shown, doc);
+}
 #[test]
 fn j1_j2_show_the_published_copy_and_both_sample_overviews() {
     let d = Dir::new();

@@ -2,6 +2,6 @@ Acme Tasks, version 2.0.0, declares OpenBindings 0.2.0
   A shared contract for task services.
 
 Operations
-  acme.tasks.createTask   neither realized nor consumed
-  acme.tasks.listTasks    neither realized nor consumed
-  acme.tasks.deleteTask   neither realized nor consumed
+  acme.tasks.createTask   neither realized nor consumed   Create a new task.
+  acme.tasks.listTasks    neither realized nor consumed   List all tasks.
+  acme.tasks.deleteTask   neither realized nor consumed   Delete a task.
