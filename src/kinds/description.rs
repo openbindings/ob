@@ -33,6 +33,12 @@ pub struct Recognised {
     /// The kind's introduction to the command that adds this document.
     pub message: &'static str,
 }
+
+#[derive(Clone, Copy)]
+pub enum DescriptionText<'a> {
+    Json(&'a str),
+    Unparsed(&'a [u8]),
+}
 impl Recognised {
     pub fn hint(&self, command: &str) -> String {
         format!("{}:\n    {command}", self.message)
@@ -101,7 +107,7 @@ impl DescriptionError {
 /// A family can share one reader across its editions. The caller reads the
 /// input once. The reader returns None for a document outside its family.
 pub trait DescriptionReader {
-    fn recognise(&self, json: &str) -> Option<Recognised>;
+    fn recognise(&self, text: DescriptionText<'_>) -> Option<Recognised>;
     fn ingest(&self, input: &DescriptionInput<'_>) -> Result<Option<Ingested>, DescriptionError>;
     fn retrieval(&self) -> &'static Retrieval;
     fn check_location(&self, from: &str, location: &str) -> Result<(), String>;

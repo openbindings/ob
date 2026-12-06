@@ -42,6 +42,8 @@ openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "7e1
 openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "966a4cd5b11f6d3d9722cd3e236505f42c4d31fe" }
 dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "d58543d459ff613670064690e1b218d0a2702fd1" }
 dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "d58543d459ff613670064690e1b218d0a2702fd1" }
+# The client's parser, named to explain tab indentation errors.
+granit-parser = { version = "1.3.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 
 fluent-uri = "0.4.1"

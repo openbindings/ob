@@ -9,8 +9,8 @@
 //! as `--data` gives it.
 use crate::{
     kinds::{
-        DescriptionError as Error, DescriptionHints, DescriptionInput, DescriptionReader, Ingested,
-        Recognised, Retrieval, SourceNote as Warning,
+        DescriptionError as Error, DescriptionHints, DescriptionInput, DescriptionReader,
+        DescriptionText, Ingested, Recognised, Retrieval, SourceNote as Warning,
     },
     text,
 };
@@ -27,9 +27,18 @@ type Result<T> = std::result::Result<T, Error>;
 pub(super) struct Reader;
 
 impl DescriptionReader for Reader {
-    fn recognise(&self, json: &str) -> Option<Recognised> {
+    fn recognise(&self, text: DescriptionText<'_>) -> Option<Recognised> {
+        let kind = match text {
+            DescriptionText::Json(json) => openbindings_openapi::kind_for(json),
+            DescriptionText::Unparsed(bytes) => {
+                let options = super::options();
+                openbindings_openapi::check_description_yaml(bytes, &options.limits).ok()?;
+                let description = parse(bytes, None, &options).ok()?;
+                openbindings_openapi::kind_for(description.root().raw())
+            }
+        }?;
         Some(Recognised {
-            kind: openbindings_openapi::kind_for(json)?,
+            kind,
             message: "it is an OpenAPI description, which a source of an OBI can stand for",
         })
     }
@@ -86,9 +95,9 @@ impl DescriptionReader for Reader {
             },
         )?;
         let description = parse(input.bytes, input.location, &options)
-            .map_err(|d| unreadable(what, &d, input.bytes))?;
+            .map_err(|d| unreadable(what, &d, input.bytes, &options.limits))?;
         let root = description.root();
-        let kind = match self.recognise(root.raw()) {
+        let kind = match self.recognise(DescriptionText::Json(root.raw())) {
             Some(recognised) => recognised.kind,
             None if root.get("openapi").is_none() && root.get("swagger").is_none() => {
                 return Ok(None);
@@ -237,7 +246,12 @@ fn parse(
 /// Why the loader could not read the description, in ob's words (STYLE
 /// S4), where it is: the line and column of the text read, counted in
 /// characters.
-fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
+fn unreadable(
+    what: &str,
+    diagnostic: &Diagnostic,
+    read: &[u8],
+    limits: &dynamic_openapi_client::Limits,
+) -> Error {
     use YamlReason as Y;
     let why: String = match (diagnostic.code(), diagnostic.reason()) {
         (Code::UnsupportedYaml, Some(DiagnosticReason::Yaml(reason))) => match reason {
@@ -257,6 +271,9 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         },
         (Code::InvalidUtf8, _) => "the text is not UTF-8".into(),
         (Code::InvalidJson, _) => "the text is not valid JSON".into(),
+        (Code::InvalidYaml, _) if tab_indentation(read, limits) => {
+            "YAML forbids tabs for indentation".into()
+        }
         (Code::InvalidYaml, _) => "the text is neither JSON nor valid YAML".into(),
         (Code::DuplicateMember, _) => {
             let first = diagnostic
@@ -310,6 +327,31 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         _ => "it is not an OpenAPI description ob can read".into(),
     };
     Error::usage(format!("cannot read {what}: {}{why}", at(diagnostic, read)))
+}
+
+/// The client preserves the parser's position but reports a generic syntax
+/// error. Recover the parser's reason only when the text contains a tab.
+fn tab_indentation(bytes: &[u8], limits: &dynamic_openapi_client::Limits) -> bool {
+    use granit_parser::ErrorKind;
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    if !text.contains('\t') {
+        return false;
+    }
+    let options = granit_parser::options! {
+        emit_comments: false,
+        flow_nesting_limit: limits.depth,
+        block_nesting_limit: limits.depth,
+    };
+    granit_parser::Parser::new_from_str_with_options(text, options)
+        .find_map(|event| event.err())
+        .is_some_and(|error| {
+            matches!(
+                error.kind(),
+                ErrorKind::TabInBlockIndentation | ErrorKind::TabInIndentation
+            )
+        })
 }
 
 /// Where the loader found what it reports, before what it found: `at line
