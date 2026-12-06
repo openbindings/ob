@@ -726,7 +726,7 @@ fn kept_hand_adapted_map_passes_with_unrelated_entries_and_a_shared_schema() {
         let items = &mut api["paths"]["/items"]["get"];
         items["responses"] = responses.clone();
         items["parameters"].as_array_mut().unwrap().push(json!({
-            "name":"aisle","in":"query","required":true,"schema":{"type":"string"}
+            "name":"aisle","in":"query","required":false,"schema":{"type":"string"}
         }));
         api["paths"]["/recent"] = json!({"get":{"operationId":"listRecent","responses":responses}});
         s.put_json("doc", &doc);
@@ -743,7 +743,7 @@ fn kept_hand_adapted_map_passes_with_unrelated_entries_and_a_shared_schema() {
         assert_eq!(row["binding"], binding);
         assert_eq!(
             row["proposal"]["data"]["input"]["query"],
-            json!({"warehouse":"location","aisle":"aisle"})
+            json!({"warehouse":"location"})
         );
         assert_eq!(row["proposal"]["output"], json!({"$ref":"#/schemas/Item"}));
         assert!(row.get("references").is_none() && row["proposal"].get("uses").is_none());
@@ -764,6 +764,14 @@ fn kept_hand_adapted_map_passes_with_unrelated_entries_and_a_shared_schema() {
         );
         assert_eq!(held["bindings"][binding], doc["bindings"][binding]);
         assert_eq!(check(0)["kept"], kept);
+
+        let mut unusable = held.clone();
+        unusable["sources"]["stockroom"]["data"]["document"]["paths"]["/items"]["get"]["parameters"]
+            [1]["required"] = json!(true);
+        s.put_json("doc", &unusable);
+        assert!(check(1).get("kept").is_none());
+        run(&["--keep=browseLocation.stockroom"]).code(3);
+        assert_eq!(s.json("doc"), unusable);
 
         held["sources"]["stockroom"]["data"]["document"]["components"]["schemas"]["Item"]["minLength"] =
             json!(2);
