@@ -54,6 +54,8 @@ impl Wire {
         self
     }
 
+    // Only the terminal sign-in journey sends a form, and it needs a Unix pseudo-terminal.
+    #[cfg(unix)]
     pub fn form(mut self, fields: &[(&str, &str)]) -> Self {
         self.form = Some(
             fields
