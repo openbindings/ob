@@ -5,9 +5,12 @@ use crate::{
     kinds::{Provider, Registry},
     values,
 };
-use openbindings::{Evidence, JsonRef, JsonValue};
+use openbindings::{Evidence, JsonMember, JsonRef, JsonValue};
 use openbindings_context::Context;
-use std::collections::HashMap;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Context> {
     let label = "context";
@@ -205,6 +208,9 @@ fn changes(stored: &Stored) -> Vec<String> {
 /// A removed member may be named by a JSON Pointer with a URL as one
 /// of its tokens. Strip URL credentials before repeating that token.
 fn shown_path(name: &str) -> String {
+    if let Some(public) = member_without_userinfo(name) {
+        return text::visible(&public).into_owned();
+    }
     if !name.starts_with('/') {
         return text::visible(name).into_owned();
     }
@@ -212,12 +218,8 @@ fn shown_path(name: &str) -> String {
     for token in name.split('/').skip(1) {
         shown.push('/');
         let decoded = token.replace("~1", "/").replace("~0", "~");
-        if let Ok(url) = url::Url::parse(&decoded)
-            && (!url.username().is_empty() || url.password().is_some())
-        {
-            shown.push_str(&super::challenge::token(
-                &url.origin().ascii_serialization(),
-            ));
+        if let Some(public) = member_without_userinfo(&decoded) {
+            shown.push_str(&super::challenge::token(&public));
         } else {
             shown.push_str(token);
         }
@@ -655,46 +657,168 @@ pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'
     fields.sort_by(|a, b| a.0.cmp(&b.0));
     fields
 }
-fn masked(object: JsonRef<'_>, provider: Option<&Provider>) -> Json {
-    Json::Members(
-        (object.members().into_iter().flatten())
-            .map(|m| {
-                let value = if let Some(choice) =
-                    provider.and_then(|p| p.public_choice(m.name.as_str()?, m.value))
-                {
-                    Json::Laid(choice)
-                } else if m.value.members().is_some() {
-                    masked(m.value, None)
-                } else {
-                    Json::Line(vec![("masked", Json::Bool(true))])
-                };
-                (m.name.text().to_owned(), value)
-            })
-            .collect(),
-    )
+fn member_without_userinfo(name: &str) -> Option<String> {
+    if !name.contains('@') {
+        return None;
+    }
+    let name = name.trim();
+    let relative = name.starts_with("//");
+    let url = if relative {
+        url::Url::parse(&format!("https:{name}"))
+    } else {
+        url::Url::parse(name)
+    };
+    if let Ok(url) = url
+        && (!url.username().is_empty() || url.password().is_some())
+    {
+        let origin = url.origin();
+        return Some(if relative {
+            format!(
+                "//{}",
+                &url[url::Position::BeforeHost..url::Position::AfterPort]
+            )
+        } else if origin.is_tuple() {
+            origin.ascii_serialization()
+        } else {
+            format!(
+                "{}://{}",
+                url.scheme(),
+                &url[url::Position::BeforeHost..url::Position::AfterPort]
+            )
+        });
+    }
+    // A name can contain a URL with userinfo even when it is not itself a URL.
+    let authority_has_userinfo = |rest: &str| {
+        rest.split(['/', '?', '#'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    };
+    (name.strip_prefix("//").is_some_and(authority_has_userinfo)
+        || name
+            .match_indices("://")
+            .any(|(at, separator)| authority_has_userinfo(&name[at + separator.len()..])))
+    .then(|| "<URL>".into())
 }
-/// The names in an object, at every depth, as a listing shows them: each
-/// member's name, followed by its object's own in parentheses, such as
-/// `credentials (https://api.test (api_key)), security`.
-fn named_members(object: JsonRef<'_>, provider: Option<&Provider>) -> String {
-    let mut members: Vec<_> = object.members().into_iter().flatten().collect();
-    members.sort_by_key(|m| m.name.as_str().unwrap_or(m.name.text()));
-    let shown: Vec<String> = members
-        .into_iter()
-        .map(|m| {
-            let name = text::visible(m.name.as_str().unwrap_or(m.name.text()));
-            if let Some(choice) = provider.and_then(|p| p.public_choice(m.name.as_str()?, m.value))
-            {
-                let shown = text::compact(choice.text());
-                return format!("{name} {}", text::visible(&shown));
-            }
-            match m.value.members().map(|_| named_members(m.value, None)) {
-                Some(within) if !within.is_empty() => format!("{name} ({within})"),
-                _ => name.into_owned(),
-            }
-        })
+
+/// Reserve original names before labeling redacted ones so a report can
+/// identify every member even when several URL names share one origin.
+fn listed_members(object: JsonRef<'_>) -> impl Iterator<Item = (JsonMember<'_>, Option<String>)> {
+    let members: Vec<_> = object.members().into_iter().flatten().collect();
+    let mut used: HashSet<Cow<'_, str>> = members
+        .iter()
+        .filter_map(|m| m.name.as_str().map(Cow::Borrowed))
         .collect();
-    shown.join(", ")
+    let mut suffix = 2;
+    members.into_iter().map(move |member| {
+        let decoded = member.name.as_str().map(Cow::Borrowed).unwrap_or_else(|| {
+            let units: Vec<_> = member
+                .name
+                .as_string()
+                .expect("member name")
+                .utf16_units()
+                .collect();
+            Cow::Owned(String::from_utf16_lossy(&units))
+        });
+        let shown = member_without_userinfo(&decoded).map(|public| {
+            let mut name = format!("{public} [userinfo removed]");
+            while used.contains(name.as_str()) {
+                name = format!("{public} [userinfo removed {suffix}]");
+                suffix += 1;
+            }
+            used.insert(Cow::Owned(name.clone()));
+            name
+        });
+        (member, shown)
+    })
+}
+
+/// Public choices can carry member names too, such as server variables.
+/// Rewrite those name tokens while preserving the public values and layout.
+fn redact_choice(choice: JsonValue, removed_userinfo: &mut bool) -> Option<JsonValue> {
+    let mut pending = vec![choice.view()];
+    let mut edits = Vec::new();
+    let source = choice.text();
+    while let Some(value) = pending.pop() {
+        pending.extend(value.elements().into_iter().flatten());
+        for (member, name) in listed_members(value) {
+            pending.push(member.value);
+            if let Some(name) = name {
+                let token = member.name.text();
+                edits.push((
+                    text::offset(source.as_bytes(), token),
+                    token.len(),
+                    quoted(&name),
+                ));
+            }
+        }
+    }
+    if edits.is_empty() {
+        return Some(choice);
+    }
+    *removed_userinfo = true;
+    edits.sort_unstable_by_key(|edit| edit.0);
+    let mut shown = String::new();
+    let mut start = 0;
+    for (offset, len, token) in edits {
+        shown.push_str(&source[start..offset]);
+        shown.push_str(&token);
+        start = offset + len;
+    }
+    shown.push_str(&source[start..]);
+    let mut limits = openbindings::JsonLimits::default();
+    limits.max_bytes = shown.len();
+    JsonValue::parse_owned_with_limits(shown.into_bytes(), limits).ok()
+}
+
+fn listed_context(
+    object: JsonRef<'_>,
+    provider: Option<&Provider>,
+    removed_userinfo: &mut bool,
+) -> (String, Json) {
+    let mut names = Vec::new();
+    let mut entries = Vec::new();
+    for (member, redacted) in listed_members(object) {
+        *removed_userinfo |= redacted.is_some();
+        let token = redacted
+            .as_deref()
+            .map_or_else(|| member.name.text().to_owned(), quoted);
+        let name = redacted
+            .as_deref()
+            .or_else(|| member.name.as_str())
+            .unwrap_or_else(|| member.name.text());
+        let shown = text::visible(name);
+        let choice = provider
+            .and_then(|p| p.public_choice(member.name.as_str()?, member.value))
+            .and_then(|choice| redact_choice(choice, removed_userinfo));
+        let (description, value) = if let Some(choice) = choice {
+            let public = text::compact(choice.text());
+            (
+                format!("{shown} {}", text::visible(&public)),
+                Json::Laid(choice),
+            )
+        } else if member.value.members().is_some() {
+            let (nested, value) = listed_context(member.value, None, removed_userinfo);
+            let description = if nested.is_empty() {
+                shown.into_owned()
+            } else {
+                format!("{shown} ({nested})")
+            };
+            (description, value)
+        } else {
+            (
+                shown.into_owned(),
+                Json::Line(vec![("masked", Json::Bool(true))]),
+            )
+        };
+        names.push((name.to_owned(), description));
+        entries.push((token, value));
+    }
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+    let names = names
+        .into_iter()
+        .map(|(_, description)| description)
+        .collect::<Vec<_>>();
+    (names.join(", "), Json::Members(entries))
 }
 /// Whether stored context still matches its source's entry, so a call uses it.
 pub(super) enum Freshness<'a> {
@@ -805,32 +929,33 @@ fn list(
                     .cloned(),
             );
         }
-        let mut names = named_members(c.value().value().view(), provider);
+        let mut removed_userinfo = false;
+        let (mut names, context) =
+            listed_context(c.value().value().view(), provider, &mut removed_userinfo);
+        let mut shown_choices = Vec::new();
         for (operation, choice) in choices {
             if !names.is_empty() {
                 names.push_str("; ");
             }
+            let (members, choice) = listed_context(
+                choice.value().value().view(),
+                provider,
+                &mut removed_userinfo,
+            );
             names.push_str(&format!(
-                "for operation {}: {}",
-                text::visible(operation),
-                named_members(choice.value().value().view(), provider)
+                "for operation {}: {members}",
+                text::visible(operation)
             ));
+            shown_choices.push((operation.clone(), choice));
         }
-        let choices: Vec<_> = (choices.iter())
-            .map(|(operation, choice)| {
-                (
-                    operation.clone(),
-                    masked(choice.value().value().view(), provider),
-                )
-            })
-            .collect();
         Some((
             record,
             names,
-            masked(c.value().value().view(), provider),
-            choices,
+            context,
+            shown_choices,
             freshness.stale(),
             gone,
+            removed_userinfo,
         ))
     };
     let one = match &only {
@@ -857,7 +982,7 @@ fn list(
     if json {
         let entries = rows
             .iter()
-            .map(|(record, _, masked, choices, stale, gone)| {
+            .map(|(record, _, masked, choices, stale, gone, _)| {
                 let mut fields = vec![
                     ("document", Json::string(record.document.as_str())),
                     ("source", Json::string(record.source.as_str())),
@@ -891,7 +1016,7 @@ fn list(
             "STALE".into(),
             "MEMBERS".into(),
         ]];
-        for (record, members, _, _, stale, gone) in &rows {
+        for (record, members, _, _, stale, gone, _) in &rows {
             let members = members.clone();
             // Every record says whether it still applies, and one ob cannot
             // judge says so rather than passing for current.
@@ -933,10 +1058,18 @@ fn list(
         }
     }
     warnings.print(&mut crate::output::stderr())?;
-    // Each stale record's own command, with what ob knows of it (choice 79).
-    for (record, ..) in rows.iter().filter(|r| r.4 == Some(true)) {
+    // A record is addressed by its document and source, even when the
+    // listing has removed userinfo from its member names.
+    for (record, _, _, _, stale, _, removed_userinfo) in &rows {
+        let reason = if *stale == Some(true) {
+            "removes stale context, which no call uses"
+        } else if *removed_userinfo {
+            "removes the stored context with redacted member names"
+        } else {
+            continue;
+        };
         let hint = format!(
-            "ob context remove {} {} removes stale context, which no call uses",
+            "ob context remove {} {} {reason}",
             text::document_argument(&as_typed(&record.document)),
             text::shell(&record.source)
         );

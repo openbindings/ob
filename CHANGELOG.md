@@ -367,6 +367,8 @@ and is not kept.
 - Context listings put the member names last, without padding short rows
   to fit long ones. Storing OpenAPI context warns about non-canonical
   credentials keys, and invocation identifies a key it refuses.
+- Context listings label member names whose URL userinfo was removed and
+  show how to remove the stored record.
 - Browser sign-in denials include the provider's escaped error code and
   description when given.
 

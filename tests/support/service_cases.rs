@@ -4074,6 +4074,118 @@ fn a_challenge_with_context_stored_names_the_members_set_would_drop() {
 /// An empty table cell is - (STYLE S8), also for a stored object with no
 /// members (consumer C11).
 #[test]
+fn context_list_removes_url_userinfo_but_keeps_the_record_address() {
+    let d = Dir::new();
+    let doc = "tasks copy.obi.json";
+    let source = "httpApi";
+    fs::write(
+        d.path(doc),
+        serde_json::json!({
+            "openbindings":"0.2.0",
+            "sources":{(source):{"kind":openbindings_openapi::KIND_31}},
+            "operations":{"read":{}},
+            "bindings":{"read.http":{"source":source,"operation":"read","data":{"path":"/","method":"get"}}}
+        }).to_string(),
+    ).unwrap();
+    let context = r#"{
+        "credentials": {
+            "https://first-user:first-password@api.example.test":{"bear":"private-token"},
+            "https://second-user:second-password@api.example.test":{"key":"private-token"},
+            "https://api.example.test":{"other":"private-token"},
+            "https://api.example.test [userinfo removed]":{"literal":"private-token"}
+        },
+        "https://top-user:top-password@metadata.example.test/": {
+            "//nested-user:nested-password@nested.example.test":{"field":"private-token"}
+        },
+        "see https://public.example.test/ or https://note-user:note-password@notes.example.test/":null,
+        "server":{"variables":{"https://public-user:public-password@variables.example.test":"red"}}
+    }"#;
+    assert_eq!(
+        d.run(&["context", "set", doc, source, "-"], context).code,
+        0
+    );
+    let choice =
+        r#"{"server":{"variables":{"https://op-user:op-password@operation.example.test":"blue"}}}"#;
+    assert_eq!(
+        d.run(
+            &["context", "set", doc, source, "--operation", "read", "-"],
+            choice
+        )
+        .code,
+        0
+    );
+    let text = d.run(&["context", "list", doc, source], "");
+    let json = d.run(&["context", "list", doc, source, "-F", "json"], "");
+    for run in [&text, &json] {
+        assert_eq!(run.code, 0);
+        assert!(run.out.contains("userinfo removed"));
+        assert!(!run.out.contains("-user"));
+        assert!(!run.out.contains("-password"));
+        assert!(!run.out.contains("private-token"));
+        assert!(run.err.contains(&format!(
+            "ob context remove {} {source}",
+            crate::text::document_argument(doc)
+        )));
+        assert!(!run.err.contains("-password"));
+    }
+    assert!(
+        text.out
+            .contains("metadata.example.test [userinfo removed]")
+    );
+    assert!(text.out.contains("nested.example.test [userinfo removed]"));
+    assert!(text.out.contains("<URL> [userinfo removed]"));
+    let report: serde_json::Value = serde_json::from_str(&json.out).unwrap();
+    let entry = &report["contexts"][0];
+    let credentials = entry["context"]["credentials"].as_object().unwrap();
+    assert_eq!(credentials.len(), 4);
+    let masked = serde_json::json!({"masked":true});
+    assert!(credentials.values().any(|value| value["bear"] == masked));
+    assert!(credentials.values().any(|value| value["key"] == masked));
+    assert_eq!(credentials["https://api.example.test"]["other"], masked);
+    assert_eq!(
+        credentials["https://api.example.test [userinfo removed]"]["literal"],
+        masked
+    );
+    assert_eq!(
+        entry["context"]["https://metadata.example.test [userinfo removed]"]["//nested.example.test [userinfo removed]"]
+            ["field"],
+        masked,
+    );
+    assert_eq!(
+        entry["context"]["server"]["variables"]["https://variables.example.test [userinfo removed]"],
+        "red"
+    );
+    assert_eq!(
+        entry["choices"]["read"]["server"]["variables"]["https://operation.example.test [userinfo removed]"],
+        "blue"
+    );
+    assert_eq!(entry["source"], source);
+    assert_eq!(entry["context"]["<URL> [userinfo removed]"], masked);
+    assert_eq!(
+        d.stored_json(doc, source),
+        serde_json::from_str::<serde_json::Value>(context).unwrap()
+    );
+    let replace = d.run(
+        &[
+            "context",
+            "set",
+            entry["document"].as_str().unwrap(),
+            entry["source"].as_str().unwrap(),
+            "-",
+        ],
+        r#"{"ready":true}"#,
+    );
+    assert_eq!(replace.code, 0, "{}", replace.err);
+    assert!(!replace.err.contains("-password"));
+    assert_eq!(
+        d.stored_json(doc, source),
+        serde_json::json!({"ready":true})
+    );
+    assert_eq!(d.run(&["context", "remove", doc, source], "").code, 0);
+    assert!(d.stored(doc, source).is_none());
+}
+
+#[test]
 fn context_list_shows_a_dash_for_an_object_with_no_members() {
     let d = Dir::new();
     d.echo("echo", "fixture.echo", "");
