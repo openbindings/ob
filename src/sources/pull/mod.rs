@@ -647,7 +647,11 @@ fn stage(
     reserve(remaining, schemas.bytes())?;
     let report = result.report();
     if flag(m, "prune") && !can_prune(&report) {
-        let error = prune_refusal(row, &report, m, re_add);
+        let commands = SourceCommands {
+            keep_context,
+            ..SourceCommands::new(one(m, "obi"), &row.key)
+        };
+        let error = prune_refusal(row, &report, re_add, &commands);
         // The hint describes the command with --prune omitted. Only a pull
         // without --add can name several sources.
         let mut without_prune = m.clone();
@@ -1404,13 +1408,17 @@ fn can_prune(report: &PullReport) -> bool {
             .flatten()
             .all(|loss| loss.status() != OmittedStatus::ImplementationUnsupported)
 }
-fn prune_refusal(row: &Row, report: &PullReport, m: &ArgMatches, can_add: bool) -> Error {
+fn prune_refusal(
+    row: &Row,
+    report: &PullReport,
+    can_add: bool,
+    commands: &SourceCommands,
+) -> Error {
     let mut error = Error::refuse(format!(
         "cannot prune {}: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written",
         text::visible(&row.key)
     ));
-    let commands = SourceCommands::new(one(m, "obi"), &row.key);
-    let explained = row.explain(SourceFinding::Pull { report, can_add }, &commands);
+    let explained = row.explain(SourceFinding::Pull { report, can_add }, commands);
     if report.limitation().is_some() {
         error = error.detail(report::completeness(
             report,
@@ -1425,7 +1433,7 @@ fn prune_refusal(row: &Row, report: &PullReport, m: &ArgMatches, can_add: bool) 
     for loss in report.omitted().into_iter().flatten() {
         if loss.status() == OmittedStatus::ImplementationUnsupported {
             error = error.detail(report::omitted(&loss));
-            for hint in row.explain(SourceFinding::Omission(&loss), &commands).hints {
+            for hint in row.explain(SourceFinding::Omission(&loss), commands).hints {
                 if !error.hints.contains(&hint) {
                     error.hints.push(hint);
                 }

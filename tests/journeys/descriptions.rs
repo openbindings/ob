@@ -280,11 +280,22 @@ fn check_names_the_missing_path_item_file_without_a_location() {
             .any(|w| w["details"] == json!(["parts/paths.yaml"]))
     );
     let prune = j.run(&["source", "pull", DOC, "kiln", "--prune"], 3);
-    prune.says(&[
-        "parts/paths.yaml",
-        "redocly bundle",
-        &format!("ob source add {DOC} kiln --from '<file>' --replace --pull"),
-    ]);
+    let bundle = format!("ob source add {DOC} kiln --from '<file>' --replace --pull");
+    prune.says(&["parts/paths.yaml", "redocly bundle", &bundle]);
+    assert!(!prune.err.contains("--keep-context"));
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(r#"{"server":{"url":"http://127.0.0.1"}}"#),
+        0,
+    );
+    let keep = format!("{bundle} --keep-context");
+    for (option, code) in [("--check", 0), ("--prune", 3)] {
+        j.run(&["source", "pull", DOC, "kiln", option], code)
+            .says(&[&keep, "--keep-context carries the stored context"]);
+    }
+    let combined = add(&j, &spec);
+    combined.says(&[&keep]);
+    assert_eq!(combined.err.matches("redocly bundle").count(), 1);
     assert_eq!(j.obi(), before);
     j.finish();
 }

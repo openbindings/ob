@@ -115,8 +115,10 @@ pub(super) fn explain(
                 "the description refers to {count} ob was not given, so what {} is left out",
                 if n == 1 { "it holds" } else { "they hold" }
             ));
-            let hint = bundle(url.filter(|_| can_add), |opts| hints.add(opts));
-            if prior == hint && !hints.prior_details(&prior).is_empty() {
+            let bundle_location = url.filter(|_| can_add);
+            let mut hint = bundle(bundle_location, |opts| hints.readd(opts));
+            hint.push_str(hints.readd_note());
+            if location == bundle_location && !prior_files.is_empty() {
                 explained.replaces_hint = Some(prior);
             }
             explained.warning = Some(SourceNote {
