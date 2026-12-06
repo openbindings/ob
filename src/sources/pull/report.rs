@@ -958,7 +958,7 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
         };
         return Some((verb, label));
     }
-    if e.status() == ExistingStatus::Current {
+    if e.status() == ExistingStatus::Current && keep_problem(p, e).is_none() {
         return Some(("current", label));
     }
     let proposal = p.proposals.iter().find(|p| p.label == label);
@@ -985,8 +985,12 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
         detail.push_str(&format!(" ({})", word(code)));
     }
     if let Some(problem) = p.keep_problems.get(&label) {
-        if problem.missing_target()
-            && e.reason_code().and_then(|code| code.as_str()) != Some(&problem.code)
+        if e.reason_code().and_then(|code| code.as_str()) != Some(&problem.code)
+            && !e
+                .notices()
+                .into_iter()
+                .flatten()
+                .any(|n| n.code().as_str() == Some(&problem.code))
         {
             detail.push_str(&format!("; {} ({})", problem.message, problem.code));
         }
@@ -1077,6 +1081,7 @@ struct Totals {
     unmatched_other: bool,
     unassessed: usize,
     unassessed_missing_targets: usize,
+    current_unusable: usize,
     conflicts: usize,
     /// For a check, the conflicts outside what the document binds, which
     /// fail nothing and are counted apart.
@@ -1115,6 +1120,9 @@ impl Totals {
         for e in p.report.existing().into_iter().flatten() {
             let (map, key) = proposal::target(&e);
             match e.status() {
+                ExistingStatus::Current if keep_problem(p, &e).is_some() => {
+                    self.current_unusable += 1
+                }
                 ExistingStatus::Stale => match super::kept_match(p, &e) {
                     Some(Comparison::Known(true)) => {}
                     Some(Comparison::Unknown(_)) => self.kept_without_verdict += 1,
@@ -1168,6 +1176,9 @@ impl Totals {
             format!("{n} {what} {}", if n == 1 { "entry" } else { "entries" })
         };
         let mut found = Vec::new();
+        if mode == Mode::Check && self.current_unusable > 0 {
+            found.push(count(self.current_unusable, "unusable binding"));
+        }
         if mode == Mode::Check && self.stale > 0 {
             found.push(entries(self.stale, "stale"));
         }

@@ -211,6 +211,12 @@ fn refuse_expression() {
         "member-map-unusable",
         &format!("ob source pull {DOC} kiln --check"),
     ]);
+    let check = j.run(&["source", "pull", DOC, "--check"], 1);
+    check.says(&["member-map-unusable"]);
+    assert!(!check.err.contains("--keep="));
+    j.run(&["source", "pull", DOC, "kiln", "--keep=read.kiln"], 3)
+        .says(&["member-map-unusable", "nothing was written"]);
+    assert_eq!(j.obi(), doc);
     doc["bindings"]["read.kiln"]["data"]["input"] =
         Value::String(r#"{"query":{"native":tray}}"#.into());
     j.file(DOC, doc.to_string());

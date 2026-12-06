@@ -74,14 +74,14 @@ impl Records {
             if !requested && !self.saved.contains_key(&name) {
                 continue;
             }
-            if e.status() == ExistingStatus::Current {
-                continue;
-            }
             let label = format!("bindings/{name}");
             if let Some(problem) = keep_problems.get(&label) {
                 if requested {
                     return Err(problem.refusal(&label));
                 }
+                continue;
+            }
+            if e.status() == ExistingStatus::Current {
                 continue;
             }
             let observed = self

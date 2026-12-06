@@ -359,6 +359,8 @@ and is not kept.
 
 ### Fixed
 
+- Pull refuses to keep a binding that fails its kind check and reports the failure in `--check`.
+
 - `ob source pull --keep` refuses an OpenAPI binding whose selected response
   media matches no successful response. The refusal names the repair proposal.
   An existing keep record for that proposal no longer makes `--check` pass.

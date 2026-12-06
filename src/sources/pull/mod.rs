@@ -726,56 +726,50 @@ fn keep_problems(
         .existing()
         .into_iter()
         .flatten()
-        .filter(|e| e.status() != ExistingStatus::Current)
         .filter_map(|entry| {
             let ("bindings", key) = proposal::target(&entry) else {
                 return None;
             };
             let label = format!("bindings/{key}");
-            for notice in entry.notices().into_iter().flatten() {
-                if let Some(message) = row
+            let unusable = || KeepCause::UnusableBinding {
+                apply: entry
+                    .proposal()
+                    .map(|_| hints.pull(&format!(" --apply={}", text::shell(&label)))),
+            };
+            let notice = entry.notices().into_iter().flatten().find_map(|notice| {
+                let message = row
                     .explain(SourceFinding::BindingNotice(&notice), &hints)
-                    .unusable_binding
-                {
-                    let apply = entry
-                        .proposal()
-                        .map(|_| hints.pull(&format!(" --apply={}", text::shell(&label))));
-                    return Some((
-                        label,
-                        KeepProblem {
-                            code: word(notice.code()),
-                            message,
-                            cause: KeepCause::UnusableBinding { apply },
-                        },
-                    ));
-                }
-            }
-            if !report.exhaustive() {
-                return None;
-            }
-            // A pull can find a replacement for an absent target and still be
-            // unable to repair the binding. Check the binding as written.
-            let (code, message) = match provider.check_binding(document, &key) {
-                crate::kinds::BindingCheck::Problem(problem)
-                    if absent(&problem.code, &problem.message) =>
-                {
-                    (problem.code, problem.message)
-                }
-                _ => {
-                    let code = word(entry.reason_code()?);
-                    let message = word(entry.message()?);
-                    if !absent(&code, &message) {
+                    .unusable_binding?;
+                Some((word(notice.code()), message))
+            });
+            let (code, message, cause) = if let Some((code, message)) = notice {
+                (code, message, unusable())
+            } else if let crate::kinds::BindingCheck::Problem(problem) =
+                provider.check_binding(document, &key)
+            {
+                let cause = if absent(&problem.code, &problem.message) {
+                    if !report.exhaustive() {
                         return None;
                     }
-                    (code, message)
+                    KeepCause::MissingTarget
+                } else {
+                    unusable()
+                };
+                (problem.code, problem.message, cause)
+            } else {
+                let code = word(entry.reason_code()?);
+                let message = word(entry.message()?);
+                if !report.exhaustive() || !absent(&code, &message) {
+                    return None;
                 }
+                (code, message, KeepCause::MissingTarget)
             };
             Some((
                 label,
                 KeepProblem {
                     code,
                     message,
-                    cause: KeepCause::MissingTarget,
+                    cause,
                 },
             ))
         })
