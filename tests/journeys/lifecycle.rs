@@ -351,6 +351,12 @@ fn renamed_operation_alias() {
             "hint: the source may have renamed \"stock\" to \"{name}\". If so, in your editor add \"{name}\" to the aliases of \"stock\", then run {command}. An alias means others may rely on the operation. Plain --apply holds breaking or dangerous proposals that carry its input or output. Take one with --apply=<entry>."
         )), "{}", report.err);
     }
+    pull(&["--apply=bindings/count.kiln"], 2).says(&[
+        "no proposal named",
+        "edit the path and method",
+        "--add inventoryCount.kiln --prune",
+        "--add reservedCount.kiln --prune",
+    ]);
     let data = &report.json()["sources"][0]["report"];
     assert_eq!(
         data["existing"][0]["details"]["renameCandidates"],
@@ -399,5 +405,121 @@ fn renamed_operation_alias() {
         );
         assert_eq!(call(&j, name, &[], 0).json(), 6);
     }
+    j.finish();
+}
+
+#[test]
+fn merge_only_selected_keep_records_and_clear_orphans_on_write() {
+    let j = Journey::new("carry keep records through a selective merge", 0);
+    let mut source = j.obi();
+    source["operations"] = json!({"one":{},"two":{},"three":{}});
+    source["sources"] = json!({"shop":{"kind":"local.test","x-ob-pull":{
+        "prefix":"shop.","kept":{"a":"keep-a","b":"keep-b","c":"keep-c","gone":"orphan"}}}});
+    source["bindings"] = json!({"a":{"source":"shop","operation":"one"},"b":{"source":"shop","operation":"two"},
+        "c":{"source":"shop","operation":"three"}});
+    j.file("incoming.obi", source.to_string());
+    j.run(
+        &[
+            "merge",
+            DOC,
+            "incoming.obi",
+            "--operation",
+            "one",
+            "--operation",
+            "two",
+        ],
+        0,
+    );
+    let mut merged = j.obi();
+    assert_eq!(
+        merged["sources"]["shop"]["x-ob-pull"],
+        json!({"prefix":"shop.","kept":{"a":"keep-a","b":"keep-b"}})
+    );
+    // Choosing the incoming source settings still preserves local keep records for unrelated bindings.
+    merged["sources"]["shop"]["x-ob-pull"]["kept"]["a"] = json!("local-record");
+    j.file(DOC, merged.to_string());
+    j.run(
+        &[
+            "merge",
+            DOC,
+            "incoming.obi",
+            "--operation",
+            "three",
+            "--theirs",
+        ],
+        0,
+    );
+    assert_eq!(
+        j.obi()["sources"]["shop"]["x-ob-pull"]["kept"],
+        json!({"a":"local-record","b":"keep-b","c":"keep-c"})
+    );
+    source["sources"]["shop"]["x-ob-pull"]["prefix"] = json!("new.");
+    j.file("incoming.obi", source.to_string());
+    let unchanged = j.obi();
+    let refused = j.run(
+        &[
+            "merge",
+            DOC,
+            "incoming.obi",
+            "--operation",
+            "three",
+            "-F",
+            "json",
+        ],
+        3,
+    );
+    refused.says(&["differs between", "in x-ob-pull"]);
+    assert_eq!(
+        refused.json()["conflicts"][0]["members"],
+        json!(["x-ob-pull"])
+    );
+    assert_eq!(j.obi(), unchanged);
+    // Use a supported puller to check the clear on an actual writing pull.
+    let spec = api(
+        "3.1.1",
+        "http://127.0.0.1",
+        json!({"/ping":{"get":empty("ping")}}),
+    );
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["sources"]["kiln"]["x-ob-pull"] = json!({"kept":{"gone":"orphan"}});
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
+        .says(&["kept record for gone", "a writing pull clears"]);
+    let written = j.run(&["source", "pull", DOC, "kiln"], 0);
+    written.says(&["cleared 1 kept record"]);
+    assert!(!written.err.contains("kept record for gone"));
+    assert!(j.obi()["sources"]["kiln"].get("x-ob-pull").is_none());
+    j.finish();
+}
+
+#[test]
+fn show_aligns_descriptions_at_the_requested_width() {
+    let j = Journey::new("read the descriptions of two operations", 0);
+    let mut spec = api(
+        "3.1.1",
+        "http://127.0.0.1",
+        json!({"/a":{"get":empty("a")},"/longer":{"get":empty("longer")}}),
+    );
+    let long = format!("Label {}", "é".repeat(100));
+    spec["paths"]["/a"]["get"]["description"] = json!(long);
+    spec["paths"]["/longer"]["get"]["description"] = json!("Label two");
+    add(&j, &spec);
+    let wide = j.at_columns(&["show", DOC], "200");
+    let columns: Vec<_> = wide
+        .out
+        .lines()
+        .filter_map(|line| line.find("Label"))
+        .collect();
+    assert_eq!(columns.len(), 2);
+    assert_eq!(columns[0], columns[1]);
+    assert!(wide.out.contains(&long));
+    let narrow = j.at_columns(&["show", DOC], "70");
+    assert!(
+        narrow
+            .out
+            .lines()
+            .any(|line| line.ends_with("...") && line.chars().count() == 70)
+    );
     j.finish();
 }

@@ -257,3 +257,197 @@ fn exclude_nonobject_form() {
     );
     j.finish();
 }
+
+#[test]
+fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
+    let j = Journey::new("pull the binding the ambiguity hint identifies", 0);
+    for (source, shape) in [("catalog", "string"), ("orders", "number")] {
+        let schema = json!({"$ref":"#/components/schemas/Item"});
+        let mut paths = json!({"/item":{"get":output("getItem",JSON,schema.clone())}});
+        if source == "orders" {
+            paths["/list"] = json!({"get":output("listOrders",JSON,schema)});
+        }
+        let mut spec = api("3.1.1", "http://127.0.0.1", paths);
+        spec["components"] = json!({"schemas":{"Item":{"type":shape}}});
+        j.file("service.json", spec.to_string());
+        j.run(&["source", "add", DOC, source, "--from", "service.json"], 0);
+        j.run(
+            &[
+                "source",
+                "pull",
+                DOC,
+                source,
+                "--add",
+                &format!("getItem.{source}"),
+            ],
+            0,
+        );
+    }
+    j.run(&["source", "pull", DOC, "orders", "--prefix", "orders."], 0);
+    let report = j.run(&["source", "pull", DOC, "--check"], 4);
+    report.says(&[
+        "schema-reference-ambiguous",
+        "remove bindings/getItem.orders",
+        &format!("ob source add {DOC} orders"),
+    ]);
+    assert!(!report.err.contains(&format!("ob source add {DOC} catalog")));
+    let mut doc = j.obi();
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("getItem.orders");
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "orders"], 0);
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    assert_eq!(
+        j.obi()["bindings"]["orders.getItem.orders"]["operation"],
+        "orders.getItem"
+    );
+    j.finish();
+}
+
+#[test]
+fn retarget_a_moved_binding_and_keep_its_authored_input() {
+    let j = Journey::new(
+        "keep the public input when the path and operationId change",
+        0,
+    );
+    let mut read = empty("getItem");
+    read["parameters"] = json!([{"in":"query","name":"stockCode","schema":{"type":"string"}}]);
+    let mut spec = api("3.0.3", "http://127.0.0.1", json!({"/stock":{"get":read}}));
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["operations"]["getItem"]["input"]["properties"] = json!({"sku":{"type":"string"}});
+    doc["bindings"]["getItem.kiln"]["data"]["input"]["query"] = json!({"stockCode":"sku"});
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    let mut moved = spec["paths"]
+        .as_object_mut()
+        .unwrap()
+        .remove("/stock")
+        .unwrap();
+    moved["get"]["operationId"] = json!("readInventory");
+    spec["paths"]["/inventory"] = moved;
+    j.file("service.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+        ],
+        0,
+    );
+    let mut doc = j.obi();
+    let refused = j.run(&["source", "pull", DOC, "--apply=bindings/getItem.kiln"], 2);
+    refused.says(&[
+        "no proposal named",
+        "edit the path and method in the data of bindings/getItem.kiln",
+        "keeping its input mapping",
+        &format!("ob source pull {DOC} kiln --check"),
+    ]);
+    assert_eq!(doc, j.obi());
+    let input = doc["operations"]["getItem"]["input"].clone();
+    doc["bindings"]["getItem.kiln"]["data"]["path"] = json!("/inventory");
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
+    assert_eq!(j.obi()["operations"]["getItem"]["input"], input);
+    j.finish();
+}
+
+#[test]
+fn a_contested_kept_proposal_warns_again_when_it_changes() {
+    let j = Journey::new("check two hand-mapped bindings of one public operation", 0);
+    let mut doc = j.obi();
+    doc["operations"] = json!({"rate":{"output":{"type":"boolean"}}});
+    for (source, shape) in [("one", "number"), ("two", "string")] {
+        let spec = api(
+            "3.1.0",
+            "http://127.0.0.1",
+            json!({"/rate":{"get":output("rate",JSON,json!({"type":shape}))}}),
+        );
+        doc["sources"][source] = json!({"kind":KIND31,"data":{"document":spec}});
+        doc["bindings"][format!("rate.{source}")] = json!({"operation":"rate","source":source,"data":{"path":"/rate","method":"get","input":{},"responseMedia":JSON}});
+    }
+    j.file(DOC, doc.to_string());
+    for source in ["one", "two"] {
+        j.run(
+            &[
+                "source",
+                "pull",
+                DOC,
+                source,
+                &format!("--keep=rate.{source}"),
+            ],
+            0,
+        );
+    }
+    let kept = j.run(&["source", "pull", DOC, "--check"], 0);
+    kept.says(&["2 kept entries"]);
+    assert!(!kept.err.contains("is contested"), "{}", kept.err);
+    doc = j.obi();
+    doc["sources"]["one"]["data"]["document"]["paths"]["/rate"]["get"]["responses"]["200"]["content"]
+        [JSON]["schema"]["type"] = json!("object");
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "--check"], 1)
+        .says(&["bindings/rate.one is contested"]);
+    j.finish();
+}
+
+#[test]
+fn new_secured_bindings_and_form_losses_are_grouped() {
+    let j = Journey::new(
+        "refresh two new operations that need credentials and form octets",
+        0,
+    );
+    let mut spec = api(
+        "3.0.3",
+        "http://127.0.0.1",
+        json!({"/open":{"get":empty("open")}}),
+    );
+    add(&j, &spec);
+    spec["components"] = json!({"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}});
+    for (name, member) in [("upload", "file"), ("replace", "image")] {
+        let mut op = empty(name);
+        op["security"] = json!([{"token":[]}]);
+        body(
+            &mut op,
+            "multipart/form-data",
+            json!({"type":"object","properties":{(member):{"type":"string","format":"binary"}}}),
+        );
+        spec["paths"][format!("/{name}")] = json!({"post":op});
+    }
+    j.file("service.json", spec.to_string());
+    let report = j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+            "--pull",
+            "-F",
+            "json",
+        ],
+        0,
+    );
+    report.says(&[
+        "2 new bindings of source kiln need context",
+        "2 form members take canonical Base64 (openbindings.openapi.form-member-octets)",
+    ]);
+    assert!(!report.err.contains("unknown whether context"));
+    let data = report.json();
+    let changes = data["contextChanges"].as_array().unwrap();
+    assert_eq!(changes.len(), 2);
+    assert!(
+        changes
+            .iter()
+            .all(|v| v["status"] == "newly-required" && v["command"].is_string())
+    );
+    j.finish();
+}

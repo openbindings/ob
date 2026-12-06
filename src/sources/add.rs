@@ -53,7 +53,10 @@ pub(super) fn run(
             }
             (
                 Some(from.data),
-                from.warnings.into_iter().map(Warning::from).collect(),
+                from.warnings
+                    .into_iter()
+                    .map(|note| Warning::from(note).capped())
+                    .collect(),
             )
         }
         None => (proposed_data(provider, desc.source_data(), m)?, vec![]),
@@ -688,6 +691,15 @@ fn write_checked(
                 .summary_details
                 .extend(reader.replacement_note(old, new));
         }
+    }
+    if !identical
+        && old.is_some()
+        && arg(m, "from").is_none()
+        && let Some(reader) = checked.provider.description_reader()
+        && let Some(data) = source.value().get("data")
+        && let Some(note) = reader.missing_resources(data, &SourceCommands::new(one(m, "obi"), key))
+    {
+        checked.noted.push(Warning::from(note).capped());
     }
     // What will affect calls, which reading a description found, whatever
     // the add writes.

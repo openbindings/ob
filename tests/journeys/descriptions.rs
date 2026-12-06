@@ -564,3 +564,124 @@ fn split_inventory_and_schema_loss() {
     );
     j.finish();
 }
+
+#[test]
+#[ignore = "requires loopback for the description redirect"]
+fn same_origin_redirect_and_split_replacement() {
+    let j = Journey::new("replace a bundled source with its split original", 1);
+    let host = &j.servers[0];
+    let base = format!("{}/api-docs", host.url);
+    let add = [
+        "source",
+        "add",
+        DOC,
+        "shop",
+        "--from",
+        &base,
+        "--location",
+        &base,
+        "--replace",
+    ];
+    // A declared server is absolute. Only the external schema needs a base.
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/item":{"get":output("item", JSON, json!({"type":"number"}))}}),
+    );
+    j.file("bundled.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "shop",
+            "--from",
+            "bundled.json",
+            "--location",
+            &base,
+            "--pull",
+        ],
+        0,
+    );
+    let bundled = j.obi();
+    spec["paths"]["/item"]["get"]["responses"]["200"]["content"][JSON]["schema"] =
+        json!({"type":"object", "properties":{"price":{"$ref":"common/money.json#/$defs/Money"}}});
+    spec["x-example"] = json!({"$ref":"secret-example.json"});
+    for dry in [true, false] {
+        host.expect(
+            description_request("/api-docs"),
+            Reply::new(301, "").field("Location", "/static/spec.json"),
+        );
+        host.expect(description_request("/static/spec.json"), json_reply(&spec));
+        let flags = if dry { &["--dry-run"][..] } else { &[] };
+        let report = j.run(&[&add[..], flags, &["-F", "json"]].concat(), 0);
+        report.says(&[
+            "was served by",
+            "/static/spec.json",
+            "relative references resolve against the location given with --location",
+            "refers to a resource it does not hold",
+            "properties/price/$ref",
+            &format!("{}/common/money.json", host.url),
+        ]);
+        assert!(!report.err.contains("secret-example.json"));
+        if dry {
+            assert_eq!(j.obi(), bundled);
+        }
+    }
+    assert_ne!(j.obi(), bundled);
+    j.file(DOC, bundled.to_string());
+    let data = json!({"location":base,"document":spec}).to_string();
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "shop",
+            "--kind",
+            KIND31,
+            "--data",
+            &data,
+            "--replace",
+            "--dry-run",
+        ],
+        0,
+    )
+    .says(&["properties/price/$ref", "common/money.json"]);
+    assert_eq!(j.obi(), bundled);
+    j.finish();
+}
+
+#[test]
+fn source_add_caps_missing_files_only_in_text() {
+    let j = Journey::new("report every missing path file in JSON", 0);
+    let mut paths = json!({});
+    for n in 0..13 {
+        paths[format!("/p{n}")] = json!({"$ref":format!("paths/{n}.json")});
+    }
+    j.file(
+        "split.json",
+        api("3.0.3", "http://127.0.0.1", paths).to_string(),
+    );
+    let args = [
+        "source",
+        "add",
+        DOC,
+        "s",
+        "--from",
+        "split.json",
+        "--location",
+        "https://example.test/api",
+        "--dry-run",
+    ];
+    let text = j.run(&args, 0);
+    text.says(&["and 3 more; -F json lists them all"]);
+    let report = j.run(&[&args[..], &["-F", "json"]].concat(), 0).json();
+    assert!(
+        report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["details"].as_array().is_some_and(|a| a.len() == 13))
+    );
+    j.finish();
+}

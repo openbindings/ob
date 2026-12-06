@@ -41,6 +41,12 @@ pub(super) fn explain(
                 "{bindings} bindings use a key other than the operationId"
             ));
         }
+        SourceFinding::Loss {
+            code: "openbindings.openapi.form-member-octets",
+            bindings,
+        } => {
+            explained.sentence = Some(format!("{bindings} form members take canonical Base64"));
+        }
         SourceFinding::Loss { .. } => {}
         SourceFinding::Omission(loss) => {
             if loss.reason_code().as_str() == Some("openbindings.openapi.binding-key-occupied") {
@@ -56,12 +62,32 @@ pub(super) fn explain(
                 ));
             }
         }
+        SourceFinding::UnmatchedBinding { key } => {
+            explained.hints.push(format!("if the target moved, edit the path and method in the data of bindings/{} to name its new target, keeping its input mapping and public operation, then run {}", text::visible(key), hints.pull(" --check")));
+        }
         SourceFinding::ReAdd { check } => {
             if data.and_then(|d| d.get("document")).is_some() {
                 explained.hints.extend(readd(location, check, hints));
             }
         }
         SourceFinding::Pull { report, can_add } => {
+            explained.ambiguous_schemas = report
+                .existing()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    if entry.reason_code()?.as_str()?
+                        != "openbindings.openapi.schema-reference-ambiguous"
+                    {
+                        return None;
+                    }
+                    let openbindings_source_pull::ExistingTarget::Schema(key) = entry.target()
+                    else {
+                        return None;
+                    };
+                    key.as_str().map(str::to_owned)
+                })
+                .collect();
             let prior = bundle(location, |opts| hints.add(opts));
             let files = unread(report, hints.prior_details(&prior));
             let n = files.len();

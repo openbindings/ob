@@ -115,6 +115,14 @@ pub trait DescriptionReader {
     fn check_location(&self, location: &str) -> Result<(), String>;
     fn sign_in(&self, url: &str, hints: &dyn DescriptionHints) -> String;
     fn add_hint(&self, command: &str) -> String;
+    /// Missing resources in replacement data supplied directly to the kind.
+    fn missing_resources(
+        &self,
+        _data: JsonRef<'_>,
+        _hints: &dyn super::SourceHints,
+    ) -> Option<SourceNote> {
+        None
+    }
     fn replacement_note(&self, _old: JsonRef<'_>, _new: JsonRef<'_>) -> Option<String> {
         None
     }

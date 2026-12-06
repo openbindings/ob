@@ -17,6 +17,9 @@ pub enum SourceFinding<'a> {
         bindings: usize,
     },
     Omission(&'a OmittedEntry),
+    UnmatchedBinding {
+        key: &'a str,
+    },
     ReAdd {
         check: bool,
     },
@@ -39,6 +42,8 @@ pub struct FindingExplanation {
     /// An earlier ingestion warning included in the pull warning.
     pub replaces_hint: Option<String>,
     pub target_absent: bool,
+    /// Schema keys for which the source found several reference correspondences.
+    pub ambiguous_schemas: Vec<String>,
 }
 
 pub type ExplainFinding =

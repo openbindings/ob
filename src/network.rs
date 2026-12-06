@@ -37,7 +37,7 @@
 //! in its WHATWG serialization, which may normalize dot segments and percent
 //! escapes; RFC 9110 §4.2.3 lets any HTTP component do so, since equivalent
 //! URIs identify the same resource. Identities and bases keep their RFC 3986
-//! spelling.
+//! spelling, except for retrieved source descriptions, which store the wire URL.
 use crate::{
     error,
     exit::Status,
@@ -619,6 +619,9 @@ where
     let mut current = checked.strip_fragment().to_owned().into_string();
     loop {
         let target = wire(&current, purpose)?;
+        // A source stores the retrieval URL in the form the HTTP client used.
+        // Schema and document readers retain their RFC 3986 base spelling.
+        let served = matches!(purpose, Purpose::Description(_)).then(|| target.clone());
         let mut response = get(target, purpose.accept())
             .await
             .map_err(|e| unreadable(&hops.borrow().place(), purpose, limit, &e))?;
@@ -647,7 +650,7 @@ where
             .map_err(|f| f.answered(status))?;
         return Ok(Retrieval {
             fetched: Fetched {
-                uri: current,
+                uri: served.unwrap_or(current),
                 bytes,
             },
             redirects: hops.borrow().redirects,
@@ -1450,6 +1453,30 @@ mod tests {
             let problem = obi::Problem::from(read(status).unwrap_err());
             assert!(problem.message.contains("asks for sign-in"));
             assert_eq!(problem.hints, [description_policy().sign_in]);
+        }
+    }
+
+    #[test]
+    fn a_retrieved_description_stores_the_wire_url_after_redirects() {
+        for (location, expected) in [
+            ("https://api.test:443/spec", "https://api.test/spec"),
+            ("http://api.test:80/spec", "http://api.test/spec"),
+            ("http://api.test:08123/spec", "http://api.test:8123/spec"),
+        ] {
+            let fetched = fetch(
+                "http://api.test/docs",
+                Purpose::Description(description_policy()),
+                |url, _| {
+                    answered(if url.ends_with("/docs") {
+                        response(301, Some(location), b"")
+                    } else {
+                        assert_eq!(url, expected);
+                        response(200, None, b"{}")
+                    })
+                },
+            )
+            .unwrap();
+            assert_eq!(fetched.uri, expected);
         }
     }
 

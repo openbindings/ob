@@ -329,6 +329,28 @@ and is not kept.
 
 ### Fixed
 
+- Grouped pull warnings include a count and a sentence in the heading, including OpenAPI form members that take Base64.
+
+- The show overview aligns operation descriptions and uses COLUMNS or the terminal width to fit them.
+
+- Merge imports keep records for the selected bindings and preserves destination records outside the selection.
+- Merge names the differing members of a binding or source in text and in the JSON conflict.
+- A writing pull reports the count of keep records it cleared. A check explains how to clear each orphan.
+
+- Pull omits the contested warning for a proposal that matches its keep record and warns again when the proposal changes.
+
+- A source refresh counts added bindings that need context. The JSON report lists each binding and its command.
+
+- A prefix check names the old binding to remove and gives the refresh command for its source.
+- Applying an unmatched binding names the edit that keeps its public input and shows any rename candidates the puller supplied.
+
+- A redirected OpenAPI description names the explicit location used by relative references and servers.
+- Adding a split OpenAPI description warns about missing schema files, including when it replaces a bundle.
+
+- Source add lists up to ten missing files in text and every file in JSON.
+
+- Source add stores the HTTP client's URL for a retrieved description, including after redirects, so a default port is omitted.
+
 - Refresh hints preserve a chosen location, keep query values out of
   command examples, and tell users to re-add a local bundle from its file.
   The bundle remedy also pulls the bundled description. A missing description

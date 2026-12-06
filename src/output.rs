@@ -419,6 +419,44 @@ pub(crate) fn lines(warnings: &[Warning]) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
 }
 
+/// The requested width, or the visible terminal width when stdout has one.
+pub(crate) fn columns() -> usize {
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .or_else(terminal_columns)
+        .unwrap_or(80)
+}
+
+#[cfg(unix)]
+fn terminal_columns() -> Option<usize> {
+    let size = rustix::termios::tcgetwinsize(io::stdout()).ok()?;
+    (size.ws_col != 0).then_some(usize::from(size.ws_col))
+}
+
+#[cfg(windows)]
+fn terminal_columns() -> Option<usize> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo,
+    };
+
+    let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+    // stdout owns the handle for this call and info receives the console state.
+    if unsafe { GetConsoleScreenBufferInfo(io::stdout().as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    (i32::from(info.srWindow.Right) - i32::from(info.srWindow.Left) + 1)
+        .try_into()
+        .ok()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn terminal_columns() -> Option<usize> {
+    None
+}
+
 /// Only padding is bounded. A long key or value still appears in full.
 pub(crate) fn measure(widths: &mut Vec<usize>, cells: &[String]) {
     if widths.len() < cells.len() {

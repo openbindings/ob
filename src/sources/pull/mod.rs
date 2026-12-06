@@ -1488,13 +1488,26 @@ fn apply(
                     .and_then(JsonRef::as_str),
             })
             .collect();
-        return Err(unnamed(crate::names::unknown_part(
+        let mut error = unnamed(crate::names::unknown_part(
             &format!("no proposal named {}", json::quoted(s)),
             s,
             "operations",
             &parts,
             &there,
-        )));
+        ));
+        if let Some(key) = s.strip_prefix("bindings/") {
+            for row in rows.iter() {
+                let Some(p) = &row.pulled else { continue };
+                error.hints.extend(report::unmatched_remedies(
+                    original.document(),
+                    row,
+                    p,
+                    m,
+                    key,
+                ));
+            }
+        }
+        return Err(error);
     }
     for row in rows {
         let Some(p) = &mut row.pulled else { continue };

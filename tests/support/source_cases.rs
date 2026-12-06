@@ -3548,7 +3548,7 @@ fn an_apply_of_an_entry_the_report_finds_current_is_no_change() {
         ),
         (
             "bindings/gone",
-            "; the pull has 1 proposal\n  bindings/existing\n",
+            "; the pull has 1 proposal\n  bindings/existing\nhint: if the target moved, edit the data of bindings/gone to name its new target, then run ob source pull doc s --check\n",
         ),
         (
             "bindings/existin",
@@ -4965,7 +4965,7 @@ fn a_kind_explains_its_findings_and_a_delegate_groups_by_code() {
     let mut doc = s.doc();
     for (kind, heading) in [
         ("ledger@1", "2 entries lost a field (ledger.field)"),
-        ("delegate@1", "ledger.field"),
+        ("delegate@1", "2 notices, including: first (ledger.field)"),
     ] {
         doc["sources"]["s"]["kind"] = json!(kind);
         s.put("doc", &doc.to_string());

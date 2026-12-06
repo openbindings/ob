@@ -11,7 +11,7 @@ use crate::{
     json::{Json, Members},
     output::{self, Tense},
 };
-use openbindings::{Binding, JsonRef, JsonValue};
+use openbindings::{Binding, JsonRef, JsonValue, Source};
 use std::collections::{BTreeMap, HashSet};
 
 /// Why a kept operation brings no binding: a slot only <obi> states, so the
@@ -59,6 +59,8 @@ struct Edits {
     /// The bindings the result holds as <from> has them for an incoming
     /// operation, brought in or already identical: <from> vouches for them.
     from_bindings: BTreeSet<String>,
+    /// Sources with keep records need the complete set of incoming bindings.
+    source_bindings: BTreeMap<String, BTreeSet<String>>,
     /// The operation of <from> that identified each one skipped as already
     /// compatible, by the skipped operation's key.
     matched: BTreeMap<String, String>,
@@ -313,6 +315,7 @@ struct Conflict {
     reason: Reason,
     message: String,
     details: Vec<String>,
+    members: Vec<String>,
     hints: Vec<Hint>,
     /// The operations of <obi> outside the merge that use the entry.
     outside: Vec<String>,
@@ -331,6 +334,7 @@ impl Conflict {
             reason,
             message,
             details: Vec::new(),
+            members: Vec::new(),
             hints: Vec::new(),
             outside: Vec::new(),
             places: Vec::new(),
@@ -365,6 +369,12 @@ impl Conflict {
             ("message", Json::string(&self.message)),
             ("locations", report::places(&self.places)),
         ];
+        if !self.members.is_empty() {
+            fields.push((
+                "members",
+                report::strings(self.members.iter().map(String::as_str)),
+            ));
+        }
         if self.map == "operations" {
             fields.push(("issues", report::issues(&self.issues)));
             fields.push(("notCompared", report::not_compared(&self.not_compared)));
@@ -816,6 +826,10 @@ impl Merge<'_> {
             }
             self.plan_op(e, row, affected.contains(&row.required))?;
         }
+        for (key, bindings) in std::mem::take(&mut e.source_bindings) {
+            let source = self.from.doc.source(&key).expect("incoming binding source");
+            self.source(e, &source, &bindings)?;
+        }
         // Two incoming operations may each match the same local operation.
         // A replacement must not silently replace the contract just used
         // to attach the other one's bindings.
@@ -1176,19 +1190,45 @@ impl Merge<'_> {
         )
     }
     /// A binding or source the two documents hold differently.
-    fn differing(&self, map: &'static str, key: &str) -> Conflict {
-        self.both(Conflict::new(
+    fn differing(
+        &self,
+        map: &'static str,
+        key: &str,
+        old: JsonRef<'_>,
+        new: JsonRef<'_>,
+    ) -> Conflict {
+        let keys: BTreeSet<_> = [old, new]
+            .into_iter()
+            .flat_map(|v| v.members().into_iter().flatten())
+            .filter_map(|m| m.name.as_str())
+            .collect();
+        let members: Vec<_> = keys
+            .into_iter()
+            .filter(|k| match (old.get(k), new.get(k)) {
+                (Some(a), Some(b)) => a.to_owned().semantic_eq(&b.to_owned()) != Some(true),
+                _ => true,
+            })
+            .map(str::to_owned)
+            .collect();
+        let names = members
+            .iter()
+            .map(|k| text::visible(k))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut conflict = self.both(Conflict::new(
             map,
             key,
             Reason::Differs,
             format!(
-                "{} {} differs between {} and {}",
+                "{} {} differs between {} and {} in {names}",
                 noun(map),
                 text::visible(key),
                 text::visible(&self.ours.name),
                 text::visible(&self.from.name)
             ),
-        ))
+        ));
+        conflict.members = members;
+        conflict
     }
     /// The sides that are ways through a conflict, in the help's words for the
     /// options.
@@ -1224,7 +1264,10 @@ impl Merge<'_> {
                         continue;
                     }
                     Choice::Neither => {
-                        e.conflict(self.differing("bindings", binding.key()).hint(Hint::Sides));
+                        e.conflict(
+                            self.differing("bindings", binding.key(), old.value(), new.view())
+                                .hint(Hint::Sides),
+                        );
                     }
                     Choice::Theirs => {}
                 }
@@ -1236,22 +1279,35 @@ impl Merge<'_> {
                 new,
                 existing.as_ref().map(Binding::value),
             );
-            self.source(e, &binding);
+            let source = binding.source();
+            let prior = self.ours.doc.source(source.key());
+            if std::iter::once(&source).chain(prior.as_ref()).any(|s| {
+                s.value()
+                    .get("x-ob-pull")
+                    .and_then(|settings| settings.get("kept"))
+                    .is_some()
+            }) {
+                e.source_bindings
+                    .entry(source.key().into())
+                    .or_default()
+                    .insert(binding.key().into());
+            } else {
+                self.source(e, &source, &BTreeSet::new())?;
+            }
         }
         Ok(())
     }
-    fn source(&self, e: &mut Edits, b: &Binding) {
-        let source = b.source();
+    fn source(&self, e: &mut Edits, source: &Source, bindings: &BTreeSet<String>) -> Result<()> {
         let key = source.key();
         let existing = self.ours.doc.source(key);
+        let new = edit::source_records(
+            source.value(),
+            existing.as_ref().map(Source::value),
+            bindings,
+        )?;
         if let Some(old) = &existing {
-            if old
-                .value()
-                .to_owned()
-                .semantic_eq(&source.value().to_owned())
-                == Some(true)
-            {
-                return;
+            if old.value().to_owned().semantic_eq(&new) == Some(true) {
+                return Ok(());
             }
             let same_data = match (old.data(), source.data()) {
                 (None, None) => true,
@@ -1279,26 +1335,25 @@ impl Merge<'_> {
                     conflict = conflict.hint(Hint::Fixed(self.take_source(key, source.kind())));
                 }
                 e.conflict(conflict);
-                return;
+                return Ok(());
             }
             match self.choice {
                 Choice::Ours => {
                     e.keep("sources", key);
-                    return;
+                    return Ok(());
                 }
                 Choice::Neither => {
-                    e.conflict(self.differing("sources", key).hint(Hint::Sides));
-                    return;
+                    e.conflict(
+                        self.differing("sources", key, old.value(), new.view())
+                            .hint(Hint::Sides),
+                    );
+                    return Ok(());
                 }
                 Choice::Theirs => {}
             }
         }
-        e.set(
-            "sources",
-            key,
-            source.value().to_owned(),
-            existing.as_ref().map(|s| s.value()),
-        );
+        e.set("sources", key, new, existing.as_ref().map(|s| s.value()));
+        Ok(())
     }
 }
 /// The identifiers of `incoming`, its key then its aliases, that `local` has

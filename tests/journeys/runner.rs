@@ -80,6 +80,14 @@ impl<S: LocalService> Journey<S> {
     pub fn run(&self, args: &[&str], code: i32) -> Report {
         self.input(args, None, code)
     }
+    pub fn at_columns(&self, args: &[&str], columns: &str) -> Report {
+        let mut command = Command::new(&self.binary);
+        command
+            .args(args)
+            .env("COLUMNS", columns)
+            .stdin(Stdio::null());
+        self.execute(command, args, 0, None)
+    }
     pub fn input(&self, args: &[&str], input: Option<&str>, code: i32) -> Report {
         let mut command = Command::new(&self.binary);
         command.args(args).stdin(if input.is_some() {
