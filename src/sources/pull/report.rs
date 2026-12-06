@@ -101,8 +101,18 @@ pub(super) fn render(
     let mut prefix_reach = None;
     for (row, entries) in rows.iter().zip(&entries) {
         for key in &row.records.orphaned {
+            if mode.written()
+                && doc
+                    .value()
+                    .get("sources")
+                    .and_then(|s| s.get(&row.key))
+                    .and_then(|s| s.get(PULL_SETTINGS)?.get("kept")?.get(key))
+                    .is_none()
+            {
+                continue;
+            }
             notes.warn(format!(
-                "source {} has a kept record for {}, which is no binding of that source",
+                "source {} has a kept record for {}, which is no binding of that source; a writing pull clears the record",
                 text::visible(&row.key),
                 text::visible(key)
             ));

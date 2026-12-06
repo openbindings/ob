@@ -172,6 +172,11 @@
               "message": {
                 "type": "string"
               },
+              "members": {
+                "description": "The top-level members that differ for a binding or source with reason differs.",
+                "type": "array",
+                "items": { "type": "string" }
+              },
               "locations": {
                 "type": "array",
                 "items": {

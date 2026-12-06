@@ -329,6 +329,10 @@ and is not kept.
 
 ### Fixed
 
+- Merge imports keep records for the selected bindings and preserves destination records outside the selection.
+- Merge names the differing members of a binding or source in text and in the JSON conflict.
+- A writing pull reports the count of keep records it cleared. A check explains how to clear each orphan.
+
 - Pull omits the contested warning for a proposal that matches its keep record and warns again when the proposal changes.
 
 - A source refresh counts added bindings that need context. The JSON report lists each binding and its command.

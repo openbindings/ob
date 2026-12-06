@@ -224,6 +224,60 @@ pub(super) fn with_field(obj: JsonRef<'_>, field: &str, new: String) -> Result<J
     };
     value(&object(obj, vec![member], &OP_ORDER, 2, false)?)
 }
+/// Bring records for the incoming bindings and retain the destination's records
+/// for bindings outside the selection. Other source settings merge normally.
+pub(super) fn source_records(
+    source: JsonRef<'_>,
+    local: Option<JsonRef<'_>>,
+    bindings: &BTreeSet<String>,
+) -> Result<JsonValue> {
+    use openbindings::Edit;
+    let settings = source.get("x-ob-pull");
+    let incoming = settings.and_then(|v| v.get("kept"));
+    let prior = local.and_then(|v| v.get("x-ob-pull")?.get("kept"));
+    if incoming.is_none() && prior.is_none()
+        || settings.is_some_and(|s| s.members().is_none())
+        || incoming.is_some_and(|v| v.members().is_none())
+    {
+        return Ok(source.to_owned());
+    }
+    let mut records = Vec::new();
+    for (map, selected) in [(incoming, true), (prior, false)] {
+        for m in map.and_then(|v| v.members()).into_iter().flatten() {
+            if m.name
+                .as_str()
+                .is_some_and(|key| bindings.contains(key) == selected)
+            {
+                records.push(format!("{}:{}", m.name.text(), m.value.text()));
+            }
+        }
+    }
+    let change = if records.is_empty() {
+        if incoming.is_none() {
+            return Ok(source.to_owned());
+        }
+        if settings
+            .and_then(|s| s.members())
+            .is_some_and(|m| m.len() == 1)
+        {
+            Edit::remove(&["x-ob-pull"])
+        } else {
+            Edit::remove(&["x-ob-pull", "kept"])
+        }
+    } else {
+        let kept = format!("{{{}}}", records.join(","));
+        if settings.is_some() {
+            Edit::set(&["x-ob-pull", "kept"], value(&kept)?)
+        } else {
+            Edit::set(&["x-ob-pull"], value(&format!(r#"{{"kept":{kept}}}"#))?)
+        }
+    };
+    let document = Document::from_json(source.to_owned())
+        .edit(&[change])
+        .map_err(refused)?;
+    Ok(document.value().clone())
+}
+
 /// The merged document. Each entry copied or replaced is written by the
 /// writer every edit shares (documents::write), in <from>'s order: in the
 /// document's layout, a new map where ob's field order puts it, every other

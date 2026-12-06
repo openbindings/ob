@@ -407,3 +407,88 @@ fn renamed_operation_alias() {
     }
     j.finish();
 }
+
+#[test]
+fn merge_only_selected_keep_records_and_clear_orphans_on_write() {
+    let j = Journey::new("carry keep records through a selective merge", 0);
+    let mut source = j.obi();
+    source["operations"] = json!({"one":{},"two":{},"three":{}});
+    source["sources"] = json!({"shop":{"kind":"local.test","x-ob-pull":{
+        "prefix":"shop.","kept":{"a":"keep-a","b":"keep-b","c":"keep-c","gone":"orphan"}}}});
+    source["bindings"] = json!({"a":{"source":"shop","operation":"one"},"b":{"source":"shop","operation":"two"},
+        "c":{"source":"shop","operation":"three"}});
+    j.file("incoming.obi", source.to_string());
+    j.run(
+        &[
+            "merge",
+            DOC,
+            "incoming.obi",
+            "--operation",
+            "one",
+            "--operation",
+            "two",
+        ],
+        0,
+    );
+    let mut merged = j.obi();
+    assert_eq!(
+        merged["sources"]["shop"]["x-ob-pull"],
+        json!({"prefix":"shop.","kept":{"a":"keep-a","b":"keep-b"}})
+    );
+    // Choosing the incoming source settings still preserves local keep records for unrelated bindings.
+    merged["sources"]["shop"]["x-ob-pull"]["kept"]["a"] = json!("local-record");
+    j.file(DOC, merged.to_string());
+    j.run(
+        &[
+            "merge",
+            DOC,
+            "incoming.obi",
+            "--operation",
+            "three",
+            "--theirs",
+        ],
+        0,
+    );
+    assert_eq!(
+        j.obi()["sources"]["shop"]["x-ob-pull"]["kept"],
+        json!({"a":"local-record","b":"keep-b","c":"keep-c"})
+    );
+    source["sources"]["shop"]["x-ob-pull"]["prefix"] = json!("new.");
+    j.file("incoming.obi", source.to_string());
+    let unchanged = j.obi();
+    let refused = j.run(
+        &[
+            "merge",
+            DOC,
+            "incoming.obi",
+            "--operation",
+            "three",
+            "-F",
+            "json",
+        ],
+        3,
+    );
+    refused.says(&["differs between", "in x-ob-pull"]);
+    assert_eq!(
+        refused.json()["conflicts"][0]["members"],
+        json!(["x-ob-pull"])
+    );
+    assert_eq!(j.obi(), unchanged);
+    // Use a supported puller to check the clear on an actual writing pull.
+    let spec = api(
+        "3.1.1",
+        "http://127.0.0.1",
+        json!({"/ping":{"get":empty("ping")}}),
+    );
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["sources"]["kiln"]["x-ob-pull"] = json!({"kept":{"gone":"orphan"}});
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
+        .says(&["kept record for gone", "a writing pull clears"]);
+    let written = j.run(&["source", "pull", DOC, "kiln"], 0);
+    written.says(&["cleared 1 kept record"]);
+    assert!(!written.err.contains("kept record for gone"));
+    assert!(j.obi()["sources"]["kiln"].get("x-ob-pull").is_none());
+    j.finish();
+}
