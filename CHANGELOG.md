@@ -104,6 +104,8 @@ and is not kept.
   `clientCause.reason` is `connection-refused`, `dns-resolution` or
   `tls-establishment`, and otherwise `connection-or-tls`.
   `clientCause.message` takes the adapter's wording of the client's cause.
+- A YAML description with a tab in a line's indentation is refused saying
+  so, at that line, rather than as text that is neither JSON nor valid YAML.
 - The built-in OpenAPI 3.0 kind matches a binding's media to a structured-suffix
   key, such as `application/vnd.corpus+json` to `application/*+json`, as the
   3.1 kind does (adapter openapi#45).

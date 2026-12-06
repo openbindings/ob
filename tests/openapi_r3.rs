@@ -1880,6 +1880,14 @@ fn from_refuses_editions_without_a_kind_composite_keys_and_other_kinds() {
         ),
         "{said}"
     );
+    // A tab in a line's indentation is named, at its line (O42).
+    let tabbed = tasks_yaml("3.1.0", None).replacen("\n  ", "\n\t", 1);
+    let said = refused(&tabbed, 2);
+    assert!(
+        said.contains("cannot read api.yaml: at line ")
+            && said.contains(", a line is indented with a tab, which YAML forbids"),
+        "{said}"
+    );
     // A status code written unquoted is the key "200", as the kind reads it.
     work.file(
         "api.yaml",

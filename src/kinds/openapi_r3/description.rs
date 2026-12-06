@@ -266,6 +266,9 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         },
         (Code::InvalidUtf8, _) => "the text is not UTF-8".into(),
         (Code::InvalidJson, _) => "the text is not valid JSON".into(),
+        (Code::InvalidYaml, Some(DiagnosticReason::Yaml(Y::TabIndentation))) => {
+            "a line is indented with a tab, which YAML forbids".into()
+        }
         (Code::InvalidYaml, _) => "the text is neither JSON nor valid YAML".into(),
         (Code::DuplicateMember, _) => {
             let first = diagnostic
