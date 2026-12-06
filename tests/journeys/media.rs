@@ -287,17 +287,42 @@ fn malformed_response() {
 #[test]
 #[ignore = "requires a loopback socket for a content-negotiated response"]
 fn selected_success_media() {
-    let j = Journey::new("select JSON and reject an NDJSON success", 1);
+    let j = Journey::new("select JSON for a stream and accept either image type", 1);
     let host = &j.servers[0];
     let ndjson = "application/x-ndjson";
     let mut op = output("stream", JSON, json!({"type":"object"}));
     op["responses"]["200"]["content"][ndjson] = json!({});
-    add(&j, &api("3.1.1", &host.url, json!({"/stream":{"get":op}})))
-        .says(&[r#"Pull chose "application/json" for successful response content. The other declared media are "application/x-ndjson"."#]);
+    let mut image = output("image", "image/jpeg", json!({"type":"string"}));
+    image["responses"]["200"]["content"]["image/png"] = json!({});
+    let paths = json!({"/stream":{"get":op}, "/image":{"get":image}});
+    let pulled = add(&j, &api("3.1.1", &host.url, paths));
+    pulled.says(&[r#"Pull chose "application/json" for successful response content. The other declared media are "application/x-ndjson"."#]);
+    assert!(
+        !pulled.err.contains(r#"Pull chose "image/"#),
+        "{}",
+        pulled.err
+    );
+    let doc = j.obi();
     assert_eq!(
-        j.obi()["bindings"]["stream.kiln"]["data"]["responseMedia"],
+        doc["bindings"]["stream.kiln"]["data"]["responseMedia"],
         JSON
     );
+    assert!(
+        doc["bindings"]["image.kiln"]["data"]
+            .get("responseMedia")
+            .is_none()
+    );
+    assert_eq!(
+        doc["operations"]["image"]["output"],
+        json!({"type":"string","contentEncoding":"base64"})
+    );
+    for media in ["image/jpeg", "image/png"] {
+        host.expect(
+            Wire::new("GET", "/image", "image/jpeg, image/png"),
+            Reply::new(200, vec![0, 255]).field("Content-Type", media),
+        );
+        assert_eq!(call(&j, "image", &[], 0).json(), "AP8=");
+    }
     host.expect(
         Wire::new("GET", "/stream", JSON),
         json_reply(&json!({"id":1})),
@@ -331,13 +356,15 @@ fn selected_success_media() {
 fn an_unusable_response_media_cannot_be_kept() {
     let j = Journey::new("repair a response selection that refuses every call", 1);
     let host = &j.servers[0];
+    let declared = "application/json; charset=utf-8; profile=v1";
+    let other_profile = "application/json; charset=utf-8; profile=v2";
     add(
         &j,
         &api(
             "3.1.1",
             &host.url,
             json!({
-                "/reading":{"get":output("reading", JSON, json!({"type":"integer"}))}
+                "/reading":{"get":output("reading", declared, json!({"type":"integer"}))}
             }),
         ),
     );
@@ -357,9 +384,9 @@ fn an_unusable_response_media_cannot_be_kept() {
     let kept = pull(&["--check", "-Fjson"], 0).json();
     assert_eq!(kept["sources"][0]["kept"][0]["matches"], true);
     let proposal = &kept["sources"][0]["report"]["existing"][0]["proposal"];
-    assert_eq!(proposal["data"]["responseMedia"], JSON);
+    assert_eq!(proposal["data"]["responseMedia"], declared);
     let mut saved = j.obi();
-    saved["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!("text/plain");
+    saved["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!(other_profile);
     for existing_record in [false, true] {
         let mut before = saved.clone();
         if !existing_record {
@@ -408,7 +435,27 @@ fn an_unusable_response_media_cannot_be_kept() {
         repaired["sources"][0]["report"]["existing"],
         json!([{"binding":"reading.kiln","status":"current"}])
     );
-    host.expect(Wire::new("GET", "/reading", JSON), json_reply(&json!(42)));
+    let get = |accept| Wire::new("GET", "/reading", accept);
+    let reading = |media| Reply::new(200, "42").field("Content-Type", media);
+    host.expect(get(declared), reading(declared));
+    assert_eq!(call(&j, "reading", &[], 0).json(), 42);
+
+    host.expect(get(declared), reading(other_profile));
+    let mismatch = call(&j, "reading", &[], 1);
+    assert!(mismatch.out.is_empty());
+    mismatch.says(&[
+        "Only the media parameters differ.",
+        r#"To accept this response, keep "application/json; charset=utf-8" as the binding's responseMedia"#,
+    ]);
+    let mut broader = j.obi();
+    broader["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!(JSON);
+    j.file(DOC, broader.to_string());
+    let checked = pull(&["--check", "-Fjson"], 0).json();
+    assert_eq!(
+        checked["sources"][0]["report"]["existing"],
+        json!([{"binding":"reading.kiln","status":"current"}])
+    );
+    host.expect(get(JSON), reading(other_profile));
     assert_eq!(call(&j, "reading", &[], 0).json(), 42);
     j.finish();
 }
