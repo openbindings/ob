@@ -82,14 +82,8 @@ impl DescriptionReader for Reader {
         data: JsonRef<'_>,
         hints: &dyn crate::kinds::SourceHints,
     ) -> Option<Warning> {
-        let document = data.get("document")?;
         let location = data.get("location").and_then(JsonRef::as_str);
-        let bytes = document
-            .as_str()
-            .unwrap_or_else(|| document.text())
-            .as_bytes();
-        let description = parse(bytes, location, &super::options()).ok()?;
-        References::read(&description)
+        References::from_data(data)?
             .warning()
             .map(|warning| warning.hints(vec![bundle(location, |opts| hints.add(opts))]))
     }
@@ -646,8 +640,8 @@ fn relative_server(server: &ServerDescription) -> bool {
 /// hold, as the loader names them: operations that use them cannot be
 /// called until they can be resolved (OA31-021, OA31-023; Decision 5).
 #[derive(Default)]
-struct References {
-    files: BTreeSet<String>,
+pub(super) struct References {
+    pub(super) files: BTreeSet<String>,
     relative: bool,
     /// A reference outside path discovery, whose absence can limit a schema
     /// projection without making its operation uncallable.
@@ -655,6 +649,17 @@ struct References {
 }
 
 impl References {
+    pub(super) fn from_data(data: JsonRef<'_>) -> Option<Self> {
+        let document = data.get("document")?;
+        let location = data.get("location").and_then(JsonRef::as_str);
+        let bytes = document
+            .as_str()
+            .unwrap_or_else(|| document.text())
+            .as_bytes();
+        let description = parse(bytes, location, &super::options()).ok()?;
+        Some(Self::read(&description))
+    }
+
     fn read(description: &OpenApi) -> Self {
         let mut found = Self::default();
         for issue in description.graph_issues() {

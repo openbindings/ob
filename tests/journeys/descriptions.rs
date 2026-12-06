@@ -191,6 +191,32 @@ fn acquire_and_repair() {
 }
 
 #[test]
+fn check_names_the_missing_path_item_file_without_a_location() {
+    let j = Journey::new("check a split description added from a file", 0);
+    let spec = api(
+        "3.0.4",
+        "http://127.0.0.1",
+        json!({
+            "/pots":{"$ref":"parts/paths.yaml#/pots"}, "/status":{"get":empty("status")}
+        }),
+    );
+    add(&j, &spec);
+    let before = j.obi();
+    let check = j.run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0);
+    check.says(&["parts/paths.yaml", "redocly bundle"]);
+    let report = check.json();
+    assert!(
+        report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["details"] == json!(["parts/paths.yaml"]))
+    );
+    assert_eq!(j.obi(), before);
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for calls through a large description"]
 fn large_description() {
     let j = Journey::new("import a description over eight MiB", 1);

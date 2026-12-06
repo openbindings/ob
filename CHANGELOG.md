@@ -359,6 +359,8 @@ and is not kept.
 
 ### Fixed
 
+- A partial pull names missing files even when a local OpenAPI description has no recorded location.
+
 - A check of sources contesting one schema names the unprefixed binding to remove and the prefixed source to pull.
 
 - Source replacement reports kind and server changes in `replacementNotes` in JSON and prints them after a writing replace.
