@@ -130,6 +130,62 @@ fn document(kind: &str, source: Value, binding: Value) -> Value {
 }
 
 #[test]
+fn context_readers_and_writers_report_a_contended_store_lock() {
+    use std::io::{BufRead, BufReader, Read};
+    let work = Work::new();
+    let doc = "sample.obi.json";
+    work.run(&["init", doc], 0);
+    work.file(
+        "api.json",
+        api("3.1.1", "http://127.0.0.1", json!({"/read":{"get":get()}})).to_string(),
+    );
+    work.run(
+        &["source", "add", doc, "api", "--from", "api.json", "--pull"],
+        0,
+    );
+    work.file("context.json", "{}");
+    let set = ["context", "set", doc, "api", "@context.json"];
+    work.run(&set, 0);
+    for args in [
+        &set[..],
+        &["context", "list", doc, "api"],
+        &["source", "pull", doc, "--check"],
+    ] {
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(work.0.path().join("config/contexts/.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let (release, holding) = std::sync::mpsc::channel::<()>();
+        let holder = thread::spawn(move || {
+            let _ = holding.recv_timeout(Duration::from_secs(10));
+            drop(lock);
+        });
+        let mut child = work
+            .ob(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut reader = BufReader::new(child.stderr.take().unwrap());
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        drop(release);
+        holder.join().unwrap();
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        assert!(child.wait().unwrap().success(), "{args:?}: {first}{rest}");
+        assert_eq!(
+            first.trim(),
+            "waiting for the context store lock",
+            "{args:?}"
+        );
+        assert!(!rest.contains("waiting for the context store lock"));
+    }
+}
+
+#[test]
 fn both_editions_add_pull_describe_and_are_suggested() {
     let work = Work::new();
     for (kind, version) in [(KIND_30, "3.0.4"), (KIND_31, "3.1.0")] {

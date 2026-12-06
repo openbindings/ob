@@ -506,6 +506,28 @@ pub(crate) async fn confirm_call(question: &str) -> Result<bool> {
     prompt::confirm(question, false).await
 }
 
+/// A synchronous store operation inside invoke shares the call's clock.
+pub(super) fn lock_time_left() -> Result<Option<Duration>> {
+    INVOKE_DEADLINE
+        .try_with(|deadline| {
+            let left = deadline.remaining();
+            if left == Some(Duration::ZERO) {
+                let (status, effect) = if !deadline.dispatches.any() {
+                    (2, "; nothing was sent")
+                } else {
+                    (1, TAKEN_EFFECT)
+                };
+                return Err(Error::new(
+                    status,
+                    "ERR_CONTEXT_LOCKED",
+                    format!("the deadline passed while waiting for the context store lock{effect}"),
+                ));
+            }
+            Ok(left)
+        })
+        .unwrap_or(Ok(None))
+}
+
 /// Whether the caller supplied a deadline with --timeout.
 pub(crate) fn has_deadline() -> bool {
     INVOKE_DEADLINE
@@ -1806,6 +1828,7 @@ impl Call<'_> {
             }
             answer => answer?,
         };
+        drop(_asking);
         if answer.acquired
             && let Some(key) = self.key()?
         {
@@ -1815,7 +1838,11 @@ impl Call<'_> {
                 text::visible(&key.source),
                 store.destination(&key)?
             );
-            if prompt::confirm(&question, true).await? {
+            let store_answer = {
+                let _asking = self.deadline.hold();
+                prompt::confirm(&question, true).await?
+            };
+            if store_answer {
                 // What the person chose among the operation's alternatives
                 // is stored for the operation; the rest, credentials
                 // included, for the source.
