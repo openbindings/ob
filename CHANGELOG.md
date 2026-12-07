@@ -409,6 +409,8 @@ and is not kept.
 
 - On a 401 context challenge, invoke shows WWW-Authenticate fields before the response content.
 
+- Invoke suppresses the missing-context sending notice when the document has a stored record for an earlier version of the source entry.
+
 - A prune refusal lists the missing description files and gives the command to add the bundle.
   Both the check and the refusal include `--keep-context` when the replacement can carry stored context.
 

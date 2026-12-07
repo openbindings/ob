@@ -758,7 +758,11 @@ async fn execute(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
             async {
-                if context.is_none() && opts.context.is_none() && call.stored.get().is_none() {
+                if context.is_none()
+                    && opts.context.is_none()
+                    && call.stored.get().is_none()
+                    && !call.other_entry.get()
+                {
                     kinds::Exchange::unconfigured_source(call.binding.source_key());
                 }
                 let advice = Advice {

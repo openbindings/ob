@@ -552,7 +552,7 @@ fn a_copy_names_its_own_destination_before_an_unsafe_call() {
     j.file("copy.obi.json", j.obi().to_string());
     j.file("context.json", &ctx);
     let notice = format!(
-        "sending POST to {}, the description's server. No context is stored or given for source kiln in this document",
+        "sending POST to {}, the description's server. No context is stored or given for source kiln in this document.",
         declared.url
     );
     declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
@@ -580,6 +580,11 @@ fn a_copy_names_its_own_destination_before_an_unsafe_call() {
             .err
             .contains("sending POST")
     );
+    let mut changed = j.obi();
+    changed["sources"]["kiln"]["data"]["document"]["info"]["version"] = json!("2");
+    j.file(DOC, changed.to_string());
+    declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+    assert!(!call(&j, "write", &[], 0).err.contains("sending POST"));
     j.finish();
 }
 
