@@ -134,6 +134,10 @@ and is not kept.
 
 ### Changed
 
+- When an OpenAPI source adds a success media type with the same output and reading, `ob source pull --check` reports a matching `responseMedia` selector as stale. Apply the proposal to accept both media types or keep it to preserve the narrower binding.
+
+- The built-in OpenAPI kinds use the round 8 adapter and client (openapi#53, #54 and #55, openapi-client#110). The client preserves literal JSON object members with `serde_json` 1.0.157.
+
 - Text dry runs print the summary before the diff.
 - Source add lays out every kind's data before checking it and applies the document admission limits when placing the checked entry.
 
@@ -399,6 +403,8 @@ and is not kept.
 
 ### Fixed
 
+- In OpenAPI 3.1.0 and 3.1.1, a form string with `format: binary` and no explicit media type or content coding defaults to `application/octet-stream`. A FastAPI multipart upload sends the decoded bytes with filename `blob`. In 3.1.2 the file field defaults to text.
+
 - First pulls skip context preflight for new bindings when the source kind can rule out a context challenge. OpenAPI also considers server choices and missing base URLs when reporting uncertain context needs on replacement.
 
 - Source refresh reads the context record before hashing source data and reuses the write guard's validation. OpenAPI pull uses the adapter's missing resource list, and replacement compares inline server declarations without rebuilding the description graph.
@@ -411,7 +417,7 @@ and is not kept.
 
 - `ob validate --kinds` reports an unusable OpenAPI response media selector at the binding's `responseMedia` member and gives the OA31-105 refusal.
 
-- A supplied OpenAPI multipart body that produces no parts now refuses the call with `cannotBeSent` before sending. The [3.0](https://github.com/openbindings/spec/blob/8df8412a7e62632d9bee211d804381a82d6ed520/binding-specs/openapi-3.0/openbindings.openapi-3.0.md) and [3.2](https://github.com/openbindings/spec/blob/8df8412a7e62632d9bee211d804381a82d6ed520/binding-specs/openapi-3.2/openbindings.openapi-3.2.md) kind texts both incorporate the [3.1 multipart rule](https://github.com/openbindings/spec/blob/6137a6706c96733213f2824cd3814f6457d38fb0/binding-specs/openapi-3.1/openbindings.openapi-3.1.md).
+- A supplied OpenAPI multipart body that produces no parts now refuses the call with `cannotBeSent` before sending. The [3.0](https://github.com/openbindings/spec/blob/e53e557ef79cc05f545862cb5af36b3019800c2f/binding-specs/openapi-3.0/openbindings.openapi-3.0.md) and [3.2](https://github.com/openbindings/spec/blob/e53e557ef79cc05f545862cb5af36b3019800c2f/binding-specs/openapi-3.2/openbindings.openapi-3.2.md) kind texts both incorporate the [3.1 multipart rule](https://github.com/openbindings/spec/blob/88c24c666a2c7aa6aa0c963963f08d8146466044/binding-specs/openapi-3.1/openbindings.openapi-3.1.md).
 
 - OpenAPI pull names the Path Item and missing file when it cannot read a mounted reference, including a relative reference with no recorded location.
 
