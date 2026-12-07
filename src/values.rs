@@ -346,6 +346,8 @@ pub(crate) struct Problem {
     /// A single member forbidden by not: {required: [name]}. Its problem
     /// points to the containing object.
     pub(crate) forbidden_member: Option<String>,
+    /// The named schema containing the failed output keyword.
+    pub(crate) output_schema: Option<String>,
     pub(crate) message: String,
     /// The one scalar type the schema takes for the whole value, when the
     /// evaluator reports that type problem at the root of an object.
@@ -510,6 +512,18 @@ pub(crate) fn judged_with(
                             code: p.code.clone(),
                             keyword: keyword(p).to_owned(),
                             forbidden_member: None,
+                            output_schema: if view == ProblemView::InvokeOutput
+                                && p.schema.retrieval_uri.is_none()
+                            {
+                                p.schema
+                                    .pointer
+                                    .as_str()
+                                    .and_then(|p| p.strip_prefix("/schemas/"))
+                                    .and_then(|s| s.split('/').next())
+                                    .map(|name| name.replace("~1", "/").replace("~0", "~"))
+                            } else {
+                                None
+                            },
                             message: if view == ProblemView::InvokeOutput
                                 && value.is_some()
                                 && matches!(p.code.as_str(), "enum" | "type" | "const")
@@ -825,6 +839,7 @@ fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocum
             .locate(&problem.instance)
             .map(|at| Place::new(value.original_source(), &at)),
         code: problem.code.clone(),
+        output_schema: None,
         forbidden_member: (problem.code == "not")
             .then(|| {
                 let rule = operand(problem, schemas(problem, document))?;

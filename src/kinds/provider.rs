@@ -40,6 +40,7 @@ pub enum CallEnd<'a> {
     },
     WithheldOutput {
         keep_context: bool,
+        schemas: &'a BTreeSet<Option<String>>,
     },
     Challenge(&'a ContextChallenge),
     Preflight(&'a BindingRequest, &'a CancellationToken),
@@ -53,7 +54,7 @@ pub trait CallHints {
     fn destination(&self) -> Option<String>;
     fn supplied_destination(&self) -> Option<String>;
     fn compare_source(&self, options: &str, keep_context: bool) -> (String, &'static str);
-    fn keep_binding(&self) -> String;
+    fn keep_entry(&self, schema: Option<&str>) -> String;
     fn check_source(&self) -> String;
     fn add_source(&self) -> Option<String>;
     fn source_location(&self, member: &str) -> Option<String>;

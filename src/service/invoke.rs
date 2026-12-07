@@ -2340,7 +2340,7 @@ impl kinds::CallHints for Advice<'_> {
             crate::sources::readd_note(keep),
         )
     }
-    fn keep_binding(&self) -> String {
+    fn keep_entry(&self, schema: Option<&str>) -> String {
         let doc = self.call.opts.doc;
         let doc = if doc == "-" || obi::is_url(doc) {
             "'<file>'".into()
@@ -2350,7 +2350,10 @@ impl kinds::CallHints for Advice<'_> {
         format!(
             "ob source pull {doc} {} {}",
             text::shell(self.call.binding.source_key()),
-            text::shell(&format!("--keep=bindings/{}", self.call.binding.key()))
+            text::shell(&schema.map_or_else(
+                || format!("--keep=bindings/{}", self.call.binding.key()),
+                |key| format!("--keep=schemas/{key}")
+            ))
         )
     }
     fn check_source(&self) -> String {
@@ -2770,6 +2773,20 @@ fn invalid_value(
             .call
             .explain_input_omissions(&mut outcome, &CancellationToken::new());
     }
+    let mut schemas = std::collections::BTreeSet::new();
+    if failure.direction() == Direction::Output
+        && let crate::values::Outcome::Fails { problems, .. } = &outcome
+    {
+        schemas.extend(
+            problems
+                .iter()
+                .filter(|p| !p.secondary)
+                .map(|p| p.output_schema.clone()),
+        );
+    }
+    if schemas.is_empty() {
+        schemas.insert(None);
+    }
     let mut details = input::details(outcome, &mut error.report);
     match failure.direction() {
         Direction::Input => error.details = listed_input(opts, op, details),
@@ -2789,7 +2806,10 @@ fn invalid_value(
                 details.push(message.into());
             }
             let why = advice.call.provider.explain(
-                kinds::CallEnd::WithheldOutput { keep_context },
+                kinds::CallEnd::WithheldOutput {
+                    keep_context,
+                    schemas: &schemas,
+                },
                 Some(advice),
             );
             error.report.diagnostic = why.diagnostic;

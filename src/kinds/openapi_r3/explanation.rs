@@ -117,7 +117,10 @@ pub(super) fn explain<T: Transport>(
             }
             explanation
         }
-        CallEnd::WithheldOutput { keep_context } => {
+        CallEnd::WithheldOutput {
+            keep_context,
+            schemas,
+        } => {
             let exchange = Exchange::current().unwrap_or_default();
             let mut explanation = Explanation {
                 details: exchange.said().into_iter().collect(),
@@ -139,8 +142,22 @@ pub(super) fn explain<T: Transport>(
                 explanation.hints.extend([
                     format!("if the operation in the OBI differs from its embedded description, {}", hints.check_source()),
                     format!("if {description} may have changed, {compare} compares a fresh description with the embedded copy{note}"),
-                    format!("if both checks find no change, the publisher's description may be wrong. Edit the operation's output and run {} to keep the binding. See ob help pulling-sources", hints.keep_binding()),
                 ]);
+                let edits: Vec<_> = schemas
+                    .iter()
+                    .map(|schema| match schema {
+                        Some(key) => format!(
+                            "Edit schema {} and run {} to keep the schema",
+                            crate::text::visible(key),
+                            hints.keep_entry(Some(key))
+                        ),
+                        None => format!(
+                            "Edit the operation's output and run {} to keep the binding",
+                            hints.keep_entry(None)
+                        ),
+                    })
+                    .collect();
+                explanation.hints.push(format!("if both checks find no change, the publisher's description may be wrong. {}. See ob help pulling-sources", edits.join(". ")));
             }
             explanation
         }

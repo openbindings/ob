@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- When an OpenAPI output fails in a named schema, invoke identifies the schema to edit and keep.
+
 - Withheld output shows the masked, bounded value that failed a type or const check, as it does for enum.
 
 - OpenAPI kind validation identifies the unusable input member map slot and gives the adapter's remedy.

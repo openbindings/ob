@@ -863,6 +863,19 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         &format!("ob source pull {DOC} kiln --keep=bindings/read.kiln"),
     ]);
     assert!(!report.err.contains("--keep-context"));
+    let original = j.obi();
+    let mut doc = original.clone();
+    doc["schemas"] = json!({"Reading":{"type":"object","properties":{"count":{"type":"integer"}}}});
+    doc["operations"]["read"]["output"] = json!({"$ref":"#/schemas/Reading"});
+    j.file(DOC, doc.to_string());
+    start.expect(
+        Wire::new("GET", "/read", JSON),
+        json_reply(&json!({"count":"bad"})),
+    );
+    let named = call(&j, "read", &[], 1);
+    named.says(&["at /count", "Edit schema Reading", "--keep=schemas/Reading"]);
+    assert!(!named.err.contains("--keep=bindings/"));
+    j.file(DOC, original.to_string());
     let offline = report
         .err
         .find("differs from its embedded description")
