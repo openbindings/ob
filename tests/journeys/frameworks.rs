@@ -151,7 +151,7 @@ fn nullable_multipart() {
         j.obi()["bindings"]["upload.kiln"].is_object(),
         "upload omitted"
     );
-    let expected = "--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\nContent-Type: text/plain\r\n\r\nclay\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"\r\nContent-Type: text/plain\r\n\r\nCLAY\r\n--{boundary}--\r\n";
+    let expected = "--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\nContent-Type: text/plain\r\n\r\nclay\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\n\r\nCLAY\r\n--{boundary}--\r\n";
     host.expect(
         Wire::new("POST", "/photo", "*/*").multipart(expected),
         Reply::new(204, ""),
@@ -159,10 +159,70 @@ fn nullable_multipart() {
     call(
         &j,
         "upload",
-        &["--input", r#"{"body":{"caption":"clay","file":"CLAY"}}"#],
+        &[
+            "--input",
+            r#"{"body":{"caption":"clay","file":"Q0xBWQ=="}}"#,
+        ],
         0,
     );
     j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a FastAPI file upload"]
+fn fastapi_upload_file() {
+    for (version, file_headers, file_bytes) in [
+        (
+            "3.1.0",
+            "name=\"file\"; filename=\"blob\"\r\nContent-Type: application/octet-stream",
+            "\0A",
+        ),
+        (
+            "3.1.1",
+            "name=\"file\"; filename=\"blob\"\r\nContent-Type: application/octet-stream",
+            "\0A",
+        ),
+        ("3.1.2", "name=\"file\"\r\nContent-Type: text/plain", "AEE="),
+    ] {
+        let j = Journey::new(format!("send a FastAPI UploadFile on {version}"), 1);
+        let host = &j.servers[0];
+        let mut op = empty("upload");
+        body(
+            &mut op,
+            "multipart/form-data",
+            json!({"$ref":"#/components/schemas/Upload"}),
+        );
+        let mut spec = api(version, &host.url, json!({"/upload":{"post":op}}));
+        spec["components"] = json!({"schemas":{"Upload":{
+            "type":"object","required":["file"],"properties":{
+                "file":{"type":"string","format":"binary"},"alt_text":{"title":"Alt Text"}
+            }
+        }}});
+        let pulled = add(&j, &spec);
+        assert!(j.obi()["bindings"]["upload.kiln"].is_object());
+        assert_eq!(
+            pulled.err.contains("form-legacy-binary-format"),
+            version == "3.1.2",
+            "{}",
+            pulled.err
+        );
+
+        for with_alt_text in [false, true] {
+            let mut input = json!({"body":{"file":"AEE="}});
+            let mut expected = String::new();
+            if with_alt_text {
+                input["body"]["alt_text"] = json!("Y2F0");
+                expected.push_str("--{boundary}\r\nContent-Disposition: form-data; name=\"alt_text\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\n\r\ncat\r\n");
+            }
+            expected.push_str(&format!("--{{boundary}}\r\nContent-Disposition: form-data; {file_headers}\r\n\r\n{file_bytes}\r\n--{{boundary}}--\r\n"));
+            host.expect(
+                Wire::new("POST", "/upload", "*/*").multipart(&expected),
+                Reply::new(204, ""),
+            );
+            call(&j, "upload", &["--input", &input.to_string()], 0);
+        }
+        j.finish();
+    }
 }
 
 #[test]
