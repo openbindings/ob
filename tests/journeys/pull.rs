@@ -371,30 +371,38 @@ fn an_applied_binding_drops_the_notice_for_its_old_map() {
 #[test]
 fn selective_add_lists_every_selected_binding_before_other_offers() {
     let j = Journey::new("select late additions from a large source", 0);
-    let mut paths = json!({});
+    let mut spec = api("3.0.3", "https://example.org", json!({}));
     for i in 0..26 {
         let key = format!("item{i:02}");
-        paths[format!("/{key}")] = json!({"get":empty(&key)});
+        let schema = format!("Part{i:02}");
+        spec["components"]["schemas"][&schema] = json!({"type":"integer"});
+        let reference = json!({"$ref":format!("#/components/schemas/{schema}")});
+        spec["paths"][format!("/{key}")] = json!({"get":output(&key, JSON, reference)});
     }
-    j.file(
-        "service.json",
-        api("3.0.3", "https://example.org", paths).to_string(),
-    );
+    j.file("service.json", spec.to_string());
     j.run(&["source", "add", DOC, "kiln", "--from", "service.json"], 0);
     let keys: Vec<_> = (14..26).map(|i| format!("item{i:02}.kiln")).collect();
     let mut args = vec!["source", "pull", DOC, "kiln"];
     for key in &keys {
         args.extend(["--add", key]);
     }
-    let report = j.run(&args, 0);
-    let (written, offers) = report.err.split_once("a pull would add").unwrap();
+    for flags in [&["--dry-run"][..], &[]] {
+        let report = j.run(&[&args, flags].concat(), 0);
+        let (written, offers) = report.err.split_once("a pull would add").unwrap();
+        let (bindings, schemas) = written.split_once("schemas/Part14").unwrap();
+        for key in &keys {
+            assert!(bindings.contains(&format!("bindings/{key}")), "{bindings}");
+        }
+        assert!(schemas.contains("schemas/Part23 and 2 more; -F json lists them all"));
+        assert!(!schemas.contains("schemas/Part24"));
+        assert!(offers.contains("bindings/item09.kiln"));
+        assert!(!offers.contains("bindings/item10.kiln"));
+        assert!(offers.contains("and 4 more"));
+    }
     for key in keys {
-        assert!(written.contains(&format!("bindings/{key}")), "{written}");
         assert!(j.obi()["bindings"].get(&key).is_some());
     }
-    assert!(offers.contains("bindings/item09.kiln"));
-    assert!(!offers.contains("bindings/item10.kiln"));
-    assert!(offers.contains("and 4 more"));
+    assert_eq!(j.obi()["schemas"].as_object().unwrap().len(), 12);
     j.finish();
 }
 

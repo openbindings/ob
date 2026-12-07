@@ -1050,20 +1050,22 @@ fn entries(
     let schemas: Vec<String> = (additions(p).flat_map(|a| a.schemas(check)))
         .map(str::to_owned)
         .collect();
-    if selective_add && !schemas.is_empty() {
-        rows.insert(schemas_at, (makes, schemas.join(", ")));
-        return rows;
-    }
     let shown = crate::output::capped(&schemas, |n| {
         format!("and {n} more; -F json lists them all")
     });
-    match shown.split_last() {
+    let schema_row = match shown.split_last() {
         Some((rest, first)) if shown.len() < schemas.len() => {
-            rows.push((makes, format!("{} {rest}", first.join(", "))));
+            format!("{} {rest}", first.join(", "))
         }
-        Some(_) => rows.push((makes, schemas.join(", "))),
-        None => {}
-    }
+        Some(_) => schemas.join(", "),
+        None => return rows,
+    };
+    let at = if selective_add {
+        schemas_at
+    } else {
+        rows.len()
+    };
+    rows.insert(at, (makes, schema_row));
     rows
 }
 fn addition_label(entry: &AddedEntry) -> String {
