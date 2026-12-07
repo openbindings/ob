@@ -1271,7 +1271,7 @@ fn replacement_checks_kept_source_and_operation_servers() {
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0]["message"].as_str().unwrap().contains(&next));
     let mut still_offered = spec.clone();
-    still_offered["servers"][1] = json!({"url":host.url});
+    still_offered["servers"] = json!([{"url":next},{"url":host.url}]);
     j.file("next.json", still_offered.to_string());
     assert!(
         j.run(&preview_args, 0)

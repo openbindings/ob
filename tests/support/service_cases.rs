@@ -2548,10 +2548,16 @@ fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
         let items: Vec<String> = (0..n).map(|i| format!("\"s{i}\"")).collect();
         format!("[{}]", items.join(","))
     };
-    // An output value the SDK withholds is "the value".
-    let lines = |n: usize, what: &str| -> String {
+    let lines = |n: usize, output: bool| -> String {
         (0..n)
-            .map(|i| format!("  at /{i}: type: the {what} is not an integer\n"))
+            .map(|i| {
+                let value = if output {
+                    format!(r#""s{i}""#)
+                } else {
+                    "the string".to_owned()
+                };
+                format!("  at /{i}: type: {value} is not an integer\n")
+            })
             .collect()
     };
     let integers = r#"{"type":"array","items":{"type":"integer"}}"#;
@@ -2564,17 +2570,17 @@ fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
         "",
         &format!(
             "{refused}{}  and 2 more; ob validate echo --operation echo --input @FILE lists them all\n{hint}",
-            lines(10, "string")
+            lines(10, false)
         ),
     );
-    input(11).exact(3, "", &format!("{refused}{}{hint}", lines(11, "string")));
+    input(11).exact(3, "", &format!("{refused}{}{hint}", lines(11, false)));
     d.echo("echo", "fixture.echo", &format!(r#""output":{integers}"#));
     input(13).exact(
         1,
         "",
         &format!(
             "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}hint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
-            lines(13, "value")
+            lines(13, true)
         ),
     );
 }
@@ -2630,10 +2636,7 @@ fn a_rejected_output_names_its_masked_value_and_bounds_the_enum() {
         compound.err
     );
     for (schema, expected) in [
-        (
-            r#""output":{"type":"integer"}"#,
-            "is not an integer",
-        ),
+        (r#""output":{"type":"integer"}"#, "is not an integer"),
         (
             r#""output":{"const":1}"#,
             "is not the value the schema requires",
@@ -2667,8 +2670,7 @@ fn a_rejected_output_names_its_masked_value_and_bounds_the_enum() {
 
 /// AL-006, AL-042: an output that fails its schema is still withheld, and
 /// where it fails a failed anyOf the error names the deepest failing
-/// location, in the alternative that came closest, worded without the
-/// value ob never received. The frame carries the code alone.
+/// location, in the alternative that came closest, with the masked value. The frame carries the code alone.
 #[test]
 fn a_withheld_output_is_named_at_its_deepest_failing_location() {
     let d = Dir::new();
@@ -2678,7 +2680,7 @@ fn a_withheld_output_is_named_at_its_deepest_failing_location() {
         r#""output":{"anyOf":[{"type":"object","properties":{"satellites":{"type":"array","items":{"properties":{"orbit":{"properties":{"planet":{"type":"object"}}}}}}}},{"type":"string"}]}"#,
     );
     let galaxy = r#"{"satellites":[{"orbit":{"planet":null}}]}"#;
-    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: the value is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n";
+    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: null is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n";
     d.run(&["invoke", "echo", "echo", "--input", galaxy], "")
         .exact(1, "", failed);
     d.run(
@@ -2754,7 +2756,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&[], "").exact(
         1,
         "1\n",
-        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
+        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: false is not an integer\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
     );
 }
 /// The first value from -, a pipe or a device is read and checked before the
