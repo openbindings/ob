@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- A prune refusal caps its lists of missing files and unsupported omissions.
+
 - A source check passes over stale schemas outside what its bindings reach and omits their keep and apply hints.
 
 - Replacing an OpenAPI description without declared security schemes omits the unknown context line. The JSON report still records the unknown preflight result.

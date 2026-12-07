@@ -401,6 +401,28 @@ fn unreadable_descriptions_name_the_yaml_cause() {
 }
 
 #[test]
+fn prune_caps_its_missing_files_and_omissions_separately() {
+    let j = Journey::new("prune a source with many unread Path Items", 0);
+    let mut paths = json!({});
+    for i in 0..30 {
+        paths[format!("/part{i:02}")] = json!({"$ref":format!("part{i:02}.yaml")});
+    }
+    add(&j, &api("3.1.0", "https://example.org", paths));
+    let before = j.obi();
+    let refused = j.run(&["source", "pull", DOC, "kiln", "--prune"], 3);
+    assert_eq!(
+        refused.err.matches("and 20 more").count(),
+        2,
+        "{}",
+        refused.err
+    );
+    refused.says(&["part09.yaml", "redocly bundle"]);
+    assert!(!refused.err.contains("part10.yaml"));
+    assert_eq!(j.obi(), before);
+    j.finish();
+}
+
+#[test]
 fn check_names_the_missing_path_item_file_without_a_location() {
     let j = Journey::new("check a split description added from a file", 0);
     let spec = api(

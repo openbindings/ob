@@ -1477,16 +1477,28 @@ fn prune_refusal(
         ));
     }
     if let Some(warning) = explained.warning {
-        error.details.extend(warning.details);
+        error
+            .details
+            .extend_from_slice(&crate::output::capped(&warning.details, |n| {
+                format!("and {n} more")
+            }));
         error.hints.extend(warning.hints);
     }
-    for loss in report.omitted().into_iter().flatten() {
-        if loss.status() == OmittedStatus::ImplementationUnsupported {
-            error = error.detail(report::omitted(&loss));
-            for hint in row.explain(SourceFinding::Omission(&loss), commands).hints {
-                if !error.hints.contains(&hint) {
-                    error.hints.push(hint);
-                }
+    let losses: Vec<_> = report
+        .omitted()
+        .into_iter()
+        .flatten()
+        .filter(|loss| loss.status() == OmittedStatus::ImplementationUnsupported)
+        .collect();
+    let (shown, more) = crate::output::shown_items(&losses);
+    error.details.extend(shown.iter().map(report::omitted));
+    if more > 0 {
+        error.details.push(format!("and {more} more"));
+    }
+    for loss in &losses {
+        for hint in row.explain(SourceFinding::Omission(loss), commands).hints {
+            if !error.hints.contains(&hint) {
+                error.hints.push(hint);
             }
         }
     }
