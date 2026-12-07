@@ -122,7 +122,7 @@ pub(super) fn ingest(
             redirected: bytes.redirected.as_deref(),
             key: one(m, "key"),
             named,
-            dry_run: flag(m, "dry-run"),
+            dry_run: preview(m),
             hints: &hints,
         };
         match reader.ingest(&input) {
@@ -304,7 +304,7 @@ mod tests {
             redirected: Some(&moved),
             key: "ledger",
             named: None,
-            dry_run: flag(m, "dry-run"),
+            dry_run: preview(m),
             hints: &Hints(m),
         };
         let reader = crate::installed_kinds::builtins()

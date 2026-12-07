@@ -86,10 +86,10 @@ The form of the data decides what ob source pull --check compares the
 bindings with. The built-in OpenAPI kinds hold the description in the
 source, with a location when ob knows it, so
 --check compares with that copy, and a job that checks such a source
-against the API re-adds it with --dry-run, which says whether the source
-would change (ob source add --help). If you added a local bundle, the
+against the API uses --replace --check to exit 1 if the source would
+change (ob source add --help). If you added a local bundle, the
 location may still serve the split description. In CI, bundle the location
-afresh and compare it with --from <bundle> in the dry run, using the same
+afresh and check it with --from <bundle> --replace --check, using the same
 --location. Use that bundle to refresh the source. ob kind <kind> lists
 the kind's forms.
 

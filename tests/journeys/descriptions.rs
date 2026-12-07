@@ -6,6 +6,61 @@ use super::{
 use serde_json::json;
 
 #[test]
+fn replacement_check_and_text_dry_runs() {
+    let j = Journey::new("check description drift and preview source edits", 0);
+    let mut spec = api(
+        "3.1.1",
+        "https://api.example.test",
+        json!({"/ping":{"get":empty("ping")}}),
+    );
+    j.file("source.json", spec.to_string());
+    let args = &["source", "add", DOC, "api", "--from", "source.json"];
+    let before = std::fs::read(j.path(DOC)).unwrap();
+    let added = j.merged(&[&args[..], &["--dry-run"]].concat(), 0);
+    assert!(added.starts_with("would add source api"), "{added}");
+    assert!(added.contains("\n--- journey.obi.json\n"), "{added}");
+    assert_eq!(std::fs::read(j.path(DOC)).unwrap(), before);
+    j.run(args, 0);
+
+    let pull = j.merged(&["source", "pull", DOC, "api", "--dry-run"], 0);
+    assert!(
+        pull.find("would add 1 operation and 1 binding").unwrap()
+            < pull.find("\n--- journey.obi.json\n").unwrap(),
+        "{pull}"
+    );
+    let before = std::fs::read(j.path(DOC)).unwrap();
+    let replacement = [&args[..], &["--replace"]].concat();
+    let check = [&replacement[..], &["--check"]].concat();
+    for (status, change) in [(0, "no-change"), (1, "changed")] {
+        if status == 1 {
+            spec["info"]["version"] = json!("2");
+            j.file("source.json", spec.to_string());
+        }
+        let text = j.run(&check, status);
+        assert!(text.out.contains(if status == 0 {
+            "no change"
+        } else {
+            "would replace source api"
+        }));
+        let answer = j.run(&[&check[..], &["-Fjson"]].concat(), status).json();
+        let preview = j
+            .run(&[&replacement[..], &["--dry-run", "-Fjson"]].concat(), 0)
+            .json();
+        assert_eq!(answer, preview);
+        assert_eq!(answer["change"], change);
+        assert_eq!(answer["applied"], false);
+        let quiet = j.run(&[&check[..], &["-q", "-Fjson"]].concat(), status);
+        assert!(quiet.out.is_empty() && quiet.err.is_empty());
+        assert_eq!(std::fs::read(j.path(DOC)).unwrap(), before);
+    }
+    j.run(&[&args[..], &["--check"]].concat(), 2)
+        .says(&["--check needs --replace"]);
+    j.run(&[&replacement[..], &["-q"]].concat(), 2)
+        .says(&["takes -q only with --check"]);
+    j.finish();
+}
+
+#[test]
 #[ignore = "replays document admission through the CLI"]
 fn admission_hints_distinguish_the_description_from_its_obi() {
     let j = Journey::new("reduce an over-limit description", 0);
@@ -844,7 +899,7 @@ fn same_origin_redirect_and_split_replacement() {
     assert!(
         j.run(&["help", "adding-sources"], 0)
             .out
-            .contains("compare it with --from <bundle>")
+            .contains("check it with --from <bundle> --replace --check")
     );
     let bundled_check = j
         .run(
@@ -858,7 +913,7 @@ fn same_origin_redirect_and_split_replacement() {
                 "--location",
                 &base,
                 "--replace",
-                "--dry-run",
+                "--check",
                 "-Fjson",
             ],
             0,
@@ -870,15 +925,16 @@ fn same_origin_redirect_and_split_replacement() {
     spec["paths"]["/item"]["get"]["responses"]["200"]["content"][JSON]["schema"] =
         json!({"type":"object", "properties":{"price":{"$ref":"common/money.json#/$defs/Money"}}});
     spec["x-example"] = json!({"$ref":"secret-example.json"});
-    for dry in [true, false] {
+    for mode in ["--check", "--dry-run", ""] {
         host.expect(
             description_request("/api-docs"),
             Reply::new(301, "").field("Location", "/static/spec.json"),
         );
         host.expect(description_request("/static/spec.json"), json_reply(&spec));
-        let flags = if dry { &["--dry-run"][..] } else { &[] };
-        let report = j.run(&[&add[..], flags, &["-F", "json"]].concat(), 0);
-        let record = if dry {
+        let flags = if mode.is_empty() { vec![] } else { vec![mode] };
+        let code = i32::from(mode == "--check");
+        let report = j.run(&[&add[..], &flags, &["-F", "json"]].concat(), code);
+        let record = if !mode.is_empty() {
             "ob would record"
         } else {
             "ob recorded"
@@ -894,7 +950,7 @@ fn same_origin_redirect_and_split_replacement() {
         ]);
         assert!(!report.err.contains("secret-example.json"));
         assert!(!report.err.contains("relative servers"));
-        if dry {
+        if !mode.is_empty() {
             assert_eq!(j.obi(), bundled);
         }
     }

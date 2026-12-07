@@ -83,26 +83,26 @@ the closing line, a rule of the kind, invalid in the source, or not supported
 by this ob. Pulling again changes nothing. Data a pull writes that its kind's
 own schema rejects gets a warning, not a refusal.
 
-Keeping a binding
+Keeping a binding or schema
 
 If the publisher's description of an output is wrong, edit the operation's
-output and record the proposal with --keep=bindings/<key> or --keep=<key>.
-The record stays under the source's x-ob-pull/kept. --keep takes binding keys
-only. A shared named schema adapted by hand stays stale in --check while
-it differs from the source. Repeat --keep or preview with --dry-run.
-A current binding needs no record. For an unassessed binding, ob records the
+output and use --keep=bindings/<key> or --keep=<key>. For an adapted named
+schema, use --keep=schemas/<key> for each source whose proposal you keep.
+The source's x-ob-pull has kept for bindings and keptSchemas for schemas.
+Repeat --keep or preview with --dry-run.
+A current entry needs no record. For an unassessed entry, ob records the
 observation. --check says "kept, not assessed" on a match. --keep exits 3 for
 a confirmed missing target or a binding through which the kind refuses every
-call. Take a repair with --apply=bindings/<key>. Other unmatched or missing
-bindings, invalid names and --keep with --check give exit 2. Use only one of
---keep, --apply=<entry> or --add per binding in a run.
+call. Use --apply=bindings/<key> to take a repair. --keep exits 4 when
+it cannot trace the proposed schemas. Other unmatched or missing entries,
+invalid names and --keep with --check give exit 2. Use --keep, --apply=<entry>
+or --add once per entry.
 
-Plain --apply leaves a kept binding in place even when its proposal
-changes. The report says left as kept and counts it in the closing line.
-Use --apply=bindings/<key> to take its proposal and clear the record.
-A writing pull also clears records for current or pruned bindings and
-for keys that no longer belong to the source. A check warns about a
-record whose binding no longer belongs to the source.
+Plain --apply leaves a kept entry in place even when its proposal changes.
+The report says left as kept and counts it in the closing line.
+Use --apply=<entry> to take its proposal and clear the record.
+A writing pull clears records for current or missing entries and pruned
+bindings. A check warns about missing schemas and bindings that moved.
 
 --check writes nothing. Use -q for the exit status alone. Exit 1 means a stale
 entry without a matching keep record, an unmatched entry in a complete pull,
@@ -122,7 +122,7 @@ A failure anywhere in the run takes precedence and gives exit 1.
 source data. To preview a newer description, run the re-add command the
 hint gives for each source. For a description at a URL, use
 ob source add <obi> <key> --from <url> --location <location> --replace --dry-run
-A pull with --dry-run prints the diff and says what would change.
+A pull with --dry-run says what would change, then prints the diff.
 
 A kind may need context to read a source, such as a token: built-in support
 gets what is stored for the source's exact entry, or --context in its place,

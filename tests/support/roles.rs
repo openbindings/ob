@@ -20,6 +20,7 @@ pub(super) fn providers() -> Vec<Provider> {
         ("exec@1", "built-in", true),
         ("exec@2", "d_exec", true),
         ("empty@1", "built-in", false),
+        ("layout@1", "built-in", false),
         // Checked and pulled built in, invoked through a delegate.
         ("split@1", "built-in", true),
         ("split@1", "d_split", false),
@@ -159,7 +160,7 @@ impl Roles {
         if self.0 != "invoke@1" {
             ops.push(CHECK_SOURCE);
         }
-        if !matches!(self.0, "invoke@1" | "empty@1") {
+        if !matches!(self.0, "invoke@1" | "empty@1" | "layout@1") {
             ops.push(PULL_SOURCE);
         }
         if matches!(
@@ -309,6 +310,14 @@ impl SourceChecker for Roles {
                 ("Task Manager API 1.4.0", 11900)
             };
             json!({"kind":self.0,"data":{"artifact":{"info":{"title":title},"padding":"x".repeat(n)}},"description":title}).to_string()
+        } else if self.0 == "layout@1"
+            && let Some(data) = data.as_ref().filter(|data| data.get("capture").is_some())
+        {
+            format!(
+                "{{\"kind\":\"layout@1\",\"description\":{},\"data\":{}}}",
+                serde_json::to_string(data.text()).unwrap(),
+                data.text()
+            )
         } else {
             format!(
                 "{{\"kind\":\"{}\"{}}}",

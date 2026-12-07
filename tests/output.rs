@@ -99,9 +99,7 @@ fn a_result_that_cannot_be_written_is_no_verdict_and_no_success() {
         &["show", one, "one", "-F", "json"],
         &["fmt", "un.obi.json", "--check"],
         &["fmt", "un.obi.json", "--check", "-F", "json"],
-        &["fmt", "un.obi.json", "--dry-run"],
         &["init", "-"],
-        &["merge", "un.obi.json", one, "--dry-run"],
         &["merge", "un.obi.json", one, "--dry-run", "-F", "json"],
         &["bundle", one, "-F", "json"],
         &["source", "pull", one, "--check"],
@@ -133,6 +131,21 @@ fn a_result_that_cannot_be_written_is_no_verdict_and_no_success() {
     }
     dir.fails(&["fmt", "-"], unformatted, "");
     dir.fails(&["merge", "-", one], unformatted, "");
+    for (args, summary) in [
+        (
+            &["fmt", "un.obi.json", "--dry-run"][..],
+            "would format un.obi.json (field order and whitespace)",
+        ),
+        (
+            &["merge", "un.obi.json", one, "--dry-run"][..],
+            "would add operation one",
+        ),
+    ] {
+        assert_eq!(
+            dir.run(args, ""),
+            (2, format!("{summary}\nerror: {UNWRITTEN}\n"))
+        );
+    }
     assert_eq!(dir.text("un.obi.json"), unformatted);
 }
 

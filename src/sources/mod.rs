@@ -236,10 +236,18 @@ impl From<Error> for crate::error::Error {
 /// been written directly. Standard output is withheld when the command fails.
 #[derive(Default)]
 pub(crate) struct Output {
-    written: Vec<(Fd, Vec<u8>)>,
+    written: Vec<Chunk>,
     /// What the command did all the same, should standard output fail
     /// (STYLE S4).
     done: Option<String>,
+}
+enum Chunk {
+    Text(Fd, Vec<u8>),
+    Diff {
+        name: String,
+        before: Document,
+        after: Document,
+    },
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fd {
@@ -252,8 +260,8 @@ pub(crate) struct Stream<'a>(&'a mut Output, Fd);
 impl Write for Stream<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         match self.0.written.last_mut() {
-            Some((fd, chunk)) if *fd == self.1 => chunk.extend_from_slice(bytes),
-            _ => self.0.written.push((self.1, bytes.to_vec())),
+            Some(Chunk::Text(fd, chunk)) if *fd == self.1 => chunk.extend_from_slice(bytes),
+            _ => self.0.written.push(Chunk::Text(self.1, bytes.to_vec())),
         }
         Ok(bytes.len())
     }
@@ -272,39 +280,86 @@ impl Output {
         Stream(self, Fd::Warnings)
     }
     fn discard_out(&mut self) {
-        self.written.retain(|(fd, _)| *fd != Fd::Out);
+        self.written
+            .retain(|chunk| matches!(chunk, Chunk::Text(Fd::Err | Fd::Warnings, _)));
     }
     /// What was written to standard output, and what to standard error,
     /// each in its own order.
     fn split(self) -> (Output, Output) {
-        let (out, err) = (self.written.into_iter()).partition(|(fd, _)| *fd == Fd::Out);
+        let (out, err) = self
+            .written
+            .into_iter()
+            .partition(|chunk| matches!(chunk, Chunk::Text(Fd::Out, _) | Chunk::Diff { .. }));
         let done = self.done;
         let output = |written, done| Output { written, done };
         (output(out, done), output(err, None))
     }
     fn append(&mut self, other: Output) {
         self.done = other.done.or(self.done.take());
-        for (fd, bytes) in other.written {
-            // Stream writes coalesce runs of one descriptor.
-            let _ = Stream(self, fd).write_all(&bytes);
+        self.written.extend(other.written);
+    }
+    fn append_edit(&mut self, rendered: Output, edit: Output, m: &ArgMatches) {
+        if flag(m, "dry-run") && one(m, "format") == "text" {
+            self.append(rendered);
+            self.append(edit);
+        } else {
+            let (out, err) = edit.split();
+            self.append(out);
+            self.append(rendered);
+            self.append(err);
         }
+    }
+    fn diff(&mut self, name: String, before: Document, after: Document) {
+        self.written.push(Chunk::Diff {
+            name,
+            before,
+            after,
+        });
     }
     /// Write everything in order, flushing at each change of descriptor,
     /// until standard output fails: then only the warnings, as a command
     /// that writes directly prints them.
-    pub(crate) fn emit(self, out: &mut impl Write, err: &mut impl Write) -> io::Result<()> {
+    pub(crate) fn emit(
+        self,
+        out: &mut impl Write,
+        err: &mut impl Write,
+        warnings: &Warnings,
+    ) -> io::Result<()> {
         let mut shown = Ok(());
-        for (fd, bytes) in self.written {
-            if fd == Fd::Warnings || fd == Fd::Err && shown.is_ok() {
-                err.write_all(&bytes)?;
-                err.flush()?;
-            } else if fd == Fd::Out && shown.is_ok() {
-                shown = out.write_all(&bytes).and_then(|()| out.flush());
-                match shown {
-                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Err(e),
-                    _ => {}
+        let mut diffed = false;
+        for chunk in self.written {
+            match chunk {
+                Chunk::Text(fd, bytes) if fd == Fd::Warnings || fd == Fd::Err && shown.is_ok() => {
+                    err.write_all(&bytes)?;
+                    err.flush()?;
                 }
+                Chunk::Text(Fd::Out, bytes) if shown.is_ok() => {
+                    shown = out.write_all(&bytes).and_then(|()| out.flush());
+                }
+                Chunk::Diff {
+                    name,
+                    before,
+                    after,
+                } if shown.is_ok() => {
+                    let before =
+                        std::str::from_utf8(before.as_bytes()).expect("admitted JSON is UTF-8");
+                    let after =
+                        std::str::from_utf8(after.as_bytes()).expect("admitted JSON is UTF-8");
+                    diffed = true;
+                    shown = crate::storage::diff_to(out, &name, before, after, warnings)
+                        .and_then(|()| out.flush());
+                }
+                _ => {}
             }
+            if shown
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+            {
+                return shown;
+            }
+        }
+        if diffed {
+            warnings.print(err)?;
         }
         shown.map_err(|e| crate::output::after(e, self.done))
     }
@@ -336,7 +391,11 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> io::Res
     };
     let status = execute(id, m, &installed, &mut output, warnings);
     // A reader that went away leaves the answer, such as --check's.
-    let emitted = output.emit(&mut crate::output::stdout(), &mut crate::output::stderr());
+    let emitted = output.emit(
+        &mut crate::output::stdout(),
+        &mut crate::output::stderr(),
+        warnings,
+    );
     crate::output::unless_gone(emitted)?;
     Ok(status.code())
 }
@@ -463,6 +522,9 @@ fn one<'a>(m: &'a ArgMatches, k: &str) -> &'a str {
 }
 fn flag(m: &ArgMatches, k: &str) -> bool {
     m.try_get_one::<bool>(k).ok().flatten() == Some(&true)
+}
+fn preview(m: &ArgMatches) -> bool {
+    flag(m, "dry-run") || flag(m, "check")
 }
 /// The values of `k`, none when the command has no such option: ob source
 /// add --pull reads its options as ob source pull does.

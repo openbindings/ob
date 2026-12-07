@@ -16,6 +16,9 @@ and is not kept.
 
 ### Added
 
+- `ob source pull --keep=schemas/<key>` keeps an adapted named schema against a specific source's proposal.
+- `ob source add --replace --check` exits 1 when the source would change. Use `-q` for the exit status alone.
+
 - OpenAPI pull explains when it reads a wildcard success response as JSON. On `--check`, one heading per source counts the affected bindings and lists them under the adapter's messages. JSON includes the notice on each binding.
 
 - Invoke JSON value problems include the retained evidence for every failing alternative, with the closest first.
@@ -130,6 +133,9 @@ and is not kept.
   on its own line, with no POSIX loop.
 
 ### Changed
+
+- Text dry runs print the summary before the diff.
+- Source add lays out every kind's data before checking it and applies the document admission limits when placing the checked entry.
 
 - The built-in OpenAPI kinds adopt the round 7 adapter and client (openapi#51 and #52, openapi-client#109). Invocation and preflight prepare the selected operation. Pull still checks the full description.
 

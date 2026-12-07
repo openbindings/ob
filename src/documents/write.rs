@@ -9,7 +9,7 @@
 //! of change is one snapshot, so a large pull costs a few admissions.
 use super::{Error, Result, layout, layout::Expanded};
 use crate::{json::quoted, text};
-use openbindings::{Document, Edit, JsonKind, JsonRef, JsonValue};
+use openbindings::{Document, Edit, JsonKind, JsonLimits, JsonRef, JsonValue};
 use std::ops::Range;
 
 /// A JSON Pointer and the value to write there, or `None` to remove it.
@@ -49,7 +49,10 @@ pub(crate) fn write(doc: &Document, changes: &[Change]) -> Result<Document> {
 /// (e2e2-provider); `None` when it holds none. The value means the same, and
 /// every other token keeps its spelling.
 fn short_escapes(value: &JsonValue) -> Option<JsonValue> {
-    let text = value.text();
+    short_escapes_text(value.text()).and_then(|text| JsonValue::parse(text).ok())
+}
+
+fn short_escapes_text(text: &str) -> Option<String> {
     if !text.contains("\\u00") {
         return None;
     }
@@ -88,7 +91,7 @@ fn short_escapes(value: &JsonValue) -> Option<JsonValue> {
         out.push(c);
         rest = &rest[c.len_utf8()..];
     }
-    changed.then(|| JsonValue::parse(out).ok()).flatten()
+    changed.then_some(out)
 }
 
 /// Whitespace to lay a document out in: an indent unit, a line ending, and
@@ -180,12 +183,90 @@ fn laid(
     segments: &[String],
     style: &Style,
 ) -> Result<String> {
+    let (column, comma) = placement(doc, at);
+    let path: Vec<&str> = segments.iter().map(String::as_str).collect();
+    lay(value, &path, column, comma, style)
+}
+
+fn placement(doc: &Document, at: JsonRef<'_>) -> (usize, bool) {
     let bytes = doc.as_bytes();
     let column = text::column(bytes, &at.location()) - 1;
     let end = at.location().byte_offset + at.text().len();
     let comma = bytes[end..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b',');
-    let path: Vec<&str> = segments.iter().map(String::as_str).collect();
-    lay(value, &path, column, comma, style)
+    (column, comma)
+}
+
+/// Lay out a source's data where its entry would be written. The kind may
+/// return smaller data, so only the final write admits the whole document.
+pub(crate) fn source_data_layout(
+    doc: &Document,
+    key: &str,
+    kind: &str,
+    data: &JsonValue,
+) -> Result<JsonValue> {
+    let sources = doc.value().get("sources");
+    let old = sources.and_then(|map| map.get(key));
+    // A replacement of this exact entry is a no-op for the writer. The
+    // unchanged data should reach the check in the spelling already stored.
+    if let Some(old) = old
+        && old.get("kind").and_then(JsonRef::as_str) == Some(kind)
+        && old.members().is_some_and(|members| members.len() == 2)
+        && let Some(written) = old.get("data").map(JsonRef::to_owned)
+        && written.semantic_eq(data) == Some(true)
+    {
+        return Ok(written);
+    }
+
+    let style = Style::of(doc);
+    let (column, comma) = match sources {
+        Some(map) if map.kind() != JsonKind::Object => {
+            return Err(Error::refused("cannot locate the object the edit adds to"));
+        }
+        Some(map) if map.is_empty() == Some(false) => match old {
+            Some(old) => placement(doc, old),
+            None => {
+                let ((_, column), sep, colon) = siblings(doc, map, &style);
+                let lead = format!(",{sep}{}{colon}", quoted(key));
+                (advance(column, &lead), false)
+            }
+        },
+        // The sources map starts each entry on its own line when the
+        // document uses multiple lines. The column is immaterial otherwise.
+        _ => (
+            2 * style.indent.len() + quoted(key).chars().count() + 2,
+            false,
+        ),
+    };
+    let data_text = data.text();
+    let shortened = short_escapes_text(data_text);
+    let source = parse_for_source_check(format!(
+        "{{\"kind\":{},\"data\":{}}}",
+        quoted(kind),
+        shortened.as_deref().unwrap_or(data_text)
+    ))?;
+    let laid = layout::fragment(
+        source.view(),
+        &["sources", key],
+        column,
+        comma,
+        &style,
+        usize::MAX,
+    )?;
+    parse_for_source_check(laid)?
+        .get("data")
+        .map(|data| data.to_owned())
+        .ok_or_else(|| Error::refused("cannot locate the written source data"))
+}
+
+/// Parse the JSON ob assembled for a source check. The checked entry is
+/// admitted under the document's limits when it is placed for writing.
+pub(crate) fn parse_for_source_check(text: String) -> Result<JsonValue> {
+    let mut limits = JsonLimits::default();
+    limits.max_bytes = usize::MAX;
+    limits.max_nodes = usize::MAX;
+    limits.max_depth = usize::MAX;
+    JsonValue::parse_owned_with_limits(text.into_bytes(), limits)
+        .map_err(|e| Error::usage(e.to_string()))
 }
 
 /// `value` in ob's layout for its role. A layout past the byte limit is a
@@ -496,6 +577,56 @@ impl<'a> Splices<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_check_layout_matches_the_writer() {
+        let key = "sample";
+        let kind = "layout@1";
+        let data =
+            JsonValue::parse(r#"{"array":[1,2,3],"note":"a\u000ab","other":{"member":true}}"#)
+                .unwrap();
+        let entry = format!("/sources/{key}");
+        let candidate =
+            JsonValue::parse(format!(r#"{{"kind":"{kind}","data":{}}}"#, data.text())).unwrap();
+        for input in [
+            "{\n  \"openbindings\": \"0.2.0\"\n}\n",
+            "{\r\n\t\"openbindings\": \"0.2.0\",\r\n\t\"sources\": {}\r\n}\r\n",
+            "{\n  \"sources\": {\n    \"other\": { \"kind\": \"old\" }\n  }\n}\n",
+            "{\n  \"sources\": {\n    \"sample\": { \"kind\": \"old\" },\n    \"other\": { \"kind\": \"old\" }\n  }\n}\n",
+            r#"{"sources":{"other":{"kind":"old"}}}"#,
+        ] {
+            let doc = Document::parse(input).unwrap();
+            let laid = source_data_layout(&doc, key, kind, &data).unwrap();
+            let writable = if doc.value().get("sources").is_none() {
+                write(
+                    &doc,
+                    &[("/sources".into(), Some(JsonValue::parse("{}").unwrap()))],
+                )
+                .unwrap()
+            } else {
+                doc
+            };
+            let written = write(&writable, &[(entry.clone(), Some(candidate.clone()))]).unwrap();
+            assert_eq!(
+                laid.text(),
+                written.value().at(&format!("{entry}/data")).unwrap().text(),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_check_reuses_the_bytes_of_an_identical_entry() {
+        let old =
+            Document::parse(r#"{"sources":{"s":{"kind":"layout@1","data":[1,  2]}}}"#).unwrap();
+        let data = JsonValue::parse("[1,2]").unwrap();
+        assert_eq!(
+            source_data_layout(&old, "s", "layout@1", &data)
+                .unwrap()
+                .text(),
+            "[1,  2]"
+        );
+    }
 
     /// Every kind of change to a document on one line keeps to it (choice
     /// 76): a value replaced, members added to a map, to an empty map and to

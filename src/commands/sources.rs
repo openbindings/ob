@@ -73,6 +73,8 @@ pub(super) fn cmd_source_add() -> Command {
     .arg(text("from").value_name("URL|FILE|-"))
     .arg(text("location").value_name("URI"))
     .arg(boolean("replace"))
+    .arg(boolean("check"))
+    .arg(boolean("quiet").short('q'))
     .arg(boolean("keep-context"))
     .arg(boolean("pull"))
     .arg(text("prefix").value_name("prefix"))
@@ -99,6 +101,7 @@ that served the description after redirects.
 
 Use --kind and --data for other kinds, or answer the prompts at a terminal.
 Use --replace to refresh a source and --dry-run to preview the change.
+Use --replace --check to test for a change without writing.
 With --pull, ob checks and pulls the source in one write.
 
 See 'ob help adding-sources' for source data, context and replacement.
@@ -117,6 +120,11 @@ Options:
       --location <URI>         The location to give the kind for a
                                description read by --from
       --replace                Replace a source already under <key>
+      --check                  With --replace, write nothing; exit 1 if
+                               the source would change. Conflicts with
+                               --dry-run and --pull
+  -q, --quiet                  With --check, print nothing; answer
+                               through the exit status
       --keep-context           Keep stored context for the same kind if
                                new data cannot redirect a credential,
                                as with the built-in OpenAPI kinds
@@ -156,15 +164,15 @@ Examples:
   ob source add tasks.obi.json httpApi \
       --from https://api.example.com/openapi.yaml --replace --pull
 
-  # In CI: fail when an embedded source's description has changed
+  # In CI: fail when the description would change an embedded source
   # For a local bundle, see ob help adding-sources.
   ob source add tasks.obi.json httpApi \
-      --from https://api.example.com/openapi.json --replace --dry-run \
-      -F json | jq -e '.change == "no-change"' > /dev/null &&
+      --from https://api.example.com/openapi.json --replace --check &&
     ob source pull tasks.obi.json httpApi --check
 
 Exit status:
-  0    added, replaced, or already present
+  0    added, replaced, or already present; with --check, no change
+  1    with --check, the source would change
   2    bad arguments (such as an invalid --location), an unreadable
        document or description, or a failed source check
   3    refused, nothing written: the source already exists, the kind
@@ -209,11 +217,11 @@ named proposal.
   unmatched    the source no longer offers a match for the entry
   unassessed   the source could not judge the entry
 
-Use --keep=bindings/<key> to keep an adapted binding. For a binding the
-source cannot assess, ob records the pull's observation. The check passes
-with "kept, not assessed" while that observation matches. If the target is
-confirmed missing or the kind reports that every call through the binding
-is refused, --check fails and --keep refuses the binding.
+Use --keep=bindings/<key> or --keep=schemas/<key> to keep an adapted entry.
+For an entry the source cannot assess, ob records the pull's observation.
+The check passes with "kept, not assessed" while that observation matches.
+If a binding's target is confirmed missing or the kind reports that
+every call through it is refused, --check fails and --keep refuses it.
 
 --check shows what a pull would do without writing. A check can pass when
 you bind only part of a source. See 'ob help pulling-sources' for its verdicts.
@@ -227,8 +235,8 @@ Options:
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)
-      --keep=<entry>           Keep an adapted or unassessed binding
-                               (repeatable)
+      --keep=<entry>           Keep an adapted or unassessed binding or
+                               schema (repeatable)
       --apply[=<entry>]        Apply the proposals, or the named one:
                                bindings/<key>, schemas/<key> or
                                sources/<key> (repeatable)
@@ -263,8 +271,7 @@ Examples:
   # In CI: also fail when an embedded source's description has changed
   # For a local bundle, see ob help adding-sources.
   ob source add tasks.obi.json httpApi \
-      --from https://api.example.com/openapi.json --replace --dry-run \
-      -F json | jq -e '.change == "no-change"' > /dev/null &&
+      --from https://api.example.com/openapi.json --replace --check &&
     ob source pull tasks.obi.json httpApi --check
 
 Exit status:
@@ -279,7 +286,7 @@ Exit status:
        confirmed missing or through which the kind refuses every call,
        or pruning needs an exhaustive pull with no implementation-unsupported
        omissions
-  4    no failure, but a source was skipped, or --check found an
-       unassessed entry without a passing note or an unmatched entry
-       in an incomplete pull
+  4    no failure, but a source was skipped, --keep could not establish
+       the proposal, or --check found an unassessed entry without a
+       passing note or an unmatched entry in an incomplete pull
   See 'ob help exit-codes'."####;

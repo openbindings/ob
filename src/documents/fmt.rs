@@ -196,12 +196,7 @@ fn one(
     let mut listed = changed && check && !dry && shown;
     // A reader that went away leaves the rest to check, so the exit status
     // is the whole run's answer, as with -F json.
-    if changed && dry && shown {
-        match storage::diff(&loaded.name, before, &after, warnings) {
-            Err(Error::Output(error)) if output::gone(&error) => {}
-            diffed => diffed?,
-        }
-    } else if listed {
+    if listed {
         // One file a line, its name escaped as validate escapes it, so a
         // name holding a newline cannot read as two files (e2e2-ci); -F json
         // gives each name exactly.
@@ -211,7 +206,7 @@ fn one(
             written => written?,
         }
     } else if writing && path == "-" {
-        output::result(after, warnings)?;
+        output::result(&after, warnings)?;
     } else if writing && changed {
         // Only if the file still holds what was read, as every edit
         // publishes: an editor's save made meanwhile is kept, and the
@@ -234,6 +229,12 @@ fn one(
             (false, false) => "no change".to_owned(),
         };
         output::summary(&mut output::stderr(), summary)?;
+    }
+    if changed && dry && shown {
+        match storage::diff(&loaded.name, before, &after, warnings) {
+            Err(Error::Output(error)) if output::gone(&error) => {}
+            diffed => diffed?,
+        }
     }
     Ok(Done {
         status: if check && changed {

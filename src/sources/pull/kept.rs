@@ -1,9 +1,58 @@
-//! ob's record of the source-side proposal accepted for an adapted binding.
+//! ob's record of the source's proposal accepted for an adapted entry.
 mod schemas;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 const OBSERVATION: &str = "observation:";
+
+#[derive(Clone, Copy)]
+pub(super) enum Entry {
+    Binding,
+    Schema,
+}
+
+impl Entry {
+    pub fn parse(value: &str) -> (Self, &str) {
+        value.strip_prefix("schemas/").map_or_else(
+            || {
+                (
+                    Self::Binding,
+                    value.strip_prefix("bindings/").unwrap_or(value),
+                )
+            },
+            |name| (Self::Schema, name),
+        )
+    }
+
+    pub fn map(self) -> &'static str {
+        match self {
+            Self::Binding => "bindings",
+            Self::Schema => "schemas",
+        }
+    }
+
+    pub fn namespace(self) -> &'static str {
+        match self {
+            Self::Binding => "kept",
+            Self::Schema => "keptSchemas",
+        }
+    }
+
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::Binding => "binding",
+            Self::Schema => "schema",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Requests {
+    pub bindings: BTreeSet<String>,
+    // Each reporting source can keep a shared schema. Remember whether at
+    // least one reported it without consuming the request for later sources.
+    pub schemas: BTreeMap<String, bool>,
+}
 
 pub(super) enum Comparison {
     Known(bool),
@@ -13,43 +62,64 @@ pub(super) enum Comparison {
 
 #[derive(Default)]
 pub(super) struct Records {
-    saved: BTreeMap<String, String>,
-    pub orphaned: Vec<String>,
-    pub current: Vec<String>,
+    bindings: BTreeMap<String, String>,
+    schemas: BTreeMap<String, String>,
+    pub orphaned: Vec<(Entry, String)>,
+    pub current: Vec<(Entry, String)>,
     pub cleared: usize,
 }
 
 impl Records {
     pub fn contains(&self, binding: &str) -> bool {
-        self.saved.contains_key(binding)
+        self.bindings.contains_key(binding)
+    }
+
+    fn saved(&mut self, entry: Entry) -> &mut BTreeMap<String, String> {
+        match entry {
+            Entry::Binding => &mut self.bindings,
+            Entry::Schema => &mut self.schemas,
+        }
     }
 
     pub fn read(source: JsonRef<'_>, key: &str, doc: &Document) -> Result<Self> {
         let mut records = Self::default();
-        let Some(kept) = source.get(PULL_SETTINGS).and_then(|s| s.get("kept")) else {
+        let Some(settings) = source.get(PULL_SETTINGS) else {
             return Ok(records);
         };
-        let path = format!("{}/{PULL_SETTINGS}/kept", label("sources", key));
-        let members = kept
-            .members()
-            .ok_or_else(|| Error::usage(format!("{path} must be an object of strings")))?;
-        for m in members {
-            let name = m.name.as_str().ok_or_else(|| {
-                Error::usage(format!("{path} contains a key that is not a binding name"))
-            })?;
-            let digest = m.value.as_str().ok_or_else(|| {
-                Error::usage(format!("{path}/{} must be a string", segment(name)))
-            })?;
-            let owner = doc
-                .value()
-                .get("bindings")
-                .and_then(|b| b.get(name))
-                .and_then(|b| b.get("source"))
-                .and_then(JsonRef::as_str);
-            if owner == Some(key) {
-                records.saved.insert(name.into(), digest.into());
-            } else {
-                records.orphaned.push(name.into());
+        for entry in [Entry::Binding, Entry::Schema] {
+            let namespace = entry.namespace();
+            let Some(kept) = settings.get(namespace) else {
+                continue;
+            };
+            let path = format!("{}/{PULL_SETTINGS}/{namespace}", label("sources", key));
+            let members = kept
+                .members()
+                .ok_or_else(|| Error::usage(format!("{path} must be an object of strings")))?;
+            for m in members {
+                let name = m.name.as_str().ok_or_else(|| {
+                    Error::usage(format!(
+                        "{path} contains a key that is not a {} name",
+                        entry.noun()
+                    ))
+                })?;
+                let digest = m.value.as_str().ok_or_else(|| {
+                    Error::usage(format!("{path}/{} must be a string", segment(name)))
+                })?;
+                let value = doc.value().get(entry.map()).and_then(|map| map.get(name));
+                let exists = match entry {
+                    Entry::Binding => {
+                        value
+                            .and_then(|b| b.get("source"))
+                            .and_then(JsonRef::as_str)
+                            == Some(key)
+                    }
+                    Entry::Schema => value.is_some(),
+                };
+                if exists {
+                    records.saved(entry).insert(name.into(), digest.into());
+                } else {
+                    records.orphaned.push((entry, name.into()));
+                }
             }
         }
         Ok(records)
@@ -58,28 +128,40 @@ impl Records {
     /// Compare the projection as returned, before applying any document edits.
     pub fn compare(
         &mut self,
-        pending: &mut BTreeSet<String>,
+        pending: &mut Requests,
         report: &PullReport,
         proposals: &[ProposalEdit],
         full: &Document,
         keep_problems: &BTreeMap<String, KeepProblem>,
     ) -> Result<BTreeMap<String, Comparison>> {
         let mut kept = BTreeMap::new();
-        if pending.is_empty() && self.saved.is_empty() {
+        if pending.bindings.is_empty()
+            && pending.schemas.is_empty()
+            && self.bindings.is_empty()
+            && self.schemas.is_empty()
+        {
             return Ok(kept);
         }
         let by_label: BTreeMap<_, _> = proposals.iter().map(|p| (p.label.as_str(), p)).collect();
         let mut offers = None;
         for e in report.existing().into_iter().flatten() {
             let (map, name) = proposal::target(&e);
-            if map != "bindings" {
+            let (entry, requested) = match map {
+                "bindings" => (Entry::Binding, pending.bindings.remove(&name)),
+                "schemas" => (
+                    Entry::Schema,
+                    pending.schemas.get_mut(&name).is_some_and(|matched| {
+                        *matched = true;
+                        true
+                    }),
+                ),
+                _ => continue,
+            };
+            let saved = self.saved(entry);
+            if !requested && !saved.contains_key(&name) {
                 continue;
             }
-            let requested = pending.remove(&name);
-            if !requested && !self.contains(&name) {
-                continue;
-            }
-            let label = format!("bindings/{name}");
+            let label = format!("{map}/{name}");
             if let Some(problem) = keep_problems.get(&label) {
                 if requested {
                     return Err(problem.refusal(&label));
@@ -87,16 +169,13 @@ impl Records {
                 continue;
             }
             if e.status() == ExistingStatus::Current {
-                if self.contains(&name) {
-                    self.current.push(name);
+                if saved.contains_key(&name) {
+                    self.current.push((entry, name));
                 }
                 continue;
             }
-            let observed = self
-                .saved
-                .get(&name)
-                .is_some_and(|s| s.starts_with(OBSERVATION));
-            let Some(openbindings_source_pull::Proposal::Binding(b)) = e.proposal() else {
+            let observed = saved.get(&name).is_some_and(|s| s.starts_with(OBSERVATION));
+            let Some(proposal) = e.proposal() else {
                 if e.status() == ExistingStatus::Unassessed && (requested || observed) {
                     let raw = e.value().value();
                     let fields = ["status", "reasonCode", "message", "details", "references"]
@@ -106,17 +185,18 @@ impl Records {
                     let digest =
                         format!("{OBSERVATION}{}", crate::service::proposal_digest(&fields));
                     if requested {
-                        self.saved.insert(name.clone(), digest.clone());
+                        saved.insert(name.clone(), digest.clone());
                     }
                     kept.insert(
                         label,
-                        Comparison::Observation(self.saved.get(&name) == Some(&digest)),
+                        Comparison::Observation(saved.get(&name) == Some(&digest)),
                     );
                     continue;
                 }
                 if requested {
                     return Err(Error::usage(format!(
-                        "--keep cannot keep bindings/{name}: the binding is {}",
+                        "--keep cannot keep {label}: the {} is {}",
+                        entry.noun(),
                         e.status().as_str()
                     )));
                 }
@@ -132,11 +212,16 @@ impl Records {
                 .ok_or_else(|| Error::refuse(format!("cannot read the proposal for {label}")))?;
             let offered =
                 offers.get_or_insert_with(|| schemas::Offers::new(full, report, proposals));
-            let mut fields = match offered
+            let fields = match offered
                 .as_ref()
                 .map_err(Clone::clone)
-                .and_then(|o| o.reached(&e, &b, edit))
-            {
+                .and_then(|o| match proposal {
+                    openbindings_source_pull::Proposal::Binding(ref binding) => {
+                        o.reached(&e, binding, edit)
+                    }
+                    openbindings_source_pull::Proposal::Schema(_) => o.schema(&label),
+                    _ => unreachable!("proposal matches its target"),
+                }) {
                 Ok(values) => values,
                 Err(reason) if requested => {
                     return Err(Error::new(
@@ -149,103 +234,126 @@ impl Records {
                     continue;
                 }
             };
-            for (field, value) in [
-                ("data", b.data()),
-                ("input", b.input()),
-                ("output", b.output()),
-            ] {
-                if let Some(value) = value {
-                    fields.insert(field.to_owned(), value);
+            let mut fields = fields;
+            if let openbindings_source_pull::Proposal::Binding(b) = proposal {
+                for (field, value) in [
+                    ("data", b.data()),
+                    ("input", b.input()),
+                    ("output", b.output()),
+                ] {
+                    if let Some(value) = value {
+                        fields.insert(field.to_owned(), value);
+                    }
                 }
-            }
-            // Dependencies are keyed by the labels they reach, whether an
-            // addition or a held entry. Removal names form an unordered set.
-            let removed: BTreeSet<_> = b.remove().into_iter().flatten().map(word).collect();
-            if !removed.is_empty() {
-                fields.insert(
-                    "remove".into(),
-                    JsonValue::from_serializable(&removed)
-                        .map_err(|e| Error::usage(e.to_string()))?,
-                );
+                // Removal names form an unordered set.
+                let removed: BTreeSet<_> = b.remove().into_iter().flatten().map(word).collect();
+                if !removed.is_empty() {
+                    fields.insert(
+                        "remove".into(),
+                        JsonValue::from_serializable(&removed)
+                            .map_err(|e| Error::usage(e.to_string()))?,
+                    );
+                }
             }
             let digest = crate::service::proposal_digest(&fields);
             if requested {
-                self.saved.insert(name.clone(), digest.clone());
+                saved.insert(name.clone(), digest.clone());
             }
-            kept.insert(
-                label,
-                Comparison::Known(self.saved.get(&name) == Some(&digest)),
-            );
+            kept.insert(label, Comparison::Known(saved.get(&name) == Some(&digest)));
         }
         Ok(kept)
     }
 
     pub fn clear_resolved(&mut self, p: &Pulled) {
+        if self.bindings.is_empty() && self.schemas.is_empty() {
+            return;
+        }
         for entry in report::latest(p).existing().into_iter().flatten() {
-            if entry.status() == ExistingStatus::Current
-                && keep_problem(p, &entry).is_none()
-                && let ("bindings", key) = proposal::target(&entry)
-            {
-                self.saved.remove(&key);
+            if entry.status() == ExistingStatus::Current && keep_problem(p, &entry).is_none() {
+                match proposal::target(&entry) {
+                    ("bindings", key) => self.bindings.remove(&key),
+                    ("schemas", key) => self.schemas.remove(&key),
+                    _ => None,
+                };
             }
         }
-        for key in p
-            .applied
-            .iter()
-            .filter_map(|s| s.strip_prefix("bindings/"))
-            .chain(p.pruned.iter().map(String::as_str))
-        {
-            self.saved.remove(key);
+        for entry in &p.applied {
+            if let Some(key) = entry.strip_prefix("bindings/") {
+                self.bindings.remove(key);
+            } else if let Some(key) = entry.strip_prefix("schemas/") {
+                self.schemas.remove(key);
+            }
+        }
+        for key in &p.pruned {
+            self.bindings.remove(key);
         }
     }
 
     /// Change only the individual records that differ, keeping sibling extensions.
     pub fn write(&mut self, plan: &mut Plan, key: &str) -> Result<()> {
         let parent = format!("{}/{PULL_SETTINGS}", label("sources", key));
-        let path = format!("{parent}/kept");
-        if let Some(old) = plan.doc.value().at(&path) {
-            let mut edits = vec![];
-            for name in old
-                .members()
-                .into_iter()
-                .flatten()
-                .filter_map(|m| m.name.as_str())
-            {
-                if !self.saved.contains_key(name) {
-                    edits.push((format!("{path}/{}", segment(name)), None));
-                }
-            }
-            self.cleared = edits.len();
-            if self.cleared > 0 && self.saved.is_empty() {
-                let only_kept = plan
-                    .doc
-                    .value()
-                    .at(&parent)
-                    .and_then(|s| s.members())
-                    .is_some_and(|m| m.count() == 1);
-                return plan.batch(vec![(if only_kept { parent } else { path }, None)]);
-            }
-            for (name, digest) in &self.saved {
-                if old.get(name).and_then(JsonRef::as_str) != Some(digest) {
-                    edits.push((format!("{path}/{}", segment(name)), Some(string(digest)?)));
-                }
-            }
-            return plan.batch(edits);
+        for (entry, saved) in [
+            (Entry::Binding, &self.bindings),
+            (Entry::Schema, &self.schemas),
+        ] {
+            self.cleared += write_records(plan, &parent, entry.namespace(), saved)?;
         }
-        if self.saved.is_empty() {
-            return Ok(());
-        }
-        let (path, value) = if plan.doc.value().at(&parent).is_some() {
-            (path, JsonValue::from_serializable(&self.saved))
-        } else {
-            (
-                parent,
-                JsonValue::from_serializable(&BTreeMap::from([("kept", &self.saved)])),
-            )
-        };
-        plan.batch(vec![(
-            path,
-            Some(value.map_err(|e| Error::usage(e.to_string()))?),
-        )])
+        Ok(())
     }
+}
+
+fn write_records(
+    plan: &mut Plan,
+    parent: &str,
+    namespace: &str,
+    saved: &BTreeMap<String, String>,
+) -> Result<usize> {
+    let path = format!("{parent}/{namespace}");
+    if let Some(old) = plan.doc.value().at(&path) {
+        let mut edits = vec![];
+        for name in old
+            .members()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.name.as_str())
+        {
+            if !saved.contains_key(name) {
+                edits.push((format!("{path}/{}", segment(name)), None));
+            }
+        }
+        let cleared = edits.len();
+        if cleared > 0 && saved.is_empty() {
+            let only_kept = plan
+                .doc
+                .value()
+                .at(parent)
+                .and_then(|s| s.members())
+                .is_some_and(|m| m.count() == 1);
+            plan.batch(vec![(if only_kept { parent.into() } else { path }, None)])?;
+            return Ok(cleared);
+        }
+        for (name, digest) in saved {
+            if old.get(name).and_then(JsonRef::as_str) != Some(digest) {
+                edits.push((format!("{path}/{}", segment(name)), Some(string(digest)?)));
+            }
+        }
+        plan.batch(edits)?;
+        return Ok(cleared);
+    }
+    if saved.is_empty() {
+        return Ok(0);
+    }
+    let (path, value) = if plan.doc.value().at(parent).is_some() {
+        (path, JsonValue::from_serializable(saved))
+    } else {
+        (
+            parent.into(),
+            JsonValue::from_serializable(&BTreeMap::from([(namespace, saved)])),
+        )
+    };
+    plan.batch(vec![(
+        path,
+        Some(value.map_err(|e| Error::usage(e.to_string()))?),
+    )])?;
+    Ok(0)
 }

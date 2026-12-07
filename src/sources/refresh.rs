@@ -173,7 +173,7 @@ pub(super) fn report(
                     } else {
                         format!("{command} -")
                     };
-                    let verb = if flag(m, "dry-run") {
+                    let verb = if preview(m) {
                         "would newly need"
                     } else {
                         "newly needs"
@@ -216,7 +216,7 @@ pub(super) fn report(
             } else {
                 "bindings"
             };
-            let verb = if flag(m, "dry-run") {
+            let verb = if preview(m) {
                 "would need"
             } else if new_needs == 1 {
                 "needs"

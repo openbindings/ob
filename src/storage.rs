@@ -658,7 +658,13 @@ fn changed(path: &str) -> Error {
 }
 
 pub(crate) fn diff(name: &str, before: &str, after: &str, warnings: &Warnings) -> Result<()> {
-    diff_to(&mut crate::output::stdout(), name, before, after, warnings)
+    Ok(diff_to(
+        &mut crate::output::stdout(),
+        name,
+        before,
+        after,
+        warnings,
+    )?)
 }
 
 pub(crate) fn diff_to(
@@ -667,7 +673,7 @@ pub(crate) fn diff_to(
     before: &str,
     after: &str,
     warnings: &Warnings,
-) -> Result<()> {
+) -> io::Result<()> {
     // A header names the document as every line does, controls escaped,
     // so a file name holding a newline stays on its header line.
     // A tool such as patch reads the name, so a backslash stays as it is.
@@ -699,7 +705,7 @@ pub(crate) fn diff_to(
     }
     let diff = similar::TextDiff::from_lines(before, after);
     let diff = diff.unified_diff().header(name, name).to_string();
-    Ok(display(out, diff, warnings)?)
+    display(out, diff, warnings)
 }
 
 fn diff_range(n: usize) -> String {

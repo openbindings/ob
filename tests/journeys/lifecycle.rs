@@ -208,31 +208,34 @@ fn rename_a_shared_schema() {
     doc["operations"]["tiles"]["output"]["$ref"] = json!("#/schemas/Earthenware");
     j.file(DOC, doc.to_string());
     j.run(&["source", "pull", DOC, "--check"], 0);
-    let renamed = doc.clone();
     doc["schemas"]["Earthenware"]["minimum"] = json!(5);
     j.file(DOC, doc.to_string());
     j.run(&["source", "pull", DOC, "--check"], 1)
         .says(&["schemas/Earthenware: The proposed schema removes"]);
     j.run(
         &["source", "pull", DOC, "kiln", "--keep=schemas/Earthenware"],
-        2,
-    )
-    .says(&["--keep takes a binding key"]);
-    let help = j.run(&["help", "pulling-sources"], 0);
-    assert!(
-        help.out
-            .contains("A shared named schema adapted by hand stays stale in --check")
+        0,
     );
-    j.file(DOC, renamed.to_string());
+    let help = j.run(&["help", "pulling-sources"], 0);
+    assert!(help.out.contains("--keep=schemas/<key>"));
+    j.run(&["source", "pull", DOC, "--check"], 0).says(&[
+        "kept",
+        "schemas/Earthenware",
+        "the proposal matches the one kept",
+    ]);
+    j.run(&["source", "pull", DOC, "--apply", "--prune"], 0)
+        .says(&["left as kept", "schemas/Earthenware"]);
+    assert_eq!(j.obi()["schemas"]["Earthenware"]["minimum"], 5);
 
     spec["components"]["schemas"]["Tile"]["minimum"] = json!(2);
     replace(&j, &spec, &[]);
     j.run(&["source", "pull", DOC, "--check"], 1)
-        .says(&["Earthenware"]);
+        .says(&["Earthenware", "since the schema was kept"]);
     j.run(&["source", "pull", DOC, "--apply=schemas/Earthenware"], 0);
     j.run(&["source", "pull", DOC, "--check"], 0);
     let doc = j.obi();
     assert_eq!(doc["schemas"]["Earthenware"]["minimum"], 2);
+    assert!(doc["sources"]["kiln"].get("x-ob-pull").is_none());
     assert!(doc["schemas"].get("Tile").is_none());
     assert_eq!(
         doc["operations"]["tiles"]["output"]["$ref"],
