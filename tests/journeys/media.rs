@@ -44,7 +44,7 @@ fn media_on_the_wire() {
             Wire::new("POST", format!("/{id}"), declared).body(sent, bytes),
             Reply::new(200, bytes).field("Content-Type", sent),
         );
-        let input = json!({"body":value}).to_string();
+        let input = json!({"payload":value}).to_string();
         assert_eq!(call(&j, id, &["--input", &input], 0).json(), value);
     }
     host.expect(
@@ -54,7 +54,7 @@ fn media_on_the_wire() {
         Reply::new(200, "received").field("Content-Type", "text/plain"),
     );
     assert_eq!(
-        call(&j, "text", &["--input", r#"{"body":""}"#], 0).json(),
+        call(&j, "text", &["--input", r#"{"payload":""}"#], 0).json(),
         "received"
     );
     call(
@@ -62,7 +62,7 @@ fn media_on_the_wire() {
         "xml",
         &[
             "--input",
-            r#"{"body":"<?xml version='1.0' encoding='UTF-16'?><nom>grès</nom>"}"#,
+            r#"{"payload":"<?xml version='1.0' encoding='UTF-16'?><nom>grès</nom>"}"#,
         ],
         3,
     )
@@ -118,7 +118,7 @@ fn authored_media() {
                 "--binding",
                 binding,
                 "--input",
-                r#"{"body":{"label":"stone ware"}}"#,
+                r#"{"payload":{"label":"stone ware"}}"#,
             ],
             0,
         );
@@ -237,16 +237,30 @@ fn multipart_editions() {
         let mut op = empty("upload");
         let schema = json!({"type":"object","properties":{"sample":{"type":"string","format":"binary"},"_charset_":{"type":"string"}}});
         body(&mut op, "multipart/form-data", schema);
-        let pulled = add(&j, &api(version, &host.url, json!({"/photo":{"post":op}})));
+        let mut optional = op.clone();
+        optional["operationId"] = json!("optionalPhoto");
+        optional["requestBody"]["required"] = json!(false);
+        let pulled = add(
+            &j,
+            &api(
+                version,
+                &host.url,
+                json!({
+                    "/photo":{"post":op}, "/optional-photo":{"post":optional}
+                }),
+            ),
+        );
         if version.starts_with("3.1") {
             pulled.says(&["format", "binary", "sample"]);
         }
         // Even a required body needs a part on the wire.
-        call(&j, "upload", &["--input", r#"{"body":{}}"#], 3).says(&[
+        call(&j, "upload", &["--input", r#"{"payload":{}}"#], 3).says(&[
             "body-unsendable",
             "the form has no part",
             "cannotBeSent",
         ]);
+        call(&j, "optionalPhoto", &["--input", r#"{"payload":{}}"#], 3)
+            .says(&["leave out /payload if the operation's input allows it"]);
         let part = format!(
             "--{{boundary}}\r\nContent-Disposition: form-data; {wire_part}\r\nContent-Type: {media}\r\n\r\nCLAY\r\n--{{boundary}}--\r\n"
         );
@@ -257,7 +271,7 @@ fn multipart_editions() {
         call(
             &j,
             "upload",
-            &["--input", &json!({"body":{"sample":input}}).to_string()],
+            &["--input", &json!({"payload":{"sample":input}}).to_string()],
             0,
         );
         call(
@@ -265,7 +279,7 @@ fn multipart_editions() {
             "upload",
             &[
                 "--input",
-                &json!({"body":{"sample":input,"_charset_":"UTF-16"}}).to_string(),
+                &json!({"payload":{"sample":input,"_charset_":"UTF-16"}}).to_string(),
             ],
             3,
         )
@@ -536,7 +550,7 @@ fn discord_binary_part() {
         "upload",
         &[
             "--input",
-            r#"{"body":{"files[0]":"AENMQVk=","payload_json":"{}"}}"#,
+            r#"{"payload":{"files[0]":"AENMQVk=","payload_json":"{}"}}"#,
         ],
         0,
     );
@@ -564,6 +578,6 @@ fn explicit_structured_suffix_media() {
         Wire::new("POST", "/labels", "*/*").body(vendor, r#"{"id":3}"#),
         Reply::new(204, ""),
     );
-    call(&j, "publish", &["--input", r#"{"body":{"id":3}}"#], 0);
+    call(&j, "publish", &["--input", r#"{"payload":{"id":3}}"#], 0);
     j.finish();
 }

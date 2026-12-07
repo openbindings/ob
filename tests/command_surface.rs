@@ -937,6 +937,14 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
             "The built-in kinds use the loopback, proxy and TLS rules in 'ob help documents'.",
         ),
         (
+            "openapi",
+            r#"--input '{"payload":{"title":"Plan the release"}}'"#,
+        ),
+        (
+            "openapi",
+            r#"write "body": "*" in the binding's input map. Pull keeps this authored map."#,
+        ),
+        (
             "documents",
             "A document that another host or port served after a redirect gets a warning \
              naming the URL that answered; an upgrade from http to https on the same host does \

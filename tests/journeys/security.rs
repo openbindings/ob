@@ -321,7 +321,14 @@ fn redirected_operations() {
                 #[cfg(unix)]
                 if status == 307 {
                     let cancelled = j.terminal(
-                        &["invoke", DOC, "write", "--input", r#"{"body":8}"#, "-Fjson"],
+                        &[
+                            "invoke",
+                            DOC,
+                            "write",
+                            "--input",
+                            r#"{"payload":8}"#,
+                            "-Fjson",
+                        ],
                         &[(" [y/N] ", "<Ctrl-C>")],
                         130,
                     );
@@ -334,7 +341,7 @@ fn redirected_operations() {
                         moved(status, format!("{}/new", other.url)),
                     );
                 }
-                let args = ["--yes", "--input", r#"{"body":8}"#];
+                let args = ["--yes", "--input", r#"{"payload":8}"#];
                 let text = call(&j, "write", &args, 1);
                 text.says(&["confirmation at a terminal"]);
                 assert!(!text.err.contains("TransportFailure"));
@@ -356,7 +363,7 @@ fn redirected_operations() {
                 );
             } else {
                 other.expect(Wire::new("GET", "/new", "*/*"), Reply::new(204, ""));
-                let report = call(&j, "write", &["--input", r#"{"body":8}"#], 0);
+                let report = call(&j, "write", &["--input", r#"{"payload":8}"#], 0);
                 let note = format!(
                     "content from {}, where a redirect from {origin} led",
                     other.url
