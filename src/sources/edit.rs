@@ -142,8 +142,17 @@ pub(super) fn finish(
     let mut found = Vec::new();
     let mut advisory = Output::default();
     if changed {
-        found = crate::documents::Guard::named(command).check(loaded, &plan.doc)?;
-        super::refresh::report(loaded, &plan.doc, m, &mut result, &mut advisory, registry)?;
+        let (checked, conformant) =
+            crate::documents::Guard::named(command).check_validated(loaded, &plan.doc)?;
+        found = checked;
+        super::refresh::report(
+            loaded,
+            (&plan.doc, conformant.as_ref()),
+            m,
+            &mut result,
+            &mut advisory,
+            registry,
+        )?;
     }
     if dry && path != "-" {
         // A dry run removes nothing, but says what the edit would remove.

@@ -1173,6 +1173,41 @@ fn check_reads_the_delegates_assurance_on_an_unassessed_binding() {
 }
 
 #[test]
+fn a_writing_pull_preserves_the_keep_of_a_current_but_unusable_binding() {
+    let s = Session::new();
+    s.put_result(
+        json!({"exhaustive":true,"added":[],"existing":[{"binding":"b","status":"current"}]}),
+        json!({}),
+    );
+    let mut doc = s.doc();
+    doc["sources"]["s"]["x-ob-pull"] = json!({"kept":{"b":"sha256:original"}});
+    doc["bindings"]["b"]["x-unusable"] = json!(true);
+    s.put("doc", &doc.to_string());
+
+    let check = || {
+        let check = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+        assert!(
+            check.stdout.contains("found 1 unusable binding"),
+            "{}",
+            check.stdout
+        );
+        assert!(!check.stderr.contains("A writing pull clears it"));
+    };
+    check();
+    s.cmd(&["pull", "doc", "s"]).code(0);
+    assert_eq!(s.doc(), doc);
+    check();
+
+    doc["bindings"]["b"]
+        .as_object_mut()
+        .unwrap()
+        .remove("x-unusable");
+    s.put("doc", &doc.to_string());
+    s.cmd(&["pull", "doc", "s"]).code(0);
+    assert!(s.doc()["sources"]["s"]["x-ob-pull"].get("kept").is_none());
+}
+
+#[test]
 fn pull_and_check_print_each_delegate_notice_on_a_current_binding() {
     let s = Session::new();
     let notices = json!([

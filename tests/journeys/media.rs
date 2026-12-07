@@ -432,7 +432,7 @@ fn an_unusable_response_media_cannot_be_kept() {
         j.file(DOC, before.to_string());
         let check = pull(&["--check"], 1);
         check.says(&[
-            "stale",
+            "found 1 unusable binding",
             "Every call through the binding as written is refused.",
         ]);
         assert!(!check.err.contains("--keep"), "{}", check.err);
@@ -451,6 +451,14 @@ fn an_unusable_response_media_cannot_be_kept() {
         );
         assert!(source.get("kept").is_none());
         assert!(source.get("missingTargets").is_none());
+        assert_eq!(
+            source["unusableBindings"][0]["entry"],
+            "bindings/reading.kiln"
+        );
+        assert_eq!(
+            source["unusableBindings"][0]["code"],
+            "openbindings.openapi.response-media-unmatched"
+        );
         let refused = pull(&[keep], 3);
         refused.says(&[
             "cannot keep bindings/reading.kiln",

@@ -389,6 +389,14 @@ and is not kept.
 
 ### Fixed
 
+- First pulls skip context preflight for new bindings when the source kind can rule out a context challenge. OpenAPI also considers server choices and missing base URLs when reporting uncertain context needs on replacement.
+
+- Source refresh reads the context record before hashing source data and reuses the write guard's validation. OpenAPI pull uses the adapter's missing resource list, and replacement compares inline server declarations without rebuilding the description graph.
+
+- `source add --from` preserves a description's parse error when a URL labels it as HTML.
+
+- Pull reports unusable bindings in its summary and in `unusableBindings` in JSON. A keep refusal gives the applicable proposal or validation command. A writing pull preserves a keep record while the kind still reports a problem with the binding.
+
 - `ob validate --kinds` reports an unusable OpenAPI response media selector at the binding's `responseMedia` member and gives the OA31-105 refusal.
 
 - A supplied OpenAPI multipart body that produces no parts now refuses the call with `cannotBeSent` before sending. The [3.0](https://github.com/openbindings/spec/blob/8df8412a7e62632d9bee211d804381a82d6ed520/binding-specs/openapi-3.0/openbindings.openapi-3.0.md) and [3.2](https://github.com/openbindings/spec/blob/8df8412a7e62632d9bee211d804381a82d6ed520/binding-specs/openapi-3.2/openbindings.openapi-3.2.md) kind texts both incorporate the [3.1 multipart rule](https://github.com/openbindings/spec/blob/6137a6706c96733213f2824cd3814f6457d38fb0/binding-specs/openapi-3.1/openbindings.openapi-3.1.md).
@@ -424,7 +432,7 @@ and is not kept.
 
 - Pull checks and previews name kept records for bindings that are current again.
 
-- Pull reports the preflight context count for newly added bindings, including the first pull. Replacing a description with no security schemes omits the per-binding unknown-context line.
+- Pull reports the preflight context count for newly added bindings, including the first pull. Replacing a description omits the per-binding unknown-context line when the kind can rule out a context challenge.
 
 - A keep refusal for a missing target explains how to retarget the binding or prune it when eligible.
 

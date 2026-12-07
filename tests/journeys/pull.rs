@@ -533,6 +533,118 @@ fn new_secured_bindings_and_form_losses_are_grouped() {
 }
 
 #[test]
+fn check_names_an_unusable_unassessed_binding() {
+    let j = Journey::new("repair invalid binding data before keeping it", 0);
+    let spec = api(
+        "3.1.1",
+        "https://kiln.example",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["bindings"]["read.kiln"]["data"]["input"] = json!({"query":"tray"});
+    j.file(DOC, doc.to_string());
+
+    let check = j.run(&["source", "pull", DOC, "kiln", "--check"], 1);
+    check.says(&["unusable", "bindings/read.kiln", "found 1 unusable binding"]);
+    assert!(!check.out.contains("found 1 unassessed entry"));
+    let check = j
+        .run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 1)
+        .json();
+    assert_eq!(
+        check["sources"][0]["unusableBindings"],
+        json!([{
+            "entry":"bindings/read.kiln", "code":"openbindings.openapi.binding-data-invalid",
+            "message":"the binding data breaks an OpenAPI kind rule"
+        }])
+    );
+    assert!(check["sources"][0].get("missingTargets").is_none());
+
+    let refused = j.run(&["source", "pull", DOC, "kiln", "--keep=read.kiln"], 3);
+    refused.says(&[
+        "cannot keep bindings/read.kiln",
+        &format!("run ob validate {DOC} --kinds"),
+    ]);
+    assert_eq!(refused.err.matches("binding-data-invalid").count(), 1);
+    assert_eq!(j.obi(), doc);
+    j.finish();
+}
+
+#[test]
+fn keep_of_a_missing_target_offers_the_retargeting_proposal_first() {
+    let j = Journey::new("apply the target a pull found for a missing binding", 0);
+    let spec = api(
+        "3.1.1",
+        "https://kiln.example",
+        json!({"/other":{"get":empty("other")}}),
+    );
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["bindings"]["other.kiln"]["data"]["path"] = json!("/gone");
+    j.file(DOC, doc.to_string());
+
+    let refused = j.run(&["source", "pull", DOC, "kiln", "--keep=other.kiln"], 3);
+    let proposed = format!(
+        "hint: apply the proposal with ob source pull {DOC} kiln --apply=bindings/other.kiln"
+    );
+    assert_eq!(
+        refused.err.lines().find(|line| line.starts_with("hint: ")),
+        Some(proposed.as_str())
+    );
+    assert_eq!(j.obi(), doc);
+    j.run(
+        &["source", "pull", DOC, "kiln", "--apply=bindings/other.kiln"],
+        0,
+    );
+    assert_eq!(j.obi()["bindings"]["other.kiln"]["data"]["path"], "/other");
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
+    j.finish();
+}
+
+#[test]
+fn context_advice_includes_unsecured_server_choices() {
+    let j = Journey::new("choose a server when a new binding needs context", 0);
+    let mut spec = api(
+        "3.1.1",
+        "https://kiln.example",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    spec["paths"]["/read"]["servers"] =
+        json!([{"url":"https://first.example"},{"url":"https://next.example"}]);
+    let added = add(&j, &spec);
+    added.says(&["1 new binding of source kiln needs context according to preflight"]);
+
+    spec["paths"]["/next"] = spec["paths"]
+        .as_object_mut()
+        .unwrap()
+        .remove("/read")
+        .unwrap();
+    j.file("service.json", spec.to_string());
+    let replaced = j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+            "-Fjson",
+        ],
+        0,
+    );
+    replaced
+        .says(&["preflight for read through read.kiln: unknown whether context is newly required"]);
+    assert_eq!(
+        replaced.json()["contextChanges"],
+        json!([{
+            "source":"kiln", "binding":"read.kiln", "operation":"read", "status":"unknown"
+        }])
+    );
+    j.finish();
+}
+
+#[test]
 fn several_passing_sources_share_one_readd_hint() {
     let j = Journey::new("check three embedded sources", 0);
     for (key, name) in [("first", "one"), ("second", "two"), ("third", "three")] {

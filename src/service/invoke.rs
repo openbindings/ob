@@ -2253,13 +2253,9 @@ impl Advice<'_> {
         let (Some(_), Ok(Some(key))) = (self.call.opts.context, self.call.key()) else {
             return false;
         };
-        read_on_worker(move || {
-            Ok(store::Store::configured()?
-                .lookup_for_refresh(&key, &key)
-                .is_some_and(|(old, _)| old.is_some()))
-        })
-        .await
-        .unwrap_or(false)
+        read_on_worker(move || Ok(store::Store::configured()?.has_context_without_prompt(&key)))
+            .await
+            .unwrap_or(false)
     }
 }
 

@@ -732,10 +732,15 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
         if !passed.is_empty() {
             fields.push(("passedUnassessed", strings(passed)));
         }
-        let missing: Vec<_> = p
+    }
+    for (member, missing_target) in [("missingTargets", true), ("unusableBindings", false)] {
+        if missing_target && mode != Mode::Check {
+            continue;
+        }
+        let problems: Vec<_> = p
             .keep_problems
             .iter()
-            .filter(|(_, problem)| problem.missing_target())
+            .filter(|(_, problem)| problem.missing_target() == missing_target)
             .map(|(entry, problem)| {
                 Json::Object(vec![
                     ("entry", Json::string(entry)),
@@ -744,8 +749,8 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
                 ])
             })
             .collect();
-        if !missing.is_empty() {
-            fields.push(("missingTargets", Json::Array(missing)));
+        if !problems.is_empty() {
+            fields.push((member, Json::Array(problems)));
         }
     }
     let kept: Vec<_> = kept_proposals(p)
@@ -1068,6 +1073,9 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
         {
             detail.push_str(&format!("; {} ({})", problem.message, problem.code));
         }
+        if !problem.missing_target() {
+            return Some(("unusable", detail));
+        }
     } else if mode == Mode::Check && binding_judged_parts_current(e) && !p.kept.contains_key(&label)
     {
         detail.push_str("; check passes for this binding");
@@ -1154,8 +1162,8 @@ struct Totals {
     /// Whether an unmatched entry is something other than a binding.
     unmatched_other: bool,
     unassessed: usize,
-    unassessed_missing_targets: usize,
-    current_unusable: usize,
+    missing_targets: usize,
+    unusable: usize,
     conflicts: usize,
     /// For a check, the conflicts outside what the document binds, which
     /// fail nothing and are counted apart.
@@ -1193,10 +1201,24 @@ impl Totals {
         self.left += p.proposals.len() - p.applied.len() - kept;
         for e in p.report.existing().into_iter().flatten() {
             let (map, key) = proposal::target(&e);
-            match e.status() {
-                ExistingStatus::Current if keep_problem(p, &e).is_some() => {
-                    self.current_unusable += 1
+            if let Some(problem) = keep_problem(p, &e) {
+                if !problem.missing_target() {
+                    if !p.pruned.contains(&key) && !p.applied.contains(&format!("bindings/{key}")) {
+                        self.unusable += 1;
+                    }
+                    continue;
                 }
+                if mode == Mode::Check
+                    && matches!(
+                        e.status(),
+                        ExistingStatus::Current | ExistingStatus::Unassessed
+                    )
+                {
+                    self.missing_targets += 1;
+                    continue;
+                }
+            }
+            match e.status() {
                 ExistingStatus::Stale => match super::kept_match(p, &e) {
                     Some(Comparison::Known(true)) => {}
                     Some(Comparison::Unknown(_)) => self.kept_without_verdict += 1,
@@ -1205,12 +1227,6 @@ impl Totals {
                 ExistingStatus::Unmatched if !(map == "bindings" && p.pruned.contains(&key)) => {
                     self.unmatched += 1;
                     self.unmatched_other |= map != "bindings";
-                }
-                ExistingStatus::Unassessed
-                    if mode == Mode::Check
-                        && keep_problem(p, &e).is_some_and(KeepProblem::missing_target) =>
-                {
-                    self.unassessed_missing_targets += 1;
                 }
                 ExistingStatus::Unassessed => match super::kept_match(p, &e) {
                     Some(Comparison::Observation(true)) => self.kept += 1,
@@ -1250,16 +1266,21 @@ impl Totals {
             format!("{n} {what} {}", if n == 1 { "entry" } else { "entries" })
         };
         let mut found = Vec::new();
-        if mode == Mode::Check && self.current_unusable > 0 {
-            found.push(count(self.current_unusable, "unusable binding"));
+        if self.unusable > 0 {
+            let unusable = count(self.unusable, "unusable binding");
+            if mode == Mode::Check {
+                found.push(unusable);
+            } else {
+                left.push(format!("{unusable} left"));
+            }
         }
         if mode == Mode::Check && self.stale > 0 {
             found.push(entries(self.stale, "stale"));
         }
-        if mode == Mode::Check && self.unassessed_missing_targets > 0 {
+        if mode == Mode::Check && self.missing_targets > 0 {
             found.push(format!(
                 "{} with a missing target",
-                count(self.unassessed_missing_targets, "binding")
+                count(self.missing_targets, "binding")
             ));
         }
         let unmatched = (self.unmatched > 0).then(|| {

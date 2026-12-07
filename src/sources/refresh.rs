@@ -1,6 +1,6 @@
 //! Advisory preflight for the bindings of a refreshed source.
 use super::*;
-use crate::service::store::{Found, Key, Store};
+use crate::service::store::{Found, Store};
 use crate::service::{ContextNeed, refresh_preflight};
 use openbindings::ConformantDocument;
 use std::collections::{BTreeMap, HashSet};
@@ -31,15 +31,9 @@ impl<'a> Snapshot<'a> {
         let (old, mut new) = if path == "-" {
             (None, None)
         } else {
-            let new = Key::from_source(path, &new_source).ok()?;
-            let old = old_source
-                .as_ref()
-                .map(|s| Key::from_source(path, s))
-                .transpose()
-                .ok()?;
             Store::configured()
                 .ok()?
-                .lookup_for_refresh(old.as_ref().unwrap_or(&new), &new)?
+                .lookup_for_refresh(path, old_source.as_ref(), &new_source)?
         };
         if edit.kept.iter().any(|k| k == key) && old.is_some() {
             new = old.clone();
@@ -84,7 +78,7 @@ impl<'a> Snapshot<'a> {
 
 pub(super) fn report(
     loaded: &Loaded,
-    after: &Document,
+    (edited, after): (&Document, Option<&ConformantDocument>),
     m: &ArgMatches,
     result: &mut edit::Finish,
     io: &mut Output,
@@ -98,7 +92,7 @@ pub(super) fn report(
         .map(String::as_str)
         .collect();
     let mut sources = BTreeMap::<_, Vec<_>>::new();
-    for (key, binding) in entries(after.value().view(), "bindings") {
+    for (key, binding) in entries(edited.value().view(), "bindings") {
         let Some(source) = binding.get("source").and_then(JsonRef::as_str) else {
             continue;
         };
@@ -118,12 +112,11 @@ pub(super) fn report(
         return Ok(());
     }
     let local = crate::install::resolve::built_in_invocation_is_known();
-    let rt = runtime().ok();
-    let source_entries = after.value().get("sources");
-    let after = after.validate().ok().and_then(|v| v.conformant());
+    let rt = std::cell::LazyCell::new(|| runtime().ok());
+    let source_entries = edited.value().get("sources");
     let path = one(m, "obi");
     let mut changes = Vec::new();
-    for (source, bindings) in sources {
+    for (source, mut bindings) in sources {
         // A delegate acquires its own context. A refresh never asks it to preflight.
         let entry = source_entries.and_then(|s| s.get(source));
         let provider = entry
@@ -132,24 +125,18 @@ pub(super) fn report(
         if provider.is_some_and(|p| p.origin() != "built-in") {
             continue;
         }
-        let report_unknown = std::cell::LazyCell::new(|| {
-            !replaced.contains(source)
-                || provider
-                    .and_then(Provider::description_reader)
-                    .zip(entry.and_then(|e| e.get("data")))
-                    .is_none_or(|(reader, data)| reader.may_require_credentials(data))
+        let may_require_context = std::cell::LazyCell::new(|| {
+            provider
+                .and_then(Provider::description_reader)
+                .zip(entry.and_then(|e| e.get("data")))
+                .is_none_or(|(reader, data)| reader.may_require_context(data))
         });
+        bindings.retain(|(_, _, added)| !added || *may_require_context);
+        if bindings.is_empty() {
+            continue;
+        }
         let pair = local
-            .then(|| {
-                Snapshot::pair(
-                    before.as_ref(),
-                    after.as_ref(),
-                    path,
-                    source,
-                    result,
-                    registry,
-                )
-            })
+            .then(|| Snapshot::pair(before.as_ref(), after, path, source, result, registry))
             .flatten();
         // Process one version at a time so the adapter can reuse its analysis
         // of the source across every binding.
@@ -209,7 +196,7 @@ pub(super) fn report(
                 // as a binding whose target moved, stays unknown.
                 (_, Some(ContextNeed::NoChallenge)) => continue,
                 (None, _) | (_, None) => {
-                    if !added && *report_unknown {
+                    if !added && (!replaced.contains(source) || *may_require_context) {
                         writeln!(
                             io.err(),
                             "preflight for {} through {}: unknown whether context is newly required",

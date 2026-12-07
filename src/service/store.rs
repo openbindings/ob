@@ -812,23 +812,66 @@ impl Store {
     /// An unavailable record leaves the prediction unknown.
     pub fn lookup_for_refresh(
         &self,
-        before: &Key,
-        after: &Key,
+        path: &str,
+        before: Option<&Source>,
+        after: &Source,
     ) -> Option<(Option<Found>, Option<Found>)> {
-        let Some(_lock) = self.lock(false).ok()? else {
+        let document = document_name(path).ok()?;
+        let source = after.key();
+        let Some((record, at)) = self.read_without_prompt(&document, source)? else {
             return Some((None, None));
         };
-        let id = record_id(&before.document, &before.source);
-        let Some((record, at)) = self.read_with(&id, Backend::read_without_prompt).ok()? else {
+        if record.entry.is_none() || record.document != document || record.source != source {
             return Some((None, None));
+        }
+        let after_data = after.data();
+        let new = Key::at(
+            document.clone(),
+            source,
+            after.kind(),
+            after_data.as_ref().map(|v| v.view()),
+        )
+        .matches(&record);
+        let old = if let Some(before) = before {
+            let before_data = before.data();
+            let same_data = match (before_data.as_ref(), after_data.as_ref()) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.text() == b.text() || a.semantic_eq(b) == Some(true),
+                _ => false,
+            };
+            if before.kind() == after.kind() && same_data {
+                new
+            } else {
+                Key::at(
+                    document,
+                    source,
+                    before.kind(),
+                    before_data.as_ref().map(|v| v.view()),
+                )
+                .matches(&record)
+            }
+        } else {
+            new
         };
-        let old = before.matches(&record);
-        let new = after.matches(&record);
         if !old && !new {
             return Some((None, None));
         }
         let found = record.found(&at).ok()?;
         Some((old.then(|| found.clone()), new.then_some(found)))
+    }
+
+    pub fn has_context_without_prompt(&self, key: &Key) -> bool {
+        self.read_without_prompt(&key.document, &key.source)
+            .flatten()
+            .is_some_and(|(record, at)| key.found(&record, &at).is_ok_and(|found| found.is_some()))
+    }
+
+    fn read_without_prompt(&self, document: &str, source: &str) -> Option<Option<(Record, Place)>> {
+        let Some(_lock) = self.lock(false).ok()? else {
+            return Some(None);
+        };
+        self.read_with(&record_id(document, source), Backend::read_without_prompt)
+            .ok()
     }
 
     fn read_for(&self, document: &str, source: &str) -> Result<Option<(Record, Place)>> {
@@ -1593,7 +1636,7 @@ pub(crate) fn unfollowed(options: &mut OpenOptions) {
 #[cfg(test)]
 mod records {
     use super::*;
-    use openbindings::JsonValue;
+    use openbindings::{Document, JsonValue};
 
     fn store(root: &Path) -> Store {
         Store {
@@ -1606,6 +1649,44 @@ mod records {
     }
     fn context(text: &str) -> Context {
         Context::try_from(value(text)).unwrap()
+    }
+
+    #[test]
+    fn refresh_reads_one_record_for_the_two_source_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let file = root.path().join("a.obi.json");
+        let path = file.to_str().unwrap();
+        let source = |data: &str| {
+            Document::parse(format!(
+                r#"{{"openbindings":"0.2.0","operations":{{}},"sources":{{"s":{{"kind":"test@1","data":{data}}}}}}}"#
+            ))
+            .unwrap()
+            .validate()
+            .unwrap()
+            .conformant()
+            .unwrap()
+            .source("s")
+            .unwrap()
+        };
+        let prior = source(r#"{"a":1,"b":2}"#);
+        let respelled = source(r#"{"b":2,"a":1.0}"#);
+        let later = source(r#"{"a":3,"b":2}"#);
+        let matches = |before, after| {
+            let (before, after) = store.lookup_for_refresh(path, before, after).unwrap();
+            (before.is_some(), after.is_some())
+        };
+        assert_eq!(matches(Some(&prior), &respelled), (false, false));
+        let key = Key::from_source(path, &prior).ok().unwrap();
+        store
+            .set(&key, &context(r#"{"token":"t"}"#), false)
+            .ok()
+            .unwrap();
+        assert_eq!(matches(Some(&prior), &respelled), (true, true));
+        assert_eq!(matches(Some(&prior), &later), (true, false));
+        assert_eq!(matches(Some(&later), &prior), (false, true));
+        assert_eq!(matches(None, &prior), (true, true));
+        assert_eq!(matches(Some(&later), &later), (false, false));
     }
 
     /// A record names the entry it was stored for by a digest, never by its

@@ -88,8 +88,42 @@ impl DescriptionReader for Reader {
             .map(|warning| warning.hints(vec![bundle(location, |opts| hints.add(opts))]))
     }
 
-    fn may_require_credentials(&self, data: JsonRef<'_>) -> bool {
-        super::declared_schemes(data).is_none_or(|schemes| !schemes.is_empty())
+    fn may_require_context(&self, data: JsonRef<'_>) -> bool {
+        let Some(document) = data.get("document").filter(|d| d.members().is_some()) else {
+            return true;
+        };
+        if super::declared_schemes(data).is_none_or(|schemes| !schemes.is_empty()) {
+            return true;
+        }
+        let base = data
+            .get("location")
+            .and_then(JsonRef::as_str)
+            .and_then(|location| reqwest::Url::parse(location).ok());
+        let root = std::cell::LazyCell::new(|| {
+            server_may_require_context(declared_servers(document), base.as_ref())
+        });
+        document
+            .get("paths")
+            .and_then(JsonRef::members)
+            .is_none_or(|mut paths| {
+                paths.any(|path| {
+                    let item = path.value;
+                    // A Path Item reference can declare another server list.
+                    if item.get("$ref").is_some() {
+                        return true;
+                    }
+                    let inherited = std::cell::LazyCell::new(|| {
+                        declared_servers(item)
+                            .map(|list| server_may_require_context(Some(list), base.as_ref()))
+                            .unwrap_or_else(|| *root)
+                    });
+                    METHODS.iter().filter_map(|name| item.get(name)).any(|op| {
+                        declared_servers(op)
+                            .map(|list| server_may_require_context(Some(list), base.as_ref()))
+                            .unwrap_or_else(|| *inherited)
+                    })
+                })
+            })
     }
 
     fn replacement_note(
@@ -157,6 +191,92 @@ impl DescriptionReader for Reader {
             data,
             warnings: notes,
         }))
+    }
+}
+
+const METHODS: [&str; 8] = [
+    "get", "put", "post", "delete", "options", "head", "patch", "trace",
+];
+
+/// An empty server list defers to the enclosing one during preflight.
+fn declared_servers(object: JsonRef<'_>) -> Option<JsonRef<'_>> {
+    object
+        .get("servers")
+        .filter(|s| s.elements().is_none_or(|items| items.len() != 0))
+}
+
+fn server_may_require_context(list: Option<JsonRef<'_>>, base: Option<&reqwest::Url>) -> bool {
+    let url = match list {
+        None => "/",
+        Some(list) => {
+            let Some(mut servers) = list.elements().filter(|servers| servers.len() == 1) else {
+                return true;
+            };
+            let Some(server) = servers.next() else {
+                return true;
+            };
+            let Some(url) = server.get("url").and_then(JsonRef::as_str) else {
+                return true;
+            };
+            // A fixed HTTP scheme and defaults for the variables let
+            // preflight elect this server without a base URL from the caller.
+            if url.contains(['{', '}']) {
+                return !(url.starts_with("https://") || url.starts_with("http://"))
+                    || url.split('{').skip(1).any(|part| {
+                        part.split_once('}').is_none_or(|(name, _)| {
+                            server
+                                .get("variables")
+                                .and_then(|vars| vars.get(name)?.get("default")?.as_str())
+                                .is_none()
+                        })
+                    });
+            }
+            url
+        }
+    };
+    reqwest::Url::parse(url)
+        .ok()
+        .or_else(|| base.and_then(|base| base.join(url).ok()))
+        .is_none_or(|url| !matches!(url.scheme(), "http" | "https"))
+}
+
+#[test]
+fn context_can_be_ruled_out_only_when_every_operation_has_a_server_and_no_schemes() {
+    use serde_json::json;
+    let one = json!([{"url":"https://kiln.example"}]);
+    let two = json!([{"url":"https://first.example"},{"url":"https://next.example"}]);
+    let template =
+        json!([{"url":"https://{region}.example","variables":{"region":{"enum":["one","two"]}}}]);
+    let with_default =
+        json!([{"url":"https://{region}.example","variables":{"region":{"default":"one"}}}]);
+    for (root, path, operation, location, expected) in [
+        (one.clone(), json!([]), json!([]), None, false),
+        (two.clone(), one.clone(), json!([]), None, false),
+        (one.clone(), two.clone(), json!([]), None, true),
+        (one.clone(), json!([]), two, None, true),
+        (one.clone(), json!([]), template, None, true),
+        (one, json!([]), with_default, None, false),
+        (json!([]), json!([]), json!([]), None, true),
+        (
+            json!([]),
+            json!([]),
+            json!([]),
+            Some("https://kiln.example/api.json"),
+            false,
+        ),
+    ] {
+        let mut data = json!({"document":{"openapi":"3.1.1","servers":root,
+            "paths":{"/read":{"servers":path,"get":{"servers":operation}}}}});
+        if let Some(location) = location {
+            data["location"] = json!(location);
+        }
+        let data = JsonValue::parse(data.to_string()).unwrap();
+        assert_eq!(
+            Reader.may_require_context(data.view()),
+            expected,
+            "{}",
+            data.text()
+        );
     }
 }
 
@@ -320,16 +440,24 @@ pub(super) fn embedded(data: JsonRef<'_>) -> Option<OpenApi> {
 }
 
 fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<String> {
-    let old_base = old.get("location").and_then(JsonRef::as_str);
-    let new_base = new.get("location").and_then(JsonRef::as_str);
+    let bases = (
+        old.get("location").and_then(JsonRef::as_str),
+        new.get("location").and_then(JsonRef::as_str),
+    );
+    if let Some(note) =
+        direct_server_change(old.get("document")?, new.get("document")?, bases, verb)
+    {
+        return note;
+    }
+
+    // Text entered directly as source data and Path Item references still
+    // need the client to read the description and resolve its operations.
     let before = embedded(old)?;
     let after = embedded(new)?;
     let operations = before
         .operations()
         .map(|op| ((op.path().to_owned(), op.method()), op))
         .collect::<HashMap<_, _>>();
-    // Compare effective choices on operations present in both descriptions.
-    // Adding or removing an operation does not change its peers' servers.
     for op in after.operations() {
         let Some(prior) = operations.get(&(op.path().to_owned(), op.method())) else {
             continue;
@@ -337,27 +465,142 @@ fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<Strin
         let (Ok(prior), Ok(now)) = (prior.servers(), op.servers()) else {
             continue;
         };
-        let effective = |server: &ServerDescription, base: Option<&str>| {
-            base.and_then(|base| reqwest::Url::parse(base).ok()?.join(&server.url).ok())
-                .map(|url| url.to_string())
-                .unwrap_or_else(|| server.url.clone())
+        fn choice(server: &ServerDescription) -> ServerChoice<'_> {
+            (&*server.url, server.variables.as_ref().map(|v| v.raw()))
+        }
+        let prior = prior.iter().map(choice).collect::<Vec<_>>();
+        let now = now.iter().map(choice).collect::<Vec<_>>();
+        if let Some(note) = server_choices_changed(&prior, &now, bases, verb) {
+            return Some(note);
+        }
+    }
+    let before = before.root().get("servers");
+    let after = after.root().get("servers");
+    let same = match (before, after) {
+        (None, None) => true,
+        (Some(a), Some(b)) => same_json(a.raw(), b.raw()),
+        _ => false,
+    };
+    (!same).then(|| format!("server declarations {verb}"))
+}
+
+/// Compare server lists directly in the already indexed source data when
+/// operations are written inline, in the client's authored path/method order.
+/// The outer option is absent when the client needs to resolve the paths.
+fn direct_server_change(
+    before: JsonRef<'_>,
+    after: JsonRef<'_>,
+    bases: (Option<&str>, Option<&str>),
+    verb: &str,
+) -> Option<Option<String>> {
+    let old_paths = before.get("paths")?;
+    let new_paths = after.get("paths")?;
+    if old_paths
+        .members()?
+        .chain(new_paths.members()?)
+        .any(|path| path.value.get("$ref").is_some())
+    {
+        return None;
+    }
+    let old_root = before.get("servers");
+    let new_root = after.get("servers");
+    let same_root = same_member(old_root, new_root);
+    // Compare only operations present in both descriptions.
+    for path in new_paths.members()? {
+        let Some(name) = path.name.as_str().filter(|name| name.starts_with('/')) else {
+            continue;
         };
-        let changed = |a: &ServerDescription, b: &ServerDescription| {
-            let a_variables = a.variables.as_ref().map(|v| v.raw());
-            let b_variables = b.variables.as_ref().map(|v| v.raw());
-            let same_variables = a_variables == b_variables
-                || match (a_variables, b_variables) {
-                    (Some(a), Some(b)) => same_json(a, b),
-                    _ => false,
-                };
-            effective(a, old_base) != effective(b, new_base) || !same_variables
+        let Some(old_item) = old_paths.get(name) else {
+            continue;
         };
-        if let ([a], [b]) = (prior.as_slice(), now.as_slice())
-            && changed(a, b)
-        {
-            let a = effective(a, old_base);
-            let b = effective(b, new_base);
-            if a != b && text::public_url(&a) != text::public_url(&b) {
+        let new_item = path.value;
+        let new_ops = new_item.members().into_iter().flatten();
+        let old_path_servers = old_item.get("servers");
+        let new_path_servers = new_item.get("servers");
+        for op in new_ops {
+            let Some(method) = op.name.as_str().filter(|name| METHODS.contains(name)) else {
+                continue;
+            };
+            let Some(prior) = old_item.get(method).filter(|op| op.members().is_some()) else {
+                continue;
+            };
+            if op.value.members().is_none() {
+                continue;
+            }
+            let old_servers = prior.get("servers").or(old_path_servers);
+            let new_servers = op.value.get("servers").or(new_path_servers);
+            if bases.0 == bases.1 && old_servers.is_none() && new_servers.is_none() && same_root {
+                continue;
+            }
+            let old_servers = old_servers.or(old_root);
+            let new_servers = new_servers.or(new_root);
+            if bases.0 == bases.1 && same_member(old_servers, new_servers) {
+                continue;
+            }
+            let (Some(prior), Some(now)) =
+                (server_choices(old_servers), server_choices(new_servers))
+            else {
+                continue;
+            };
+            if let Some(note) = server_choices_changed(&prior, &now, bases, verb) {
+                return Some(Some(note));
+            }
+        }
+    }
+    Some((!same_root).then(|| format!("server declarations {verb}")))
+}
+
+fn same_member(a: Option<JsonRef<'_>>, b: Option<JsonRef<'_>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.text() == b.text() || a.to_owned().semantic_eq(&b.to_owned()) == Some(true)
+        }
+        _ => false,
+    }
+}
+
+type ServerChoice<'a> = (&'a str, Option<&'a str>);
+
+fn server_choices(list: Option<JsonRef<'_>>) -> Option<Vec<ServerChoice<'_>>> {
+    if let Some(list) = list {
+        let choices = list
+            .elements()?
+            .map(|server| {
+                Some((
+                    server.get("url")?.as_str()?,
+                    server.get("variables").map(JsonRef::text),
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if !choices.is_empty() {
+            return Some(choices);
+        }
+    }
+    Some(vec![("/", None)])
+}
+
+fn server_choices_changed(
+    prior: &[ServerChoice<'_>],
+    now: &[ServerChoice<'_>],
+    (old_base, new_base): (Option<&str>, Option<&str>),
+    verb: &str,
+) -> Option<String> {
+    if prior.len() != now.len() {
+        return Some(format!("server choices {verb}"));
+    }
+    let effective = |url: &str, base: Option<&str>| {
+        base.and_then(|base| reqwest::Url::parse(base).ok()?.join(url).ok())
+            .map(|url| url.to_string())
+            .unwrap_or_else(|| url.to_owned())
+    };
+    for ((a, a_variables), (b, b_variables)) in prior.iter().zip(now) {
+        let a = effective(a, old_base);
+        let b = effective(b, new_base);
+        let same_variables = a_variables == b_variables
+            || matches!((a_variables, b_variables), (Some(a), Some(b)) if same_json(a, b));
+        if a != b || !same_variables {
+            if prior.len() == 1 && text::public_url(&a) != text::public_url(&b) {
                 return Some(format!(
                     "server {verb} from {} to {}",
                     text::public_url(&a),
@@ -366,15 +609,8 @@ fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<Strin
             }
             return Some(format!("server choices {verb}"));
         }
-        if prior.len() != now.len() || prior.iter().zip(&now).any(|(a, b)| changed(a, b)) {
-            return Some(format!("server choices {verb}"));
-        }
     }
-    match (before.root().get("servers"), after.root().get("servers")) {
-        (None, None) => None,
-        (Some(a), Some(b)) if same_json(a.raw(), b.raw()) => None,
-        _ => Some(format!("server declarations {verb}")),
-    }
+    None
 }
 
 fn same_json(a: &str, b: &str) -> bool {
@@ -676,8 +912,8 @@ fn relative_server(server: &ServerDescription) -> bool {
 /// hold, as the loader names them: operations that use them cannot be
 /// called until they can be resolved (OA31-021, OA31-023; Decision 5).
 #[derive(Default)]
-pub(super) struct References {
-    pub(super) files: BTreeSet<String>,
+struct References {
+    files: BTreeSet<String>,
     relative: bool,
     /// A reference outside path discovery, whose absence can limit a schema
     /// projection without making its operation uncallable.
@@ -685,7 +921,7 @@ pub(super) struct References {
 }
 
 impl References {
-    pub(super) fn from_data(data: JsonRef<'_>) -> Option<Self> {
+    fn from_data(data: JsonRef<'_>) -> Option<Self> {
         let description = embedded(data)?;
         Some(Self::read(&description))
     }
