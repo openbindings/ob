@@ -718,19 +718,20 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
     body(&mut upload, JSON, json!({"type":"object"}));
     let mut read = empty("read");
     read["parameters"] = json!([
-        {"in":"path","name":"id","required":true,"schema":{"type":"string"}},
-        {"in":"cookie","name":"ids","schema":{"type":"array","items":{"type":"string"}}}
+        {"in":"path","name":"id","required":true,"schema":{"type":"string"}}
     ]);
-    add(
-        &j,
-        &api(
-            "3.1.2",
-            &host.url,
-            json!({
-                "/items":{"post":upload}, "/items/{id}":{"get":read}
-            }),
-        ),
+    let mut spec = api(
+        "3.1.2",
+        &host.url,
+        json!({
+            "/items":{"post":upload},
+            "/items/{id}":{"parameters":[{"$ref":"#/components/parameters/ids"}],"get":read}
+        }),
     );
+    spec["components"]["parameters"]["ids"] = json!({
+        "in":"cookie","name":"ids","schema":{"type":"array","items":{"type":"string"}}
+    });
+    add(&j, &spec);
     for (op, input, location, rule) in [
         (
             "upload",
@@ -1123,6 +1124,7 @@ fn an_extra_input_member_names_the_constant_header() {
     let mut read = empty("read");
     read["parameters"] = json!([
         {"in":"header","name":"X-Api-Version","required":true,"schema":{"type":"string","enum":["2"]}},
+        {"in":"query","name":"Stamp","required":true,"schema":{"type":"string","enum":["v1"]}},
         {"in":"query","name":"q","schema":{"type":"string"}}
     ]);
     add(&j, &api("3.1.1", &host.url, json!({"/items":{"get":read}})));
@@ -1131,22 +1133,26 @@ fn an_extra_input_member_names_the_constant_header() {
         "2"
     );
     let explanation = r#"The binding sends the header parameter "X-Api-Version" as a constant. The operation's input leaves it out."#;
-    let report = call(
-        &j,
-        "read",
-        &["--input", r#"{"X-Api-Version":"2"}"#, "-Fjson"],
-        3,
-    );
-    report.says(&["nothing was sent"]);
-    let error: serde_json::Value =
-        serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
-    assert_eq!(
-        error["problems"][0]["location"]["pointer"],
-        "/X-Api-Version"
-    );
-    assert_eq!(error["problems"][0]["message"], explanation);
+    for name in ["X-Api-Version", "x-api-version", "X-API-VERSION"] {
+        let input = json!({(name):"2", "stamp":"typo"}).to_string();
+        let report = call(&j, "read", &["--input", &input, "-Fjson"], 3);
+        report.says(&["nothing was sent"]);
+        let error: serde_json::Value =
+            serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+        let problems = error["problems"].as_array().unwrap();
+        let message = |member: &str| {
+            problems
+                .iter()
+                .find(|p| p["location"]["pointer"] == format!("/{member}"))
+                .unwrap()["message"]
+                .as_str()
+                .unwrap()
+        };
+        assert_eq!(message(name), explanation);
+        assert!(!message("stamp").contains("as a constant"));
+    }
     host.expect(
-        Wire::new("GET", "/items", "*/*").field("x-api-version", "2"),
+        Wire::new("GET", "/items?Stamp=v1", "*/*").field("x-api-version", "2"),
         Reply::new(204, ""),
     );
     call(&j, "read", &["--input", "{}"], 0);

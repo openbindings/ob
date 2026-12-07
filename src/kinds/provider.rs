@@ -9,7 +9,14 @@ use openbindings_kind_description::{
     KindDescription, KindDescriptor, KindSummary, SourceChecker,
 };
 use openbindings_source_pull::{PullFailure, PullOutcome, PullRequest, SourcePuller};
-use std::{borrow::Cow, collections::BTreeMap, future::Future, io, pin::Pin, rc::Rc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    io,
+    pin::Pin,
+    rc::Rc,
+};
 
 // SDK roles have borrowed associated futures and cannot be made into trait
 // objects. Erase only the callables internally. The public boundary uses the
@@ -71,8 +78,9 @@ type Narrowed = Rc<
 type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
 type PublicChoice = fn(&str, JsonRef<'_>) -> Option<JsonValue>;
 type ContextWarnings = fn(&JsonValue) -> Vec<String>;
-type InputOmissions =
-    Rc<dyn Fn(&openbindings::Binding, &CancellationToken) -> BTreeMap<String, String>>;
+type InputOmissions = Rc<
+    dyn Fn(&openbindings::Binding, &BTreeSet<&str>, &CancellationToken) -> BTreeMap<String, String>,
+>;
 /// Why a delegate's operation cannot be called, None where it can.
 type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
 
@@ -808,11 +816,14 @@ impl Provider {
     pub fn input_omissions(
         &self,
         binding: &openbindings::Binding,
+        names: &BTreeSet<&str>,
         control: &CancellationToken,
     ) -> BTreeMap<String, String> {
         self.input_omissions
             .as_ref()
-            .map_or_else(BTreeMap::new, |omissions| omissions(binding, control))
+            .map_or_else(BTreeMap::new, |omissions| {
+                omissions(binding, names, control)
+            })
     }
 
     pub fn descriptor(

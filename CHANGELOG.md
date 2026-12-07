@@ -411,6 +411,8 @@ and is not kept.
 
 - Invoke suppresses the missing-context sending notice when the document has a stored record for an earlier version of the source entry.
 
+- Invoke explains constant OpenAPI headers with any ASCII casing. A misspelled input member absent from the selected operation’s parameters no longer triggers a full source pull when the operation can be inspected.
+
 - A prune refusal lists the missing description files and gives the command to add the bundle.
   Both the check and the refusal include `--keep-context` when the replacement can carry stored context.
 

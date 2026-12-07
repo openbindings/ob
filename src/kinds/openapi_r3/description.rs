@@ -309,7 +309,7 @@ fn parse(
     builder.build(entry)
 }
 
-fn embedded(data: JsonRef<'_>) -> Option<OpenApi> {
+pub(super) fn embedded(data: JsonRef<'_>) -> Option<OpenApi> {
     let document = data.get("document")?;
     let location = data.get("location").and_then(JsonRef::as_str);
     let bytes = document

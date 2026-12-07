@@ -1333,18 +1333,31 @@ impl Call<'_> {
         let crate::values::Outcome::Fails { problems, .. } = outcome else {
             return;
         };
-        let mut omitted = None;
-        for problem in problems {
-            if problem.keyword == "additionalProperties"
-                && let Some(pointer) = problem.pointer.as_str()
-                && let Some(name) = pointer.strip_prefix('/').filter(|name| !name.contains('/'))
-            {
-                let name = name.replace("~1", "/").replace("~0", "~");
-                let names = omitted
-                    .get_or_insert_with(|| self.provider.input_omissions(&self.binding, control));
-                if let Some(explanation) = names.get(&name) {
-                    problem.message.clone_from(explanation);
+        let extras: Vec<_> = problems
+            .iter_mut()
+            .filter_map(|problem| {
+                if problem.keyword != "additionalProperties" {
+                    return None;
                 }
+                let name = problem.pointer.as_str()?.strip_prefix('/')?;
+                (!name.contains('/')).then(|| {
+                    (
+                        name.replace("~1", "/").replace("~0", "~"),
+                        &mut problem.message,
+                    )
+                })
+            })
+            .collect();
+        if extras.is_empty() {
+            return;
+        }
+        let names = extras.iter().map(|(name, _)| name.as_str()).collect();
+        let omitted = self
+            .provider
+            .input_omissions(&self.binding, &names, control);
+        for (name, message) in extras {
+            if let Some(explanation) = omitted.get(&name) {
+                message.clone_from(explanation);
             }
         }
     }
