@@ -1,7 +1,7 @@
-use super::qualified;
+use super::{qualified, response::RedirectLocation};
 use crate::kinds::{CallEnd, CallHints, Content, Exchange, Explanation, Response};
 use openbindings_openapi::{
-    Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, RefusalClass, Transport,
+    Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, Transport, diagnostics::Code,
 };
 use serde_json::{Map, json};
 use std::error::Error;
@@ -99,6 +99,9 @@ pub(super) fn explain<T: Transport>(
             explain_scope(&mut explanation, &exchange, error.is_none());
             if error.is_some() {
                 explain_authentication(&mut explanation, &exchange);
+                if explanation.request_rejected {
+                    explanation.details.extend(exchange.content());
+                }
             }
             explanation
         }
@@ -319,7 +322,6 @@ fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) 
     if explanation.rejected.is_none() {
         explanation.details.splice(0..0, exchange.said());
     }
-    explanation.details.extend(exchange.content());
 }
 
 fn explain_authentication(explanation: &mut Explanation, exchange: &Exchange) {
@@ -431,8 +433,22 @@ fn describe(
         }
         if let Some(hints) = hints {
             match code {
-                _ if refusal.class() == Some(RefusalClass::Unusable) => {
-                    explanation.hints.push(hints.check_source())
+                "target-absent"
+                | "member-map-unusable"
+                | "media-unmatched"
+                | "part-media-unmatched"
+                | "response-media-unmatched"
+                | "location-document-unusable" => explanation.hints.push(hints.check_source()),
+                "security-unusable" => {
+                    let base = hints
+                        .context()
+                        .and_then(|ctx| ctx.get("server")?.get("baseUrl")?.as_str());
+                    if base
+                        .and_then(|s| url::Url::parse(s).ok())
+                        .is_some_and(|url| url.scheme() == "http")
+                    {
+                        explanation.hints.push("if the operation needs a bearer token, set server.baseUrl in context to the service's HTTPS base URL".into());
+                    }
                 }
                 "document-retrieval-unimplemented" => {
                     if let (Some(command), Some(location)) =
@@ -453,10 +469,10 @@ fn describe(
             explanation.details.push(format!("limit: {limit}"));
         }
     }
-    if let Some(cause) = diagnostic
+    let client_cause = diagnostic
         .source()
-        .and_then(|e| e.downcast_ref::<Diagnostic>())
-    {
+        .and_then(|e| e.downcast_ref::<Diagnostic>());
+    if let Some(cause) = client_cause {
         let code = format!("{:?}", cause.code());
         // The adapter words the client's code and structured reason for a
         // person, without raw host data.
@@ -491,14 +507,24 @@ fn describe(
         }
         fields.insert("status".into(), response.status().into());
         fields.insert("origin".into(), response.origin().into());
-        // The pinned adapter ends a stopped redirect's diagnostic with its rule,
-        // including when Location has no origin that can be displayed.
-        if message.ends_with("(OA31-115).") {
-            explanation.hints.push("if the publisher confirms the service moved there, refresh the source or set server.baseUrl to its new base URL. Credentials in context are specific to that origin".into());
-        } else if message.ends_with("(OA31-113).") {
-            explanation
-                .hints
-                .push("the service needs to correct the redirect it sent".into());
+        let facts = Exchange::response_facts();
+        match (
+            client_cause.map(Diagnostic::code),
+            facts.redirect_location,
+            response.redirect_origin(),
+        ) {
+            // The client rejected the grant, or the adapter stopped a sendable
+            // Location after leaving the granted origin (OA31-115).
+            (Some(Code::CredentialOrigin), _, _)
+            | (None, Some(RedirectLocation::Sendable), Some(_)) => {
+                explanation.hints.push("if the publisher confirms the service moved there, refresh the source or set server.baseUrl to its new base URL. Credentials in context are specific to that origin".into());
+            }
+            (None, Some(RedirectLocation::Unusable), _) => {
+                explanation
+                    .hints
+                    .push("the service needs to correct the redirect it sent".into());
+            }
+            _ => {}
         }
         if let Some(origin) = response.redirect_origin() {
             fields.insert("redirectOrigin".into(), origin.into());
@@ -514,7 +540,7 @@ fn describe(
                 }
             }
             if let Some(content) = &d.content {
-                if let Some(media) = Exchange::response_facts().media_type {
+                if let Some(media) = facts.media_type {
                     fields.insert("mediaType".into(), media.into());
                 }
                 if let Content::Text(shown) = content {

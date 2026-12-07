@@ -309,7 +309,7 @@ fn parse(
     builder.build(entry)
 }
 
-fn embedded(data: JsonRef<'_>) -> Option<OpenApi> {
+pub(super) fn embedded(data: JsonRef<'_>) -> Option<OpenApi> {
     let document = data.get("document")?;
     let location = data.get("location").and_then(JsonRef::as_str);
     let bytes = document
@@ -472,19 +472,17 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         _ => "it is not an OpenAPI description ob can read".into(),
     };
     let error = Error::usage(format!("cannot read {what}: {}{why}", at(diagnostic, read)));
-    if matches!(
-        diagnostic.reason(),
+    match diagnostic.reason() {
         Some(DiagnosticReason::Limit {
-            kind: LimitKind::Nodes
-                | LimitKind::Depth
-                | LimitKind::DocumentBytes
-                | LimitKind::NormalizedBytes,
+            kind: LimitKind::Depth,
             ..
-        })
-    ) {
-        description_limit(error)
-    } else {
-        error
+        }) => error
+            .hint("reduce the nesting in the description. ob help openapi gives the depth limit"),
+        Some(DiagnosticReason::Limit {
+            kind: LimitKind::Nodes | LimitKind::DocumentBytes | LimitKind::NormalizedBytes,
+            ..
+        }) => description_limit(error),
+        _ => error,
     }
 }
 

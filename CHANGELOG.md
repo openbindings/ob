@@ -401,6 +401,18 @@ and is not kept.
 
 - Description ingestion gives the YAML parser’s cause for empty input, an under-indented quoted continuation, and other reported syntax errors.
 
+- After a redirect, OpenAPI transport failures and deadlines give repeat advice for the original operation. The diagnostic still identifies the last request.
+
+- OpenAPI binding refusals point to a source check when it can explain the problem. A security refusal at a caller-supplied HTTP base URL gives HTTPS advice for bearer tokens.
+
+- OpenAPI description depth refusals point to the 128-level limit in `ob help openapi` and suggest reducing nesting.
+
+- On a 401 context challenge, invoke shows WWW-Authenticate fields before the response content.
+
+- Before an unsafe OpenAPI call, invoke names the description's server and explains when stored context belongs to an earlier version of the source entry.
+
+- Invoke explains constant OpenAPI headers with any ASCII casing. A misspelled input member absent from the selected operation’s parameters no longer triggers a full source pull when the operation can be inspected.
+
 - A prune refusal lists the missing description files and gives the command to add the bundle.
   Both the check and the refusal include `--keep-context` when the replacement can carry stored context.
 

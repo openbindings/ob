@@ -759,7 +759,10 @@ async fn execute(
             context.as_ref().map(|ctx| ctx.value().value().clone()),
             async {
                 if context.is_none() && opts.context.is_none() && call.stored.get().is_none() {
-                    kinds::Exchange::unconfigured_source(call.binding.source_key());
+                    kinds::Exchange::unconfigured_source(
+                        call.binding.source_key(),
+                        call.other_entry.get(),
+                    );
                 }
                 let advice = Advice {
                     call,
@@ -1326,21 +1329,34 @@ impl Call<'_> {
         outcome: &mut crate::values::Outcome,
         control: &CancellationToken,
     ) {
-        let crate::values::Outcome::Fails(problems) = outcome else {
+        let crate::values::Outcome::Fails { problems, .. } = outcome else {
             return;
         };
-        let mut omitted = None;
-        for problem in problems {
-            if problem.keyword == "additionalProperties"
-                && let Some(pointer) = problem.pointer.as_str()
-                && let Some(name) = pointer.strip_prefix('/').filter(|name| !name.contains('/'))
-            {
-                let name = name.replace("~1", "/").replace("~0", "~");
-                let names = omitted
-                    .get_or_insert_with(|| self.provider.input_omissions(&self.binding, control));
-                if let Some(explanation) = names.get(&name) {
-                    problem.message.clone_from(explanation);
+        let extras: Vec<_> = problems
+            .iter_mut()
+            .filter_map(|problem| {
+                if problem.keyword != "additionalProperties" {
+                    return None;
                 }
+                let name = problem.pointer.as_str()?.strip_prefix('/')?;
+                (!name.contains('/')).then(|| {
+                    (
+                        name.replace("~1", "/").replace("~0", "~"),
+                        &mut problem.message,
+                    )
+                })
+            })
+            .collect();
+        if extras.is_empty() {
+            return;
+        }
+        let names = extras.iter().map(|(name, _)| name.as_str()).collect();
+        let omitted = self
+            .provider
+            .input_omissions(&self.binding, &names, control);
+        for (name, message) in extras {
+            if let Some(explanation) = omitted.get(&name) {
+                message.clone_from(explanation);
             }
         }
     }
@@ -2714,15 +2730,6 @@ fn invalid_value(
         ),
         ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
     };
-    if matches!(
-        failure.evidence(),
-        ValidationEvidence::Evaluation(openbindings::ValueOutcome::Fails {
-            problems_complete: false,
-            ..
-        })
-    ) {
-        error.report.problems_complete = Some(false);
-    }
     if failure.direction() == Direction::Input {
         advice
             .call
@@ -2732,11 +2739,11 @@ fn invalid_value(
     match failure.direction() {
         Direction::Input => error.details = listed_input(opts, op, details),
         Direction::Output => {
-            if let ValidationEvidence::Evaluation(openbindings::ValueOutcome::Fails {
-                problems_complete: false,
-                problems,
-                ..
-            }) = failure.evidence()
+            if error.report.problems_complete == Some(false)
+                && let ValidationEvidence::Evaluation(openbindings::ValueOutcome::Fails {
+                    problems,
+                    ..
+                }) = failure.evidence()
             {
                 // The SDK reports incomplete evidence for other reasons too.
                 let message = if explanation_size(problems) >= SDK_EXPLANATION_PROBLEM_LIMIT {
@@ -2802,7 +2809,8 @@ mod tests {
         runtime().ok().unwrap().block_on(INVOKE_DEADLINE.scope(
             deadline.clone(),
             deadline.dispatches.observe(async {
-                let sent = kinds::dispatch_started("fixture", "write", "/value", "", false, None);
+                let request = kinds::MaskedRequest { full: "write value".into(), preview: None };
+                let sent = kinds::dispatch_started("fixture", &request, false, None);
                 sent(true);
                 let error = lock_time_left().unwrap_err();
                 assert_eq!(error.code, "ERR_CONTEXT_LOCKED");

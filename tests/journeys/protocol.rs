@@ -153,12 +153,16 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             .field("Content-Type", JSON)
     };
     host.expect(anonymous(), challenged());
-    call(&j, "anonymous", &[], 3).says(&[
+    let challenge = call(&j, "anonymous", &[], 3);
+    challenge.says(&[
         "anonymous.kiln needs more context for kiln: The request was not authorized",
         "status 401",
         "WWW-Authenticate",
         "sign in",
     ]);
+    assert!(
+        challenge.err.find("WWW-Authenticate:").unwrap() < challenge.err.find("content:").unwrap()
+    );
     host.expect(anonymous(), challenged());
     let response = call(&j, "anonymous", &["-Fjson"], 3);
     let report: serde_json::Value =
@@ -570,6 +574,26 @@ fn repeat_advice_follows_the_request_method() {
             }
         }
     }
+    for (reply, args) in [
+        (Reply::new(200, "x").advertised_length(12), vec!["-Fjson"]),
+        (
+            Reply::new(204, "").delayed(Duration::from_secs(2)),
+            vec!["-Fjson", "--timeout", "1s"],
+        ),
+    ] {
+        host.expect(
+            Wire::new("POST", "/post", "*/*"),
+            Reply::new(303, "").field("Location", "/done"),
+        );
+        host.expect(Wire::new("GET", "/done", "*/*"), reply);
+        let result = call(&j, "post", &args, 1);
+        let report: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["diagnostic"]["request"], "GET /done");
+        assert_eq!(report["mayHaveTakenEffect"], true);
+        result.says(&["Check the service's state before sending it again"]);
+        assert!(!result.err.contains("asked for no change"));
+    }
     j.finish();
 }
 
@@ -610,6 +634,19 @@ fn a_withheld_output_discloses_the_explanation_cap() {
     );
     assert_eq!(problems[1]["alternatives"][1]["index"], 1);
     assert_eq!(problems[2]["alternatives"][0]["index"], 1);
+    doc["operations"]["values"]["input"] = strings.clone();
+    j.file(DOC, doc.to_string());
+    for (count, complete) in [(100, true), (101, false)] {
+        let input = json!(vec![1; count]).to_string();
+        let result = call(&j, "values", &["--input", &input, "-Fjson"], 3);
+        let error: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(error["value"]["side"], "input");
+        assert_eq!(
+            error.get("problemsComplete").and_then(|v| v.as_bool()),
+            (!complete).then_some(false)
+        );
+    }
     doc["operations"]["values"]
         .as_object_mut()
         .unwrap()
@@ -681,19 +718,20 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
     body(&mut upload, JSON, json!({"type":"object"}));
     let mut read = empty("read");
     read["parameters"] = json!([
-        {"in":"path","name":"id","required":true,"schema":{"type":"string"}},
-        {"in":"cookie","name":"ids","schema":{"type":"array","items":{"type":"string"}}}
+        {"in":"path","name":"id","required":true,"schema":{"type":"string"}}
     ]);
-    add(
-        &j,
-        &api(
-            "3.1.2",
-            &host.url,
-            json!({
-                "/items":{"post":upload}, "/items/{id}":{"get":read}
-            }),
-        ),
+    let mut spec = api(
+        "3.1.2",
+        &host.url,
+        json!({
+            "/items":{"post":upload},
+            "/items/{id}":{"parameters":[{"$ref":"#/components/parameters/ids"}],"get":read}
+        }),
     );
+    spec["components"]["parameters"]["ids"] = json!({
+        "in":"cookie","name":"ids","schema":{"type":"array","items":{"type":"string"}}
+    });
+    add(&j, &spec);
     for (op, input, location, rule) in [
         (
             "upload",
@@ -1086,6 +1124,7 @@ fn an_extra_input_member_names_the_constant_header() {
     let mut read = empty("read");
     read["parameters"] = json!([
         {"in":"header","name":"X-Api-Version","required":true,"schema":{"type":"string","enum":["2"]}},
+        {"in":"query","name":"Stamp","required":true,"schema":{"type":"string","enum":["v1"]}},
         {"in":"query","name":"q","schema":{"type":"string"}}
     ]);
     add(&j, &api("3.1.1", &host.url, json!({"/items":{"get":read}})));
@@ -1094,22 +1133,26 @@ fn an_extra_input_member_names_the_constant_header() {
         "2"
     );
     let explanation = r#"The binding sends the header parameter "X-Api-Version" as a constant. The operation's input leaves it out."#;
-    let report = call(
-        &j,
-        "read",
-        &["--input", r#"{"X-Api-Version":"2"}"#, "-Fjson"],
-        3,
-    );
-    report.says(&["nothing was sent"]);
-    let error: serde_json::Value =
-        serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
-    assert_eq!(
-        error["problems"][0]["location"]["pointer"],
-        "/X-Api-Version"
-    );
-    assert_eq!(error["problems"][0]["message"], explanation);
+    for name in ["X-Api-Version", "x-api-version", "X-API-VERSION"] {
+        let input = json!({(name):"2", "stamp":"typo"}).to_string();
+        let report = call(&j, "read", &["--input", &input, "-Fjson"], 3);
+        report.says(&["nothing was sent"]);
+        let error: serde_json::Value =
+            serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+        let problems = error["problems"].as_array().unwrap();
+        let message = |member: &str| {
+            problems
+                .iter()
+                .find(|p| p["location"]["pointer"] == format!("/{member}"))
+                .unwrap()["message"]
+                .as_str()
+                .unwrap()
+        };
+        assert_eq!(message(name), explanation);
+        assert!(!message("stamp").contains("as a constant"));
+    }
     host.expect(
-        Wire::new("GET", "/items", "*/*").field("x-api-version", "2"),
+        Wire::new("GET", "/items?Stamp=v1", "*/*").field("x-api-version", "2"),
         Reply::new(204, ""),
     );
     call(&j, "read", &["--input", "{}"], 0);

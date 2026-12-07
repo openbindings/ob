@@ -67,9 +67,7 @@ impl Dispatches {
 /// when it returns, so an interrupted attempt counts as possibly sent.
 pub fn dispatch_started(
     origin: &str,
-    method: &str,
-    path: &str,
-    credentials: &str,
+    request: &MaskedRequest,
     safe: bool,
     repeat_hint: Option<&'static str>,
 ) -> impl FnOnce(bool) + use<> {
@@ -78,10 +76,9 @@ pub fn dispatch_started(
         state.count.set(state.count.get() + 1);
         state.effects.set(state.effects.get() + usize::from(!safe));
         state.last_may_have_taken_effect.set(!safe);
-        let request = Exchange::masked_request(method, path, credentials);
         state.in_flight.replace(Some(InFlight {
             origin: origin.to_owned(),
-            request,
+            request: request.clone(),
             repeat_hint,
         }));
     }
@@ -123,7 +120,7 @@ struct Record {
     /// The context the call carried, which a request's credentials came
     /// from ([Carried::context]). Never part of the [Exchange] ob reads.
     held: RefCell<Option<JsonValue>>,
-    unconfigured_source: RefCell<Option<String>>,
+    unconfigured_source: RefCell<Option<UnconfiguredSource>>,
     credential_location: Cell<&'static str>,
     /// What the call's requests carried as credentials beyond what the
     /// context held, such as a header's whole value. Never part of the
@@ -133,6 +130,11 @@ struct Record {
     /// parameter, which a response can echo as it echoes a credential.
     /// Never part of the [Exchange] ob reads.
     sent: RefCell<Vec<String>>,
+}
+
+pub(super) struct UnconfiguredSource {
+    pub key: String,
+    pub stored_for_other_entry: bool,
 }
 
 impl Record {
@@ -341,48 +343,13 @@ pub struct Response<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaskedRequest {
     pub full: String,
-    preview: Option<String>,
+    pub preview: Option<String>,
 }
 
 impl MaskedRequest {
     pub fn line(&self) -> &str {
         self.preview.as_deref().unwrap_or(&self.full)
     }
-}
-
-/// Keep complete pairs up to the text limit. If masking covered any
-/// delimiter, omit the query and count its pairs from the original URL.
-fn query_preview(masked: &str, target: &str, forms: &[String]) -> Option<String> {
-    const QUERY_SHOWN: usize = 256;
-    let (path, query) = target.split_once('?')?;
-    let prefix = Shown::of(target.as_bytes(), forms, path.len()).expect("a URL is UTF-8");
-    let suffix = &masked[prefix.text.len()..];
-    let pairs = query.split('&').count();
-    let visible = suffix
-        .strip_prefix('?')
-        .filter(|query| query.split('&').count() == pairs);
-    let (preview, left) = match visible {
-        Some(query) if query.len() <= QUERY_SHOWN => return None,
-        Some(query) => {
-            let end = query.as_bytes()[..=QUERY_SHOWN]
-                .iter()
-                .rposition(|&byte| byte == b'&');
-            match end {
-                Some(end) => (
-                    format!("?{}&", &query[..end]),
-                    query[end + 1..].split('&').count(),
-                ),
-                None => ("?".into(), pairs),
-            }
-        }
-        None if suffix.len() <= QUERY_SHOWN => return None,
-        None => (String::new(), pairs),
-    };
-    let noun = if left == 1 { "pair" } else { "pairs" };
-    Some(format!(
-        "{}{preview}... ({left} query {noun} omitted)",
-        prefix.text
-    ))
 }
 
 impl Exchange {
@@ -416,14 +383,17 @@ impl Exchange {
         )
     }
 
-    /// Name the source for the first request of this attempt when the caller
-    /// has neither stored nor supplied context for it.
-    pub fn unconfigured_source(source: &str) {
-        let _ =
-            CURRENT.try_with(|record| record.unconfigured_source.replace(Some(source.to_owned())));
+    /// Record why the first request of this attempt has no context for its source.
+    pub fn unconfigured_source(source: &str, stored_for_other_entry: bool) {
+        let _ = CURRENT.try_with(|record| {
+            record.unconfigured_source.replace(Some(UnconfiguredSource {
+                key: source.to_owned(),
+                stored_for_other_entry,
+            }))
+        });
     }
 
-    pub fn take_unconfigured_source() -> Option<String> {
+    pub(super) fn take_unconfigured_source() -> Option<UnconfiguredSource> {
         CURRENT
             .try_with(|record| record.unconfigured_source.take())
             .ok()
@@ -624,25 +594,21 @@ impl Exchange {
         let _ = CURRENT.try_with(|r| r.response.replace(facts));
     }
 
-    pub fn record_request(hop: Hop, method: &str, path: &str, credentials: &str) {
-        let sent = hop.dispatched || hop.status.is_some();
-        let request = sent.then(|| Self::masked_request(method, path, credentials));
-        Self::record(hop);
+    pub fn record_request(hop: Hop, request: MaskedRequest) {
         CURRENT.with(|record| {
-            record.exchange.borrow_mut().request = request;
+            let mut exchange = record.exchange.borrow_mut();
+            exchange.request = (hop.dispatched || hop.status.is_some()).then_some(request);
+            exchange.hops.push(hop);
         });
     }
 
-    fn masked_request(method: &str, path: &str, credentials: &str) -> MaskedRequest {
+    /// Mask prefixes with the same forms as the full request, including
+    /// values the transport recorded for this hop.
+    pub fn request_mask<'a>(text: &'a str, credentials: &str) -> impl Fn(usize) -> Shown + use<'a> {
         let forms = CURRENT
             .try_with(|record| record.mask_forms(Some(credentials)))
             .unwrap_or_default();
-        let shown = Shown::of(path.as_bytes(), &forms, path.len()).expect("a URL is UTF-8");
-        MaskedRequest {
-            full: format!("{method} {}", shown.line()),
-            preview: query_preview(&shown.text, path, &forms)
-                .map(|line| format!("{method} {line}")),
-        }
+        move |limit| Shown::of(text.as_bytes(), &forms, limit).expect("a string is UTF-8")
     }
 
     pub fn status_line(&self, message: String) -> String {
@@ -800,17 +766,17 @@ mod tests {
         let dispatches = Dispatches::default();
         dispatches
             .observe(async {
-                let start =
-                    || dispatch_started("https://service.test", "POST", "/items", "", false, None);
+                let request = MaskedRequest {
+                    full: "write items".into(),
+                    preview: None,
+                };
+                let start = || dispatch_started("service", &request, false, None);
                 let finish = start();
                 assert_eq!(
                     dispatches.in_flight(),
                     Some(InFlight {
-                        origin: "https://service.test".into(),
-                        request: MaskedRequest {
-                            full: "POST /items".into(),
-                            preview: None
-                        },
+                        origin: "service".into(),
+                        request: request.clone(),
                         repeat_hint: None,
                     })
                 );
@@ -825,8 +791,7 @@ mod tests {
                 assert!(!dispatches.may_have_taken_effect());
 
                 start()(true);
-                let safe =
-                    dispatch_started("https://service.test", "GET", "/items", "", true, None);
+                let safe = dispatch_started("service", &request, true, None);
                 assert!(dispatches.any());
                 assert!(dispatches.may_have_taken_effect());
                 safe(true);
@@ -834,22 +799,6 @@ mod tests {
                 assert!(dispatches.may_have_taken_effect());
             })
             .await;
-    }
-
-    #[tokio::test]
-    async fn the_query_bound_counts_pairs_even_when_delimiters_are_masked() {
-        let value = "x".repeat(300);
-        let target = format!("/items?one={value}&two=value");
-        Exchange::observe(false, async {
-            Exchange::withhold(["?".into(), "&".into()]);
-            let request = Exchange::masked_request("GET", &target, "");
-            assert_eq!(
-                request.full,
-                format!("GET /items<masked>one={value}<masked>two=value")
-            );
-            assert_eq!(request.line(), "GET /items... (2 query pairs omitted)");
-        })
-        .await;
     }
 
     #[tokio::test]

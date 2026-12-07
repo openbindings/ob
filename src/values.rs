@@ -302,7 +302,10 @@ fn read_more(
 /// One value's result, in the words of the page.
 pub(crate) enum Outcome {
     Satisfies,
-    Fails(Vec<Problem>),
+    Fails {
+        problems: Vec<Problem>,
+        complete: bool,
+    },
     Undefined {
         code: String,
         message: String,
@@ -321,7 +324,7 @@ impl Outcome {
     pub(crate) fn word(&self) -> &'static str {
         match self {
             Self::Satisfies => "satisfies",
-            Self::Fails(_) => "fails",
+            Self::Fails { .. } => "fails",
             Self::Undefined { .. } => "undefined",
             Self::NoVerdict { .. } => "no-verdict",
             Self::NoSchema => "no-schema",
@@ -539,7 +542,10 @@ pub(crate) fn judged_with(
                 // Keep the remaining alternatives grouped in their ranked order.
                 _ => a.secondary.cmp(&b.secondary),
             });
-            Outcome::Fails(problems)
+            Outcome::Fails {
+                problems,
+                complete: *problems_complete,
+            }
         }
         ValueOutcome::Undefined { detail } => undefined(detail.clone()),
         ValueOutcome::NoVerdict { detail } => no_verdict(detail, document),
@@ -844,7 +850,7 @@ fn scalar_in_place_of(problem: &ValueProblem, at: JsonRef<'_>) -> Option<&'stati
 /// F18): the option again, with a placeholder for that value. The value
 /// typed is never repeated, since a value can be a secret.
 pub(crate) fn scalar_hint(outcome: &Outcome, side: &str, operation: &str) -> Option<String> {
-    let Outcome::Fails(problems) = outcome else {
+    let Outcome::Fails { problems, .. } = outcome else {
         return None;
     };
     let [only] = problems.as_slice() else {
@@ -1196,7 +1202,7 @@ mod tests {
         let side = Side::input(&document.operations()[0]);
         let value = JsonValue::parse(value).unwrap();
         let words = |outcome| match outcome {
-            Outcome::Fails(problems) => problems.into_iter().map(|p| p.message).collect(),
+            Outcome::Fails { problems, .. } => problems.into_iter().map(|p| p.message).collect(),
             _ => panic!("the value fails"),
         };
         let Some(Ok(prepared)) = &side.0 else {
@@ -1227,7 +1233,7 @@ mod tests {
             panic!("prepared")
         };
         let pointers = |outcome| match outcome {
-            Outcome::Fails(problems) => problems
+            Outcome::Fails { problems, .. } => problems
                 .into_iter()
                 .map(|p: Problem| crate::text::at(&p.pointer))
                 .collect::<Vec<_>>(),
@@ -1362,7 +1368,7 @@ mod tests {
             let document = loaded.validation.conformant().expect("conformant");
             let side = Side::input(&document.operations()[0]);
             let value = JsonValue::parse(value).unwrap();
-            let Outcome::Fails(problems) = side.check(&value, &document) else {
+            let Outcome::Fails { problems, .. } = side.check(&value, &document) else {
                 panic!("{schema} fails");
             };
             let labels: Vec<_> = problems
@@ -1550,7 +1556,7 @@ mod tests {
         let side = Side::output(&document.operations()[0]);
         let value = JsonValue::parse(value).unwrap();
         let lines = |outcome| match outcome {
-            Outcome::Fails(problems) => problems.iter().map(|p| p.line(None)).collect(),
+            Outcome::Fails { problems, .. } => problems.iter().map(|p| p.line(None)).collect(),
             _ => panic!("the value fails"),
         };
         let Some(Ok(prepared)) = &side.0 else {

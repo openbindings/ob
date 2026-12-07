@@ -20,6 +20,19 @@ fn admission_hints_distinguish_the_description_from_its_obi() {
         "operations you need with their references and components",
     ]);
     j.file(
+        "deep.json",
+        format!(
+            r#"{{"openapi":"3.1.0","x-deep":{}0{}}}"#,
+            "[".repeat(130),
+            "]".repeat(130)
+        ),
+    );
+    let deep = j.run(&["source", "add", DOC, "deep", "--from", "deep.json"], 2);
+    deep.says(&["128 levels deep", "reduce the nesting", "ob help openapi"]);
+    assert!(!deep.err.contains("ob help documents"));
+    assert!(!deep.err.contains("extract the operations"));
+    j.run(&["help", "openapi"], 0).says(&["128 levels deep"]);
+    j.file(
         DOC,
         format!(r#"{{"openbindings":"0.2.0","x-nodes":[{nodes}0]}}"#),
     );

@@ -1,5 +1,7 @@
 use crate::{
-    kinds::{Bound, CONNECT_FAILED, Carried, Exchange, Hop, credential_parts},
+    kinds::{
+        Bound, CONNECT_FAILED, Carried, Exchange, Hop, MaskedRequest, Shown, credential_parts,
+    },
     network::{
         self,
         proxy::{self, Route},
@@ -145,6 +147,8 @@ impl Native {
             Some(failure) => Err(failure),
             None => route.and_then(|route| self.client(route, limits, builder)),
         };
+        let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
+        let masked = masked_request(request.method().as_str(), path);
         let started = std::time::Instant::now();
         let (outcome, dispatched) = match client {
             Ok(client) => {
@@ -154,14 +158,11 @@ impl Native {
                     // Proceed with the call even when the diagnostic stream has closed.
                     let _ = writeln!(crate::output::stderr(), "{line}");
                 }
-                let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
                 let dispatched = crate::kinds::dispatch_started(
                     &origin,
-                    method.as_str(),
-                    path,
-                    CREDENTIALS,
+                    &masked,
                     crate::kinds::safe_openapi_method(method.as_str()),
-                    Some(crate::kinds::openapi_repeat_hint(method.as_str())),
+                    Some(crate::kinds::openapi_repeat_hint(&request)),
                 );
                 let outcome = advanced::execute(&client, &request, cancellation).await;
                 (outcome, Some(dispatched))
@@ -173,7 +174,7 @@ impl Native {
         if let Some(dispatched) = dispatched {
             dispatched(hop.dispatched || hop.status.is_some());
         }
-        record_request(&request, &url, hop, &outcome);
+        record_request(&request, masked, hop, &outcome);
         outcome
     }
 }
@@ -198,10 +199,53 @@ impl Transport for Native {
 /// string under it is one, keyed by origin and scheme.
 const CREDENTIALS: &str = "/credentials";
 
-fn record_request(request: &PreparedRequest, url: &Url, hop: Hop, outcome: &Outcome) {
-    let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
-    Exchange::record_request(hop, request.method().as_str(), path, CREDENTIALS);
+fn record_request(request: &PreparedRequest, masked: MaskedRequest, hop: Hop, outcome: &Outcome) {
+    Exchange::record_request(hop, masked);
     crate::kinds::observe_openapi_response(request, outcome);
+}
+
+fn masked_request(method: &str, path: &str) -> MaskedRequest {
+    let mask = Exchange::request_mask(path, CREDENTIALS);
+    let shown = mask(path.len());
+    MaskedRequest {
+        full: format!("{method} {}", shown.line()),
+        preview: query_preview(&shown.text, path, mask).map(|line| format!("{method} {line}")),
+    }
+}
+
+/// Keep complete pairs up to the text limit. If masking covered any
+/// delimiter, omit the query and count its pairs from the original URL.
+fn query_preview(masked: &str, target: &str, mask: impl Fn(usize) -> Shown) -> Option<String> {
+    const QUERY_SHOWN: usize = 256;
+    let (path, query) = target.split_once('?')?;
+    let prefix = mask(path.len());
+    let suffix = &masked[prefix.text.len()..];
+    let pairs = query.split('&').count();
+    let visible = suffix
+        .strip_prefix('?')
+        .filter(|query| query.split('&').count() == pairs);
+    let (preview, left) = match visible {
+        Some(query) if query.len() <= QUERY_SHOWN => return None,
+        Some(query) => {
+            let end = query.as_bytes()[..=QUERY_SHOWN]
+                .iter()
+                .rposition(|&byte| byte == b'&');
+            match end {
+                Some(end) => (
+                    format!("?{}&", &query[..end]),
+                    query[end + 1..].split('&').count(),
+                ),
+                None => ("?".into(), pairs),
+            }
+        }
+        None if suffix.len() <= QUERY_SHOWN => return None,
+        None => (String::new(), pairs),
+    };
+    let noun = if left == 1 { "pair" } else { "pairs" };
+    Some(format!(
+        "{}{preview}... ({left} query {noun} omitted)",
+        prefix.text
+    ))
 }
 
 /// Note what a request carries that no diagnostics ob shows may repeat:
@@ -381,6 +425,22 @@ mod tests {
         },
     };
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn the_query_bound_counts_pairs_even_when_delimiters_are_masked() {
+        let value = "x".repeat(300);
+        let target = format!("/items?one={value}&two=value");
+        Exchange::observe(false, async {
+            Exchange::withhold(["?".into(), "&".into()]);
+            let request = masked_request("GET", &target);
+            assert_eq!(
+                request.full,
+                format!("GET /items<masked>one={value}<masked>two=value")
+            );
+            assert_eq!(request.line(), "GET /items... (2 query pairs omitted)");
+        })
+        .await;
+    }
 
     /// A request whose client keeps at most `body` bytes of a response body.
     fn read(body: usize) -> PreparedRequest {
@@ -582,7 +642,10 @@ mod tests {
                     .await;
                 record_request(
                     &request,
-                    &url,
+                    masked_request(
+                        request.method().as_str(),
+                        &url[url::Position::BeforePath..url::Position::AfterQuery],
+                    ),
                     hop(&request, origin, &outcome, None, None),
                     &outcome,
                 );

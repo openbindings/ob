@@ -55,11 +55,14 @@ fn context_and_schemes() {
         "remote.json",
         r#"{"server":{"baseUrl":"http://remote.invalid"}}"#,
     );
-    call(&j, "bear", &["--preflight", "--context", "@remote.json"], 3).says(&[
+    let refused = call(&j, "bear", &["--preflight", "--context", "@remote.json"], 3);
+    refused.says(&[
         "bear.kiln would refuse the call: security-unusable:",
         "requires HTTPS",
+        "set server.baseUrl in context to the service's HTTPS base URL",
         "ERR_REFUSED",
     ]);
+    assert!(!refused.err.contains("source pull"));
     let pre = call(&j, "machine", &["--preflight"], 3);
     assert_eq!(pre.json()["binding"], "machine.kiln");
     pre.says(&["machine", "CONTEXT_REQUIRED"]);
@@ -532,8 +535,11 @@ fn elect_servers() {
 
 #[test]
 #[ignore = "requires loopback origins for context-bound destinations"]
-fn a_copy_names_its_own_destination_before_an_unsafe_call() {
-    let j = Journey::new("call a copy without borrowing its source context", 2);
+fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
+    let j = Journey::new(
+        "call a copied or changed source at its declared destination",
+        2,
+    );
     let declared = &j.servers[0];
     let chosen = &j.servers[1];
     add(
@@ -549,7 +555,7 @@ fn a_copy_names_its_own_destination_before_an_unsafe_call() {
     j.file("copy.obi.json", j.obi().to_string());
     j.file("context.json", &ctx);
     let notice = format!(
-        "sending POST to {}, the description's server. No context is stored or given for source kiln in this document",
+        "sending POST to {}, the description's server. No context is stored or given for source kiln in this document.",
         declared.url
     );
     declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
@@ -577,6 +583,16 @@ fn a_copy_names_its_own_destination_before_an_unsafe_call() {
             .err
             .contains("sending POST")
     );
+    let mut changed = j.obi();
+    changed["sources"]["kiln"]["data"]["document"]["info"]["version"] = json!("2");
+    j.file(DOC, changed.to_string());
+    declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+    let changed = call(&j, "write", &[], 0);
+    changed.says(&[&format!(
+        "using binding write.kiln\nsending POST to {}, the description's server. The context stored for source kiln was for an earlier version of this source entry and is not used.",
+        declared.url
+    )]);
+    assert!(!changed.err.contains("No context is stored"));
     j.finish();
 }
 
@@ -630,11 +646,31 @@ fn combined_credentials() {
         serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["diagnostic"]["status"], 302);
     assert_eq!(report["diagnostic"]["redirectOrigin"], archive.url);
+    assert_eq!(
+        report["diagnostic"]["clientCause"]["code"],
+        "CredentialOrigin"
+    );
     refused.says(&[
         "if the publisher confirms the service moved there, refresh the source",
         "set server.baseUrl to its new base URL",
         "Credentials in context are specific to that origin",
     ]);
+    // A return to the original grant is allowed by the client. The adapter
+    // stops it because the chain already left that origin (OA31-115).
+    api_host.expect(
+        start(),
+        Reply::new(302, "").field("Location", format!("{}/away", archive.url)),
+    );
+    archive.expect(
+        Wire::new("GET", "/away", "*/*"),
+        Reply::new(302, "").field("Location", format!("{}/back?serial={QUERY}", api_host.url)),
+    );
+    let returned = call(&j, "press", &["-Fjson"], 1);
+    returned.says(&["if the publisher confirms the service moved there"]);
+    let error: serde_json::Value =
+        serde_json::from_str(returned.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["diagnostic"]["redirectOrigin"], api_host.url);
+    assert!(error["diagnostic"].get("clientCause").is_none());
     api_host.expect(
         start(),
         Reply::new(307, "").field("Location", "mailto:user@example.com"),
@@ -645,6 +681,32 @@ fn combined_credentials() {
         "the service needs to correct the redirect it sent",
     ]);
     assert!(!malformed.err.contains("set server.baseUrl"));
+    // An unusable Location can also have a tuple origin. Its userinfo
+    // does not turn it into a stopped credential grant.
+    api_host.expect(
+        start(),
+        Reply::new(302, "").field("Location", "http://user@redirect.test/next"),
+    );
+    let unusable = call(&j, "press", &["-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(unusable.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        error["diagnostic"]["redirectOrigin"],
+        "http://redirect.test"
+    );
+    unusable.says(&["the service needs to correct the redirect it sent"]);
+    assert!(!unusable.err.contains("set server.baseUrl"));
+    for reply in [
+        Reply::new(302, ""),
+        Reply::new(302, "")
+            .field("Location", "/a")
+            .field("Location", "/b"),
+    ] {
+        api_host.expect(start(), reply);
+        let final_status = call(&j, "press", &[], 1);
+        assert!(!final_status.err.contains("correct the redirect"));
+        assert!(!final_status.err.contains("set server.baseUrl"));
+    }
     assert!(
         report["message"]
             .as_str()

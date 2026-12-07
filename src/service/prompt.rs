@@ -1044,7 +1044,7 @@ impl Answers {
         // An answer may be a secret, typed without echo, so a problem never
         // words it from the value, which would repeat a number back.
         match crate::values::judged(&self.outcome(place, &value)?, None, document) {
-            crate::values::Outcome::Fails(problems) => Some(
+            crate::values::Outcome::Fails { problems, .. } => Some(
                 problems
                     .iter()
                     .map(|p| text::visible(&p.message).into_owned())

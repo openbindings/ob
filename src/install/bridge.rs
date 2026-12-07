@@ -174,7 +174,7 @@ fn misfit(op: &str, answer: &JsonValue) -> Vec<crate::values::Problem> {
         Some(Side::output(&operation).check(answer, &document))
     });
     match held {
-        Some(Outcome::Fails(problems)) => problems,
+        Some(Outcome::Fails { problems, .. }) => problems,
         _ => Vec::new(),
     }
 }
@@ -203,7 +203,9 @@ pub(super) fn answered(
         return None;
     };
     match crate::values::judged(outcome, None, document) {
-        crate::values::Outcome::Fails(problems) => Some(Fault::Answer(Unfit::fails(op, &problems))),
+        crate::values::Outcome::Fails { problems, .. } => {
+            Some(Fault::Answer(Unfit::fails(op, &problems)))
+        }
         _ => None,
     }
 }
