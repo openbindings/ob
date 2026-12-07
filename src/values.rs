@@ -343,6 +343,9 @@ pub(crate) struct Problem {
     pub(crate) code: String,
     /// The JSON Schema keyword text gives in place of the rule ([keyword]).
     pub(crate) keyword: String,
+    /// A single member forbidden by not: {required: [name]}. Its problem
+    /// points to the containing object.
+    pub(crate) forbidden_member: Option<String>,
     pub(crate) message: String,
     /// The one scalar type the schema takes for the whole value, when the
     /// evaluator reports that type problem at the root of an object.
@@ -506,6 +509,7 @@ pub(crate) fn judged_with(
                             place: None,
                             code: p.code.clone(),
                             keyword: keyword(p).to_owned(),
+                            forbidden_member: None,
                             message: if view == ProblemView::InvokeOutput && p.code == "enum" {
                                 p.message.clone()
                             } else {
@@ -818,6 +822,17 @@ fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocum
             .locate(&problem.instance)
             .map(|at| Place::new(value.original_source(), &at)),
         code: problem.code.clone(),
+        forbidden_member: (problem.code == "not")
+            .then(|| {
+                let rule = operand(problem, schemas(problem, document))?;
+                if rule.members()?.count() != 1 {
+                    return None;
+                }
+                let mut required = rule.get("required")?.elements()?;
+                let name = required.next()?.as_str()?;
+                required.next().is_none().then(|| name.to_owned())
+            })
+            .flatten(),
         keyword: keyword(problem).to_owned(),
         message: at
             .and_then(|at| explanation(problem, at, schemas(problem, document)))

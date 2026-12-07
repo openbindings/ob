@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- OpenAPI input refusals match member disclosures by their full input pointer, including members inside a parameter or form body.
+
 - Source replacement warns when a kept OpenAPI server choice differs from the servers the new description offers.
 
 - OpenAPI invoke and source description reads accept gzip and bound compressed and decoded bodies to the same byte limit.

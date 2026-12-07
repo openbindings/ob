@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn omissions<T>(
     api: &OpenApi<T>,
     binding: &Binding,
-    names: &BTreeSet<&str>,
+    pointers: &BTreeSet<&str>,
     control: &CancellationToken,
 ) -> BTreeMap<String, String> {
     let mut omitted = BTreeMap::<String, String>::new();
@@ -28,9 +28,10 @@ pub(super) fn omissions<T>(
                 if let Some(name) = slot.name.as_str()
                     && slot.value.get("const").is_some()
                 {
-                    for supplied in names.iter().filter(|&&supplied| {
-                        supplied == name
-                            || (location == "header" && supplied.eq_ignore_ascii_case(name))
+                    let pointer = member_pointer(name);
+                    for supplied in pointers.iter().filter(|&&supplied| {
+                        supplied == pointer
+                            || (location == "header" && supplied.eq_ignore_ascii_case(&pointer))
                     }) {
                         let parameter = crate::text::quoted(name);
                         add(
@@ -45,7 +46,7 @@ pub(super) fn omissions<T>(
             }
         }
     }
-    if may_have_omitted(binding, names) == Some(false) {
+    if may_have_omitted(binding, pointers) == Some(false) {
         return omitted;
     }
     let request = PullRequest::new(binding.document().clone(), binding.source_key());
@@ -61,27 +62,44 @@ pub(super) fn omissions<T>(
         return omitted;
     };
     for notice in entry.notices().into_iter().flatten() {
-        if notice.code().as_str() != Some("openbindings.openapi.parameter-not-sendable") {
-            continue;
+        if let Some(at) = disclosure_pointer(&notice)
+            && pointers.contains(at.as_str())
+            && let Some(message) = notice.message().as_str()
+        {
+            add(&mut omitted, &at, message);
         }
-        let Some(details) = notice.details() else {
-            continue;
-        };
-        let (Some(name), Some(message)) = (
-            details.get("name").and_then(|name| name.as_str()),
-            notice.message().as_str(),
-        ) else {
-            continue;
-        };
-        add(&mut omitted, name, message);
     }
     omitted
+}
+
+fn disclosure_pointer(notice: &openbindings_source_pull::PullNotice) -> Option<String> {
+    let details = notice.details()?;
+    match notice.code().as_str() {
+        Some("openbindings.openapi.parameter-not-sendable") => details
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(member_pointer),
+        Some(
+            "openbindings.openapi.style-member-not-sendable"
+            | "openbindings.openapi.form-member-not-sendable",
+        ) => details
+            .get("inputPointer")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        _ => None,
+    }
 }
 
 /// Only an optional parameter declared by this operation can have a
 /// parameter-not-sendable notice. If the target cannot be inspected,
 /// let the puller match the existing binding as usual.
-fn may_have_omitted(binding: &Binding, names: &BTreeSet<&str>) -> Option<bool> {
+fn may_have_omitted(binding: &Binding, pointers: &BTreeSet<&str>) -> Option<bool> {
+    if pointers
+        .iter()
+        .any(|p| p.strip_prefix('/').is_some_and(|p| p.contains('/')))
+    {
+        return Some(true);
+    }
     let data = binding.data()?;
     let path = data.get("path")?.as_str()?;
     let method = dynamic_openapi_client::inspect::Method::parse(data.get("method")?.as_str()?)?;
@@ -89,10 +107,11 @@ fn may_have_omitted(binding: &Binding, names: &BTreeSet<&str>) -> Option<bool> {
     let document = super::description::embedded(source.value().get("data")?)?;
     let operation = document.operation(path, method).ok()?.describe().ok()?;
     Some(
-        operation
-            .parameters
-            .iter()
-            .any(|p| !p.required() && names.contains(p.name())),
+        operation.request_body.is_some()
+            || operation
+                .parameters
+                .iter()
+                .any(|p| !p.required() && pointers.contains(member_pointer(p.name()).as_str())),
     )
 }
 
@@ -104,4 +123,28 @@ fn add(omitted: &mut BTreeMap<String, String>, name: &str, message: &str) {
             words.push_str(message);
         })
         .or_insert_with(|| message.to_owned());
+}
+
+fn member_pointer(name: &str) -> String {
+    format!("/{}", name.replace('~', "~0").replace('/', "~1"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openbindings::JsonValue;
+    use openbindings_source_pull::PullNotice;
+
+    #[test]
+    fn nested_disclosures_keep_their_full_input_pointer() {
+        for code in ["style-member-not-sendable", "form-member-not-sendable"] {
+            let notice = serde_json::json!({"code":format!("openbindings.openapi.{code}"),"message":"left out","details":{"inputPointer":"/body/a~1b/~0tags"}});
+            let notice =
+                PullNotice::from_json(JsonValue::parse(notice.to_string()).unwrap()).unwrap();
+            assert_eq!(
+                disclosure_pointer(&notice).as_deref(),
+                Some("/body/a~1b/~0tags")
+            );
+        }
+    }
 }

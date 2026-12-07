@@ -1381,16 +1381,19 @@ impl Call<'_> {
         let extras: Vec<_> = problems
             .iter_mut()
             .filter_map(|problem| {
-                if problem.keyword != "additionalProperties" {
+                let pointer = problem.pointer.as_str()?;
+                let at = if let Some(name) = &problem.forbidden_member {
+                    format!("{pointer}/{}", challenge::token(name))
+                } else if matches!(
+                    problem.keyword.as_str(),
+                    "properties" | "additionalProperties"
+                ) && problem.code == "falseSchema"
+                {
+                    pointer.to_owned()
+                } else {
                     return None;
-                }
-                let name = problem.pointer.as_str()?.strip_prefix('/')?;
-                (!name.contains('/')).then(|| {
-                    (
-                        name.replace("~1", "/").replace("~0", "~"),
-                        &mut problem.message,
-                    )
-                })
+                };
+                Some((at, &mut problem.message))
             })
             .collect();
         if extras.is_empty() {
