@@ -1465,7 +1465,7 @@ fn selective_addition_carries_schema_and_opaque_closure() {
     // without it would add (A-P4 of e2e10, choice 58, STYLE S10).
     let rows = |makes: &str, counted: &str| {
         format!(
-            "s   test@1   read in full\n  {makes:<18} operations/new, bindings/b\n  a pull would add   operations/unrelated, bindings/u\n  a pull would add   bindings/reuse (reused operations/old)\n  {makes:<18} schemas/Leaf, schemas/Opaque, schemas/Public\n{counted} 1 operation, 3 schemas and 1 binding\n"
+            "s   test@1   read in full\n  {makes:<18} operations/new, bindings/b\n  {makes:<18} schemas/Leaf, schemas/Opaque, schemas/Public\n  a pull would add   operations/unrelated, bindings/u\n  a pull would add   bindings/reuse (reused operations/old)\n{counted} 1 operation, 3 schemas and 1 binding\n"
         )
     };
     let r = s
