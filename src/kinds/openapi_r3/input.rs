@@ -1,4 +1,5 @@
-use openbindings::Binding;
+use dynamic_openapi_client::{ParameterLocation, inspect::BodyFields};
+use openbindings::{Binding, JsonRef};
 use openbindings_invocation::CancellationToken;
 use openbindings_openapi::OpenApi;
 use openbindings_source_pull::{ExistingTarget, PullOutcome, PullRequest, SourcePuller};
@@ -46,7 +47,7 @@ pub(super) fn omissions<T>(
             }
         }
     }
-    if may_have_omitted(binding, pointers) == Some(false) {
+    if may_have_omitted(binding, pointers) != Some(true) {
         return omitted;
     }
     let request = PullRequest::new(binding.document().clone(), binding.source_key());
@@ -90,29 +91,77 @@ fn disclosure_pointer(notice: &openbindings_source_pull::PullNotice) -> Option<S
     }
 }
 
-/// Only an optional parameter declared by this operation can have a
-/// parameter-not-sendable notice. If the target cannot be inspected,
-/// let the puller match the existing binding as usual.
+/// A whole-parameter omission needs a declared optional parameter. Style and
+/// form disclosures identify members inside the slot as the binding maps it.
 fn may_have_omitted(binding: &Binding, pointers: &BTreeSet<&str>) -> Option<bool> {
-    if pointers
-        .iter()
-        .any(|p| p.strip_prefix('/').is_some_and(|p| p.contains('/')))
-    {
-        return Some(true);
-    }
-    let data = binding.data()?;
+    let data = binding.value().get("data")?;
     let path = data.get("path")?.as_str()?;
     let method = dynamic_openapi_client::inspect::Method::parse(data.get("method")?.as_str()?)?;
     let source = binding.source();
     let document = super::description::embedded(source.value().get("data")?)?;
     let operation = document.operation(path, method).ok()?.describe().ok()?;
-    Some(
-        operation.request_body.is_some()
-            || operation
-                .parameters
-                .iter()
-                .any(|p| !p.required() && pointers.contains(member_pointer(p.name()).as_str())),
-    )
+    let input = data.get("input");
+    let nested = |at: &str| {
+        pointers
+            .iter()
+            .any(|p| p.strip_prefix(at).is_some_and(|tail| tail.starts_with('/')))
+    };
+    for parameter in &operation.parameters {
+        let name = parameter.name();
+        let at = member_pointer(name);
+        if !parameter.required() && pointers.contains(at.as_str()) {
+            return Some(true);
+        }
+        let location = match parameter.location() {
+            ParameterLocation::Path => "path",
+            ParameterLocation::Query => "query",
+            ParameterLocation::Header => "header",
+            ParameterLocation::Cookie => "cookie",
+        };
+        let at = match input {
+            None => format!("/{location}{at}"),
+            Some(map) => {
+                let Some(slot) = map
+                    .get(location)
+                    .and_then(|slots| {
+                        slots.members()?.find(|slot| {
+                            slot.name.as_str().is_some_and(|n| {
+                                n == name || (location == "header" && n.eq_ignore_ascii_case(name))
+                            })
+                        })
+                    })
+                    .and_then(|slot| slot.value.as_str())
+                else {
+                    continue;
+                };
+                member_pointer(slot)
+            }
+        };
+        if nested(&at) {
+            return Some(true);
+        }
+    }
+    let Some(body) = operation.request_body else {
+        return Some(false);
+    };
+    let member = match input {
+        Some(map) => map.get("body").and_then(JsonRef::as_str),
+        None => Some("body"),
+    };
+    Some(match member {
+        // A residual body takes its named form fields straight from the input.
+        Some("*") => body.media.iter().any(|media| match &media.fields {
+            BodyFields::Declared { fields, .. } | BodyFields::Partial { fields, .. } => {
+                fields.iter().any(|field| {
+                    let at = member_pointer(&field.name);
+                    pointers.contains(at.as_str()) || nested(&at)
+                })
+            }
+            _ => false,
+        }),
+        Some(member) => nested(&member_pointer(member)),
+        None => false,
+    })
 }
 
 fn add(omitted: &mut BTreeMap<String, String>, name: &str, message: &str) {
@@ -134,6 +183,45 @@ mod tests {
     use super::*;
     use openbindings::JsonValue;
     use openbindings_source_pull::PullNotice;
+
+    #[test]
+    fn disclosure_lookup_only_pulls_for_this_operations_members() {
+        let doc = serde_json::json!({
+            "openbindings":"0.2.0", "operations":{"write":{}},
+            "bindings":{"b":{"operation":"write","source":"s","data":{
+                "method":"post","path":"/","input":{"body":"payload","query":{"v":"v/~"}}
+            }}},
+            "sources":{"s":{"kind":openbindings_openapi::KIND_31,"data":{"document":{
+                "openapi":"3.1.0","info":{"title":"Test","version":"1"},
+                "paths":{"/":{"post":{
+                    "parameters":[{"in":"query","name":"v","schema":{"type":"object"}}],
+                    "requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}},
+                    "responses":{"204":{"description":"done"}}
+                }}}
+            }}}}
+        });
+        let document = openbindings::validate_document(doc.to_string())
+            .unwrap()
+            .conformant()
+            .unwrap();
+        let binding = document.binding("b").unwrap();
+        for (pointer, expected) in [
+            ("/nmae", false),
+            ("/nmae/nested", false),
+            ("/payload", false),
+            ("/payload2/member", false),
+            ("/payload/member", true),
+            ("/v", true),
+            ("/v/member", false),
+            ("/v~1~0/member", true),
+        ] {
+            assert_eq!(
+                may_have_omitted(&binding, &BTreeSet::from([pointer])),
+                Some(expected),
+                "{pointer}"
+            );
+        }
+    }
 
     #[test]
     fn nested_disclosures_keep_their_full_input_pointer() {
