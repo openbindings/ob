@@ -134,6 +134,8 @@ and is not kept.
 
 ### Changed
 
+- The built-in OpenAPI kinds use the round 8 adapter and client (openapi#53, #54 and #55, openapi-client#110). The client preserves literal JSON object members with `serde_json` 1.0.157.
+
 - Text dry runs print the summary before the diff.
 - Source add lays out every kind's data before checking it and applies the document admission limits when placing the checked entry.
 
