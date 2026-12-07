@@ -100,7 +100,13 @@ pub(super) fn render(
                 },
                 &hints,
             );
-            let entries = entries(p, mode, bare_apply, explained.counted_binding_notice);
+            let entries = entries(
+                p,
+                mode,
+                bare_apply,
+                !many(m, "add").is_empty(),
+                explained.counted_binding_notice,
+            );
             Some((entries, hints, explained))
         })
         .collect();
@@ -910,7 +916,13 @@ fn label_width<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> usize {
 }
 /// One row for each entry of the source, the same in every mode: what was
 /// applied, pruned, then each existing entry by status, then each addition.
-fn entries(p: &Pulled, mode: Mode, bare_apply: bool, counted: Option<&str>) -> Vec<Entry> {
+fn entries(
+    p: &Pulled,
+    mode: Mode,
+    bare_apply: bool,
+    selective_add: bool,
+    counted: Option<&str>,
+) -> Vec<Entry> {
     let mut rows = Vec::new();
     let existing: Vec<_> = p.report.existing().into_iter().flatten().collect();
     let grouped = counted
@@ -985,19 +997,19 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool, counted: Option<&str>) -> V
         }
     }
     let makes = if mode.written() { "added" } else { "would add" };
-    let additions_to_list = added(p);
-    let more = additions_to_list.len().saturating_sub(crate::output::SHOWN);
-    for (a, chosen) in additions_to_list.into_iter().take(crate::output::SHOWN) {
-        let b = word(a.binding());
-        let op = word(a.operation());
-        let value = if a.reused() {
-            format!("bindings/{b} (reused operations/{op})")
-        } else {
-            format!("operations/{op}, bindings/{b}")
-        };
-        // What --add leaves out is for a pull without it (choice 58, STYLE
-        // S10).
-        rows.push((if chosen { makes } else { "a pull would add" }, value));
+    let (selected, offers): (Vec<_>, Vec<_>) = added(p)
+        .into_iter()
+        .partition(|(_, chosen)| selective_add && *chosen);
+    for (a, _) in selected {
+        rows.push((makes, addition_label(&a)));
+    }
+    let schemas_at = rows.len();
+    let more = offers.len().saturating_sub(crate::output::SHOWN);
+    for (a, chosen) in offers.into_iter().take(crate::output::SHOWN) {
+        rows.push((
+            if chosen { makes } else { "a pull would add" },
+            addition_label(&a),
+        ));
     }
     if more > 0 {
         rows.push(("", format!("and {more} more; -F json lists them all")));
@@ -1010,6 +1022,10 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool, counted: Option<&str>) -> V
     let schemas: Vec<String> = (additions(p).flat_map(|a| a.schemas(check)))
         .map(str::to_owned)
         .collect();
+    if selective_add && !schemas.is_empty() {
+        rows.insert(schemas_at, (makes, schemas.join(", ")));
+        return rows;
+    }
     let shown = crate::output::capped(&schemas, |n| {
         format!("and {n} more; -F json lists them all")
     });
@@ -1022,6 +1038,16 @@ fn entries(p: &Pulled, mode: Mode, bare_apply: bool, counted: Option<&str>) -> V
     }
     rows
 }
+fn addition_label(entry: &AddedEntry) -> String {
+    let binding = word(entry.binding());
+    let op = word(entry.operation());
+    if entry.reused() {
+        format!("bindings/{binding} (reused operations/{op})")
+    } else {
+        format!("operations/{op}, bindings/{binding}")
+    }
+}
+
 /// List each distinct adapter message once, keeping its binding names underneath.
 fn counted_notices(entries: &[ExistingEntry], code: &str) -> Option<Vec<Entry>> {
     let mut bindings = BTreeSet::new();

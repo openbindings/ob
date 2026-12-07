@@ -322,6 +322,36 @@ fn exclude_nonobject_form() {
 }
 
 #[test]
+fn selective_add_lists_every_selected_binding_before_other_offers() {
+    let j = Journey::new("select late additions from a large source", 0);
+    let mut paths = json!({});
+    for i in 0..26 {
+        let key = format!("item{i:02}");
+        paths[format!("/{key}")] = json!({"get":empty(&key)});
+    }
+    j.file(
+        "service.json",
+        api("3.0.3", "https://example.org", paths).to_string(),
+    );
+    j.run(&["source", "add", DOC, "kiln", "--from", "service.json"], 0);
+    let keys: Vec<_> = (14..26).map(|i| format!("item{i:02}.kiln")).collect();
+    let mut args = vec!["source", "pull", DOC, "kiln"];
+    for key in &keys {
+        args.extend(["--add", key]);
+    }
+    let report = j.run(&args, 0);
+    let (written, offers) = report.err.split_once("a pull would add").unwrap();
+    for key in keys {
+        assert!(written.contains(&format!("bindings/{key}")), "{written}");
+        assert!(j.obi()["bindings"].get(&key).is_some());
+    }
+    assert!(offers.contains("bindings/item09.kiln"));
+    assert!(!offers.contains("bindings/item10.kiln"));
+    assert!(offers.contains("and 4 more"));
+    j.finish();
+}
+
+#[test]
 fn a_carriers_zone_is_outside_the_weather_bindings() {
     let j = Journey::new("bind alerts while keeping the carrier's Zone", 0);
     let zone = json!({"$ref":"#/components/schemas/Zone"});

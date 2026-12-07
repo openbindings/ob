@@ -125,7 +125,6 @@ impl Records {
         }
         Ok(records)
     }
-
 }
 
 impl Row<'_> {
