@@ -1,6 +1,10 @@
 //! Facts about the final response available to the host transport.
 use crate::kinds::{CONTENT_SHOWN, Diagnosed, Exchange, Response};
-use openbindings_openapi::{Outcome, transport::PreparedRequest};
+use dynamic_openapi_client::uri;
+use openbindings_openapi::{
+    Outcome,
+    transport::{BodyState, DispatchEvidence, HeaderDelivery, PreparedRequest},
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::kinds) struct ResponseFacts {
@@ -10,6 +14,13 @@ pub(in crate::kinds) struct ResponseFacts {
     pub(super) unauthorized: Option<Unauthorized>,
     pub(super) authenticate: Vec<String>,
     pub(super) repeat_hint: &'static str,
+    pub(super) redirect_location: Option<RedirectLocation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RedirectLocation {
+    Sendable,
+    Unusable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +53,7 @@ pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
             .map(|value| shown(&String::from_utf8_lossy(value)))
             .collect(),
         repeat_hint: repeat_hint(request),
+        redirect_location: redirect_location(request, outcome),
         media_type,
         empty_note: empty_note(request, outcome),
         insufficient_scope: (outcome.status() == Some(403)
@@ -49,6 +61,41 @@ pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
         .then(|| declared_scopes(request)),
         unauthorized: unauthorized(outcome),
     });
+}
+
+/// Read the one complete Location to which OA31-113 applies. Keep only
+/// whether it names a sendable destination. The adapter reports a stopped
+/// redirect's origin when it has one, but does not expose the stop reason.
+fn redirect_location(request: &PreparedRequest, outcome: &Outcome) -> Option<RedirectLocation> {
+    if !matches!(outcome.status(), Some(301 | 302 | 303 | 307 | 308))
+        || outcome.error().is_some()
+        || outcome.dispatch() != DispatchEvidence::Dispatched
+        || outcome.body_state() != Some(BodyState::Complete)
+        || outcome.header_delivery() != Some(HeaderDelivery::Complete)
+        || outcome.omitted_header_lines() != Some(0)
+    {
+        return None;
+    }
+    let mut locations = outcome
+        .headers()?
+        .iter()
+        .filter(|h| h.name().eq_ignore_ascii_case("location"));
+    let location = locations.next()?;
+    if locations.next().is_some() {
+        return None;
+    }
+    let origin = std::str::from_utf8(location.value())
+        .ok()
+        .and_then(|reference| uri::resolve(reference, request.target()).ok())
+        .and_then(|resolved| url::Url::parse(resolved.split('#').next()?).ok())
+        .and_then(|url| uri::origin(url.as_str()).ok());
+    let sendable = origin
+        .is_some_and(|to| !request.target().starts_with("https:") || to.starts_with("https:"));
+    Some(if sendable {
+        RedirectLocation::Sendable
+    } else {
+        RedirectLocation::Unusable
+    })
 }
 
 fn authenticate(outcome: &Outcome) -> impl Iterator<Item = &[u8]> {

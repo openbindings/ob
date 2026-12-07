@@ -633,11 +633,31 @@ fn combined_credentials() {
         serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["diagnostic"]["status"], 302);
     assert_eq!(report["diagnostic"]["redirectOrigin"], archive.url);
+    assert_eq!(
+        report["diagnostic"]["clientCause"]["code"],
+        "CredentialOrigin"
+    );
     refused.says(&[
         "if the publisher confirms the service moved there, refresh the source",
         "set server.baseUrl to its new base URL",
         "Credentials in context are specific to that origin",
     ]);
+    // A return to the original grant is allowed by the client. The adapter
+    // stops it because the chain already left that origin (OA31-115).
+    api_host.expect(
+        start(),
+        Reply::new(302, "").field("Location", format!("{}/away", archive.url)),
+    );
+    archive.expect(
+        Wire::new("GET", "/away", "*/*"),
+        Reply::new(302, "").field("Location", format!("{}/back?serial={QUERY}", api_host.url)),
+    );
+    let returned = call(&j, "press", &["-Fjson"], 1);
+    returned.says(&["if the publisher confirms the service moved there"]);
+    let error: serde_json::Value =
+        serde_json::from_str(returned.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["diagnostic"]["redirectOrigin"], api_host.url);
+    assert!(error["diagnostic"].get("clientCause").is_none());
     api_host.expect(
         start(),
         Reply::new(307, "").field("Location", "mailto:user@example.com"),
@@ -648,6 +668,32 @@ fn combined_credentials() {
         "the service needs to correct the redirect it sent",
     ]);
     assert!(!malformed.err.contains("set server.baseUrl"));
+    // An unusable Location can also have a tuple origin. Its userinfo
+    // does not turn it into a stopped credential grant.
+    api_host.expect(
+        start(),
+        Reply::new(302, "").field("Location", "http://user@redirect.test/next"),
+    );
+    let unusable = call(&j, "press", &["-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(unusable.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        error["diagnostic"]["redirectOrigin"],
+        "http://redirect.test"
+    );
+    unusable.says(&["the service needs to correct the redirect it sent"]);
+    assert!(!unusable.err.contains("set server.baseUrl"));
+    for reply in [
+        Reply::new(302, ""),
+        Reply::new(302, "")
+            .field("Location", "/a")
+            .field("Location", "/b"),
+    ] {
+        api_host.expect(start(), reply);
+        let final_status = call(&j, "press", &[], 1);
+        assert!(!final_status.err.contains("correct the redirect"));
+        assert!(!final_status.err.contains("set server.baseUrl"));
+    }
     assert!(
         report["message"]
             .as_str()
