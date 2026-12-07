@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- Invoke and preflight explain an unaccepted server.url when an OpenAPI operation offers several servers.
+
 - The sending notice for an unsafe OpenAPI call names the old document path when a moved source entry has one stored record there.
 
 - When an OpenAPI output fails in a named schema, invoke identifies the schema to edit and keep.

@@ -484,6 +484,20 @@ fn elect_servers() {
     let challenge = pre.json()["challenge"].to_string();
     assert!(challenge.find("Primary kiln").unwrap() < challenge.find("Backup kiln").unwrap());
     assert!(challenge.contains("variables") && challenge.contains("blue"));
+    j.file(
+        "unmatched.json",
+        json!({"server":{"url":"absent"}}).to_string(),
+    );
+    call(
+        &j,
+        "read",
+        &["--context", "@unmatched.json", "--preflight"],
+        3,
+    )
+    .says(&[
+        "needs different context",
+        "the context gives a server.url the binding does not accept",
+    ]);
     for (context, code, parts) in [
         (
             json!({"server":{"url":url,"variables":{"batch":"white"}}}),
@@ -493,7 +507,12 @@ fn elect_servers() {
         (
             json!({"server":{"url":format!("{}/absent",host.url)}}),
             3,
-            vec!["server", "bad.json", "--preflight"],
+            vec![
+                "needs different context",
+                "the context gives a server.url the binding does not accept",
+                "bad.json",
+                "--preflight",
+            ],
         ),
     ] {
         j.file("bad.json", context.to_string());

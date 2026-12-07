@@ -1321,7 +1321,11 @@ impl Held {
                 .filter(|(op, _)| op.as_str() != binding.operation_key()),
         );
         let Some((answer, lent)) = found else {
-            return Unasked::Lacking;
+            return self
+                .values
+                .as_ref()
+                .and_then(|c| provider.unaccepted_choice(ch, c.value().value()))
+                .map_or(Unasked::Lacking, |place| Unasked::Changes(place.into()));
         };
         if self.carried(&answer.value) {
             return Unasked::Given;
