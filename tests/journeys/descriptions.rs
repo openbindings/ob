@@ -1057,9 +1057,10 @@ fn replacement_lists_each_missing_reference_even_when_the_file_is_shared() {
         "paging":{"$ref":"shared.json#/$defs/Paging"}}});
     spec["x-example"] = json!({"$ref":"example.json"});
     j.file("service.json", spec.to_string());
-    let data = json!({"document":spec}).to_string();
+    let location = "https://example.org/service.json";
+    let data = json!({"document":spec, "location":location}).to_string();
     for input in [
-        vec!["--from", "service.json"],
+        vec!["--from", "service.json", "--location", location],
         vec!["--kind", KIND31, "--data", &data],
     ] {
         let args = [
