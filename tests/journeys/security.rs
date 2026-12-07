@@ -63,6 +63,14 @@ fn context_and_schemes() {
         "ERR_REFUSED",
     ]);
     assert!(!refused.err.contains("source pull"));
+    let refused = call(&j, "bear", &["--context", "@remote.json", "-Fjson"], 3);
+    let report: serde_json::Value =
+        serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "ERR_REFUSED");
+    assert_eq!(report["diagnostic"]["kind"], KIND31);
+    assert_eq!(report["diagnostic"]["method"], "GET");
+    assert!(report["diagnostic"].get("request").is_none());
+    assert!(report.get("method").is_none());
     let pre = call(&j, "machine", &["--preflight"], 3);
     assert_eq!(pre.json()["binding"], "machine.kiln");
     pre.says(&["machine", "CONTEXT_REQUIRED"]);
@@ -560,7 +568,9 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
     );
     declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
     let copied = j.run(&["invoke", "copy.obi.json", "write", "--no-input"], 0);
-    copied.says(&[&format!("using binding write.kiln\n{notice}")]);
+    copied.says(&[&format!(
+        "using binding write.kiln\n{notice} Context for this entry is stored for {DOC}."
+    )]);
     declared.expect(Wire::new("GET", "/items", "*/*"), Reply::new(204, ""));
     assert!(
         !j.run(&["invoke", "copy.obi.json", "read"], 0)
@@ -583,6 +593,19 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
             .err
             .contains("sending POST")
     );
+    j.file("second.obi.json", j.obi().to_string());
+    j.input(
+        &["context", "set", "second.obi.json", "kiln", "-"],
+        Some(&ctx),
+        0,
+    );
+    declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+    let several = j.run(&["invoke", "copy.obi.json", "write"], 0);
+    assert!(several.err.lines().any(|line| line == notice));
+    std::fs::remove_file(j.path("second.obi.json")).unwrap();
+    declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+    let one_current = j.run(&["invoke", "copy.obi.json", "write"], 0);
+    one_current.says(&[&format!("Context for this entry is stored for {DOC}.")]);
     let mut changed = j.obi();
     changed["sources"]["kiln"]["data"]["document"]["info"]["version"] = json!("2");
     j.file(DOC, changed.to_string());

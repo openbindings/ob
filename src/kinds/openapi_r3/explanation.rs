@@ -6,6 +6,18 @@ use openbindings_openapi::{
 use serde_json::{Map, json};
 use std::error::Error;
 
+pub(super) fn binding_diagnostic(
+    data: openbindings::JsonRef<'_>,
+) -> Option<Map<String, serde_json::Value>> {
+    let method = data.get("method")?.as_str()?;
+    match method {
+        "get" | "put" | "post" | "delete" | "options" | "head" | "patch" | "trace" => Some(
+            Map::from_iter([("method".into(), method.to_ascii_uppercase().into())]),
+        ),
+        _ => None,
+    }
+}
+
 pub(super) fn explain<T: Transport>(
     api: &OpenApi<T>,
     end: CallEnd<'_>,

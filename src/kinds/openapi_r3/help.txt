@@ -134,6 +134,7 @@ limit names a setting that stopped the call. For a request deadline, limit
 is request-deadline and limitSeconds gives its duration. clientCause gives
 the client's code and message, and reason for a known native failure.
 
+method gives the binding's request method in uppercase, even before sending.
 origin names the last destination. request gives the method and masked
 path when sent. proxy, redirectedFrom and hostLimit identify the route
 and any limit ob reached. A final response can give status, retryAfter

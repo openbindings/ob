@@ -16,6 +16,26 @@ use std::{future::Future, sync::Arc};
 
 type Ended = Result<(), InvocationError>;
 
+#[test]
+fn the_diagnostic_reports_only_methods_admitted_by_the_binding_kind() {
+    for method in [
+        "get", "put", "post", "delete", "options", "head", "patch", "trace",
+    ] {
+        let data = JsonValue::from_serializable(&json!({"method": method})).unwrap();
+        let fields = explanation::binding_diagnostic(data.view()).unwrap();
+        assert_eq!(fields["method"], method.to_ascii_uppercase());
+    }
+    for data in [
+        json!({}),
+        json!({"method": 1}),
+        json!({"method": "POST"}),
+        json!({"method": "query"}),
+    ] {
+        let data = JsonValue::from_serializable(&data).unwrap();
+        assert!(explanation::binding_diagnostic(data.view()).is_none());
+    }
+}
+
 fn document(server: &str) -> ConformantDocument {
     let doc = json!({
         "openbindings":"0.2.0", "operations":{"read":{}},
@@ -129,6 +149,26 @@ fn origins(exchange: Option<Exchange>) -> Vec<String> {
         .into_iter()
         .map(|hop| hop.origin)
         .collect()
+}
+
+#[tokio::test]
+async fn only_the_first_unsafe_request_looks_up_the_other_document_for_its_notice() {
+    Exchange::observe(false, async {
+        let origin = "http://api.test";
+        for method in ["GET", "HEAD", "OPTIONS", "TRACE"] {
+            Exchange::unconfigured_source("api", false, async {
+                panic!("unexpected store lookup")
+            });
+            assert!(sending_notice(method, origin).await.is_none());
+            assert!(sending_notice("POST", origin).await.is_none());
+        }
+        Exchange::unconfigured_source("api", true, async { Some("original.obi".into()) });
+        let line = sending_notice("POST", origin).await.unwrap();
+        assert!(line.contains("an earlier version of this source entry"));
+        assert!(line.ends_with("Context for this entry is stored for original.obi."));
+        assert!(sending_notice("POST", origin).await.is_none());
+    })
+    .await;
 }
 
 #[tokio::test]

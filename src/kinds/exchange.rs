@@ -135,6 +135,8 @@ struct Record {
 pub(super) struct UnconfiguredSource {
     pub key: String,
     pub stored_for_other_entry: bool,
+    /// Look up the document only when the kind has a sending notice to print.
+    pub stored_for_other_document: std::pin::Pin<Box<dyn Future<Output = Option<String>>>>,
 }
 
 impl Record {
@@ -384,11 +386,16 @@ impl Exchange {
     }
 
     /// Record why the first request of this attempt has no context for its source.
-    pub fn unconfigured_source(source: &str, stored_for_other_entry: bool) {
+    pub fn unconfigured_source(
+        source: &str,
+        stored_for_other_entry: bool,
+        stored_for_other_document: impl Future<Output = Option<String>> + 'static,
+    ) {
         let _ = CURRENT.try_with(|record| {
             record.unconfigured_source.replace(Some(UnconfiguredSource {
                 key: source.to_owned(),
                 stored_for_other_entry,
+                stored_for_other_document: Box::pin(stored_for_other_document),
             }))
         });
     }

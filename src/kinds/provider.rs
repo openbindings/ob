@@ -76,6 +76,7 @@ type Narrowed = Rc<
 /// Binding data a kind can explain regardless of its verdict. Each note
 /// identifies the value it describes within that data.
 type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
+type BindingDiagnostic = fn(JsonRef<'_>) -> Option<serde_json::Map<String, serde_json::Value>>;
 type PublicChoice = fn(&str, JsonRef<'_>) -> Option<JsonValue>;
 type ContextWarnings = fn(&JsonValue) -> Vec<String>;
 type InputOmissions = Rc<
@@ -254,6 +255,7 @@ pub struct Provider {
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
     binding_notes: Option<BindingNotes>,
+    binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
     explain_finding: Option<super::ExplainFinding>,
     reader: Option<Rc<dyn super::DescriptionReader>>,
@@ -368,6 +370,7 @@ impl Provider {
             preflight: None,
             binding_check: None,
             binding_notes: None,
+            binding_diagnostic: None,
             explain: None,
             explain_finding: None,
             reader: None,
@@ -548,6 +551,22 @@ impl Provider {
         self.binding_notes
             .map(|notes| notes(data))
             .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn with_binding_diagnostic(mut self, diagnostic: BindingDiagnostic) -> Self {
+        self.binding_diagnostic = Some(diagnostic);
+        self
+    }
+
+    /// Facts known from the binding even when a call fails before invocation.
+    pub fn binding_diagnostic(
+        &self,
+        binding: &openbindings::Binding,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let mut fields = self.binding_diagnostic?(binding.value().get("data")?)?;
+        fields.insert("kind".into(), self.kind().into());
+        Some(fields)
     }
 
     #[must_use]

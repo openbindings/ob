@@ -793,7 +793,7 @@ fn invoke_reports_all_five_refusal_classes_and_preflight_uses_its_prediction() {
                 serde_json::from_str(notes(&output).lines().last().unwrap()).unwrap();
             assert_eq!(
                 report["diagnostic"],
-                json!({"kind":KIND_31,"class":class,"reason":format!("openbindings.openapi.{reason}")})
+                json!({"kind":KIND_31,"method":"GET","class":class,"reason":format!("openbindings.openapi.{reason}")})
             );
             assert_eq!(report["code"], "ERR_REFUSED");
             assert_eq!(report["mayHaveTakenEffect"], false);
@@ -820,6 +820,7 @@ fn invoke_reports_all_five_refusal_classes_and_preflight_uses_its_prediction() {
     let edition = work.run(&["invoke", "doc", "read", "-Fjson"], 3);
     let report: Value = serde_json::from_str(notes(&edition).lines().last().unwrap()).unwrap();
     assert_eq!(report["diagnostic"]["kind"], KIND_30);
+    assert_eq!(report["diagnostic"]["method"], "GET");
     let malformed = work.run(
         &[
             "invoke", "doc", "read", "--input", "{", "--frames", "-Fjson",
@@ -830,7 +831,7 @@ fn invoke_reports_all_five_refusal_classes_and_preflight_uses_its_prediction() {
     let report: Value = serde_json::from_str(notes(&malformed).lines().last().unwrap()).unwrap();
     assert_eq!(report["code"], "ERR_INPUT_UNREADABLE");
     assert_eq!(report["mayHaveTakenEffect"], false);
-    assert!(report.get("diagnostic").is_none());
+    assert_eq!(report["diagnostic"], json!({"kind":KIND_30,"method":"GET"}));
 }
 
 // The listener never forwards a request. It records the received request
