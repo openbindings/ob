@@ -1307,16 +1307,15 @@ impl Totals {
         self.pruned += p.pruned.len();
         let mut kept = 0;
         for (label, matches) in kept_proposals(p) {
-            if !matches!(matches, Comparison::Observation(_))
+            if !p.outside(label)
+                && !matches!(matches, Comparison::Observation(_))
                 && (bare_apply || matches!(matches, Comparison::Known(true)))
             {
                 self.count_kept(label.starts_with("schemas/"));
                 kept += 1;
             }
         }
-        if mode != Mode::Check {
-            self.left += p.proposals.len() - p.applied.len() - kept;
-        }
+        self.left += p.proposals.len() - p.applied.len() - kept;
         self.outside_schemas += p.outside_schemas.len();
         for e in p.report.existing().into_iter().flatten() {
             let (map, key) = proposal::target(&e);

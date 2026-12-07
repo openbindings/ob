@@ -87,6 +87,11 @@ impl Pulled {
             .strip_prefix("schemas/")
             .is_some_and(|key| self.outside_schemas.contains(key))
     }
+
+    fn outside_entry(&self, entry: &ExistingEntry) -> bool {
+        !self.outside_schemas.is_empty()
+            && matches!(entry.target(), openbindings_source_pull::ExistingTarget::Schema(key) if self.outside_schemas.contains(&word(key)))
+    }
 }
 
 struct KeepProblem {
@@ -1539,12 +1544,7 @@ fn verdict(pull: &Pulled) -> Status {
                 return status.and(Status::No);
             }
             status.and(match row.status() {
-                ExistingStatus::Stale
-                    if matches!(row.target(), openbindings_source_pull::ExistingTarget::Schema(key)
-                    if key.as_str().is_some_and(|k| pull.outside_schemas.contains(k))) =>
-                {
-                    Status::Done
-                }
+                ExistingStatus::Stale if pull.outside_entry(&row) => Status::Done,
                 ExistingStatus::Stale => match kept_match(pull, &row) {
                     Some(Comparison::Known(true)) => Status::Done,
                     Some(Comparison::Unknown(_)) => Status::NoVerdict,
@@ -1596,9 +1596,13 @@ fn scope_check(
                 .map(|label| format!("/{}", word(label))),
         );
     }
-    let reach = match reach {
-        Some(reach) => reach,
-        None => reach.insert(Reach::of(doc)?),
+    let reach = if bound.is_empty() {
+        None
+    } else {
+        Some(match reach {
+            Some(reach) => reach,
+            None => reach.insert(Reach::of(doc)?),
+        })
     };
     let met = |label: &str| {
         if let Some(rest) = label.strip_prefix("operations/") {
@@ -1610,7 +1614,9 @@ fn scope_check(
                 return true;
             }
         }
-        conflict_pointer(label).is_some_and(|at| reach.bound(&at, &bound, &references))
+        reach.as_ref().is_some_and(|reach| {
+            conflict_pointer(label).is_some_and(|at| reach.bound(&at, &bound, &references))
+        })
     };
     for p in &pull.proposals {
         if let Some(key) = p.label.strip_prefix("schemas/")
