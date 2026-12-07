@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- Withheld output shows the masked, bounded value that failed a type or const check, as it does for enum.
+
 - OpenAPI kind validation identifies the unusable input member map slot and gives the adapter's remedy.
 
 - OpenAPI input refusals match member disclosures by their full input pointer, including members inside a parameter or form body.

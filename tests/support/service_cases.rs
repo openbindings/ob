@@ -2629,6 +2629,40 @@ fn a_rejected_output_names_its_masked_value_and_bounds_the_enum() {
         "{}",
         compound.err
     );
+    for (schema, expected) in [
+        (
+            r#""output":{"type":"integer"}"#,
+            "is not an integer",
+        ),
+        (
+            r#""output":{"const":1}"#,
+            "is not the value the schema requires",
+        ),
+    ] {
+        d.echo("echo", "fixture.echo", schema);
+        let result = d.run(
+            &[
+                "invoke",
+                "echo",
+                "echo",
+                "--input",
+                &serde_json::json!(item).to_string(),
+                "--context",
+                "@context",
+            ],
+            "",
+        );
+        assert_eq!(result.code, 1);
+        assert!(
+            result.err.contains(&format!(
+                r#""rank-<masked>-{}..." {expected}"#,
+                "x".repeat(53)
+            )),
+            "{}",
+            result.err
+        );
+        assert!(!result.err.contains("TOKEN"));
+    }
 }
 
 /// AL-006, AL-042: an output that fails its schema is still withheld, and

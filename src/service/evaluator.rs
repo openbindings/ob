@@ -1,5 +1,5 @@
 //! The SDK withholds a rejected output at the operation boundary. Word
-//! its enum problems and choose the closest alternative while the value is
+//! its enum, type and const problems and choose the closest alternative while the value is
 //! available. Retain only the display facts for the failed output.
 use crate::{json::quoted, kinds::field_display, output};
 use openbindings::{
@@ -68,7 +68,7 @@ impl SchemaValidator for Validator {
             && let ValueOutcome::Fails { problems, .. } = &mut result
         {
             let show = std::cell::OnceCell::new();
-            describe_enums(problems, value, &|s| show.get_or_init(field_display)(s));
+            describe_values(problems, value, &|s| show.get_or_init(field_display)(s));
             display.set(Some(crate::values::judged_with(
                 &result,
                 Some(value),
@@ -80,7 +80,7 @@ impl SchemaValidator for Validator {
     }
 }
 
-fn describe_enums(
+fn describe_values(
     problems: &mut [ValueProblem],
     value: &JsonValue,
     show: &impl Fn(&str) -> String,
@@ -88,8 +88,13 @@ fn describe_enums(
     for problem in problems {
         if let Some(ValueProblemDetails::Alternatives { problems }) = &mut problem.details {
             for branch in problems {
-                describe_enums(branch, value, show);
+                describe_values(branch, value, show);
             }
+        } else if matches!(problem.code.as_str(), "type" | "const")
+            && let Some(at) = value.at_pointer(&problem.instance)
+            && let Some(message) = crate::values::described(problem, display_value(at, show), None)
+        {
+            problem.message = message;
         } else if problem.code == "enum"
             && let Some(at) = value.at_pointer(&problem.instance)
         {

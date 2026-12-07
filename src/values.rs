@@ -510,7 +510,10 @@ pub(crate) fn judged_with(
                             code: p.code.clone(),
                             keyword: keyword(p).to_owned(),
                             forbidden_member: None,
-                            message: if view == ProblemView::InvokeOutput && p.code == "enum" {
+                            message: if view == ProblemView::InvokeOutput
+                                && value.is_some()
+                                && matches!(p.code.as_str(), "enum" | "type" | "const")
+                            {
                                 p.message.clone()
                             } else {
                                 described(p, "the value".to_owned(), schemas(p, document))
@@ -912,7 +915,11 @@ pub(crate) fn explanation(
 }
 
 /// The problem in plain words about `it`, the value or a name for it.
-fn described(problem: &ValueProblem, it: String, schemas: Option<JsonRef<'_>>) -> Option<String> {
+pub(crate) fn described(
+    problem: &ValueProblem,
+    it: String,
+    schemas: Option<JsonRef<'_>>,
+) -> Option<String> {
     use ValueProblemDetails as D;
     Some(match (problem.code.as_str(), &problem.details) {
         ("type", Some(D::Type { expected })) => format!("{it} is not {}", types(expected)),
