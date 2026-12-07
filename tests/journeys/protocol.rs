@@ -1384,3 +1384,51 @@ fn gzip_description_and_bounded_operation_response() {
     refused.says(&["body"]);
     j.finish();
 }
+
+#[test]
+#[ignore = "replays input validation against a pulled OpenAPI source"]
+fn input_refusals_use_the_disclosures_for_their_own_members() {
+    let j = Journey::new("explain nested query and form members", 1);
+    let object = json!({"type":"object","properties":{
+        "t/~":{"type":"array","items":{"type":"string"}},"keep":{"type":"integer"}
+    }});
+    let style = json!({"style":"deepObject","explode":true});
+    let mut op = empty("write");
+    op["parameters"] =
+        json!([{"in":"query","name":"v","style":"deepObject","explode":true,"schema":object}]);
+    op["requestBody"] = json!({"content":{"application/x-www-form-urlencoded":{
+        "schema":{"type":"object","properties":{"v":object,"omit":{"type":"string"}}},
+        "encoding":{"v":style,"omit":style}
+    }}});
+    add(
+        &j,
+        &api("3.1.2", &j.servers[0].url, json!({"/write":{"post":op}})),
+    );
+    let report = j
+        .run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0)
+        .json();
+    let notices = report["sources"][0]["report"]["existing"][0]["notices"]
+        .as_array()
+        .unwrap();
+    for (pointer, value) in [
+        ("/v/t~1~0", json!({"v":{"t/~":["a"]}})),
+        ("/payload/v/t~1~0", json!({"payload":{"v":{"t/~":["a"]}}})),
+        ("/payload/omit", json!({"payload":{"omit":"s"}})),
+    ] {
+        let refused = call(&j, "write", &["--input", &value.to_string(), "-Fjson"], 3);
+        let error: serde_json::Value =
+            serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+        let message = error["problems"][0]["message"].as_str().unwrap();
+        // Older adapters disclose the reason without identifying its input
+        // member. Attribute it only when the pull report supplies the pointer.
+        let notice = notices
+            .iter()
+            .find(|n| n["details"]["inputPointer"] == pointer);
+        match notice {
+            Some(notice) => assert_eq!(message, notice["message"].as_str().unwrap()),
+            None => assert!(!message.contains("OA31-059")),
+        }
+        assert_eq!(error["mayHaveTakenEffect"], false);
+    }
+    j.finish();
+}
