@@ -671,6 +671,7 @@ fn context_advice_includes_unsecured_server_choices() {
         .unwrap()
         .remove("/read")
         .unwrap();
+    spec["paths"]["/external"] = json!({"$ref":"./other.json"});
     j.file("service.json", spec.to_string());
     let replaced = j.run(
         &[
@@ -685,14 +686,28 @@ fn context_advice_includes_unsecured_server_choices() {
         ],
         0,
     );
-    replaced
-        .says(&["preflight for read through read.kiln: unknown whether context is newly required"]);
+    assert!(!replaced.err.contains("unknown whether context"));
     assert_eq!(
         replaced.json()["contextChanges"],
         json!([{
             "source":"kiln", "binding":"read.kiln", "operation":"read", "status":"unknown"
         }])
     );
+    spec["components"]["securitySchemes"]["token"] = json!({"type":"http","scheme":"bearer"});
+    j.file("service.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+        ],
+        0,
+    )
+    .says(&["preflight for read through read.kiln: unknown whether context is newly required"]);
     j.finish();
 }
 

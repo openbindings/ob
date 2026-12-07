@@ -129,6 +129,10 @@ pub trait DescriptionReader {
     fn may_require_context(&self, _data: JsonRef<'_>) -> bool {
         true
     }
+    /// Whether a replacement could require credentials when preflight cannot judge.
+    fn may_require_credentials(&self, _data: JsonRef<'_>) -> bool {
+        true
+    }
     fn replacement_note(
         &self,
         _old: JsonRef<'_>,

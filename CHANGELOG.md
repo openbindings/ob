@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- Replacing an OpenAPI description without declared security schemes omits the unknown context line. The JSON report still records the unknown preflight result.
+
 - In OpenAPI 3.1.0 and 3.1.1, a form string with `format: binary` and no explicit media type or content coding defaults to `application/octet-stream`. A FastAPI multipart upload sends the decoded bytes with filename `blob`. In 3.1.2 the file field defaults to text.
 
 - First pulls skip context preflight for new bindings when the source kind can rule out a context challenge. OpenAPI also considers server choices and missing base URLs when reporting uncertain context needs on replacement.

@@ -125,11 +125,15 @@ pub(super) fn report(
         if provider.is_some_and(|p| p.origin() != "built-in") {
             continue;
         }
+        let description = provider
+            .and_then(Provider::description_reader)
+            .zip(entry.and_then(|e| e.get("data")));
         let may_require_context = std::cell::LazyCell::new(|| {
-            provider
-                .and_then(Provider::description_reader)
-                .zip(entry.and_then(|e| e.get("data")))
-                .is_none_or(|(reader, data)| reader.may_require_context(data))
+            description.is_none_or(|(reader, data)| reader.may_require_context(data))
+        });
+        let report_unknown = std::cell::LazyCell::new(|| {
+            !replaced.contains(source)
+                || description.is_none_or(|(reader, data)| reader.may_require_credentials(data))
         });
         bindings.retain(|(_, _, added)| !added || *may_require_context);
         if bindings.is_empty() {
@@ -196,7 +200,7 @@ pub(super) fn report(
                 // as a binding whose target moved, stays unknown.
                 (_, Some(ContextNeed::NoChallenge)) => continue,
                 (None, _) | (_, None) => {
-                    if !added && (!replaced.contains(source) || *may_require_context) {
+                    if !added && *report_unknown {
                         writeln!(
                             io.err(),
                             "preflight for {} through {}: unknown whether context is newly required",

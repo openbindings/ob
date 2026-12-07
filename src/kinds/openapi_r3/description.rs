@@ -92,7 +92,7 @@ impl DescriptionReader for Reader {
         let Some(document) = data.get("document").filter(|d| d.members().is_some()) else {
             return true;
         };
-        if super::declared_schemes(data).is_none_or(|schemes| !schemes.is_empty()) {
+        if self.may_require_credentials(data) {
             return true;
         }
         let base = data
@@ -124,6 +124,10 @@ impl DescriptionReader for Reader {
                     })
                 })
             })
+    }
+
+    fn may_require_credentials(&self, data: JsonRef<'_>) -> bool {
+        super::declared_schemes(data).is_none_or(|schemes| !schemes.is_empty())
     }
 
     fn replacement_note(
