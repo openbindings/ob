@@ -1262,9 +1262,25 @@ fn replacement_checks_kept_source_and_operation_servers() {
         "--replace",
         "--keep-context",
     ];
-    let preview = j
-        .run(&[&replace[..], &["--dry-run", "-Fjson"]].concat(), 0)
-        .json();
+    let mut no_paths = spec.clone();
+    no_paths["paths"] = json!({});
+    j.file("next.json", no_paths.to_string());
+    let preview_args = [&replace[..], &["--dry-run", "-Fjson"]].concat();
+    let empty = j.run(&preview_args, 0).json();
+    let warnings = empty["keptContextWarnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0]["message"].as_str().unwrap().contains(&next));
+    let mut still_offered = spec.clone();
+    still_offered["servers"][1] = json!({"url":host.url});
+    j.file("next.json", still_offered.to_string());
+    assert!(
+        j.run(&preview_args, 0)
+            .json()
+            .get("keptContextWarnings")
+            .is_none()
+    );
+    j.file("next.json", spec.to_string());
+    let preview = j.run(&preview_args, 0).json();
     let warnings = preview["keptContextWarnings"].as_array().unwrap();
     assert_eq!(warnings.len(), 2);
     assert!(warnings[0]["message"].as_str().unwrap().contains(&next));

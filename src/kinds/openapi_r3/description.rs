@@ -477,27 +477,47 @@ fn kept_server_note(
             .collect(),
         None => description.operations().collect(),
     };
+    // A description can declare its servers before it declares any paths.
+    let mut root = Vec::new();
+    if targets.is_none() && operations.is_empty() {
+        let servers = description.root().get("servers");
+        for server in servers
+            .as_ref()
+            .and_then(Value::elements)
+            .into_iter()
+            .flatten()
+        {
+            let url = server.get("url")?;
+            root.push((url.as_str()?.to_owned(), server.get("variables")));
+        }
+        if root.is_empty() {
+            root.push(("/".into(), None));
+        }
+    }
+    let choices = operations
+        .into_iter()
+        .flat_map(|op| op.servers().unwrap_or_default())
+        .map(|server| (server.url, server.variables))
+        .chain(root);
     let absolute = reqwest::Url::parse(held).ok();
     let mut declared = BTreeSet::new();
-    for op in operations {
-        for server in op.servers().unwrap_or_default() {
-            let choice = if field == "url" {
-                if held == server.url {
-                    return None;
-                }
-                server.url
-            } else {
-                let expanded = default_server_url(&server);
-                let Ok(url) = reqwest::Url::options().base_url(base).parse(&expanded) else {
-                    continue;
-                };
-                if absolute.as_ref() == Some(&url) {
-                    return None;
-                }
-                url.to_string()
+    for (url, variables) in choices {
+        let choice = if field == "url" {
+            if held == url {
+                return None;
+            }
+            url
+        } else {
+            let expanded = default_server_url(url, variables.as_ref());
+            let Ok(url) = reqwest::Url::options().base_url(base).parse(&expanded) else {
+                continue;
             };
-            declared.insert(text::public_url(&choice).into_owned());
-        }
+            if absolute.as_ref() == Some(&url) {
+                return None;
+            }
+            url.to_string()
+        };
+        declared.insert(text::public_url(&choice).into_owned());
     }
     if declared.is_empty() {
         return None;
@@ -960,7 +980,7 @@ fn offers_relative(description: &OpenApi) -> bool {
 /// Whether a server's URL, its variables at their defaults, names no scheme:
 /// a relative reference, resolved against the description's base.
 fn relative_server(server: &ServerDescription) -> bool {
-    let expanded = default_server_url(server);
+    let expanded = default_server_url(server.url.clone(), server.variables.as_ref());
     let scheme = expanded.split_once(':').map(|(scheme, _)| scheme);
     !scheme.is_some_and(|scheme| {
         scheme.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -970,9 +990,8 @@ fn relative_server(server: &ServerDescription) -> bool {
     })
 }
 
-fn default_server_url(server: &ServerDescription) -> String {
-    let mut expanded = server.url.clone();
-    let variables = server.variables.as_ref().and_then(|v| v.members());
+fn default_server_url(mut expanded: String, variables: Option<&Value>) -> String {
+    let variables = variables.and_then(Value::members);
     for (name, variable) in variables.into_iter().flatten() {
         if let Some(default) = variable
             .get("default")
