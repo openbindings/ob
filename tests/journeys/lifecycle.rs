@@ -88,6 +88,64 @@ fn replace(j: &Journey, spec: &Value, extra: &[&str]) -> super::runner::Report {
 }
 
 #[test]
+#[ignore = "requires a loopback socket to check the kept and applied Accept headers"]
+fn narrowed_response_media() {
+    for version in ["3.0.3", "3.1.1"] {
+        let j = Journey::new(
+            format!("keep or widen an inventory response on {version}"),
+            1,
+        );
+        let host = &j.servers[0];
+        let vendor = "application/vnd.inventory+json";
+        let mut spec = api(
+            version,
+            &host.url,
+            json!({
+                "/item":{"get":output("getItem", JSON, json!({"type":"integer"}))}
+            }),
+        );
+        add(&j, &spec);
+        let binding = "getItem.kiln";
+        assert_eq!(j.obi()["bindings"][binding]["data"]["responseMedia"], JSON);
+        let content = &mut spec["paths"]["/item"]["get"]["responses"]["200"]["content"];
+        content[vendor] = content[JSON].clone();
+        replace(&j, &spec, &[]);
+
+        let pull = |args: &[&str], code| {
+            j.run(&[&["source", "pull", DOC, "kiln"][..], args].concat(), code)
+        };
+        pull(&["--check"], 1).says(&[
+            "stale       bindings/getItem.kiln",
+            "A fresh pull writes no responseMedia here because every success media type projects the same output.",
+            r#"Pull proposes removing responseMedia "application/json"."#,
+        ]);
+        let report = pull(&["--check", "-Fjson"], 1).json();
+        let row = &report["sources"][0]["report"]["existing"][0];
+        assert_eq!(row["binding"], binding);
+        assert_eq!(row["status"], "stale");
+        let mut widened = j.obi()["bindings"][binding]["data"].clone();
+        widened.as_object_mut().unwrap().remove("responseMedia");
+        assert_eq!(row["proposal"]["data"], widened);
+
+        pull(&["--keep=bindings/getItem.kiln"], 0);
+        assert_eq!(j.obi()["bindings"][binding]["data"]["responseMedia"], JSON);
+        pull(&["--check"], 0).says(&["the proposal matches the one kept", "1 kept entry"]);
+        host.expect(Wire::new("GET", "/item", JSON), json_reply(&json!(8)));
+        assert_eq!(call(&j, "getItem", &[], 0).json(), 8);
+
+        pull(&["--apply=bindings/getItem.kiln"], 0);
+        assert_eq!(j.obi()["bindings"][binding]["data"], widened);
+        pull(&["--check"], 0).says(&["current     bindings/getItem.kiln"]);
+        host.expect(
+            Wire::new("GET", "/item", &format!("{JSON}, {vendor}")),
+            Reply::new(200, "9").field("Content-Type", vendor),
+        );
+        assert_eq!(call(&j, "getItem", &[], 0).json(), 9);
+        j.finish();
+    }
+}
+
+#[test]
 fn a_complete_pull_clears_a_keep_for_a_schema_it_no_longer_reports() {
     let j = Journey::new("clear the keep of a schema the source no longer reaches", 0);
     let mut spec = api(
