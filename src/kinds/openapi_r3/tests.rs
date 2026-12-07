@@ -16,6 +16,26 @@ use std::{future::Future, sync::Arc};
 
 type Ended = Result<(), InvocationError>;
 
+#[test]
+fn the_diagnostic_reports_only_methods_admitted_by_the_binding_kind() {
+    for method in [
+        "get", "put", "post", "delete", "options", "head", "patch", "trace",
+    ] {
+        let data = JsonValue::from_serializable(&json!({"method": method})).unwrap();
+        let fields = explanation::binding_diagnostic(data.view()).unwrap();
+        assert_eq!(fields["method"], method.to_ascii_uppercase());
+    }
+    for data in [
+        json!({}),
+        json!({"method": 1}),
+        json!({"method": "POST"}),
+        json!({"method": "query"}),
+    ] {
+        let data = JsonValue::from_serializable(&data).unwrap();
+        assert!(explanation::binding_diagnostic(data.view()).is_none());
+    }
+}
+
 fn document(server: &str) -> ConformantDocument {
     let doc = json!({
         "openbindings":"0.2.0", "operations":{"read":{}},

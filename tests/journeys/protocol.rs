@@ -48,7 +48,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         assert_eq!(report["code"], "ERR_CANCELLED");
         assert_eq!(report["message"], "cancelled; nothing was sent");
         assert_eq!(report["mayHaveTakenEffect"], false);
-        assert!(report.get("diagnostic").is_none());
+        assert_eq!(report["diagnostic"], json!({"kind":KIND31,"method":"GET"}));
     }
     let mut relative = spec.clone();
     relative["servers"] = json!([{"url":"/base"}]);
@@ -78,6 +78,9 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     let frame: serde_json::Value =
         serde_json::from_str(missing.out.lines().last().unwrap()).unwrap();
     assert_eq!(report["challenge"], frame["error"]["data"]);
+    assert_eq!(report["diagnostic"]["method"], "GET");
+    assert!(report["diagnostic"].get("request").is_none());
+    assert!(report.get("method").is_none());
     assert!(report["challenge"]["schema"].is_object());
     assert!(report.get("contextRejected").is_none());
     assert_eq!(
@@ -129,6 +132,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     let d = &error["diagnostic"];
     assert_eq!(d["kind"], KIND31);
     assert_eq!(d["request"], "GET /read");
+    assert_eq!(d["method"], "GET");
     assert_eq!(d["origin"], host.url);
     assert_eq!(d["status"], 401);
     assert_eq!(d["schemes"], json!(["key"]));
@@ -1113,6 +1117,7 @@ fn a_signal_reports_the_in_flight_request_and_its_origin() {
     assert_eq!(error["diagnostic"]["kind"], KIND31);
     assert_eq!(error["diagnostic"]["origin"], host.url);
     assert_eq!(error["diagnostic"]["request"], "POST /items?label=<masked>");
+    assert_eq!(error["diagnostic"]["method"], "POST");
     j.finish();
 }
 

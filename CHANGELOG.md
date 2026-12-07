@@ -24,6 +24,8 @@ and is not kept.
 
 - OpenAPI context challenges report why context is needed in diagnostic.reason.
 
+- OpenAPI invoke failures include the binding's method in diagnostic.method when known, even before a request is sent.
+
 - Before an unsafe OpenAPI call with no stored or supplied context, ob prints the request method and the description's server origin.
 
 - Invoke failures in JSON name the selected binding's source. Value checks identify the input or output and its one-based position.

@@ -255,6 +255,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .marked_own_errors()
             .with_binding_check(check.clone())
             .with_binding_notes(validation::notes)
+            .with_binding_diagnostic(explanation::binding_diagnostic)
             .with_input_omissions(Rc::new(move |binding, names, control| {
                 input::omissions(&project, binding, names, control)
             }))

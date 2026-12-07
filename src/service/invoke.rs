@@ -31,13 +31,20 @@ struct Options<'a> {
     json: bool,
     /// Selected binding until the first caller-visible frame, including across retries.
     first_binding: Cell<Option<String>>,
-    selected_binding: Cell<Option<(String, String)>>,
+    selected_binding: Cell<Option<SelectedBinding>>,
     preflight: bool,
     yes: bool,
     /// Ask nothing, even at a terminal (choice 79).
     no_input: bool,
     timeout: Option<&'a str>,
 }
+
+struct SelectedBinding {
+    key: String,
+    source: String,
+    diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
 impl<'a> Options<'a> {
     fn new(m: &'a ArgMatches) -> Self {
         let many = |arg| {
@@ -234,9 +241,16 @@ pub(super) fn run(
         })
         .map_err(|mut error| {
             error.frame.binding = opts.first_binding.take();
-            if let Some((binding, source)) = opts.selected_binding.take() {
-                error.report.binding = Some(binding);
-                error.report.source = Some(source);
+            if let Some(binding) = opts.selected_binding.take() {
+                error.report.binding = Some(binding.key);
+                error.report.source = Some(binding.source);
+                if let Some(fields) = binding.diagnostic {
+                    error
+                        .report
+                        .diagnostic
+                        .get_or_insert_with(Default::default)
+                        .extend(fields);
+                }
             }
             error.report.may_have_taken_effect.get_or_insert(
                 deadline.dispatches.may_have_taken_effect()
@@ -681,22 +695,24 @@ fn select<'a>(
             }
             error
         })?;
-    opts.selected_binding.set(Some((
-        binding.key().to_owned(),
-        binding.source_key().to_owned(),
-    )));
+    let provider = registry.for_invoke(binding.source().kind());
+    opts.selected_binding.set(Some(SelectedBinding {
+        key: binding.key().to_owned(),
+        source: binding.source_key().to_owned(),
+        diagnostic: provider
+            .filter(|_| opts.json)
+            .and_then(|p| p.binding_diagnostic(&binding)),
+    }));
     if opts.frames {
         opts.first_binding.set(Some(binding.key().to_owned()));
     }
-    let provider = registry
-        .for_invoke(binding.source().kind())
-        .ok_or_else(|| {
-            Error::new(
-                NO_BINDING,
-                "ERR_BINDING_NOT_FOUND",
-                "the selected kind cannot invoke",
-            )
-        })?;
+    let provider = provider.ok_or_else(|| {
+        Error::new(
+            NO_BINDING,
+            "ERR_BINDING_NOT_FOUND",
+            "the selected kind cannot invoke",
+        )
+    })?;
     deadline.kind.replace(Some(provider.kind().to_owned()));
     Ok(Call {
         opts,

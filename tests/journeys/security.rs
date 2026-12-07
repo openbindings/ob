@@ -63,6 +63,14 @@ fn context_and_schemes() {
         "ERR_REFUSED",
     ]);
     assert!(!refused.err.contains("source pull"));
+    let refused = call(&j, "bear", &["--context", "@remote.json", "-Fjson"], 3);
+    let report: serde_json::Value =
+        serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "ERR_REFUSED");
+    assert_eq!(report["diagnostic"]["kind"], KIND31);
+    assert_eq!(report["diagnostic"]["method"], "GET");
+    assert!(report["diagnostic"].get("request").is_none());
+    assert!(report.get("method").is_none());
     let pre = call(&j, "machine", &["--preflight"], 3);
     assert_eq!(pre.json()["binding"], "machine.kiln");
     pre.says(&["machine", "CONTEXT_REQUIRED"]);
