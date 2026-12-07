@@ -407,6 +407,8 @@ and is not kept.
 
 - OpenAPI description depth refusals point to the 128-level limit in `ob help openapi` and suggest reducing nesting.
 
+- On a 401 context challenge, invoke shows WWW-Authenticate fields before the response content.
+
 - A prune refusal lists the missing description files and gives the command to add the bundle.
   Both the check and the refusal include `--keep-context` when the replacement can carry stored context.
 

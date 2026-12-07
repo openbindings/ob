@@ -153,12 +153,16 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             .field("Content-Type", JSON)
     };
     host.expect(anonymous(), challenged());
-    call(&j, "anonymous", &[], 3).says(&[
+    let challenge = call(&j, "anonymous", &[], 3);
+    challenge.says(&[
         "anonymous.kiln needs more context for kiln: The request was not authorized",
         "status 401",
         "WWW-Authenticate",
         "sign in",
     ]);
+    assert!(
+        challenge.err.find("WWW-Authenticate:").unwrap() < challenge.err.find("content:").unwrap()
+    );
     host.expect(anonymous(), challenged());
     let response = call(&j, "anonymous", &["-Fjson"], 3);
     let report: serde_json::Value =

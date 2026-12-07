@@ -99,6 +99,9 @@ pub(super) fn explain<T: Transport>(
             explain_scope(&mut explanation, &exchange, error.is_none());
             if error.is_some() {
                 explain_authentication(&mut explanation, &exchange);
+                if explanation.request_rejected {
+                    explanation.details.extend(exchange.content());
+                }
             }
             explanation
         }
@@ -319,7 +322,6 @@ fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) 
     if explanation.rejected.is_none() {
         explanation.details.splice(0..0, exchange.said());
     }
-    explanation.details.extend(exchange.content());
 }
 
 fn explain_authentication(explanation: &mut Explanation, exchange: &Exchange) {
