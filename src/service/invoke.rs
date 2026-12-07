@@ -1187,26 +1187,36 @@ fn binding_rows(registry: &Registry, bindings: &[Binding]) -> Vec<String> {
 }
 
 /// As with the move offer, name a document only when exactly one qualifies.
-async fn unique_record_elsewhere(
-    key: store::Key,
-    qualifies: fn(context::Freshness<'_>) -> bool,
-) -> Result<Option<store::Key>> {
+async fn unique_record_elsewhere(key: store::Key, moved_only: bool) -> Result<Option<store::Key>> {
     read_on_worker(move || {
         let mut documents = std::collections::HashMap::new();
         let found = store::Store::configured()?.elsewhere(&key)?;
-        let mut matches = found
-            .into_iter()
-            .filter(|record| qualifies(context::freshness(record, &mut documents)));
-        Ok(matches.next().filter(|_| matches.next().is_none()))
+        let mut current = Vec::new();
+        let mut moved = Vec::new();
+        for record in found {
+            match context::freshness(&record, &mut documents) {
+                context::Freshness::Current { .. } if !moved_only => current.push(record),
+                context::Freshness::Stale => moved.push(record),
+                _ => {}
+            }
+        }
+        let records = if current.is_empty() {
+            &mut moved
+        } else {
+            &mut current
+        };
+        Ok(if records.len() == 1 {
+            records.pop()
+        } else {
+            None
+        })
     })
     .await
 }
 
 async fn stored_for_other_document(key: Option<store::Key>) -> Option<String> {
     // The sending notice is advisory even when a record cannot be checked.
-    let record = unique_record_elsewhere(key?, |f| matches!(f, context::Freshness::Current { .. }))
-        .await
-        .ok()??;
+    let record = unique_record_elsewhere(key?, false).await.ok()??;
     Some(context::as_typed(&record.document).into_owned())
 }
 
@@ -1535,10 +1545,7 @@ impl Call<'_> {
         let Some(key) = &self.lookup_key else {
             return Ok(None);
         };
-        let Some(from) =
-            unique_record_elsewhere(key.clone(), |f| matches!(f, context::Freshness::Stale))
-                .await?
-        else {
+        let Some(from) = unique_record_elsewhere(key.clone(), true).await? else {
             return Ok(None);
         };
         let source = text::visible(&key.source);

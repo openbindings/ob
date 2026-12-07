@@ -600,6 +600,13 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
             .err
             .contains("sending POST")
     );
+    std::fs::rename(j.path(DOC), j.path("moved.obi.json")).unwrap();
+    declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+    j.run(&["invoke", "moved.obi.json", "write", "--no-input"], 0)
+        .says(&[&format!(
+            "{notice} Context for this entry is stored for {DOC}."
+        )]);
+    std::fs::rename(j.path("moved.obi.json"), j.path(DOC)).unwrap();
     j.file("second.obi.json", j.obi().to_string());
     j.input(
         &["context", "set", "second.obi.json", "kiln", "-"],
@@ -1210,10 +1217,19 @@ fn replacement_checks_kept_source_and_operation_servers() {
     let mut spec = api("3.0.3", &host.url, json!({"/seal":{"post":empty("seal")}}));
     add(&j, &spec);
     let set = ["context", "set", DOC, "kiln"];
-    j.file("base.json", json!({"server":{"baseUrl":host.url}}).to_string());
+    j.file(
+        "base.json",
+        json!({"server":{"baseUrl":host.url}}).to_string(),
+    );
     j.run(&[&set[..], &["@base.json"]].concat(), 0);
-    j.file("choice.json", json!({"server":{"url":host.url}}).to_string());
-    j.run(&[&set[..], &["--operation","seal","@choice.json"]].concat(), 0);
+    j.file(
+        "choice.json",
+        json!({"server":{"url":host.url}}).to_string(),
+    );
+    j.run(
+        &[&set[..], &["--operation", "seal", "@choice.json"]].concat(),
+        0,
+    );
     let next = format!("{}/v2", host.url);
     spec["servers"] = json!([{"url":next}]);
     j.file("next.json", spec.to_string());
