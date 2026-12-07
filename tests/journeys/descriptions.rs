@@ -878,7 +878,11 @@ fn split_inventory_and_schema_loss() {
             &location,
         ],
         0,
-    );
+    )
+    .says(&[
+        "1 reference names a resource the description does not hold",
+        "/paths/~1status/get/responses/200/content/application~1json/schema/$ref",
+    ]);
     j.run(&["source", "pull", DOC, "kiln", "--dry-run"], 0)
         .says(&[
             "the description refers to 2 files ob was not given",
@@ -1079,8 +1083,7 @@ fn replacement_lists_each_missing_reference_even_when_the_file_is_shared() {
         let report = j.run(&args, 0);
         let expected = json!([
             "/components/schemas/Page/properties/hits/items/$ref",
-            "/components/schemas/Page/properties/paging/$ref",
-            "/paths/~1other/$ref"
+            "/components/schemas/Page/properties/paging/$ref"
         ]);
         assert!(
             report.json()["warnings"]
@@ -1091,7 +1094,9 @@ fn replacement_lists_each_missing_reference_even_when_the_file_is_shared() {
             "{}",
             report.err
         );
+        report.says(&["2 references name resources", "other.json", "shared.json"]);
         assert!(!report.err.contains("example.json"));
+        assert!(!report.err.contains("/paths/~1other/$ref"));
     }
     j.finish();
 }
@@ -1120,7 +1125,9 @@ fn source_add_caps_missing_files_only_in_text() {
     ];
     let text = j.run(&args, 0);
     text.says(&["and 3 more; -F json lists them all"]);
+    assert!(!text.err.contains("/paths/~1"), "{}", text.err);
     let report = j.run(&[&args[..], &["-F", "json"]].concat(), 0).json();
+    assert!(!report["warnings"].to_string().contains("/paths/~1"));
     assert!(
         report["warnings"]
             .as_array()

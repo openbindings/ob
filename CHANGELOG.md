@@ -407,7 +407,7 @@ and is not kept.
 
 ### Fixed
 
-- When several OpenAPI references need missing resources, source add lists their document pointers. JSON includes every pointer.
+- Source add lists missing OpenAPI files and locates the references to them other than Path Items. JSON includes every such pointer.
 
 - A location-only replacement compares absolute OpenAPI server URLs the same way with or without a description location.
 

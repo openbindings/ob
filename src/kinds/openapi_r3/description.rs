@@ -923,10 +923,8 @@ fn relative_server(server: &ServerDescription) -> bool {
 struct References {
     files: BTreeSet<String>,
     relative: bool,
-    /// A reference outside path discovery, whose absence can limit a schema
-    /// projection without making its operation uncallable.
-    other_reference: bool,
-    sites: BTreeSet<String>,
+    /// References other than Path Items, which the file list already covers.
+    other_sites: BTreeSet<String>,
 }
 
 impl References {
@@ -947,7 +945,6 @@ impl References {
                 && found.record(raw, &issue)
             {
                 found.relative |= relative_reference(raw);
-                found.sites.insert(reference.location().pointer);
             }
         }
         // The graph issues cover discovery of paths. Schema edges are resolved
@@ -986,8 +983,7 @@ impl References {
                     if let Err(issue) = edge.resolve_static()
                         && self.record(raw, &issue)
                     {
-                        self.other_reference = true;
-                        self.sites.insert(authored.location().pointer);
+                        self.other_sites.insert(authored.location().pointer);
                     }
                 }
             }
@@ -1015,9 +1011,9 @@ impl References {
                 self.relative |= relative_reference(raw);
                 if let Err(issue) = doc.resolve_protocol(&site)
                     && self.record(raw, &issue)
+                    && site.kind() != PathItem
                 {
-                    self.other_reference |= site.kind() != PathItem;
-                    self.sites.insert(reference.location().pointer);
+                    self.other_sites.insert(reference.location().pointer);
                 }
             }
         }
@@ -1043,13 +1039,10 @@ impl References {
             _ => "resources",
         };
         let mut message = format!("the description refers to {noun} it does not hold");
-        if self.other_reference {
-            if self.sites.len() == 1
-                && let Some(pointer) = self.sites.first()
-            {
-                message.push_str(&format!(", at {}", text::visible(pointer)));
-            }
-        } else {
+        let single_site = self.files.len() == 1 && self.other_sites.len() == 1;
+        if single_site && let Some(pointer) = self.other_sites.first() {
+            message.push_str(&format!(", at {}", text::visible(pointer)));
+        } else if self.other_sites.is_empty() {
             message.push_str(if self.files.len() == 1 {
                 ", so the operations that use it cannot be called"
             } else {
@@ -1059,13 +1052,13 @@ impl References {
         let mut warning = Warning::new(message);
         warning.details.extend(self.files);
         let mut warnings = vec![warning.hints(vec![hint])];
-        if self.sites.len() > 1 {
-            let mut sites = Warning::new(format!(
-                "{} references name resources the description does not hold",
-                self.sites.len()
-            ));
+        if !single_site && !self.other_sites.is_empty() {
+            let mut sites = Warning::new(match self.other_sites.len() {
+                1 => "1 reference names a resource the description does not hold".into(),
+                n => format!("{n} references name resources the description does not hold"),
+            });
             sites.details.extend(
-                self.sites
+                self.other_sites
                     .iter()
                     .map(|site| text::visible(site).into_owned()),
             );
