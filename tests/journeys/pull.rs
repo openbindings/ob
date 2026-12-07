@@ -322,6 +322,53 @@ fn exclude_nonobject_form() {
 }
 
 #[test]
+fn an_applied_binding_drops_the_notice_for_its_old_map() {
+    let j = Journey::new("apply a moved stock binding", 0);
+    let spec = |path: &str, parameter: &str| {
+        let mut read = empty("getStock");
+        read["parameters"] =
+            json!([{"in":"path","name":parameter,"required":true,"schema":{"type":"string"}}]);
+        api("3.1.0", "https://example.org", json!({(path):{"get":read}}))
+    };
+    add(&j, &spec("/items/{id}", "id"));
+    let mut doc = j.obi();
+    doc["operations"]["getStock"]["input"]["properties"] = json!({"itemId":{"type":"string"}});
+    doc["operations"]["getStock"]["input"]["required"] = json!(["itemId"]);
+    doc["bindings"]["getStock.kiln"]["data"]["input"]["path"]["id"] = json!("itemId");
+    j.file(DOC, doc.to_string());
+    j.file("service.json", spec("/products/{sku}", "sku").to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+        ],
+        0,
+    );
+    let notice = "member map leaves out the declared path";
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 1)
+        .says(&[notice]);
+    let applied = j.run(
+        &[
+            "source",
+            "pull",
+            DOC,
+            "kiln",
+            "--apply=bindings/getStock.kiln",
+        ],
+        0,
+    );
+    applied.says(&["applied", "bindings/getStock.kiln"]);
+    assert!(!applied.err.contains(notice), "{}", applied.err);
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
+    j.finish();
+}
+
+#[test]
 fn selective_add_lists_every_selected_binding_before_other_offers() {
     let j = Journey::new("select late additions from a large source", 0);
     let mut paths = json!({});

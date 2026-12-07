@@ -979,7 +979,12 @@ fn entries(
             }
         }
         for entry in existing.iter().filter(|e| e.status() == status) {
-            rows.extend(existing_entry(p, entry, mode, bare_apply));
+            // Applied entries already have a row above. Their old notices
+            // describe the binding before the change.
+            let Some(row) = existing_entry(p, entry, mode, bare_apply) else {
+                continue;
+            };
+            rows.push(row);
             entry_notices(
                 &mut rows,
                 entry,

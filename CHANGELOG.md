@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- An applied proposal omits notices from before the edit on its text row.
+
 - A pull with `--add` lists every selected addition before the capped list of other offers.
 
 - A refused binding keep includes rename candidates for a confirmed missing target. For an unmatched binding in an incomplete pull it gives retarget, bundle (when applicable) and editor steps.
