@@ -425,7 +425,7 @@ and is not kept.
 
 - In OpenAPI 3.1.0 and 3.1.1, a form string with `format: binary` and no explicit media type or content coding defaults to `application/octet-stream`. A FastAPI multipart upload sends the decoded bytes with filename `blob`. In 3.1.2 the file field defaults to text.
 
-- First pulls skip context preflight for new bindings when the source kind can rule out a context challenge. OpenAPI also considers server choices and missing base URLs when reporting uncertain context needs on replacement.
+- First pulls skip context preflight for new bindings when the source kind can rule out a context challenge.
 
 - Source refresh reads the context record before hashing source data and reuses the write guard's validation. OpenAPI pull uses the adapter's missing resource list, and replacement compares inline server declarations without rebuilding the description graph.
 

@@ -279,7 +279,8 @@ Exit status:
   1    with --check: a stale entry without a matching record (for a schema,
        only if the source's bindings reach it), an unmatched entry in a
        complete pull, a confirmed missing target, a binding through which the
-       kind refuses every call, or a conflict over what the bindings reach
+       kind refuses every call, or a conflict over what the
+       source's bindings reach
   2    bad arguments, an unknown source or entry, or unreadable input
   3    refused, nothing written: the document cannot be changed, a named
        source cannot be pulled, --keep names a binding whose target is
