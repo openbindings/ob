@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- A location-only replacement compares absolute OpenAPI server URLs the same way with or without a description location.
+
 - An applied proposal omits notices from before the edit on its text row.
 
 - A pull with `--add` lists every selected addition before the capped list of other offers.

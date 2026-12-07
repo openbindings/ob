@@ -594,21 +594,24 @@ fn server_choices_changed(
         return Some(format!("server choices {verb}"));
     }
     let effective = |url: &str, base: Option<&str>| {
-        base.and_then(|base| reqwest::Url::parse(base).ok()?.join(url).ok())
+        reqwest::Url::parse(url)
+            .ok()
+            .or_else(|| base.and_then(|base| reqwest::Url::parse(base).ok()?.join(url).ok()))
             .map(|url| url.to_string())
             .unwrap_or_else(|| url.to_owned())
     };
-    for ((a, a_variables), (b, b_variables)) in prior.iter().zip(now) {
-        let a = effective(a, old_base);
-        let b = effective(b, new_base);
+    for ((old, a_variables), (new, b_variables)) in prior.iter().zip(now) {
+        let a = effective(old, old_base);
+        let b = effective(new, new_base);
         let same_variables = a_variables == b_variables
             || matches!((a_variables, b_variables), (Some(a), Some(b)) if same_json(a, b));
         if a != b || !same_variables {
             if prior.len() == 1 && text::public_url(&a) != text::public_url(&b) {
+                // Without a base, show the absolute URL as the author wrote it.
                 return Some(format!(
                     "server {verb} from {} to {}",
-                    text::public_url(&a),
-                    text::public_url(&b)
+                    text::public_url(if old_base.is_some() { &a } else { old }),
+                    text::public_url(if new_base.is_some() { &b } else { new })
                 ));
             }
             return Some(format!("server choices {verb}"));

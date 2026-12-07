@@ -332,6 +332,49 @@ fn description_url_serves_html() {
 }
 
 #[test]
+fn changing_only_the_location_does_not_move_an_absolute_server() {
+    let j = Journey::new("move the description while comparing its server", 0);
+    let args = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "service.json",
+        "--replace",
+        "-Fjson",
+    ];
+    let located = [
+        &args[..],
+        &["--location", "https://example.org/api/openapi.json"],
+    ]
+    .concat();
+    for (server, moves) in [("https://service.example", false), ("../service", true)] {
+        j.file(
+            "service.json",
+            api("3.1.0", server, json!({"/read":{"get":empty("read")}})).to_string(),
+        );
+        j.run(&located, 0);
+        for command in [&args[..], &located[..]] {
+            let report = j.run(command, 0);
+            assert_eq!(
+                report.err.contains("server changed from"),
+                moves,
+                "{}",
+                report.err
+            );
+            assert_eq!(
+                report.json()["replacementNotes"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty()),
+                moves
+            );
+        }
+    }
+    j.finish();
+}
+
+#[test]
 fn replacement_compares_path_and_operation_servers() {
     let j = Journey::new("replace a description with operation and path servers", 0);
     let mut spec = api(
