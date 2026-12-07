@@ -126,65 +126,20 @@ impl DescriptionReader for Reader {
             })
     }
 
-    fn kept_context_note(
+    fn kept_context_check<'a>(
         &self,
-        data: JsonRef<'_>,
-        context: JsonRef<'_>,
-        targets: Option<&[JsonRef<'_>]>,
-    ) -> Option<String> {
-        let server = context.get("server")?;
-        let (field, held) = ["baseUrl", "url"]
-            .into_iter()
-            .find_map(|field| Some((field, server.get(field)?.as_str()?)))?;
-        let description = embedded(data)?;
+        data: JsonRef<'a>,
+    ) -> Option<crate::kinds::KeptContextCheck<'a>> {
+        let parsed = std::cell::OnceCell::new();
         let base = data
             .get("location")
             .and_then(JsonRef::as_str)
-            .and_then(|url| reqwest::Url::parse(url).ok());
-        let operations: Vec<_> = match targets {
-            Some(bindings) => bindings
-                .iter()
-                .filter_map(|binding| {
-                    let path = binding.get("path")?.as_str()?;
-                    let method = dynamic_openapi_client::inspect::Method::parse(
-                        binding.get("method")?.as_str()?,
-                    )?;
-                    description.operation(path, method).ok()
-                })
-                .collect(),
-            None => description.operations().collect(),
-        };
-        let mut declared = BTreeSet::new();
-        for op in operations {
-            for server in op.servers().ok()? {
-                let choice = if field == "url" {
-                    if held == server.url {
-                        return None;
-                    }
-                    server.url
-                } else {
-                    let expanded = default_server_url(&server);
-                    let url = reqwest::Url::options()
-                        .base_url(base.as_ref())
-                        .parse(&expanded)
-                        .ok()?;
-                    if reqwest::Url::parse(held).ok().as_ref() == Some(&url) {
-                        return None;
-                    }
-                    url.to_string()
-                };
-                declared.insert(text::public_url(&choice).into_owned());
-            }
-        }
-        if declared.is_empty() {
-            return None;
-        }
-        let choices: Vec<_> = declared.into_iter().collect();
-        Some(format!(
-            "the kept server.{field} is {}, but the new description offers {}",
-            text::public_url(held),
-            choices.join(" or ")
-        ))
+            .and_then(|s| reqwest::Url::parse(s).ok());
+        Some(Box::new(move |context, targets| {
+            let server = context.get("server")?;
+            let description = parsed.get_or_init(|| embedded(data)).as_ref()?;
+            kept_server_note(description, base.as_ref(), server, targets)
+        }))
     }
 
     fn replacement_note(
@@ -498,6 +453,61 @@ pub(super) fn embedded(data: JsonRef<'_>) -> Option<OpenApi> {
         .unwrap_or_else(|| document.text())
         .as_bytes();
     parse(bytes, location, &super::options()).ok()
+}
+
+fn kept_server_note(
+    description: &OpenApi,
+    base: Option<&reqwest::Url>,
+    server: JsonRef<'_>,
+    targets: Option<&[JsonRef<'_>]>,
+) -> Option<String> {
+    let (field, held) = ["baseUrl", "url"]
+        .into_iter()
+        .find_map(|field| Some((field, server.get(field)?.as_str()?)))?;
+    let operations: Vec<_> = match targets {
+        Some(bindings) => bindings
+            .iter()
+            .filter_map(|binding| {
+                let path = binding.get("path")?.as_str()?;
+                let method = dynamic_openapi_client::inspect::Method::parse(
+                    binding.get("method")?.as_str()?,
+                )?;
+                description.operation(path, method).ok()
+            })
+            .collect(),
+        None => description.operations().collect(),
+    };
+    let absolute = reqwest::Url::parse(held).ok();
+    let mut declared = BTreeSet::new();
+    for op in operations {
+        for server in op.servers().unwrap_or_default() {
+            let choice = if field == "url" {
+                if held == server.url {
+                    return None;
+                }
+                server.url
+            } else {
+                let expanded = default_server_url(&server);
+                let Ok(url) = reqwest::Url::options().base_url(base).parse(&expanded) else {
+                    continue;
+                };
+                if absolute.as_ref() == Some(&url) {
+                    return None;
+                }
+                url.to_string()
+            };
+            declared.insert(text::public_url(&choice).into_owned());
+        }
+    }
+    if declared.is_empty() {
+        return None;
+    }
+    let choices: Vec<_> = declared.into_iter().collect();
+    Some(format!(
+        "the kept server.{field} is {}, but the new description offers {}",
+        text::public_url(held),
+        choices.join(" or ")
+    ))
 }
 
 fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<String> {

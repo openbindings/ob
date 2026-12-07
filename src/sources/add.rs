@@ -811,54 +811,13 @@ fn write_checked(
                 // included, is stored again under the new entry's digest;
                 // a dry run moves nothing.
                 result.kept.push(key.into());
-                if let Some(reader) = checked.provider.description_reader()
-                    && let Some(data) = source.value().get("data")
-                {
-                    let bindings = doc.value().get("bindings");
-                    let mut notes = Vec::new();
-                    for (operation, held) in std::iter::once((None, &context.context))
-                        .chain(context.choices.iter().map(|(op, c)| (Some(op), c)))
-                    {
-                        let targets = operation.map(|op| {
-                            bindings
-                                .and_then(|b| b.members())
-                                .into_iter()
-                                .flatten()
-                                .filter(|b| {
-                                    b.value.get("source").and_then(JsonRef::as_str) == Some(key)
-                                        && b.value.get("operation").and_then(JsonRef::as_str)
-                                            == Some(op)
-                                })
-                                .filter_map(|b| b.value.get("data"))
-                                .collect::<Vec<_>>()
-                        });
-                        if let Some(message) = reader.kept_context_note(
-                            data,
-                            held.value().value().view(),
-                            targets.as_deref(),
-                        ) {
-                            let select = operation
-                                .map(|op| format!(" --operation {}", text::shell(op)))
-                                .unwrap_or_default();
-                            let hint = format!(
-                                "ob context set {} {}{select} - updates the stored context",
-                                hint_document(path),
-                                text::shell(key)
-                            );
-                            notes.push(Json::Object(vec![
-                                ("message", Json::string(&message)),
-                                ("hint", Json::string(&hint)),
-                            ]));
-                            result
-                                .warnings
-                                .push(Warning::new(message).hints(vec![hint]));
-                        }
-                    }
-                    if !notes.is_empty() {
-                        result
-                            .fields
-                            .push(("keptContextWarnings", Json::Array(notes)));
-                    }
+                if let Some(check) = source.value().get("data").and_then(|data| {
+                    checked
+                        .provider
+                        .description_reader()?
+                        .kept_context_check(data)
+                }) {
+                    kept_context_warnings(&mut result, path, key, doc, &context, check);
                 }
                 kept_context = Some(context.context);
             }
@@ -1019,6 +978,59 @@ fn unbound(
     }
     Some(warning)
 }
+/// Check the source context and each stored choice against its operation targets.
+fn kept_context_warnings(
+    result: &mut Finish,
+    path: &str,
+    key: &str,
+    doc: &Document,
+    record: &crate::service::store::Found,
+    check: crate::kinds::KeptContextCheck<'_>,
+) {
+    let mut targets = std::collections::BTreeMap::<&str, Vec<JsonRef<'_>>>::new();
+    if !record.choices.is_empty()
+        && let Some(bindings) = doc.value().get("bindings").and_then(|v| v.members())
+    {
+        for binding in bindings.map(|m| m.value) {
+            if binding.get("source").and_then(JsonRef::as_str) == Some(key)
+                && let Some(op) = binding.get("operation").and_then(JsonRef::as_str)
+                && record.choices.contains_key(op)
+                && let Some(data) = binding.get("data")
+            {
+                targets.entry(op).or_default().push(data);
+            }
+        }
+    }
+    let mut notes = Vec::new();
+    let mut warn = |message: String, select: String| {
+        let hint = format!(
+            "ob context set {} {}{select} - updates the stored context",
+            hint_document(path),
+            text::shell(key)
+        );
+        notes.push(Json::Object(vec![
+            ("message", Json::string(&message)),
+            ("hint", Json::string(&hint)),
+        ]));
+        result
+            .warnings
+            .push(Warning::new(message).hints(vec![hint]));
+    };
+    if let Some(message) = check(record.context.value().value().view(), None) {
+        warn(message, String::new());
+    }
+    for (op, bindings) in targets {
+        if let Some(message) = check(record.choices[op].value().value().view(), Some(&bindings)) {
+            warn(message, format!(" --operation {}", text::shell(op)));
+        }
+    }
+    if !notes.is_empty() {
+        result
+            .fields
+            .push(("keptContextWarnings", Json::Array(notes)));
+    }
+}
+
 /// The context stored for `old`, the entry a replacement of the same
 /// kind replaces, when it is kept for the new entry (Decision 3):
 /// with --keep-context, or when the answer at a terminal is yes. A dry run

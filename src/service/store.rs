@@ -716,7 +716,7 @@ impl Store {
             return Ok(None);
         };
         let key = Key::at(document, source, kind, data);
-        key.found(&record, &at).map_err(Into::into)
+        key.found(&record, &at)
     }
     pub fn lookup(&self, key: &Key) -> Result<Lookup> {
         let Some(_lock) = self.lock(false)? else {
