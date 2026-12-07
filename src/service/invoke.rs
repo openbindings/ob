@@ -2802,7 +2802,8 @@ mod tests {
         runtime().ok().unwrap().block_on(INVOKE_DEADLINE.scope(
             deadline.clone(),
             deadline.dispatches.observe(async {
-                let sent = kinds::dispatch_started("fixture", "write", "/value", "", false, None);
+                let request = kinds::MaskedRequest { full: "write value".into(), preview: None };
+                let sent = kinds::dispatch_started("fixture", &request, false, None);
                 sent(true);
                 let error = lock_time_left().unwrap_err();
                 assert_eq!(error.code, "ERR_CONTEXT_LOCKED");

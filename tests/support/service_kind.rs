@@ -313,25 +313,11 @@ impl BindingInvoker for Fixture {
                 }
                 "wait-before-dispatch" => std::future::pending::<()>().await,
                 "wait" => {
-                    crate::kinds::dispatch_started(
-                        "https://service.test",
-                        "POST",
-                        "/",
-                        "",
-                        false,
-                        None,
-                    )(true);
+                    dispatch();
                     std::future::pending::<()>().await
                 }
                 "wait-after-output" => {
-                    crate::kinds::dispatch_started(
-                        "https://service.test",
-                        "POST",
-                        "/",
-                        "",
-                        false,
-                        None,
-                    )(true);
+                    dispatch();
                     io.send(output("1")).await?;
                     std::future::pending::<()>().await;
                 }
@@ -565,14 +551,7 @@ impl BindingInvoker for Fixture {
                 }
                 _ if matches!(self.0, KIND | RECORDED_KIND) => tasks(&r, io).await?,
                 _ => {
-                    crate::kinds::dispatch_started(
-                        "https://service.test",
-                        "POST",
-                        "/",
-                        "",
-                        false,
-                        None,
-                    )(true);
+                    dispatch();
                     while let Some(v) = io.next().await {
                         io.send(v).await?;
                     }
@@ -582,6 +561,14 @@ impl BindingInvoker for Fixture {
         })
     }
 }
+fn dispatch() {
+    let request = crate::kinds::MaskedRequest {
+        full: "POST /".into(),
+        preview: None,
+    };
+    crate::kinds::dispatch_started("https://service.test", &request, false, None)(true);
+}
+
 /// A binding whose data is `secured:<alternatives>[@<origin>]` or
 /// `servers:<alternatives>` stands for an HTTP operation as the OpenAPI
 /// kinds call one, and its challenges are shaped as the kind adapter's:
