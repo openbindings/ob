@@ -453,6 +453,41 @@ fn a_carriers_zone_is_outside_the_weather_bindings() {
 }
 
 #[test]
+fn a_check_counts_a_binding_the_pull_would_add() {
+    let j = Journey::new("check a stale schema reached by a reused operation", 0);
+    let mut spec = api(
+        "3.1.0",
+        "https://example.org",
+        json!({"/zones":{"get":output("getZone", JSON, json!({"$ref":"#/components/schemas/Zone"}))}}),
+    );
+    spec["components"]["schemas"]["Zone"] = json!({"type":"string"});
+    j.file("service.json", spec.to_string());
+    j.run(&["source", "add", DOC, "nws", "--from", "service.json"], 0);
+    j.run(&["source", "pull", DOC, "nws", "--prefix", "nws_"], 0);
+    let mut doc = j.obi();
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("nws_getZone.nws")
+        .unwrap();
+    doc["schemas"]["nws_Zone"] = json!({"type":"integer"});
+    j.file(DOC, doc.to_string());
+
+    let check = ["source", "pull", DOC, "nws", "--check"];
+    let row = &j.run(&[&check[..], &["-Fjson"]].concat(), 1).json()["sources"][0];
+    assert_eq!(row["report"]["added"][0]["reused"], true);
+    assert_eq!(row["affected"][0]["operation"], "nws_getZone");
+    assert!(row["affected"][0].get("bound").is_none());
+    assert_eq!(j.obi(), doc);
+    j.run(&["source", "pull", DOC, "nws"], 0).says(&[
+        "added",
+        "bindings/nws_getZone.nws (reused operations/nws_getZone)",
+    ]);
+    j.run(&check, 1).says(&["found 1 stale entry"]);
+    j.finish();
+}
+
+#[test]
 fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
     for twin in [false, true] {
         let j = Journey::new("pull the binding the ambiguity hint identifies", 0);

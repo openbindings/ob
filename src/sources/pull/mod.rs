@@ -1563,7 +1563,7 @@ fn verdict(pull: &Pulled) -> Status {
         },
     )
 }
-/// Limit the check to drift in what the document already binds from this source.
+/// Count the source's existing bindings and those the pull would add.
 fn scope_check(
     pull: &mut Pulled,
     doc: &Document,
@@ -1582,9 +1582,11 @@ fn scope_check(
     {
         return Ok(());
     }
+    let chosen: Vec<_> = proposal::binds(pull).collect();
     let bound: HashSet<&str> = entries(doc.value().view(), "bindings")
         .filter(|(_, b)| b.get("source").and_then(JsonRef::as_str) == Some(key))
         .filter_map(|(_, b)| b.get("operation").and_then(JsonRef::as_str))
+        .chain(chosen.iter().map(String::as_str))
         .collect();
     let mut references = HashSet::new();
     for entry in pull.report.existing().into_iter().flatten() {

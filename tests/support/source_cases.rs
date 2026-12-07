@@ -4893,10 +4893,9 @@ fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_s
     assert!(r.stderr.contains("\napplied 1 proposal\n"), "{}", r.stderr);
 }
 
-/// A binding this pull adds through the source realizes the operation, so it
-/// is bound: in a check as in the pull the check stands for.
+/// The chosen addition binds exchange, so its stale output schema fails the check.
 #[test]
-fn a_proposed_binding_counts_as_affected_but_does_not_fail_the_check() {
+fn a_chosen_binding_counts_as_bound_and_its_stale_schema_fails_the_check() {
     let s = Session::new();
     let doc = json!({"openbindings":"0.2.0",
         "operations":{"exchange":{"output":{"$ref":"#/schemas/Token"}}},
@@ -4910,9 +4909,8 @@ fn a_proposed_binding_counts_as_affected_but_does_not_fail_the_check() {
         json!([{"entry":"schemas/Token","operation":"exchange","bindings":[],"dependencies":[]}]);
     let r = s
         .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
-        .code(0);
+        .code(1);
     assert_eq!(r.json()["sources"][0]["affected"], affected);
-    assert!(!r.stderr.contains("--apply"), "{}", r.stderr);
     let r = s
         .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
         .code(0);
