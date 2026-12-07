@@ -8,13 +8,14 @@ use crate::{
     },
     service::{self, prompt},
 };
-use dynamic_openapi_client_reqwest::{Client, ClientBuilder, advanced};
+mod http;
 use openbindings_openapi::{
     Cancellation, Diagnostic, Outcome, Transport,
     diagnostics::{Code, DiagnosticReason, LimitKind},
     transport::{BodyState, DispatchEvidence, PreparedRequest},
 };
 use reqwest::Url;
+use reqwest::{Client, ClientBuilder};
 use std::{cell::RefCell, collections::HashMap, future::Future, pin::Pin, time::Duration};
 
 /// The client's words for a request that passed its deadline before its
@@ -166,7 +167,7 @@ impl Native {
                     crate::kinds::safe_openapi_method(method.as_str()),
                     Some(crate::kinds::openapi_repeat_hint(&request)),
                 );
-                let outcome = advanced::execute(&client, &request, cancellation).await;
+                let outcome = http::execute(&client, &request, cancellation).await;
                 (outcome, Some(dispatched))
             }
             Err(failure) => (unsent(failure, &cancellation), None),
@@ -186,7 +187,7 @@ impl Transport for Native {
 
     fn execute(&self, request: PreparedRequest, cancellation: Cancellation) -> Self::Execution<'_> {
         let route = proxy::route(request.target());
-        let builder = Client::builder().user_agent(crate::network::USER_AGENT);
+        let builder = http::builder();
         Box::pin(self.execute_with(
             request,
             cancellation,

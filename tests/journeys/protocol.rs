@@ -794,10 +794,10 @@ fn exchange_failures() {
             .contains("more than 20 redirects")
     );
     host.expect(
-        Wire::new("GET", "/read", JSON).field("accept-encoding", "identity"),
+        Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
         Reply::new(200, "example")
             .field("Content-Type", JSON)
-            .field("Content-Encoding", "gzip"),
+            .field("Content-Encoding", "br"),
     );
     call(&j, "read", &[], 1).says(&["status 200", "openbindings.openapi.response"]);
     host.expect(
@@ -1312,5 +1312,62 @@ fn a_completed_connection_failure_does_not_count_as_a_sent_write() {
             .as_str()
             .is_some_and(|reason| matches!(reason, "connection-or-tls" | "tls-establishment"))
     );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for gzip responses"]
+fn gzip_description_and_bounded_operation_response() {
+    use std::io::Write;
+    let gzip = |body: &[u8]| {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(body).unwrap();
+        encoder.finish().unwrap()
+    };
+    let reply = |bytes| {
+        Reply::new(200, bytes)
+            .field("Content-Encoding", "gzip")
+            .field("Content-Type", JSON)
+    };
+    let j = Journey::new("read a gzip description and operation response", 1);
+    let host = &j.servers[0];
+    let spec = api(
+        "3.1.2",
+        &host.url,
+        json!({"/read":{"get":output("read",JSON,json!({"type":"object"}))}}),
+    );
+    host.expect(
+        description_request("/spec"),
+        reply(gzip(spec.to_string().as_bytes())),
+    );
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            &format!("{}/spec", host.url),
+            "--pull",
+        ],
+        0,
+    );
+    let limit = openbindings::JsonLimits::default().max_bytes;
+    let wire = || Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity");
+    let mut large = b"{}".to_vec();
+    large.resize(limit, b' ');
+    let compressed = gzip(&large);
+    host.expect(wire(), reply(compressed.clone()));
+    assert_eq!(call(&j, "read", &[], 0).json(), json!({}));
+    let mut truncated = compressed;
+    truncated.pop();
+    host.expect(wire(), reply(truncated));
+    let refused = call(&j, "read", &[], 1);
+    assert!(refused.out.is_empty());
+    large.resize(limit + 1, b' ');
+    host.expect(wire(), reply(gzip(&large)));
+    let refused = call(&j, "read", &["-Fjson"], 1);
+    assert!(refused.out.is_empty());
+    refused.says(&["body"]);
     j.finish();
 }
