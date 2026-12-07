@@ -397,6 +397,8 @@ and is not kept.
 
 - Pull reports unusable bindings in its summary and in `unusableBindings` in JSON. A keep refusal gives the applicable proposal or validation command. A writing pull preserves a keep record while the kind still reports a problem with the binding.
 
+- Lock `serde_json` to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 - `ob validate --kinds` reports an unusable OpenAPI response media selector at the binding's `responseMedia` member and gives the OA31-105 refusal.
 
 - A supplied OpenAPI multipart body that produces no parts now refuses the call with `cannotBeSent` before sending. The [3.0](https://github.com/openbindings/spec/blob/8df8412a7e62632d9bee211d804381a82d6ed520/binding-specs/openapi-3.0/openbindings.openapi-3.0.md) and [3.2](https://github.com/openbindings/spec/blob/8df8412a7e62632d9bee211d804381a82d6ed520/binding-specs/openapi-3.2/openbindings.openapi-3.2.md) kind texts both incorporate the [3.1 multipart rule](https://github.com/openbindings/spec/blob/6137a6706c96733213f2824cd3814f6457d38fb0/binding-specs/openapi-3.1/openbindings.openapi-3.1.md).
