@@ -411,7 +411,7 @@ and is not kept.
 
 - Failed OpenID discovery names the metadata URL and HTTP status and returns to the token prompt.
 
-- Invoke and preflight explain an unaccepted server.url when an OpenAPI operation offers several servers.
+- Invoke and preflight explain an unaccepted server.url when an OpenAPI operation offers several servers. At a terminal the reason appears above the server choices.
 
 - The sending notice for an unsafe OpenAPI call names the old document path when a moved source entry has one stored record there.
 

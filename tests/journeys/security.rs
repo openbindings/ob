@@ -498,6 +498,30 @@ fn elect_servers() {
         "needs different context",
         "the context gives a server.url the binding does not accept",
     ]);
+    j.run(&["context", "set", DOC, "kiln", "@unmatched.json"], 0);
+    let detail = "the context gives a server.url the binding does not accept, and ob does not choose another in its place";
+    for options in [&[][..], &["--preflight"][..]] {
+        call(&j, "read", options, 3).says(&["needs different context", detail]);
+    }
+    #[cfg(unix)]
+    for preflight in [true, false] {
+        let mut args = vec!["invoke", DOC, "read"];
+        if preflight {
+            args.push("--preflight");
+        } else {
+            second.expect(Wire::new("GET", "/read", "*/*"), Reply::new(204, ""));
+        }
+        let prompted = j.terminal(&args, &[("> ", "2"), ("[Y/n] ", "n")], 0);
+        let (_, menu) = prompted
+            .err
+            .split_once(detail)
+            .expect("reason before the menu");
+        assert!(
+            menu.contains(&format!("server: 1) {url}   2) {}", second.url)),
+            "{menu}"
+        );
+    }
+    j.run(&["context", "remove", DOC, "kiln"], 0);
     for (context, code, parts) in [
         (
             json!({"server":{"url":url,"variables":{"batch":"white"}}}),
