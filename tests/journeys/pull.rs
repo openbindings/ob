@@ -398,9 +398,7 @@ fn selective_add_lists_every_selected_binding_before_other_offers() {
     j.finish();
 }
 
-#[test]
-fn a_carriers_zone_is_outside_the_weather_bindings() {
-    let j = Journey::new("bind alerts while keeping the carrier's Zone", 0);
+fn bind_carrier_and_weather_alerts(j: &Journey) {
     let zone = json!({"$ref":"#/components/schemas/Zone"});
     for (source, shape, paths, binding) in [
         (
@@ -423,6 +421,12 @@ fn a_carriers_zone_is_outside_the_weather_bindings() {
         j.run(&["source", "add", DOC, source, "--from", "service.json"], 0);
         j.run(&["source", "pull", DOC, source, "--add", binding], 0);
     }
+}
+
+#[test]
+fn a_carriers_zone_is_outside_the_weather_bindings() {
+    let j = Journey::new("bind alerts while keeping the carrier's Zone", 0);
+    bind_carrier_and_weather_alerts(&j);
     let before = j.obi();
     for sources in [&["nws"][..], &[]] {
         let args = [&["source", "pull", DOC], sources, &["--check"]].concat();
@@ -449,6 +453,63 @@ fn a_carriers_zone_is_outside_the_weather_bindings() {
         "--keep=schemas/Zone",
         "--apply=schemas/Zone",
     ]);
+    j.finish();
+}
+
+#[test]
+fn a_check_reports_the_keep_comparison_and_each_outside_entry() {
+    let j = Journey::new("keep a schema outside the weather bindings", 0);
+    bind_carrier_and_weather_alerts(&j);
+    let check = ["source", "pull", DOC, "nws", "--check"];
+    j.run(&["source", "pull", DOC, "nws", "--keep=schemas/Zone"], 0);
+    j.run(&check, 0)
+        .says(&["the proposal matches the one kept"]);
+    let mut doc = j.obi();
+    doc["sources"]["nws"]["data"]["document"]["components"]["schemas"]["Zone"] =
+        json!({"type":"boolean"});
+    j.file(DOC, doc.to_string());
+    j.run(&check, 0).says(&[
+        "outside what the document binds",
+        "the source proposes something else since the schema was kept",
+    ]);
+    let report = j.run(&[&check[..], &["-Fjson"]].concat(), 0).json();
+    let row = &report["sources"][0];
+    assert_eq!(
+        row["kept"],
+        json!([{"entry":"schemas/Zone","matches":false}])
+    );
+    let outside: Vec<_> = row["outsideBindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|at| row.pointer(at.as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(outside.len(), 2);
+    assert_eq!(outside[0]["schema"], "Zone");
+    assert_eq!(outside[0]["status"], "stale");
+    assert_eq!(outside[1]["item"], "operations/getZone");
+    assert_eq!(outside[1]["status"], "conflict");
+    let dry = j
+        .run(&["source", "pull", DOC, "nws", "--dry-run", "-Fjson"], 0)
+        .json();
+    assert!(dry["sources"][0].get("outsideBindings").is_none());
+    assert_eq!(j.obi(), doc);
+
+    doc["sources"]["nws"]["data"]["document"]["paths"]
+        .as_object_mut()
+        .unwrap()
+        .remove("/zones");
+    j.file(DOC, doc.to_string());
+    j.run(&check, 0)
+        .says(&["a writing pull clears its kept record"]);
+    assert_eq!(j.obi(), doc);
+    j.run(&["source", "pull", DOC, "nws"], 0)
+        .says(&["cleared 1 kept record"]);
+    assert!(
+        j.obi()
+            .pointer("/sources/nws/x-ob-pull/keptSchemas/Zone")
+            .is_none()
+    );
     j.finish();
 }
 

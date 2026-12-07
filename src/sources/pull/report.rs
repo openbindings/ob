@@ -799,6 +799,29 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
         if !passed.is_empty() {
             fields.push(("passedUnassessed", strings(passed)));
         }
+        // An omitted item can be unnamed or appear in several conflicts.
+        // Point to the exact row in the puller's report in either case.
+        let mut outside = Vec::new();
+        for (i, entry) in p.report.existing().into_iter().flatten().enumerate() {
+            if p.outside_entry(&entry) {
+                outside.push(format!("/report/existing/{i}"));
+            }
+        }
+        for (i, (loss, meets)) in p
+            .report
+            .omitted()
+            .into_iter()
+            .flatten()
+            .zip(&p.meets)
+            .enumerate()
+        {
+            if loss.status() == OmittedStatus::Conflict && !meets {
+                outside.push(format!("/report/omitted/{i}"));
+            }
+        }
+        if !outside.is_empty() {
+            fields.push(("outsideBindings", strings(outside)));
+        }
     }
     for (member, missing_target) in [("missingTargets", true), ("unusableBindings", false)] {
         if missing_target && mode != Mode::Check {
@@ -1149,7 +1172,6 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
     }
     if p.outside(&label) {
         detail.push_str("; outside what the document binds");
-        return Some(("stale", detail));
     }
     if let Some(code) = e.reason_code()
         && matches!(
