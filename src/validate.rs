@@ -1007,7 +1007,7 @@ fn check_values(
         .iter()
         .map(|c| match c.outcome {
             Outcome::Satisfies => Status::Done,
-            Outcome::Fails(_) => Status::No,
+            Outcome::Fails { .. } => Status::No,
             _ => Status::NoVerdict,
         })
         .fold(Status::Done, Status::and))
@@ -1060,7 +1060,7 @@ impl Listed {
         for checked in self.checked() {
             total += 1;
             match checked.outcome {
-                Outcome::Fails(_) => failed += 1,
+                Outcome::Fails { .. } => failed += 1,
                 Outcome::Undefined { .. } | Outcome::NoVerdict { .. } => undecided += 1,
                 Outcome::NoSchema => unschematic += 1,
                 Outcome::Satisfies => {}
@@ -1113,7 +1113,7 @@ impl Listed {
     fn status(&self) -> Status {
         self.checked()
             .map(|c| match c.outcome {
-                Outcome::Fails(_) => Status::No,
+                Outcome::Fails { .. } => Status::No,
                 Outcome::Undefined { .. } | Outcome::NoVerdict { .. } => Status::NoVerdict,
                 _ => Status::Done,
             })
@@ -1185,11 +1185,17 @@ fn check_examples(
 /// inside one; their pointers stay within the value (`ob help output`).
 fn in_file(outcome: Outcome, loaded: &Loaded) -> Outcome {
     match (&loaded.within, outcome) {
-        (Some(within), Outcome::Fails(mut problems)) => {
+        (
+            Some(within),
+            Outcome::Fails {
+                mut problems,
+                complete,
+            },
+        ) => {
             for problem in &mut problems {
                 problem.place = problem.place.take().map(|place| within.position(place));
             }
-            Outcome::Fails(problems)
+            Outcome::Fails { problems, complete }
         }
         (_, outcome) => outcome,
     }
@@ -1251,7 +1257,7 @@ fn print<'a>(
             _ => {}
         }
         output.line(&line)?;
-        if let Outcome::Fails(problems) = &c.outcome {
+        if let Outcome::Fails { problems, .. } = &c.outcome {
             for problem in problems {
                 let detail = problem.line(document);
                 output.line(&format!("{:indent$}{detail}", "", indent = 2 + width))?;
@@ -1298,7 +1304,7 @@ fn results<'a>(checked: impl Iterator<Item = &'a Checked>) -> Json {
                 let mut members = c.members.clone();
                 members.push(("outcome", Json::string(c.outcome.word())));
                 match &c.outcome {
-                    Outcome::Fails(problems) => {
+                    Outcome::Fails { problems, .. } => {
                         let problems = problems.iter().map(crate::values::Problem::report);
                         members.push(("problems", Json::Array(problems.collect())));
                     }

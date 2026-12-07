@@ -364,7 +364,7 @@ fn failing(
     (doc, document): (&ConformantDocument, &str),
 ) -> Warning {
     let mut warning = Warning::new(message);
-    if let Outcome::Fails(problems) = side.check(value, doc) {
+    if let Outcome::Fails { problems, .. } = side.check(value, doc) {
         for p in problems {
             warning.detail(p.line(Some(document)));
         }

@@ -169,19 +169,9 @@ fn check(
     diagnose: &impl Fn(&mut Outcome),
 ) -> Result<()> {
     let op = text::visible(operation.key());
-    let mut complete = None;
     let mut outcome = schema.evaluate(value).map_or_else(
         |outcome| outcome,
         |result| {
-            if matches!(
-                result,
-                openbindings::ValueOutcome::Fails {
-                    problems_complete: false,
-                    ..
-                }
-            ) {
-                complete = Some(false);
-            }
             values::judged_with(
                 &result,
                 Some(value),
@@ -192,7 +182,7 @@ fn check(
     );
     let (code, problem) = match outcome {
         Outcome::Satisfies | Outcome::NoSchema => return Ok(()),
-        Outcome::Fails(_) => ("ERR_OPERATION_VALIDATION_FAILED", "fails"),
+        Outcome::Fails { .. } => ("ERR_OPERATION_VALIDATION_FAILED", "fails"),
         _ => ("ERR_SCHEMA_UNRESOLVED", "gives no verdict against"),
     };
     let mut err = Error::new(
@@ -201,7 +191,6 @@ fn check(
         format!("{name} {problem} the input schema of {op}; nothing was sent"),
     );
     err.report.value = Some(position);
-    err.report.problems_complete = complete;
     err.hints
         .extend(values::scalar_hint(&outcome, "input", operation.key()));
     diagnose(&mut outcome);
@@ -212,7 +201,8 @@ fn check(
 /// or why no verdict was given.
 pub(super) fn details(outcome: Outcome, report: &mut ReportFacts) -> Vec<String> {
     match outcome {
-        Outcome::Fails(problems) => {
+        Outcome::Fails { problems, complete } => {
+            report.problems_complete = (!complete).then_some(false);
             report.problems = problems.iter().map(values::Problem::report).collect();
             problems
                 .iter()

@@ -634,6 +634,19 @@ fn a_withheld_output_discloses_the_explanation_cap() {
     );
     assert_eq!(problems[1]["alternatives"][1]["index"], 1);
     assert_eq!(problems[2]["alternatives"][0]["index"], 1);
+    doc["operations"]["values"]["input"] = strings.clone();
+    j.file(DOC, doc.to_string());
+    for (count, complete) in [(100, true), (101, false)] {
+        let input = json!(vec![1; count]).to_string();
+        let result = call(&j, "values", &["--input", &input, "-Fjson"], 3);
+        let error: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(error["value"]["side"], "input");
+        assert_eq!(
+            error.get("problemsComplete").and_then(|v| v.as_bool()),
+            (!complete).then_some(false)
+        );
+    }
     doc["operations"]["values"]
         .as_object_mut()
         .unwrap()

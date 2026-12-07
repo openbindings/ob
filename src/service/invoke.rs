@@ -1330,7 +1330,7 @@ impl Call<'_> {
         outcome: &mut crate::values::Outcome,
         control: &CancellationToken,
     ) {
-        let crate::values::Outcome::Fails(problems) = outcome else {
+        let crate::values::Outcome::Fails { problems, .. } = outcome else {
             return;
         };
         let mut omitted = None;
@@ -2718,15 +2718,6 @@ fn invalid_value(
         ),
         ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
     };
-    if matches!(
-        failure.evidence(),
-        ValidationEvidence::Evaluation(openbindings::ValueOutcome::Fails {
-            problems_complete: false,
-            ..
-        })
-    ) {
-        error.report.problems_complete = Some(false);
-    }
     if failure.direction() == Direction::Input {
         advice
             .call
@@ -2736,11 +2727,11 @@ fn invalid_value(
     match failure.direction() {
         Direction::Input => error.details = listed_input(opts, op, details),
         Direction::Output => {
-            if let ValidationEvidence::Evaluation(openbindings::ValueOutcome::Fails {
-                problems_complete: false,
-                problems,
-                ..
-            }) = failure.evidence()
+            if error.report.problems_complete == Some(false)
+                && let ValidationEvidence::Evaluation(openbindings::ValueOutcome::Fails {
+                    problems,
+                    ..
+                }) = failure.evidence()
             {
                 // The SDK reports incomplete evidence for other reasons too.
                 let message = if explanation_size(problems) >= SDK_EXPLANATION_PROBLEM_LIMIT {
