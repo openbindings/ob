@@ -681,9 +681,13 @@ fn write_checked(
         && arg(m, "from").is_none()
         && let Some(reader) = checked.provider.description_reader()
         && let Some(data) = source.value().get("data")
-        && let Some(note) = reader.missing_resources(data, &SourceCommands::new(one(m, "obi"), key))
     {
-        checked.noted.push(Warning::from(note).capped());
+        checked.noted.extend(
+            reader
+                .missing_resources(data, &SourceCommands::new(one(m, "obi"), key))
+                .into_iter()
+                .map(|note| Warning::from(note).capped()),
+        );
     }
     // What will affect calls, which reading a description found, whatever
     // the add writes.

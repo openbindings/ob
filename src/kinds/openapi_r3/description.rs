@@ -81,11 +81,12 @@ impl DescriptionReader for Reader {
         &self,
         data: JsonRef<'_>,
         hints: &dyn crate::kinds::SourceHints,
-    ) -> Option<Warning> {
+    ) -> Vec<Warning> {
+        let Some(resources) = References::from_data(data) else {
+            return Vec::new();
+        };
         let location = data.get("location").and_then(JsonRef::as_str);
-        References::from_data(data)?
-            .warning()
-            .map(|warning| warning.hints(vec![bundle(location, |opts| hints.add(opts))]))
+        resources.warnings(bundle(location, |opts| hints.add(opts)))
     }
 
     fn may_require_context(&self, data: JsonRef<'_>) -> bool {
@@ -189,7 +190,7 @@ impl DescriptionReader for Reader {
             notes.push(relative(key));
         }
         let hint = bundle(input.location, |opts| input.hints.add(opts));
-        notes.extend(resources.warning().map(|w| w.hints(vec![hint])));
+        notes.extend(resources.warnings(hint));
         Ok(Some(Ingested {
             kind,
             data,
@@ -924,7 +925,8 @@ struct References {
     relative: bool,
     /// A reference outside path discovery, whose absence can limit a schema
     /// projection without making its operation uncallable.
-    other_reference: Option<String>,
+    other_reference: bool,
+    sites: BTreeSet<String>,
 }
 
 impl References {
@@ -940,10 +942,12 @@ impl References {
                 .resource_need()
                 .map(|need| need.source())
                 .or_else(|| description.root().pointer(&issue.location()?.pointer).ok());
-            if let Some(raw) = reference.as_ref().and_then(|v| v.as_str())
+            if let Some(reference) = reference
+                && let Some(raw) = reference.as_str()
                 && found.record(raw, &issue)
             {
                 found.relative |= relative_reference(raw);
+                found.sites.insert(reference.location().pointer);
             }
         }
         // The graph issues cover discovery of paths. Schema edges are resolved
@@ -981,9 +985,9 @@ impl References {
                         && relative_reference(raw);
                     if let Err(issue) = edge.resolve_static()
                         && self.record(raw, &issue)
-                        && self.other_reference.is_none()
                     {
-                        self.other_reference = Some(authored.location().pointer);
+                        self.other_reference = true;
+                        self.sites.insert(authored.location().pointer);
                     }
                 }
             }
@@ -1011,10 +1015,9 @@ impl References {
                 self.relative |= relative_reference(raw);
                 if let Err(issue) = doc.resolve_protocol(&site)
                     && self.record(raw, &issue)
-                    && site.kind() != PathItem
-                    && self.other_reference.is_none()
                 {
-                    self.other_reference = Some(reference.location().pointer);
+                    self.other_reference |= site.kind() != PathItem;
+                    self.sites.insert(reference.location().pointer);
                 }
             }
         }
@@ -1033,15 +1036,19 @@ impl References {
         true
     }
 
-    fn warning(self) -> Option<Warning> {
+    fn warnings(self, hint: String) -> Vec<Warning> {
         let noun = match self.files.len() {
-            0 => return None,
+            0 => return Vec::new(),
             1 => "a resource",
             _ => "resources",
         };
         let mut message = format!("the description refers to {noun} it does not hold");
-        if let Some(pointer) = self.other_reference {
-            message.push_str(&format!(", at {}", text::visible(&pointer)));
+        if self.other_reference {
+            if self.sites.len() == 1
+                && let Some(pointer) = self.sites.first()
+            {
+                message.push_str(&format!(", at {}", text::visible(pointer)));
+            }
         } else {
             message.push_str(if self.files.len() == 1 {
                 ", so the operations that use it cannot be called"
@@ -1051,7 +1058,20 @@ impl References {
         }
         let mut warning = Warning::new(message);
         warning.details.extend(self.files);
-        Some(warning)
+        let mut warnings = vec![warning.hints(vec![hint])];
+        if self.sites.len() > 1 {
+            let mut sites = Warning::new(format!(
+                "{} references name resources the description does not hold",
+                self.sites.len()
+            ));
+            sites.details.extend(
+                self.sites
+                    .iter()
+                    .map(|site| text::visible(site).into_owned()),
+            );
+            warnings.push(sites);
+        }
+        warnings
     }
 }
 

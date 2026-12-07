@@ -1043,6 +1043,59 @@ fn same_origin_redirect_and_split_replacement() {
 }
 
 #[test]
+fn replacement_lists_each_missing_reference_even_when_the_file_is_shared() {
+    let j = Journey::new("locate missing references in a replacement", 0);
+    let mut spec = api(
+        "3.1.0",
+        "https://example.org",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    add(&j, &spec);
+    spec["paths"]["/other"] = json!({"$ref":"other.json"});
+    spec["components"]["schemas"]["Page"] = json!({"type":"object","properties":{
+        "hits":{"type":"array","items":{"$ref":"shared.json#/$defs/Hit"}},
+        "paging":{"$ref":"shared.json#/$defs/Paging"}}});
+    spec["x-example"] = json!({"$ref":"example.json"});
+    j.file("service.json", spec.to_string());
+    let data = json!({"document":spec}).to_string();
+    for input in [
+        vec!["--from", "service.json"],
+        vec!["--kind", KIND31, "--data", &data],
+    ] {
+        let args = [
+            &[
+                "source",
+                "add",
+                DOC,
+                "kiln",
+                "--replace",
+                "--dry-run",
+                "-Fjson",
+            ][..],
+            &input,
+        ]
+        .concat();
+        let report = j.run(&args, 0);
+        let expected = json!([
+            "/components/schemas/Page/properties/hits/items/$ref",
+            "/components/schemas/Page/properties/paging/$ref",
+            "/paths/~1other/$ref"
+        ]);
+        assert!(
+            report.json()["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["details"] == expected),
+            "{}",
+            report.err
+        );
+        assert!(!report.err.contains("example.json"));
+    }
+    j.finish();
+}
+
+#[test]
 fn source_add_caps_missing_files_only_in_text() {
     let j = Journey::new("report every missing path file in JSON", 0);
     let mut paths = json!({});

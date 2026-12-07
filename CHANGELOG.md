@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- When several OpenAPI references need missing resources, source add lists their document pointers. JSON includes every pointer.
+
 - A location-only replacement compares absolute OpenAPI server URLs the same way with or without a description location.
 
 - An applied proposal omits notices from before the edit on its text row.
