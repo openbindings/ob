@@ -4,6 +4,7 @@
 use super::*;
 use crate::network::Client;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use openbindings::{JsonRef, JsonValue};
 use reqwest::{Response, Url};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -101,39 +102,40 @@ fn metadata_url(annotation: &Value) -> Option<&Value> {
 }
 impl Server {
     async fn resolve(annotation: &Value, client: &Client) -> Result<Self> {
-        let mut metadata = Value::Null;
-        if let Some(url) = metadata_url(annotation) {
+        let metadata = if let Some(url) = metadata_url(annotation) {
             let url = endpoint(url.as_str())?;
             writeln!(
                 crate::output::stderr(),
                 "reading OAuth server metadata from {}",
                 url.origin().ascii_serialization()
             )?;
-            metadata = within(&url, client, async |client| {
-                let response = client
-                    .get(url.clone())
-                    .send()
-                    .await
-                    .map_err(|_| refused("cannot read OAuth server metadata"))?;
-                if !response.status().is_success() {
-                    return Err(refused(&format!(
-                        "OAuth server metadata at {} answered HTTP {}",
-                        text::public_url(url.as_str()),
-                        response.status().as_u16()
-                    )));
-                }
-                response_json(response).await
-            })
-            .await?;
-        }
-        let auth = annotation
-            .get("authorizationUrl")
-            .or(metadata.get("authorization_endpoint"))
-            .and_then(Value::as_str);
-        let token = annotation
-            .get("tokenUrl")
-            .or(metadata.get("token_endpoint"))
-            .and_then(Value::as_str);
+            Some(
+                within(&url, client, async |client| {
+                    let response = client
+                        .get(url.clone())
+                        .send()
+                        .await
+                        .map_err(|_| refused("cannot read OAuth server metadata"))?;
+                    if !response.status().is_success() {
+                        return Err(refused(&format!(
+                            "OAuth server metadata at {} answered HTTP {}",
+                            text::public_url(url.as_str()),
+                            response.status().as_u16()
+                        )));
+                    }
+                    response_json(response).await
+                })
+                .await?,
+            )
+        } else {
+            None
+        };
+        let declared = |key: &str, discovered: &str| match annotation.get(key) {
+            Some(value) => value.as_str(),
+            None => metadata.as_ref()?.get(discovered)?.as_str(),
+        };
+        let auth = declared("authorizationUrl", "authorization_endpoint");
+        let token = declared("tokenUrl", "token_endpoint");
         let authorization = endpoint(auth)?;
         if authorization.query_pairs().any(|(k, _)| {
             matches!(
@@ -171,8 +173,8 @@ impl Server {
 async fn within(
     url: &Url,
     clients: &Client,
-    exchange: impl AsyncFnOnce(reqwest::Client) -> Result<Value>,
-) -> Result<Value> {
+    exchange: impl AsyncFnOnce(reqwest::Client) -> Result<JsonValue>,
+) -> Result<JsonValue> {
     let (client, _) = clients.for_url(url.as_str()).map_err(|cause| {
         refused(&format!(
             "cannot read {}: {cause}",
@@ -188,7 +190,7 @@ async fn within(
             )))
         })
 }
-async fn response_json(mut response: Response) -> Result<Value> {
+async fn response_json(mut response: Response) -> Result<JsonValue> {
     if !response.status().is_success() {
         return Err(refused("the OAuth server refused the request"));
     }
@@ -203,7 +205,7 @@ async fn response_json(mut response: Response) -> Result<Value> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| refused("the OAuth response is not readable JSON"))
+    crate::values::parse(bytes, "the OAuth response").map_err(|reason| refused(&reason))
 }
 /// Key the registration by the exact authorization endpoint and the origin
 /// that receives the authorization code. Store only the public client ID.
@@ -299,7 +301,7 @@ impl Grant {
         })
         .await?
         .get("access_token")
-        .and_then(Value::as_str)
+        .and_then(JsonRef::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| refused("OAuth server returned no access token"))
@@ -590,6 +592,19 @@ async fn callback(listener: &TcpListener, grant: &Grant, authorization: Url) -> 
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn oauth_response_refuses_json_past_the_depth_limit() {
+        let depth = openbindings::JsonLimits::default().max_depth + 1;
+        let body = format!("{}null{}", "[".repeat(depth), "]".repeat(depth));
+        let response = reqwest::Response::from(http::Response::new(body));
+        let error = super::response_json(response).await.unwrap_err();
+        assert_eq!(error.code, "ERR_REFUSED");
+        assert_eq!(
+            error.message,
+            "the OAuth response nests deeper than the admission limit of 10,000 levels"
+        );
+    }
+
     #[test]
     fn browser_takes_the_url_as_an_argument() {
         let url = "http://127.0.0.1:2345/start";

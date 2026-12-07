@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- OAuth metadata and token responses use the same byte, nesting and node limits as other JSON input.
+
 - Failed OpenID discovery names the metadata URL and HTTP status and returns to the token prompt.
 
 - Invoke and preflight explain an unaccepted server.url when an OpenAPI operation offers several servers.
