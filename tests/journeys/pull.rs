@@ -449,6 +449,24 @@ fn a_carriers_zone_is_outside_the_weather_bindings() {
     }
     assert_eq!(j.obi(), before);
 
+    for flags in [&["--dry-run"][..], &[]] {
+        let pull = ["source", "pull", DOC, "nws"];
+        let report = j.run(&[&pull[..], flags].concat(), 0);
+        report.says(&["schemas/Zone", "track.carrier"]);
+        assert!(
+            !report.err.contains("--apply=schemas/Zone"),
+            "{}",
+            report.err
+        );
+        let refused = j.run(&[&pull[..], flags, &["--add", "getZone.nws"]].concat(), 2);
+        assert!(
+            !refused.err.contains("--apply=schemas/Zone"),
+            "{}",
+            refused.err
+        );
+        assert_eq!(j.obi(), before);
+    }
+
     // The same proposal fails once a weather binding's output reaches Zone.
     let mut doc = before;
     doc["operations"]["getZone"] = doc["operations"]["track"].clone();
@@ -518,6 +536,55 @@ fn a_check_reports_the_keep_comparison_and_each_outside_entry() {
             .pointer("/sources/nws/x-ob-pull/keptSchemas/Zone")
             .is_none()
     );
+    j.finish();
+}
+
+#[test]
+fn a_contested_schema_names_the_source_that_can_apply_it() {
+    let j = Journey::new("settle a contested Zone through its carrier binding", 0);
+    bind_carrier_and_weather_alerts(&j);
+    let pull = ["source", "pull", DOC];
+    // Only nws proposes a change. Carrier already has its shape.
+    let check = j.run(&[&pull[..], &["--check"]].concat(), 0);
+    check.says(&["schemas/Zone is contested by carrier, nws"]);
+    assert!(!check.err.contains("--apply=schemas/Zone"), "{}", check.err);
+
+    let mut doc = j.obi();
+    doc["sources"]["carrier"]["data"]["document"]["components"]["schemas"]["Zone"] =
+        json!({"type":"boolean"});
+    let mut outside = doc.clone();
+    outside["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("track.carrier");
+    outside["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("track");
+    j.file(DOC, outside.to_string());
+    let check = j.run(&[&pull[..], &["--check"]].concat(), 0);
+    check.says(&[
+        "schemas/Zone is contested by carrier, nws",
+        "2 stale schemas outside",
+    ]);
+    assert!(!check.err.contains("--apply=schemas/Zone"), "{}", check.err);
+
+    j.file(DOC, doc.to_string());
+    for (flags, status) in [
+        (&["nws", "carrier", "--check"][..], 1),
+        (&["--dry-run"], 0),
+        (&[], 0),
+    ] {
+        j.run(&[&pull[..], flags].concat(), status).says(&[
+            "schemas/Zone is contested by carrier, nws; pull carrier with --apply=schemas/Zone",
+        ]);
+    }
+    j.run(
+        &[&pull[..], &["carrier", "--apply=schemas/Zone"]].concat(),
+        0,
+    );
+    j.run(&[&pull[..], &["--check"]].concat(), 0);
+    assert_eq!(j.obi()["schemas"]["Zone"], json!({"type":"boolean"}));
     j.finish();
 }
 

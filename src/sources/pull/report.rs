@@ -115,11 +115,6 @@ pub(super) fn render(
     let mut sources = Vec::new();
     let mut totals = Totals::default();
     let mut contests = contests(rows);
-    let outside: BTreeSet<_> = rows
-        .iter()
-        .filter_map(|r| r.pulled.as_ref())
-        .flat_map(|p| p.outside_schemas.iter().map(String::as_str))
-        .collect();
     let mut steps = Steps {
         contested: Contested::find(rows, &contests, doc),
         refresh: prior.is_none(),
@@ -242,15 +237,7 @@ pub(super) fn render(
                     notes.hint(hint);
                 }
             }
-            warnings(
-                &mut notes,
-                row,
-                p,
-                explained.warning,
-                &mut contests,
-                &outside,
-                m,
-            );
+            warnings(&mut notes, row, p, explained.warning, &mut contests, m);
             for hint in rename_hints(doc, row, p, m, mode, None) {
                 notes.hint(hint);
             }
@@ -283,7 +270,7 @@ pub(super) fn render(
                     .map(|q| q.label.as_str())
                     .filter(|label| {
                         label.starts_with("schemas/")
-                            && !p.outside(label)
+                            && (mode != Mode::Check || !p.outside(label))
                             && !p.kept.contains_key(*label)
                     });
                 if let Some(first) = schemas.next() {
@@ -693,19 +680,59 @@ fn shared_prefix_hints(
     Ok(())
 }
 
-/// Each contested entry with every source that contests it: the report of
-/// each names the entry, and the run warns of it once.
-fn contests(rows: &[Row]) -> BTreeMap<String, BTreeSet<String>> {
-    let mut contests: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-    let proposals = rows.iter().filter_map(|row| row.pulled.as_ref());
-    for item in proposals.flat_map(|p| {
-        p.proposals
-            .iter()
-            .filter(|item| !matches!(p.kept.get(&item.label), Some(Comparison::Known(true))))
-    }) {
-        if !item.contested.is_empty() {
-            let sources = contests.entry(item.label.clone()).or_default();
-            sources.extend(item.contested.iter().cloned());
+#[derive(Default)]
+struct Contest {
+    sources: BTreeSet<String>,
+    /// Sources with an actionable proposal for this label. A source that
+    /// vouches for the current shape has no proposal to apply.
+    apply: BTreeSet<String>,
+}
+
+impl Contest {
+    fn warning(self, label: &str) -> String {
+        let sources: Vec<_> = self.sources.into_iter().collect();
+        if let [source] = sources.as_slice() {
+            return format!(
+                "{label} is contested by another proposal of {source}; make the change you choose in your editor"
+            );
+        }
+        let mut warning = format!("{label} is contested by {}", sources.join(", "));
+        let route = if label.starts_with("schemas/") {
+            if self.apply.is_empty() {
+                return warning;
+            }
+            self.apply.into_iter().collect::<Vec<_>>().join(" or ")
+        } else {
+            "one source".to_owned()
+        };
+        let stale = if sources.len() == 2 {
+            "the other"
+        } else {
+            "each that differs"
+        };
+        warning.push_str(&format!(
+            "; pull {route} with --apply={label}, which leaves {stale} stale"
+        ));
+        warning
+    }
+}
+
+/// Each contested entry is warned of once, with every contesting source.
+fn contests(rows: &[Row]) -> BTreeMap<String, Contest> {
+    let mut contests: BTreeMap<_, Contest> = BTreeMap::new();
+    for row in rows {
+        let Some(p) = &row.pulled else { continue };
+        for item in &p.proposals {
+            if item.contested.is_empty()
+                || matches!(p.kept.get(&item.label), Some(Comparison::Known(true)))
+            {
+                continue;
+            }
+            let contest = contests.entry(item.label.clone()).or_default();
+            contest.sources.extend(item.contested.iter().cloned());
+            if item.label.starts_with("schemas/") && !p.outside(&item.label) {
+                contest.apply.insert(row.key.clone());
+            }
         }
     }
     contests
@@ -1172,7 +1199,7 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
         }
         detail.push(')');
     }
-    if p.outside(&label) {
+    if mode == Mode::Check && p.outside(&label) {
         detail.push_str("; outside what the document binds");
     }
     if let Some(code) = e.reason_code()
@@ -1331,7 +1358,7 @@ impl Totals {
         self.pruned += p.pruned.len();
         let mut kept = 0;
         for (label, matches) in kept_proposals(p) {
-            if !p.outside(label)
+            if (mode != Mode::Check || !p.outside(label))
                 && !matches!(matches, Comparison::Observation(_))
                 && (bare_apply || matches!(matches, Comparison::Known(true)))
             {
@@ -1361,7 +1388,10 @@ impl Totals {
                 }
             }
             match e.status() {
-                ExistingStatus::Stale if map == "schemas" && p.outside_schemas.contains(&key) => {}
+                ExistingStatus::Stale
+                    if mode == Mode::Check
+                        && map == "schemas"
+                        && p.outside_schemas.contains(&key) => {}
                 ExistingStatus::Stale => match super::kept_match(p, &e) {
                     Some(Comparison::Known(true)) => {}
                     Some(Comparison::Unknown(_)) => {
@@ -1640,7 +1670,7 @@ struct Contested {
     has_prefix: bool,
 }
 impl Contested {
-    fn find(rows: &[Row], contests: &BTreeMap<String, BTreeSet<String>>, doc: &Document) -> Self {
+    fn find(rows: &[Row], contests: &BTreeMap<String, Contest>, doc: &Document) -> Self {
         let mut found = Self::default();
         let pulls = || {
             rows.iter()
@@ -1649,7 +1679,7 @@ impl Contested {
         let contested: Vec<_> = pulls()
             .flat_map(|(_, p)| &p.proposals)
             .filter(|item| item.label.starts_with("schemas/"))
-            .filter_map(|item| Some((item, contests.get(&item.label)?)))
+            .filter_map(|item| Some((item, &contests.get(&item.label)?.sources)))
             .collect();
         if contested.is_empty() {
             return found;
@@ -1768,7 +1798,11 @@ impl Steps {
         // --apply then speaks of the other proposals.
         let mut left = false;
         for item in &p.proposals {
-            if !item.contested.is_empty() || p.outside(&item.label) {
+            if !item.contested.is_empty() {
+                continue;
+            }
+            if p.outside(&item.label) {
+                self.held_back |= p.kept.contains_key(&item.label) || item.held().is_some();
                 continue;
             }
             if p.applied.contains(&item.label) {
@@ -2033,8 +2067,7 @@ fn warnings(
     row: &Row,
     p: &Pulled,
     warning: Option<crate::kinds::SourceNote>,
-    contests: &mut BTreeMap<String, BTreeSet<String>>,
-    outside: &BTreeSet<&str>,
+    contests: &mut BTreeMap<String, Contest>,
     m: &ArgMatches,
 ) {
     let dry = flag(m, "dry-run");
@@ -2143,31 +2176,8 @@ fn warnings(
         ));
     }
     for item in &p.proposals {
-        if let Some(sources) = contests.remove(&item.label) {
-            let sources: Vec<_> = sources.into_iter().collect();
-            notes.warn(match sources.as_slice() {
-                // Two of one source's own proposals write one place
-                // differently, which no choice of sources settles.
-                [source] => format!(
-                    "{} is contested by another proposal of {source}; make the change you choose in your editor",
-                    item.label
-                ),
-                _ if item.label.strip_prefix("schemas/").is_some_and(|key| outside.contains(key)) => {
-                    format!("{} is contested by {}", item.label, sources.join(", "))
-                }
-                _ => format!(
-                    "{} is contested by {}; pull one source with --apply={}, which leaves {} stale",
-                    item.label,
-                    sources.join(", "),
-                    item.label,
-                    // Of three or more, some may agree on one shape.
-                    if sources.len() == 2 {
-                        "the other"
-                    } else {
-                        "each that differs"
-                    }
-                ),
-            });
+        if let Some(contest) = contests.remove(&item.label) {
+            notes.warn(contest.warning(&item.label));
         }
         if !p.applied.contains(&item.label) {
             continue;

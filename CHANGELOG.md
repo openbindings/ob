@@ -419,7 +419,8 @@ and is not kept.
 
 - A prune refusal caps its lists of missing files and unsupported omissions.
 
-- A source check passes over stale schemas outside what its bindings reach and omits their keep and apply hints.
+- A source check counts the bindings the pull would add. Its JSON report identifies stale schemas and conflicts outside the source's bindings in `outsideBindings`. The text reports any keep comparison for those schemas.
+- Pull suggests applying a contested schema only through a source with a proposal its bindings reach. A pull and its dry run also omit the named apply hint for an outside schema.
 
 - Replacing an OpenAPI description without declared security schemes omits the unknown context line. The JSON report still records the unknown preflight result.
 

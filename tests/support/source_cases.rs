@@ -2269,7 +2269,7 @@ fn a_proposal_against_what_another_source_stands_behind_is_contested() {
         json!({"entry":"schemas/Item","operation":"op","bindings":["bx","bz"],"dependencies":["d"]})
     );
     assert!(r.stderr.contains(
-        "warning: schemas/Item is contested by a, z; pull one source with --apply=schemas/Item, which leaves the other stale\n"
+        "warning: schemas/Item is contested by a, z; pull a with --apply=schemas/Item, which leaves the other stale\n"
     ) && r.stderr.contains(
         "warning: bindings/ba is contested by a, z; pull one source with --apply=bindings/ba, which leaves the other stale\n"
     ));
@@ -5051,7 +5051,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     let r = s.cmd(&["pull", "doc", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "warning: schemas/Item is contested by a, b; pull one source with --apply=schemas/Item, which leaves the other stale\nhint: if you adapted the binding by hand, ob source pull doc a --keep=bindings/ba keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc a --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc b --keep=schemas/Item keeps it as it is\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
+        "warning: schemas/Item is contested by a, b; pull a or b with --apply=schemas/Item, which leaves the other stale\nhint: if you adapted the binding by hand, ob source pull doc a --keep=bindings/ba keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc a --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc b --keep=schemas/Item keeps it as it is\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
     );
     let j = s
         .cmd(&["pull", "doc", "--check", "-F", "json"])
@@ -5074,7 +5074,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     s.put("doc", &three.to_string());
     let r = s.cmd(&["pull", "doc"]).code(0);
     assert!(
-        r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull one source with --apply=schemas/Item, which leaves each that differs stale\nhint: if you adapted the binding by hand, ob source pull doc a --keep=bindings/ba keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc a --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc b --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc c --keep=schemas/Item keeps it as it is\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\n"),
+        r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull a or b with --apply=schemas/Item, which leaves each that differs stale\nhint: if you adapted the binding by hand, ob source pull doc a --keep=bindings/ba keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc a --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc b --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc c --keep=schemas/Item keeps it as it is\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\n"),
         "{}",
         r.stderr
     );

@@ -76,7 +76,7 @@ struct Pulled {
     /// is a conflict that meets what the document binds from the source,
     /// which fails the check; none for a run that writes.
     meets: Vec<bool>,
-    /// Stale schema proposals outside the existing bindings of a checked source.
+    /// Stale schemas outside the bindings this source holds or would add.
     outside_schemas: BTreeSet<String>,
     /// The kind's schemas of the data the run may write.
     schemas: data::Schemas,
@@ -400,9 +400,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         m,
         rt: &rt,
     };
-    // What the document's references reach, read once a check meets a
-    // conflict; a check writes nothing, so it holds for the whole run.
-    let mut reach = None;
+    let check = flag(m, "check");
     for key in keys {
         let source = entry(&doc, m, key)?;
         let stored = prefix(source, key)?;
@@ -433,10 +431,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         match command.observe(kind, key, &proof, Run::First(explicit)) {
             Ok(observed) => {
                 let mut pulled = stage(&mut row, observed, m, &rows, &mut remaining, &mut pending)?;
-                if flag(m, "check") {
-                    scope_check(&mut pulled, &doc, key, &mut reach)?;
-                    status = status.and(verdict(&pulled));
-                } else {
+                if !check {
                     if let Some(value) = requested.filter(|value| Some(*value) != stored) {
                         store_prefix(&mut plan, key, value)?;
                         row.prefix_changed = true;
@@ -478,38 +473,56 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
     }
     // A later source may have added another realizer of an earlier proposal's
     // operation, or another operation that reaches what a proposal writes.
-    let proposed = rows
-        .iter()
-        .filter_map(|row| row.pulled.as_ref())
-        .any(|pull| !pull.proposals.is_empty());
-    // Only a check reads it above, and a check leaves the document as it was.
-    let reach = match (proposed, reach) {
-        (false, _) => Reach::default(),
-        (true, Some(reach)) => reach,
-        (true, None) => Reach::of(&plan.doc)?,
-    };
+    let mut reach = None;
     for row in &mut rows {
         let Some(pull) = row.pulled.as_mut() else {
             continue;
         };
+        let conflicts = check && has_conflict(&pull.report);
+        if pull.proposals.is_empty() && !conflicts {
+            continue;
+        }
+        let binds = proposal::binds(pull).collect::<BTreeSet<_>>();
+        let mut operations = binding_operations(&plan.doc, &row.key)
+            .map(|(_, op)| op)
+            .chain(binds.iter().map(String::as_str))
+            .peekable();
+        if pull.proposals.is_empty() && operations.peek().is_none() {
+            let omitted = pull.report.omitted().map_or(0, |items| items.len());
+            pull.meets.resize(omitted, false);
+            continue;
+        }
+        let graph = match &mut reach {
+            Some(graph) => graph,
+            None => reach.insert(Reach::of(&plan.doc)?),
+        };
+        if conflicts
+            || pull
+                .proposals
+                .iter()
+                .any(|p| p.label.starts_with("schemas/"))
+        {
+            let bindings = SourceBindings::new(&pull.report, operations);
+            scope_entries(pull, &bindings, graph, check);
+        }
         if pull.proposals.is_empty() {
             continue;
         }
-        let binds = proposal::binds(pull).collect();
         let pulled = pull.additions.read_into(&plan.doc);
         for p in &mut pull.proposals {
-            p.find_affected(&plan.doc, &reach, &row.key, &binds, &mut remaining)?;
+            p.find_affected(&plan.doc, graph, &row.key, &binds, &mut remaining)?;
             p.judge(&plan.doc, &pulled);
         }
     }
     proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
     apply(&mut rows, &mut plan, &original, m, result)?;
     repull(&mut rows, &mut plan, command, &mut remaining)?;
-    let check = flag(m, "check");
     for row in &mut rows {
         if let Some(p) = &row.pulled {
             row.records.clear_unreported(report::latest(p));
-            if !check {
+            if check {
+                status = status.and(verdict(p));
+            } else {
                 row.records.clear_resolved(p);
             }
         }
@@ -1563,72 +1576,80 @@ fn verdict(pull: &Pulled) -> Status {
         },
     )
 }
-/// Count the source's existing bindings and those the pull would add.
-fn scope_check(
-    pull: &mut Pulled,
-    doc: &Document,
-    key: &str,
-    reach: &mut Option<Reach>,
-) -> Result<()> {
-    let omitted: Vec<_> = pull.report.omitted().into_iter().flatten().collect();
-    let has_conflicts = omitted
-        .iter()
-        .any(|o| o.status() == OmittedStatus::Conflict);
-    if !has_conflicts
-        && !pull
-            .proposals
-            .iter()
-            .any(|p| p.label.starts_with("schemas/"))
-    {
-        return Ok(());
+fn has_conflict(report: &PullReport) -> bool {
+    report
+        .omitted()
+        .into_iter()
+        .flatten()
+        .any(|o| o.status() == OmittedStatus::Conflict)
+}
+
+fn binding_operations<'a>(
+    doc: &'a Document,
+    source: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    entries(doc.value().view(), "bindings")
+        .filter(move |(_, b)| b.get("source").and_then(JsonRef::as_str) == Some(source))
+        .filter_map(|(name, b)| Some((name, b.get("operation")?.as_str()?)))
+}
+
+/// The operations bound through one source and the references its puller read
+/// from binding data, which can also reach an entry.
+struct SourceBindings<'a> {
+    operations: HashSet<&'a str>,
+    references: HashSet<String>,
+}
+impl<'a> SourceBindings<'a> {
+    fn new(report: &PullReport, operations: impl Iterator<Item = &'a str>) -> Self {
+        let mut references = HashSet::new();
+        for entry in report.existing().into_iter().flatten() {
+            references.extend(
+                entry
+                    .references()
+                    .into_iter()
+                    .flatten()
+                    .map(|label| format!("/{}", word(label))),
+            );
+        }
+        Self {
+            operations: operations.collect(),
+            references,
+        }
     }
-    let chosen: Vec<_> = proposal::binds(pull).collect();
-    let bound: HashSet<&str> = entries(doc.value().view(), "bindings")
-        .filter(|(_, b)| b.get("source").and_then(JsonRef::as_str) == Some(key))
-        .filter_map(|(_, b)| b.get("operation").and_then(JsonRef::as_str))
-        .chain(chosen.iter().map(String::as_str))
-        .collect();
-    let mut references = HashSet::new();
-    for entry in pull.report.existing().into_iter().flatten() {
-        references.extend(
-            entry
-                .references()
-                .into_iter()
-                .flatten()
-                .map(|label| format!("/{}", word(label))),
-        );
-    }
-    let reach = if bound.is_empty() {
-        None
-    } else {
-        Some(match reach {
-            Some(reach) => reach,
-            None => reach.insert(Reach::of(doc)?),
-        })
-    };
-    let met = |label: &str| {
+    fn reaches(&self, label: &str, reach: &Reach) -> bool {
+        if self.operations.is_empty() {
+            return false;
+        }
         if let Some(rest) = label.strip_prefix("operations/") {
             let operation = match rest.rsplit_once('/') {
                 Some((operation, "input" | "output")) => operation,
                 _ => rest,
             };
-            if bound.contains(operation) {
+            if self.operations.contains(operation) {
                 return true;
             }
         }
-        reach.as_ref().is_some_and(|reach| {
-            conflict_pointer(label).is_some_and(|at| reach.bound(&at, &bound, &references))
-        })
-    };
+        conflict_pointer(label)
+            .is_some_and(|at| reach.bound(&at, &self.operations, &self.references))
+    }
+}
+
+fn scope_entries(pull: &mut Pulled, bindings: &SourceBindings<'_>, reach: &Reach, check: bool) {
     for p in &pull.proposals {
         if let Some(key) = p.label.strip_prefix("schemas/")
-            && !met(&p.label)
+            && !bindings.reaches(&p.label, reach)
         {
             pull.outside_schemas.insert(key.to_owned());
         }
     }
-    pull.meets = omitted
-        .iter()
+    if !check {
+        return;
+    }
+    pull.meets = pull
+        .report
+        .omitted()
+        .into_iter()
+        .flatten()
         .map(|o| {
             o.status() == OmittedStatus::Conflict && {
                 let mut labels = o
@@ -1637,11 +1658,10 @@ fn scope_check(
                     .into_iter()
                     .chain(o.also_identifies().into_iter().flatten().map(word))
                     .chain(o.through().into_iter().flatten().map(word));
-                labels.any(|label| met(&label))
+                labels.any(|label| bindings.reaches(&label, reach))
             }
         })
         .collect();
-    Ok(())
 }
 fn apply(
     rows: &mut [Row],
