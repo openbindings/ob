@@ -134,6 +134,10 @@ and is not kept.
 
 ### Changed
 
+- Freshly pulled OpenAPI operations take request content in `payload` (previously `body`). Pull writes `"body": "payload"` in the binding's input map. Pull keeps an existing `"body": "body"` map as authored, so callers of that saved operation still pass `body`.
+
+- The built-in kinds use the adapter from openapi#56 and the SDK from sdk#139, which updates the SDK's `serde_json` lock to 1.0.157.
+
 - When an OpenAPI source adds a success media type with the same output and reading, `ob source pull --check` reports a matching `responseMedia` selector as stale. Apply the proposal to accept both media types or keep it to preserve the narrower binding.
 
 - The built-in OpenAPI kinds use the round 8 adapter and client (openapi#53, #54 and #55, openapi-client#110). The client preserves literal JSON object members with `serde_json` 1.0.157.

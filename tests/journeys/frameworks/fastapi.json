@@ -92,7 +92,7 @@
     }
   },
   "input": {
-    "body": {
+    "payload": {
       "name": null
     }
   },

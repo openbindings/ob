@@ -74,10 +74,13 @@ value. The binding can take path, query, header, cookie and body from
 the input or map other input members to those parts.
 
 When ob pulls an operation that declares a request body, the body becomes
-the input member named body. Here createTask takes a task with a title.
+the input member named payload. Here createTask takes a task with a title.
 
   ob invoke tasks.obi.json createTask \
-    --input '{"body":{"title":"Plan the release"}}'
+    --input '{"payload":{"title":"Plan the release"}}'
+
+To use a required object payload's own members as the operation's input,
+write "body": "*" in the binding's input map. Pull keeps this authored map.
 
 The built-in kinds use the loopback, proxy and TLS rules in
 'ob help documents'. A redirect that resends a body to another origin

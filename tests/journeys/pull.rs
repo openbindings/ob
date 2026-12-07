@@ -130,6 +130,58 @@ fn unused_conflict() {
 }
 
 #[test]
+#[ignore = "requires a loopback socket to compare fresh and previously pulled requests"]
+fn a_saved_body_member_still_sends_the_publishers_request() {
+    for version in ["3.0.4", "3.1.2"] {
+        let j = Journey::new(format!("check and call a saved {version} binding"), 1);
+        let host = &j.servers[0];
+        let note =
+            json!({"type":"object","properties":{"body":{"type":"string"}},"required":["body"]});
+        let mut op = empty("write");
+        body(&mut op, JSON, note.clone());
+        add(&j, &api(version, &host.url, json!({"/notes":{"post":op}})));
+
+        let input = |member: &str| {
+            json!({
+                "type":"object", "properties":{(member):note}, "required":[member],
+                "additionalProperties":false
+            })
+        };
+        let mut doc = j.obi();
+        assert_eq!(doc["operations"]["write"]["input"], input("payload"));
+        assert_eq!(
+            doc["bindings"]["write.kiln"]["data"]["input"],
+            json!({"body":"payload"})
+        );
+        let request = Wire::new("POST", "/notes", "*/*").body(JSON, r#"{"body":"clay"}"#);
+        host.expect(request.clone(), Reply::new(204, ""));
+        call(
+            &j,
+            "write",
+            &["--input", r#"{"payload":{"body":"clay"}}"#],
+            0,
+        );
+
+        // The previous pull wrote this input schema and binding map.
+        doc["operations"]["write"]["input"] = input("body");
+        doc["bindings"]["write.kiln"]["data"]["input"] = json!({"body":"body"});
+        j.file(DOC, doc.to_string());
+        let check = j
+            .run(&["source", "pull", DOC, "--check", "-Fjson"], 0)
+            .json();
+        assert_eq!(
+            check["sources"][0]["report"]["existing"],
+            json!([{"binding":"write.kiln","status":"current"}])
+        );
+        j.run(&["source", "pull", DOC], 0);
+        assert_eq!(j.obi(), doc);
+        host.expect(request, Reply::new(204, ""));
+        call(&j, "write", &["--input", r#"{"body":{"body":"clay"}}"#], 0);
+        j.finish();
+    }
+}
+
+#[test]
 #[ignore = "requires a loopback socket for calls before and after a breaking change"]
 fn required_inside_a_body() {
     let j = Journey::new("review an update requiring a nested label", 1);
@@ -146,7 +198,7 @@ fn required_inside_a_body() {
         Wire::new("POST", "/orders", "*/*").body(JSON, r#"{"kiln":{}}"#),
         Reply::new(204, ""),
     );
-    call(&j, "create", &["--input", r#"{"body":{"kiln":{}}}"#], 0);
+    call(&j, "create", &["--input", r#"{"payload":{"kiln":{}}}"#], 0);
     let mut curated = j.obi();
     curated["operations"]["create"]["aliases"] = json!(["studio.placeOrder"]);
     j.file(DOC, curated.to_string());
@@ -174,8 +226,8 @@ fn required_inside_a_body() {
         curated["operations"]["create"]
     );
     j.run(&["source", "pull", DOC, "--apply=bindings/create.kiln"], 0);
-    let invalid = call(&j, "create", &["--input", r#"{"body":{"kiln":{}}}"#], 3);
-    invalid.says(&["/body/kiln", "name", "nothing was sent"]);
+    let invalid = call(&j, "create", &["--input", r#"{"payload":{"kiln":{}}}"#], 3);
+    invalid.says(&["/payload/kiln", "name", "nothing was sent"]);
     host.expect(
         Wire::new("POST", "/orders", "*/*").body(JSON, r#"{"kiln":{"name":"a"}}"#),
         Reply::new(204, ""),
@@ -183,7 +235,7 @@ fn required_inside_a_body() {
     call(
         &j,
         "studio.placeOrder",
-        &["--input", r#"{"body":{"kiln":{"name":"a"}}}"#],
+        &["--input", r#"{"payload":{"kiln":{"name":"a"}}}"#],
         0,
     );
     j.finish();

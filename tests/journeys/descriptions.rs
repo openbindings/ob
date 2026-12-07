@@ -774,12 +774,12 @@ fn nested_reference() {
     host.expect(description_request("/spec.json"), json_reply(&spec));
     j.run(&[&args[..], &["--replace"]].concat(), 0);
     j.run(&["source", "pull", DOC, "--apply"], 0);
-    call(&j, "grade", &["--input", r#"{"body":"soft"}"#], 3).says(&["/body", "integer"]);
+    call(&j, "grade", &["--input", r#"{"payload":"soft"}"#], 3).says(&["/payload", "integer"]);
     host.expect(
         Wire::new("POST", "/grades", "*/*").body(JSON, "8"),
         Reply::new(204, ""),
     );
-    call(&j, "grade", &["--input", r#"{"body":8}"#], 0);
+    call(&j, "grade", &["--input", r#"{"payload":8}"#], 0);
     j.finish();
 }
 

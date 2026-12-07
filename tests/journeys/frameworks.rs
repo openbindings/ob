@@ -161,7 +161,7 @@ fn nullable_multipart() {
         "upload",
         &[
             "--input",
-            r#"{"body":{"caption":"clay","file":"Q0xBWQ=="}}"#,
+            r#"{"payload":{"caption":"clay","file":"Q0xBWQ=="}}"#,
         ],
         0,
     );
@@ -208,10 +208,10 @@ fn fastapi_upload_file() {
         );
 
         for with_alt_text in [false, true] {
-            let mut input = json!({"body":{"file":"AEE="}});
+            let mut input = json!({"payload":{"file":"AEE="}});
             let mut expected = String::new();
             if with_alt_text {
-                input["body"]["alt_text"] = json!("Y2F0");
+                input["payload"]["alt_text"] = json!("Y2F0");
                 expected.push_str("--{boundary}\r\nContent-Disposition: form-data; name=\"alt_text\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\n\r\ncat\r\n");
             }
             expected.push_str(&format!("--{{boundary}}\r\nContent-Disposition: form-data; {file_headers}\r\n\r\n{file_bytes}\r\n--{{boundary}}--\r\n"));
@@ -245,7 +245,7 @@ fn fastapi_login_form() {
     call(
         &j,
         "login",
-        &["--input", r#"{"body":{"grant_type":"password"}}"#],
+        &["--input", r#"{"payload":{"grant_type":"password"}}"#],
         0,
     );
     j.finish();
