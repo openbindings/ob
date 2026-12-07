@@ -9,6 +9,7 @@ use crate::{
     service::{self, prompt},
 };
 mod http;
+use dynamic_openapi_client::diagnostics::HostRefusal;
 use openbindings_openapi::{
     Cancellation, Diagnostic, Outcome, Transport,
     diagnostics::{Code, DiagnosticReason, LimitKind},
@@ -117,7 +118,7 @@ impl Native {
         let client = limits
             .configure(builder)
             .build()
-            .map_err(|error| error.to_string())?;
+            .map_err(|_| Diagnostic::from(HostRefusal::Configuration).to_string())?;
         clients.insert(key, client.clone());
         Ok(client)
     }
@@ -551,10 +552,7 @@ mod tests {
         let request = read(Limits::default().body_bytes);
         let native = Native::default();
         let builder = Client::builder().user_agent("invalid\nvalue");
-        let failure = match Client::builder().user_agent("invalid\nvalue").build() {
-            Err(error) => error.to_string(),
-            Ok(_) => panic!("an invalid User-Agent built a client"),
-        };
+        let failure = Diagnostic::from(HostRefusal::Configuration).to_string();
         Exchange::observe(false, async {
             let outcome = native
                 .execute_with(

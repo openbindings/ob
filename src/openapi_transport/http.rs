@@ -1,5 +1,6 @@
-//! Native HTTP/1.1 exchange for a prepared request. Use the pinned reqwest
-//! companion's restrictions on targets, headers, replay and redirects. The
+//! Native HTTP/1.1 exchange adapted from dynamic-openapi-client-reqwest
+//! at add4b6be. It preserves the companion's restrictions on targets,
+//! headers, replay and redirects. The
 //! host callback lets ob supply bounded decoded bytes and their provenance.
 use crate::network::coding;
 use dynamic_openapi_client::{
