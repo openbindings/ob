@@ -403,6 +403,8 @@ and is not kept.
 
 - After a redirect, OpenAPI transport failures and deadlines give repeat advice for the original operation. The diagnostic still identifies the last request.
 
+- OpenAPI binding refusals point to a source check when it can explain the problem. A security refusal at a caller-supplied HTTP base URL gives HTTPS advice for bearer tokens.
+
 - A prune refusal lists the missing description files and gives the command to add the bundle.
   Both the check and the refusal include `--keep-context` when the replacement can carry stored context.
 

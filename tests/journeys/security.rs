@@ -55,11 +55,14 @@ fn context_and_schemes() {
         "remote.json",
         r#"{"server":{"baseUrl":"http://remote.invalid"}}"#,
     );
-    call(&j, "bear", &["--preflight", "--context", "@remote.json"], 3).says(&[
+    let refused = call(&j, "bear", &["--preflight", "--context", "@remote.json"], 3);
+    refused.says(&[
         "bear.kiln would refuse the call: security-unusable:",
         "requires HTTPS",
+        "set server.baseUrl in context to the service's HTTPS base URL",
         "ERR_REFUSED",
     ]);
+    assert!(!refused.err.contains("source pull"));
     let pre = call(&j, "machine", &["--preflight"], 3);
     assert_eq!(pre.json()["binding"], "machine.kiln");
     pre.says(&["machine", "CONTEXT_REQUIRED"]);

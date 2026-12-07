@@ -1,7 +1,7 @@
 use super::qualified;
 use crate::kinds::{CallEnd, CallHints, Content, Exchange, Explanation, Response};
 use openbindings_openapi::{
-    Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, RefusalClass, Transport,
+    Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, Transport,
 };
 use serde_json::{Map, json};
 use std::error::Error;
@@ -431,8 +431,22 @@ fn describe(
         }
         if let Some(hints) = hints {
             match code {
-                _ if refusal.class() == Some(RefusalClass::Unusable) => {
-                    explanation.hints.push(hints.check_source())
+                "target-absent"
+                | "member-map-unusable"
+                | "media-unmatched"
+                | "part-media-unmatched"
+                | "response-media-unmatched"
+                | "location-document-unusable" => explanation.hints.push(hints.check_source()),
+                "security-unusable" => {
+                    let base = hints
+                        .context()
+                        .and_then(|ctx| ctx.get("server")?.get("baseUrl")?.as_str());
+                    if base
+                        .and_then(|s| url::Url::parse(s).ok())
+                        .is_some_and(|url| url.scheme() == "http")
+                    {
+                        explanation.hints.push("if the operation needs a bearer token, set server.baseUrl in context to the service's HTTPS base URL".into());
+                    }
                 }
                 "document-retrieval-unimplemented" => {
                     if let (Some(command), Some(location)) =
