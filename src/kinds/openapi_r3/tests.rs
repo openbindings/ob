@@ -152,6 +152,26 @@ fn origins(exchange: Option<Exchange>) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn only_the_first_unsafe_request_looks_up_the_other_document_for_its_notice() {
+    Exchange::observe(false, async {
+        let origin = "http://api.test";
+        for method in ["GET", "HEAD", "OPTIONS", "TRACE"] {
+            Exchange::unconfigured_source("api", false, async {
+                panic!("unexpected store lookup")
+            });
+            assert!(sending_notice(method, origin).await.is_none());
+            assert!(sending_notice("POST", origin).await.is_none());
+        }
+        Exchange::unconfigured_source("api", true, async { Some("original.obi".into()) });
+        let line = sending_notice("POST", origin).await.unwrap();
+        assert!(line.contains("an earlier version of this source entry"));
+        assert!(line.ends_with("Context for this entry is stored for original.obi."));
+        assert!(sending_notice("POST", origin).await.is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn overlapping_calls_through_one_provider_keep_separate_records() {
     let p = provider();
     let observed = |server| {

@@ -148,16 +148,18 @@ impl Native {
             None => route.and_then(|route| self.client(route, limits, builder)),
         };
         let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
-        let masked = masked_request(request.method().as_str(), path);
+        let method = request.method();
+        let masked = masked_request(method.as_str(), path);
+        if client.is_ok()
+            && let Some(line) = crate::kinds::openapi_sending_notice(method.as_str(), &origin).await
+        {
+            use std::io::Write;
+            // Proceed with the call even when the diagnostic stream has closed.
+            let _ = writeln!(crate::output::stderr(), "{line}");
+        }
         let started = std::time::Instant::now();
         let (outcome, dispatched) = match client {
             Ok(client) => {
-                let method = request.method();
-                if let Some(line) = crate::kinds::openapi_sending_notice(method.as_str(), &origin) {
-                    use std::io::Write;
-                    // Proceed with the call even when the diagnostic stream has closed.
-                    let _ = writeln!(crate::output::stderr(), "{line}");
-                }
                 let dispatched = crate::kinds::dispatch_started(
                     &origin,
                     &masked,

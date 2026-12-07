@@ -335,7 +335,7 @@ impl<T: BindingInvoker + 'static> BindingInvoker for Observed<T> {
 
 /// Only the first request goes to the description's server. A redirect is a
 /// destination named by the responding service.
-pub fn sending_notice(method: &str, origin: &str) -> Option<String> {
+pub async fn sending_notice(method: &str, origin: &str) -> Option<String> {
     let source = Exchange::take_unconfigured_source()?;
     if safe_method(method) {
         return None;
@@ -348,9 +348,14 @@ pub fn sending_notice(method: &str, origin: &str) -> Option<String> {
     } else {
         format!("No context is stored or given for source {key} in this document.")
     };
-    Some(format!(
-        "sending {method} to {origin}, the description's server. {context}"
-    ))
+    let mut notice = format!("sending {method} to {origin}, the description's server. {context}");
+    if let Some(document) = source.stored_for_other_document.await {
+        let document = crate::text::visible(&document);
+        notice.push_str(&format!(
+            " Context for this entry is stored for {document}."
+        ));
+    }
+    Some(notice)
 }
 
 fn qualified(code: &str) -> String {

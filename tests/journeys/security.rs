@@ -568,7 +568,9 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
     );
     declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
     let copied = j.run(&["invoke", "copy.obi.json", "write", "--no-input"], 0);
-    copied.says(&[&format!("using binding write.kiln\n{notice}")]);
+    copied.says(&[&format!(
+        "using binding write.kiln\n{notice} Context for this entry is stored for {DOC}."
+    )]);
     declared.expect(Wire::new("GET", "/items", "*/*"), Reply::new(204, ""));
     assert!(
         !j.run(&["invoke", "copy.obi.json", "read"], 0)
@@ -591,6 +593,19 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
             .err
             .contains("sending POST")
     );
+    j.file("second.obi.json", j.obi().to_string());
+    j.input(
+        &["context", "set", "second.obi.json", "kiln", "-"],
+        Some(&ctx),
+        0,
+    );
+    declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+    let several = j.run(&["invoke", "copy.obi.json", "write"], 0);
+    assert!(several.err.lines().any(|line| line == notice));
+    std::fs::remove_file(j.path("second.obi.json")).unwrap();
+    declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+    let one_current = j.run(&["invoke", "copy.obi.json", "write"], 0);
+    one_current.says(&[&format!("Context for this entry is stored for {DOC}.")]);
     let mut changed = j.obi();
     changed["sources"]["kiln"]["data"]["document"]["info"]["version"] = json!("2");
     j.file(DOC, changed.to_string());

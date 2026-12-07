@@ -28,6 +28,8 @@ and is not kept.
 
 - Before an unsafe OpenAPI call with no stored or supplied context, ob prints the request method and the description's server origin.
 
+- The sending notice for an unsafe OpenAPI call names the other document when exactly one still holds the source entry and has context stored for it.
+
 - Invoke failures in JSON name the selected binding's source. Value checks identify the input or output and its one-based position.
 
 - Stopped OpenAPI redirects name the next step for a credential-origin stop or a Location the service needs to correct.

@@ -308,7 +308,7 @@ async fn call(
             ExternalSchemas::default(),
         )
         .with_validation_detail(Detail::Explain);
-        let call = select(opts, &op, &registry, &invoker, deadline, warnings)?;
+        let mut call = select(opts, &op, &registry, &invoker, deadline, warnings)?;
         inputs = input::prepare(&opts.inputs, &op, inputs, |outcome| {
             call.explain_input_omissions(outcome, control);
         })
@@ -352,15 +352,17 @@ async fn call(
             }
             call.confirm(control).await?;
         }
-        let stored = if opts.context.is_none()
-            && let Some(key) = call.key()?
-        {
+        if opts.context.is_none() {
+            call.lookup_key = call.key()?;
+        }
+        let stored = if let Some(key) = &call.lookup_key {
             if let Some((cached, found)) = kept.take()
-                && cached.same_entry(&key)
+                && cached.same_entry(key)
             {
                 store::Lookup::Found(found)
             } else {
-                match store::Store::lookup_for_call(key, &deadline.waiting_for_lock).await? {
+                match store::Store::lookup_for_call(key.clone(), &deadline.waiting_for_lock).await?
+                {
                     store::CallLookup::Replaced(new) => {
                         proof = new.document;
                         kept = Some((new.key, new.found));
@@ -721,6 +723,7 @@ fn select<'a>(
         provider,
         deadline,
         warnings,
+        lookup_key: None,
         other_entry: Default::default(),
         stored: Default::default(),
         candidates: Default::default(),
@@ -778,6 +781,7 @@ async fn execute(
                     kinds::Exchange::unconfigured_source(
                         call.binding.source_key(),
                         call.other_entry.get(),
+                        stored_for_other_document(call.lookup_key.clone()),
                     );
                 }
                 let advice = Advice {
@@ -1182,6 +1186,30 @@ fn binding_rows(registry: &Registry, bindings: &[Binding]) -> Vec<String> {
         .collect()
 }
 
+/// As with the move offer, name a document only when exactly one qualifies.
+async fn unique_record_elsewhere(
+    key: store::Key,
+    qualifies: fn(context::Freshness<'_>) -> bool,
+) -> Result<Option<store::Key>> {
+    read_on_worker(move || {
+        let mut documents = std::collections::HashMap::new();
+        let found = store::Store::configured()?.elsewhere(&key)?;
+        let mut matches = found
+            .into_iter()
+            .filter(|record| qualifies(context::freshness(record, &mut documents)));
+        Ok(matches.next().filter(|_| matches.next().is_none()))
+    })
+    .await
+}
+
+async fn stored_for_other_document(key: Option<store::Key>) -> Option<String> {
+    // The sending notice is advisory even when a record cannot be checked.
+    let record = unique_record_elsewhere(key?, |f| matches!(f, context::Freshness::Current { .. }))
+        .await
+        .ok()??;
+    Some(context::as_typed(&record.document).into_owned())
+}
+
 struct Call<'a> {
     opts: &'a Options<'a>,
     /// The key of the operation called, for which a choice a person makes
@@ -1191,6 +1219,8 @@ struct Call<'a> {
     provider: &'a Provider,
     deadline: &'a Deadline,
     warnings: &'a Warnings,
+    /// The exact entry checked for stored context at the start of this call.
+    lookup_key: Option<store::Key>,
     /// The store holds context for this source, acquired for another entry.
     other_entry: Cell<bool>,
     /// The context stored for the source when the call began, which ob
@@ -1499,23 +1529,13 @@ impl Call<'_> {
         {
             return Ok(None);
         }
-        let Some(key) = self.key()? else {
+        let Some(key) = &self.lookup_key else {
             return Ok(None);
         };
-        let wanted = key.clone();
-        let stale = read_on_worker(move || {
-            let mut documents = std::collections::HashMap::new();
-            let found = store::Store::configured()?.elsewhere(&wanted)?;
-            Ok((found.into_iter())
-                .filter(|record| {
-                    let freshness = context::freshness(record, &mut documents);
-                    matches!(freshness, context::Freshness::Stale)
-                })
-                .collect::<Vec<_>>())
-        })
-        .await?;
-        // Of several, none is the one place the document moved from.
-        let [from] = &stale[..] else {
+        let Some(from) =
+            unique_record_elsewhere(key.clone(), |f| matches!(f, context::Freshness::Stale))
+                .await?
+        else {
             return Ok(None);
         };
         let source = text::visible(&key.source);
@@ -1539,7 +1559,7 @@ impl Call<'_> {
         if !moved {
             return Ok(None);
         }
-        let Some(found) = store::Store::configured()?.relocate(from, &key)? else {
+        let Some(found) = store::Store::configured()?.relocate(&from, key)? else {
             return Ok(None);
         };
         writeln!(
