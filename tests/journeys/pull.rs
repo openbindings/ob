@@ -322,6 +322,60 @@ fn exclude_nonobject_form() {
 }
 
 #[test]
+fn a_carriers_zone_is_outside_the_weather_bindings() {
+    let j = Journey::new("bind alerts while keeping the carrier's Zone", 0);
+    let zone = json!({"$ref":"#/components/schemas/Zone"});
+    for (source, shape, paths, binding) in [
+        (
+            "carrier",
+            "string",
+            json!({"/track":{"get":output("track", JSON, zone.clone())}}),
+            "track.carrier",
+        ),
+        (
+            "nws",
+            "integer",
+            json!({"/alerts":{"get":empty("getAlerts")},
+            "/zones":{"get":output("getZone", JSON, zone)}}),
+            "getAlerts.nws",
+        ),
+    ] {
+        let mut spec = api("3.1.0", "https://example.org", paths);
+        spec["components"]["schemas"]["Zone"] = json!({"type":shape});
+        j.file("service.json", spec.to_string());
+        j.run(&["source", "add", DOC, source, "--from", "service.json"], 0);
+        j.run(&["source", "pull", DOC, source, "--add", binding], 0);
+    }
+    let before = j.obi();
+    for sources in [&["nws"][..], &[]] {
+        let args = [&["source", "pull", DOC], sources, &["--check"]].concat();
+        let check = j.run(&args, 0);
+        check.says(&[
+            "stale schema outside what the document binds",
+            "1 conflict outside what the document binds",
+        ]);
+        assert!(!check.err.contains("--keep=schemas/"), "{}", check.err);
+        assert!(!check.err.contains("--apply"), "{}", check.err);
+        j.run(&[args, vec!["-q"]].concat(), 0);
+    }
+    assert_eq!(j.obi(), before);
+
+    // The same proposal fails once a weather binding's output reaches Zone.
+    let mut doc = before;
+    doc["operations"]["getZone"] = doc["operations"]["track"].clone();
+    doc["bindings"]["getZone.nws"] = json!({"operation":"getZone","source":"nws",
+        "data":{"path":"/zones","method":"get","input":{},"responseMedia":JSON}});
+    j.file(DOC, doc.to_string());
+    let bound = j.run(&["source", "pull", DOC, "nws", "--check"], 1);
+    bound.says(&[
+        "stale       schemas/Zone",
+        "--keep=schemas/Zone",
+        "--apply=schemas/Zone",
+    ]);
+    j.finish();
+}
+
+#[test]
 fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
     for twin in [false, true] {
         let j = Journey::new("pull the binding the ambiguity hint identifies", 0);

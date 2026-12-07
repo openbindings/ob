@@ -2730,10 +2730,14 @@ fn a_non_openapi_check_gets_the_data_as_written_and_can_shrink_it() {
 fn shared_schema_records_belong_to_each_source_and_preserve_binding_records() {
     let s = Session::new();
     let source = |value: Value| json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[{"schema":"Item","status":"stale","change":"dangerous","proposal":{"schema":value}}]}}}});
-    let mut doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"bindings":{"schemas":{"operation":"op","source":"a"}},"schemas":{"Item":{"type":"integer"}},"sources":{"a":source(json!(true)),"b":source(json!(false))}});
+    let mut doc = json!({"openbindings":"0.2.0","operations":{"op":{"input":{"$ref":"#/schemas/Item"}}},"bindings":{"schemas":{"operation":"op","source":"a"},"other":{"operation":"op","source":"b"}},"schemas":{"Item":{"type":"integer"}},"sources":{"a":source(json!(true)),"b":source(json!(false))}});
     doc["sources"]["a"]["data"]["result"]["report"]["existing"].as_array_mut().unwrap().push(
         json!({"binding":"schemas","status":"stale","change":"non-breaking","proposal":{"data":{"changed":true}}}),
     );
+    doc["sources"]["b"]["data"]["result"]["report"]["existing"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"binding":"other","status":"current"}));
     s.put("doc", &doc.to_string());
     s.cmd(&["pull", "doc", "a", "--keep=bindings/schemas"])
         .code(0);
@@ -4892,7 +4896,7 @@ fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_s
 /// A binding this pull adds through the source realizes the operation, so it
 /// is bound: in a check as in the pull the check stands for.
 #[test]
-fn an_operation_the_pull_binds_is_bound_in_a_check_too() {
+fn a_proposed_binding_counts_as_affected_but_does_not_fail_the_check() {
     let s = Session::new();
     let doc = json!({"openbindings":"0.2.0",
         "operations":{"exchange":{"output":{"$ref":"#/schemas/Token"}}},
@@ -4906,15 +4910,9 @@ fn an_operation_the_pull_binds_is_bound_in_a_check_too() {
         json!([{"entry":"schemas/Token","operation":"exchange","bindings":[],"dependencies":[]}]);
     let r = s
         .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
-        .code(1);
+        .code(0);
     assert_eq!(r.json()["sources"][0]["affected"], affected);
-    assert!(
-        r.stderr.ends_with(
-            "hint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
-        ),
-        "{}",
-        r.stderr
-    );
+    assert!(!r.stderr.contains("--apply"), "{}", r.stderr);
     let r = s
         .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
         .code(0);
@@ -5042,7 +5040,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     let source = |schema: &str, binding: &str| {
         json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[
             {"schema":"Item","status":"stale","change":"non-breaking","proposal":{"schema":{"type":schema}}},
-            {"binding":binding,"status":"stale","change":"non-breaking","proposal":{"data":{"t":1}}}]}}}})
+            {"binding":binding,"references":["schemas/Item"],"status":"stale","change":"non-breaking","proposal":{"data":{"t":1}}}]}}}})
     };
     let mut doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"schemas":{"Item":{"type":"integer"}},
         "sources":{"a":source("string","ba"),"b":source("boolean","bb")},
@@ -5050,7 +5048,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     // Only a has a proposal left; the command names b too, which contests
     // one of a's, so it takes no side.
     doc["sources"]["b"]["data"]["result"]["report"]["existing"][1] =
-        json!({"binding":"bb","status":"current"});
+        json!({"binding":"bb","references":["schemas/Item"],"status":"current"});
     s.put("doc", &doc.to_string());
     let r = s.cmd(&["pull", "doc", "--check"]).code(1);
     assert_eq!(
@@ -5110,7 +5108,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     assert_eq!(s.doc()["bindings"]["ba"]["data"], json!({"t":1}));
     // Sources that contest no entry keep the hint they had.
     doc["sources"]["b"]["data"]["result"]["report"]["existing"] =
-        json!([{"binding":"bb","status":"current"}]);
+        json!([{"binding":"bb","references":["schemas/Item"],"status":"current"}]);
     doc["sources"]["a"]["data"]["result"]["report"]["existing"][0] =
         json!({"schema":"Item","status":"current"});
     s.put("doc", &doc.to_string());
@@ -5129,7 +5127,7 @@ fn one_command_is_hinted_once_whatever_asks_for_it() {
     let s = Session::new();
     let conflict = |item: &str, schema: &str| json!({"status":"conflict","item":item,"existing":format!("schemas/{schema}"),"offered":{"type":"string"},"reasonCode":"c","message":"another shape"});
     let report = json!({"added":[],"exhaustive":true,"existing":[
-        {"binding":"b","status":"current"},
+        {"binding":"b","status":"current","references":["schemas/Free"]},
         {"schema":"Held","status":"stale","change":"dangerous","proposal":{"schema":{"type":"string"}}},
         {"schema":"Free","status":"stale","change":"non-breaking","proposal":{"schema":{"type":"string"}}}],
         "omitted":[conflict("operations/v","Held"),conflict("operations/w","Held"),conflict("operations/x","Held"),
@@ -5655,10 +5653,10 @@ fn operations_that_share_a_reason_share_one_clause_of_a_row() {
         doc["bindings"][format!("{op}.orders")] = json!({"source":"orders","operation":op});
     }
     s.put("doc", &doc.to_string());
-    let r = s.cmd(&["pull", "doc", "stock", "--check"]).code(1);
+    let r = s.cmd(&["pull", "doc", "stock", "--check"]).code(0);
     assert!(
         r.stdout.contains(
-            "  stale       schemas/Item: type integer becomes string (proposal, dangerous; compat: incompatible with the current cancelOrder, createOrder, getOrder and listOrders; cancelOrder, createOrder, getOrder and 1 more are also realized through orders and have no binding through stock; listOrders is consumed by calls)\n"
+            "  stale       schemas/Item: type integer becomes string (proposal, dangerous; compat: incompatible with the current cancelOrder, createOrder, getOrder and listOrders; cancelOrder, createOrder, getOrder and 1 more are also realized through orders and have no binding through stock; listOrders is consumed by calls); outside what the document binds\n"
         ),
         "{}",
         r.stdout
@@ -5666,7 +5664,7 @@ fn operations_that_share_a_reason_share_one_clause_of_a_row() {
     // JSON keeps each operation's own.
     let j = s
         .cmd(&["pull", "doc", "stock", "--check", "-F", "json"])
-        .code(1)
+        .code(0)
         .json();
     let affected = j["sources"][0]["affected"].as_array().unwrap();
     assert_eq!(affected.len(), 4);
@@ -5806,10 +5804,10 @@ fn kept_digest_follows_the_offered_schema_and_unchanged_binding_data() {
         let mut changed = saved.clone();
         changed["schemas"][key]["title"] = json!("edited");
         s.put("doc", &changed.to_string());
-        // S has its own stale verdict throughout.
+        // The bound operation does not reach S in the held document.
         assert_eq!(
             s.cmd(&["pull", "doc", "s", "--check", "-F", "json"])
-                .code(1)
+                .code(i32::from(!matches))
                 .json()["sources"][0]["kept"][0]["matches"],
             matches
         );

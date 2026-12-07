@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- A source check passes over stale schemas outside what its bindings reach and omits their keep and apply hints.
+
 - Replacing an OpenAPI description without declared security schemes omits the unknown context line. The JSON report still records the unknown preflight result.
 
 - In OpenAPI 3.1.0 and 3.1.1, a form string with `format: binary` and no explicit media type or content coding defaults to `application/octet-stream`. A FastAPI multipart upload sends the decoded bytes with filename `blob`. In 3.1.2 the file field defaults to text.

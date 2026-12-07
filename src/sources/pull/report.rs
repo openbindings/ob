@@ -109,6 +109,11 @@ pub(super) fn render(
     let mut sources = Vec::new();
     let mut totals = Totals::default();
     let mut contests = contests(rows);
+    let outside: BTreeSet<_> = rows
+        .iter()
+        .filter_map(|r| r.pulled.as_ref())
+        .flat_map(|p| p.outside_schemas.iter().map(String::as_str))
+        .collect();
     let mut steps = Steps {
         contested: Contested::find(rows, &contests, doc),
         refresh: prior.is_none(),
@@ -231,7 +236,15 @@ pub(super) fn render(
                     notes.hint(hint);
                 }
             }
-            warnings(&mut notes, row, p, explained.warning, &mut contests, m);
+            warnings(
+                &mut notes,
+                row,
+                p,
+                explained.warning,
+                &mut contests,
+                &outside,
+                m,
+            );
             for hint in rename_hints(doc, row, p, m, mode, None) {
                 notes.hint(hint);
             }
@@ -262,7 +275,11 @@ pub(super) fn render(
                     .proposals
                     .iter()
                     .map(|q| q.label.as_str())
-                    .filter(|label| label.starts_with("schemas/") && !p.kept.contains_key(*label));
+                    .filter(|label| {
+                        label.starts_with("schemas/")
+                            && !p.outside(label)
+                            && !p.kept.contains_key(*label)
+                    });
                 if let Some(first) = schemas.next() {
                     let entry = if schemas.next().is_some() {
                         "schemas/<key>"
@@ -1099,6 +1116,10 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
         }
         detail.push(')');
     }
+    if p.outside(&label) {
+        detail.push_str("; outside what the document binds");
+        return Some(("stale", detail));
+    }
     if let Some(code) = e.reason_code()
         && matches!(
             e.status(),
@@ -1221,6 +1242,7 @@ struct Totals {
     /// For a check, the conflicts outside what the document binds, which
     /// fail nothing and are counted apart.
     outside: usize,
+    outside_schemas: usize,
     /// What the pulls could not represent, conflicts apart.
     omitted: usize,
     /// Sources read, and sources skipped.
@@ -1261,7 +1283,10 @@ impl Totals {
                 kept += 1;
             }
         }
-        self.left += p.proposals.len() - p.applied.len() - kept;
+        if mode != Mode::Check {
+            self.left += p.proposals.len() - p.applied.len() - kept;
+        }
+        self.outside_schemas += p.outside_schemas.len();
         for e in p.report.existing().into_iter().flatten() {
             let (map, key) = proposal::target(&e);
             if let Some(problem) = keep_problem(p, &e) {
@@ -1282,6 +1307,7 @@ impl Totals {
                 }
             }
             match e.status() {
+                ExistingStatus::Stale if map == "schemas" && p.outside_schemas.contains(&key) => {}
                 ExistingStatus::Stale => match super::kept_match(p, &e) {
                     Some(Comparison::Known(true)) => {}
                     Some(Comparison::Unknown(_)) => {
@@ -1398,6 +1424,12 @@ impl Totals {
                 });
                 if !additions.is_empty() {
                     parts.push(format!("a pull would add {}", series(&additions)));
+                }
+                if self.outside_schemas > 0 {
+                    parts.push(format!(
+                        "{} outside what the document binds",
+                        count(self.outside_schemas, "stale schema")
+                    ));
                 }
                 if self.outside > 0 {
                     parts.push(format!(
@@ -1682,7 +1714,7 @@ impl Steps {
         // --apply then speaks of the other proposals.
         let mut left = false;
         for item in &p.proposals {
-            if !item.contested.is_empty() {
+            if !item.contested.is_empty() || p.outside(&item.label) {
                 continue;
             }
             if p.applied.contains(&item.label) {
@@ -1774,7 +1806,10 @@ impl Steps {
     /// source's, as offered.
     fn conflict(&mut self, row: &Row, p: &Pulled, loss: &openbindings_source_pull::OmittedEntry) {
         if let Some(proposal) = p.proposals.iter().find(|q| super::resolves(loss, q)) {
-            if proposal.contested.is_empty() && !p.applied.contains(&proposal.label) {
+            if !p.outside(&proposal.label)
+                && proposal.contested.is_empty()
+                && !p.applied.contains(&proposal.label)
+            {
                 let item = loss.item().map_or_else(|| "it".into(), word);
                 let item = text::visible(&item).into_owned();
                 let waiting = &mut self.named(&row.key, &proposal.label).waiting;
@@ -1945,6 +1980,7 @@ fn warnings(
     p: &Pulled,
     warning: Option<crate::kinds::SourceNote>,
     contests: &mut BTreeMap<String, BTreeSet<String>>,
+    outside: &BTreeSet<&str>,
     m: &ArgMatches,
 ) {
     let dry = flag(m, "dry-run");
@@ -2062,6 +2098,9 @@ fn warnings(
                     "{} is contested by another proposal of {source}; make the change you choose in your editor",
                     item.label
                 ),
+                _ if item.label.strip_prefix("schemas/").is_some_and(|key| outside.contains(key)) => {
+                    format!("{} is contested by {}", item.label, sources.join(", "))
+                }
                 _ => format!(
                     "{} is contested by {}; pull one source with --apply={}, which leaves {} stale",
                     item.label,

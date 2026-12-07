@@ -76,9 +76,19 @@ struct Pulled {
     /// is a conflict that meets what the document binds from the source,
     /// which fails the check; none for a run that writes.
     meets: Vec<bool>,
+    /// Stale schema proposals outside the existing bindings of a checked source.
+    outside_schemas: BTreeSet<String>,
     /// The kind's schemas of the data the run may write.
     schemas: data::Schemas,
 }
+impl Pulled {
+    fn outside(&self, label: &str) -> bool {
+        label
+            .strip_prefix("schemas/")
+            .is_some_and(|key| self.outside_schemas.contains(key))
+    }
+}
+
 struct KeepProblem {
     code: String,
     message: String,
@@ -419,7 +429,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             Ok(observed) => {
                 let mut pulled = stage(&mut row, observed, m, &rows, &mut remaining, &mut pending)?;
                 if flag(m, "check") {
-                    pulled.meets = meets(&pulled.report, &doc, key, &mut reach)?;
+                    scope_check(&mut pulled, &doc, key, &mut reach)?;
                     status = status.and(verdict(&pulled));
                 } else {
                     if let Some(value) = requested.filter(|value| Some(*value) != stored) {
@@ -740,6 +750,7 @@ fn stage(
         after: None,
         differs,
         meets: vec![],
+        outside_schemas: BTreeSet::new(),
         schemas,
         applied: vec![],
         dropped: vec![],
@@ -1524,6 +1535,12 @@ fn verdict(pull: &Pulled) -> Status {
                 return status.and(Status::No);
             }
             status.and(match row.status() {
+                ExistingStatus::Stale
+                    if matches!(row.target(), openbindings_source_pull::ExistingTarget::Schema(key)
+                    if key.as_str().is_some_and(|k| pull.outside_schemas.contains(k))) =>
+                {
+                    Status::Done
+                }
                 ExistingStatus::Stale => match kept_match(pull, &row) {
                     Some(Comparison::Known(true)) => Status::Done,
                     Some(Comparison::Unknown(_)) => Status::NoVerdict,
@@ -1542,30 +1559,38 @@ fn verdict(pull: &Pulled) -> Status {
         },
     )
 }
-/// For each entry `report` omits, in its order, whether it is a conflict
-/// that meets what `doc` binds from source `key`: what it meets or differs
-/// through (its existing, alsoIdentifies and through labels) is an operation
-/// a binding of the source realizes, that operation's input or output, or
-/// what their schemas reach. `reach` is what the document's references
-/// reach, read here the first time it is needed.
-fn meets(
-    report: &PullReport,
+/// Limit the check to drift in what the document already binds from this source.
+fn scope_check(
+    pull: &mut Pulled,
     doc: &Document,
     key: &str,
     reach: &mut Option<Reach>,
-) -> Result<Vec<bool>> {
-    let omitted: Vec<_> = report.omitted().into_iter().flatten().collect();
-    let conflicts = || {
-        omitted
+) -> Result<()> {
+    let omitted: Vec<_> = pull.report.omitted().into_iter().flatten().collect();
+    let has_conflicts = omitted
+        .iter()
+        .any(|o| o.status() == OmittedStatus::Conflict);
+    if !has_conflicts
+        && !pull
+            .proposals
             .iter()
-            .map(|o| o.status() == OmittedStatus::Conflict)
-    };
+            .any(|p| p.label.starts_with("schemas/"))
+    {
+        return Ok(());
+    }
     let bound: HashSet<&str> = entries(doc.value().view(), "bindings")
         .filter(|(_, b)| b.get("source").and_then(JsonRef::as_str) == Some(key))
         .filter_map(|(_, b)| b.get("operation").and_then(JsonRef::as_str))
         .collect();
-    if bound.is_empty() || !conflicts().any(|c| c) {
-        return Ok(vec![false; omitted.len()]);
+    let mut references = HashSet::new();
+    for entry in pull.report.existing().into_iter().flatten() {
+        references.extend(
+            entry
+                .references()
+                .into_iter()
+                .flatten()
+                .map(|label| format!("/{}", word(label))),
+        );
     }
     let reach = match reach {
         Some(reach) => reach,
@@ -1581,18 +1606,19 @@ fn meets(
                 return true;
             }
         }
-        conflict_pointer(label).is_some_and(|at| {
-            reach
-                .operations(&[&at])
-                .iter()
-                .any(|(operation, _)| bound.contains(operation.as_str()))
-        })
+        conflict_pointer(label).is_some_and(|at| reach.bound(&at, &bound, &references))
     };
-    Ok(omitted
+    for p in &pull.proposals {
+        if let Some(key) = p.label.strip_prefix("schemas/")
+            && !met(&p.label)
+        {
+            pull.outside_schemas.insert(key.to_owned());
+        }
+    }
+    pull.meets = omitted
         .iter()
-        .zip(conflicts())
-        .map(|(o, conflict)| {
-            conflict && {
+        .map(|o| {
+            o.status() == OmittedStatus::Conflict && {
                 let mut labels = o
                     .existing()
                     .map(word)
@@ -1602,7 +1628,8 @@ fn meets(
                 labels.any(|label| met(&label))
             }
         })
-        .collect())
+        .collect();
+    Ok(())
 }
 fn apply(
     rows: &mut [Row],
