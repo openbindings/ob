@@ -264,6 +264,8 @@ fn refuse_expression() {
     call(&j, "read", &["--input", r#"{"tray":4}"#], 0);
     doc["bindings"]["read.kiln"]["data"]["input"] = json!({"query":{"gone":"tray"}});
     j.file(DOC, doc.to_string());
+    j.run(&["validate", DOC, "--kinds"], 1)
+        .says(&[r#"query parameter "gone""#, "OA31-054"]);
     call(&j, "read", &["--input", r#"{"tray":4}"#], 3).says(&[
         "member-map-unusable",
         &format!("ob source pull {DOC} kiln --check"),

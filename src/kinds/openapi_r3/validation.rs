@@ -179,10 +179,7 @@ impl Checks {
             "response-media-unmatched" => {
                 problem("/responseMedia", refusal.message().unwrap_or(code).into())
             }
-            "member-map-unusable" => problem(
-                "/input",
-                "the input member map does not fit the target's request".into(),
-            ),
+            "member-map-unusable" => problem("/input", refusal.message().unwrap_or(code).into()),
             "binding-data-invalid" => problem(
                 "",
                 "the binding data breaks an OpenAPI kind rule (binding-data-invalid)".into(),

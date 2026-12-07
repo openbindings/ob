@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- OpenAPI kind validation identifies the unusable input member map slot and gives the adapter's remedy.
+
 - OpenAPI input refusals match member disclosures by their full input pointer, including members inside a parameter or form body.
 
 - Source replacement warns when a kept OpenAPI server choice differs from the servers the new description offers.
