@@ -811,7 +811,56 @@ fn write_checked(
                 // included, is stored again under the new entry's digest;
                 // a dry run moves nothing.
                 result.kept.push(key.into());
-                kept_context = Some(context);
+                if let Some(reader) = checked.provider.description_reader()
+                    && let Some(data) = source.value().get("data")
+                {
+                    let bindings = doc.value().get("bindings");
+                    let mut notes = Vec::new();
+                    for (operation, held) in std::iter::once((None, &context.context))
+                        .chain(context.choices.iter().map(|(op, c)| (Some(op), c)))
+                    {
+                        let targets = operation.map(|op| {
+                            bindings
+                                .and_then(|b| b.members())
+                                .into_iter()
+                                .flatten()
+                                .filter(|b| {
+                                    b.value.get("source").and_then(JsonRef::as_str) == Some(key)
+                                        && b.value.get("operation").and_then(JsonRef::as_str)
+                                            == Some(op)
+                                })
+                                .filter_map(|b| b.value.get("data"))
+                                .collect::<Vec<_>>()
+                        });
+                        if let Some(message) = reader.kept_context_note(
+                            data,
+                            held.value().value().view(),
+                            targets.as_deref(),
+                        ) {
+                            let select = operation
+                                .map(|op| format!(" --operation {}", text::shell(op)))
+                                .unwrap_or_default();
+                            let hint = format!(
+                                "ob context set {} {}{select} - updates the stored context",
+                                hint_document(path),
+                                text::shell(key)
+                            );
+                            notes.push(Json::Object(vec![
+                                ("message", Json::string(&message)),
+                                ("hint", Json::string(&hint)),
+                            ]));
+                            result
+                                .warnings
+                                .push(Warning::new(message).hints(vec![hint]));
+                        }
+                    }
+                    if !notes.is_empty() {
+                        result
+                            .fields
+                            .push(("keptContextWarnings", Json::Array(notes)));
+                    }
+                }
+                kept_context = Some(context.context);
             }
             None => result.forgotten.push(key.into()),
         }
@@ -980,14 +1029,19 @@ fn unbound(
 /// ob cannot read refuses the add when --keep-context asked to keep it, so
 /// nothing is written or removed; asked at a terminal, it is not kept, and
 /// removing it says why.
-fn kept(m: &ArgMatches, key: &str, old: JsonRef<'_>, same_kind: bool) -> Result<Option<Context>> {
+fn kept(
+    m: &ArgMatches,
+    key: &str,
+    old: JsonRef<'_>,
+    same_kind: bool,
+) -> Result<Option<crate::service::store::Found>> {
     let path = one(m, "obi");
     let flagged = flag(m, "keep-context");
     let asked = !preview(m) && prompt::terminal();
     if !same_kind || path == "-" || !(flagged || asked) {
         return Ok(None);
     }
-    let context = match context::load(path, key, old) {
+    let context = match context::record(path, key, old) {
         Ok(Some(context)) => context,
         Ok(None) => return Ok(None),
         Err(e) if flagged => return Err(e),

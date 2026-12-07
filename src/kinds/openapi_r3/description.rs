@@ -126,6 +126,67 @@ impl DescriptionReader for Reader {
             })
     }
 
+    fn kept_context_note(
+        &self,
+        data: JsonRef<'_>,
+        context: JsonRef<'_>,
+        targets: Option<&[JsonRef<'_>]>,
+    ) -> Option<String> {
+        let server = context.get("server")?;
+        let (field, held) = ["baseUrl", "url"]
+            .into_iter()
+            .find_map(|field| Some((field, server.get(field)?.as_str()?)))?;
+        let description = embedded(data)?;
+        let base = data
+            .get("location")
+            .and_then(JsonRef::as_str)
+            .and_then(|url| reqwest::Url::parse(url).ok());
+        let operations: Vec<_> = match targets {
+            Some(bindings) => bindings
+                .iter()
+                .filter_map(|binding| {
+                    let path = binding.get("path")?.as_str()?;
+                    let method = dynamic_openapi_client::inspect::Method::parse(
+                        binding.get("method")?.as_str()?,
+                    )?;
+                    description.operation(path, method).ok()
+                })
+                .collect(),
+            None => description.operations().collect(),
+        };
+        let mut declared = BTreeSet::new();
+        for op in operations {
+            for server in op.servers().ok()? {
+                let choice = if field == "url" {
+                    if held == server.url {
+                        return None;
+                    }
+                    server.url
+                } else {
+                    let expanded = default_server_url(&server);
+                    let url = reqwest::Url::options()
+                        .base_url(base.as_ref())
+                        .parse(&expanded)
+                        .ok()?;
+                    if reqwest::Url::parse(held).ok().as_ref() == Some(&url) {
+                        return None;
+                    }
+                    url.to_string()
+                };
+                declared.insert(text::public_url(&choice).into_owned());
+            }
+        }
+        if declared.is_empty() {
+            return None;
+        }
+        let choices: Vec<_> = declared.into_iter().collect();
+        Some(format!(
+            "the kept server.{field} is {}, but the new description offers {}",
+            text::public_url(held),
+            choices.join(" or ")
+        ))
+    }
+
     fn replacement_note(
         &self,
         old: JsonRef<'_>,
@@ -889,6 +950,17 @@ fn offers_relative(description: &OpenApi) -> bool {
 /// Whether a server's URL, its variables at their defaults, names no scheme:
 /// a relative reference, resolved against the description's base.
 fn relative_server(server: &ServerDescription) -> bool {
+    let expanded = default_server_url(server);
+    let scheme = expanded.split_once(':').map(|(scheme, _)| scheme);
+    !scheme.is_some_and(|scheme| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
+}
+
+fn default_server_url(server: &ServerDescription) -> String {
     let mut expanded = server.url.clone();
     let variables = server.variables.as_ref().and_then(|v| v.members());
     for (name, variable) in variables.into_iter().flatten() {
@@ -899,13 +971,7 @@ fn relative_server(server: &ServerDescription) -> bool {
             expanded = expanded.replace(&format!("{{{name}}}"), &default);
         }
     }
-    let scheme = expanded.split_once(':').map(|(scheme, _)| scheme);
-    !scheme.is_some_and(|scheme| {
-        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-    })
+    expanded
 }
 
 /// The warning for the resources the description refers to that it does not

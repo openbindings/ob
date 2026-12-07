@@ -1201,3 +1201,50 @@ fn www_authenticate_keeps_public_scheme_names_and_masks_credentials() {
     }
     j.finish();
 }
+
+#[test]
+#[ignore = "replays source replacement with a private context store"]
+fn replacement_checks_kept_source_and_operation_servers() {
+    let j = Journey::new("replace a source with stored server choices", 1);
+    let host = &j.servers[0];
+    let mut spec = api("3.0.3", &host.url, json!({"/seal":{"post":empty("seal")}}));
+    add(&j, &spec);
+    let set = ["context", "set", DOC, "kiln"];
+    j.file("base.json", json!({"server":{"baseUrl":host.url}}).to_string());
+    j.run(&[&set[..], &["@base.json"]].concat(), 0);
+    j.file("choice.json", json!({"server":{"url":host.url}}).to_string());
+    j.run(&[&set[..], &["--operation","seal","@choice.json"]].concat(), 0);
+    let next = format!("{}/v2", host.url);
+    spec["servers"] = json!([{"url":next}]);
+    j.file("next.json", spec.to_string());
+    let replace = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "next.json",
+        "--replace",
+        "--keep-context",
+    ];
+    let preview = j
+        .run(&[&replace[..], &["--dry-run", "-Fjson"]].concat(), 0)
+        .json();
+    let warnings = preview["keptContextWarnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings[0]["message"].as_str().unwrap().contains(&next));
+    assert!(
+        warnings[1]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("--operation seal")
+    );
+    j.run(&replace, 0).says(&[
+        "kept server.baseUrl",
+        "kept server.url",
+        &host.url,
+        &next,
+        "ob context set",
+    ]);
+    j.finish();
+}

@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- Source replacement warns when a kept OpenAPI server choice differs from the servers the new description offers.
+
 - OpenAPI invoke and source description reads accept gzip and bound compressed and decoded bodies to the same byte limit.
 
 - In OpenAPI 3.1.0 and 3.1.1, a form string with `format: binary` and no explicit media type or content coding defaults to `application/octet-stream`. A FastAPI multipart upload sends the decoded bytes with filename `blob`. In 3.1.2 the file field defaults to text.

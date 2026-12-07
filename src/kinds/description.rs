@@ -129,6 +129,16 @@ pub trait DescriptionReader {
     fn may_require_context(&self, _data: JsonRef<'_>) -> bool {
         true
     }
+    /// A kept source context, or a choice for the operation whose bindings
+    /// supply these targets, that the replacement description no longer offers.
+    fn kept_context_note(
+        &self,
+        _data: JsonRef<'_>,
+        _context: JsonRef<'_>,
+        _targets: Option<&[JsonRef<'_>]>,
+    ) -> Option<String> {
+        None
+    }
     fn replacement_note(
         &self,
         _old: JsonRef<'_>,

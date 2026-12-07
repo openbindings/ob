@@ -59,6 +59,18 @@ pub(super) fn load(path: &str, id: &str, source: JsonRef<'_>) -> Result<Option<C
         source.get("data"),
     )?)
 }
+pub(super) fn record(
+    path: &str,
+    id: &str,
+    source: JsonRef<'_>,
+) -> Result<Option<crate::service::store::Found>> {
+    Ok(crate::service::store::Store::configured()?.get_record(
+        path,
+        id,
+        kind(source)?,
+        source.get("data"),
+    )?)
+}
 /// A dry run's warning for each source of `keys` in `old` whose stored
 /// context the edit would remove, in the words every edit uses (STYLE S5).
 pub(super) fn would_remove(path: &str, old: &Document, keys: &[String]) -> Result<Vec<Warning>> {
