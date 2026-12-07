@@ -508,6 +508,54 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
             &format!("ob source pull {DOC} kiln --prune"),
         ]);
     assert_eq!(doc, j.obi());
+    let checked = j.run(&["source", "pull", DOC, "kiln", "--check"], 1);
+    let rename = checked
+        .err
+        .lines()
+        .find(|line| line.contains("may have renamed"))
+        .unwrap();
+    j.run(&["source", "pull", DOC, "kiln", "--keep=getItem.kiln"], 3)
+        .says(&[rename]);
+
+    let bundled = spec.clone();
+    spec["paths"]["/split"] = json!({"$ref":"parts/split.yaml"});
+    j.file("service.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+        ],
+        0,
+    );
+    let partial = j.obi();
+    let refused = j.run(&["source", "pull", DOC, "kiln", "--keep=getItem.kiln"], 2);
+    refused.says(&[
+        "the binding is unmatched",
+        "edit the path and method",
+        "redocly bundle",
+        &format!("ob source add {DOC} kiln --from '<file>' --replace --pull"),
+        "or remove the binding in your editor",
+    ]);
+    assert!(!refused.err.contains("--prune"));
+    assert_eq!(j.obi(), partial);
+    j.file("service.json", bundled.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+        ],
+        0,
+    );
     let input = doc["operations"]["getItem"]["input"].clone();
     doc["bindings"]["getItem.kiln"]["data"]["path"] = json!("/inventory");
     j.file(DOC, doc.to_string());

@@ -33,7 +33,7 @@ impl Notes {
 /// (--dry-run), or judges it (--check). The report has one shape in all
 /// three; only its verbs say which.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub(super) enum Mode {
     Applied,
     Dry,
     Check,
@@ -439,7 +439,7 @@ pub(super) fn retarget_hints(row: &Row, key: &str, commands: &SourceCommands) ->
 
 /// Each candidate names an added binding. Its addition supplies the published
 /// operation key, which need not be the key of the unmatched operation.
-fn rename_hints(
+pub(super) fn rename_hints(
     doc: &Document,
     row: &Row,
     p: &Pulled,

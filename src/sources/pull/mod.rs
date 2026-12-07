@@ -720,26 +720,11 @@ fn stage(
     let proposals = proposal::offered(&report, full.document());
     additions.find_unneeded(&report, full.document(), &proposals);
     let keep_problems = keep_problems(row, &report, &full, &pending.bindings, one(m, "obi"));
-    let kept = row.records.compare(
-        &row.key,
-        pending,
-        &report,
-        &proposals,
-        full.document(),
-        &keep_problems,
-    )?;
-    let selective_snapshot =
-        if !proposals.is_empty() && !many(m, "apply").is_empty() && additions.has_unselected() {
-            reserve(remaining, full.document().as_bytes().len())?;
-            Some(full)
-        } else {
-            None
-        };
-    Ok(Pulled {
-        kept,
+    let mut pull = Pulled {
+        kept: BTreeMap::new(),
         keep_problems,
         report,
-        selective_snapshot,
+        selective_snapshot: None,
         additions,
         proposals,
         stored,
@@ -755,7 +740,14 @@ fn stage(
         applied: vec![],
         dropped: vec![],
         pruned: vec![],
-    })
+    };
+    pull.kept = row.compare_kept(pending, &pull, full.document(), m)?;
+    if !pull.proposals.is_empty() && !many(m, "apply").is_empty() && pull.additions.has_unselected()
+    {
+        reserve(remaining, full.document().as_bytes().len())?;
+        pull.selective_snapshot = Some(full);
+    }
+    Ok(pull)
 }
 
 /// A kind can identify a binding that refuses every call even in a partial
