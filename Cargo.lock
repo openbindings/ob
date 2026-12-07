@@ -1137,7 +1137,6 @@ name = "openbindings-cli"
 version = "0.2.0-alpha.1"
 dependencies = [
  "base64 0.22.1",
- "bytes",
  "clap",
  "clap_complete",
  "dynamic-openapi-client",

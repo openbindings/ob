@@ -12,7 +12,7 @@ pub(crate) fn gzip_layers<'a>(fields: impl Iterator<Item = &'a [u8]>) -> Option<
     let mut layers = 0;
     for field in fields {
         for coding in std::str::from_utf8(field).ok()?.split(',').map(str::trim) {
-            if coding.eq_ignore_ascii_case("gzip") {
+            if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
                 layers += 1;
             } else if !(coding.is_empty() || coding.eq_ignore_ascii_case("identity")) {
                 return None;
@@ -26,13 +26,25 @@ pub(crate) fn gzip_layers<'a>(fields: impl Iterator<Item = &'a [u8]>) -> Option<
 /// checks the gzip trailer and distinguishes a complete representation.
 pub(crate) fn decode(mut bytes: Vec<u8>, layers: usize, limit: usize) -> io::Result<Vec<u8>> {
     for _ in 0..layers {
-        if bytes.len() > limit {
+        if bytes.is_empty() || bytes.len() > limit {
             break;
         }
+        let cap = limit.saturating_add(1);
+        let mut reader = flate2::read::MultiGzDecoder::new(&bytes[..]).take(cap as u64);
         let mut decoded = Vec::new();
-        flate2::read::MultiGzDecoder::new(&bytes[..])
-            .take(limit.saturating_add(1) as u64)
-            .read_to_end(&mut decoded)?;
+        let mut chunk = [0; 8192];
+        loop {
+            let n = reader.read(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            let needed = decoded.len() + n;
+            if needed > decoded.capacity() {
+                let capacity = needed.max(decoded.capacity().saturating_mul(2)).min(cap);
+                decoded.reserve_exact(capacity - decoded.len());
+            }
+            decoded.extend_from_slice(&chunk[..n]);
+        }
         bytes = decoded;
     }
     Ok(bytes)

@@ -971,7 +971,7 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     assert_eq!(got.line, format!("GET {remote}/read HTTP/1.1"));
     let agent = concat!("ob/", env!("CARGO_PKG_VERSION"));
     assert_eq!(got.field("user-agent"), Some(agent));
-    assert_eq!(got.field("accept-encoding"), Some("gzip, identity"));
+    assert_eq!(got.field("accept-encoding"), Some("identity"));
     assert_eq!(got.field("proxy-authorization"), Some("Basic dXNlcjpwYXNz"));
     destination.empty();
 

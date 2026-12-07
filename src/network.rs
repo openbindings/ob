@@ -371,26 +371,6 @@ pub(crate) struct Client {
     clients: RefCell<HashMap<Route, reqwest::Client>>,
 }
 
-/// Shared HTTP policy. Each caller selects a proxy and follows redirects itself.
-pub(crate) fn builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .redirect(reqwest::redirect::Policy::none())
-        .referer(false)
-        .no_proxy()
-        .resolve_to_addrs(
-            "localhost",
-            &[
-                (Ipv4Addr::LOCALHOST, 0).into(),
-                (Ipv6Addr::LOCALHOST, 0).into(),
-            ],
-        )
-        .no_gzip()
-        .no_brotli()
-        .no_deflate()
-        .no_zstd()
-}
-
 impl Client {
     pub(crate) fn for_url(&self, url: &str) -> Result<(reqwest::Client, Route), String> {
         let route = proxy::route(url)?;
@@ -398,7 +378,22 @@ impl Client {
         if let Some(client) = clients.get(&route) {
             return Ok((client.clone(), route));
         }
-        let mut builder = builder();
+        let mut builder = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            .no_proxy()
+            .resolve_to_addrs(
+                "localhost",
+                &[
+                    (Ipv4Addr::LOCALHOST, 0).into(),
+                    (Ipv6Addr::LOCALHOST, 0).into(),
+                ],
+            )
+            .no_gzip()
+            .no_brotli()
+            .no_deflate()
+            .no_zstd();
         if let Route::Proxy(endpoint) = &route {
             builder = builder.proxy(endpoint.proxy()?);
         }

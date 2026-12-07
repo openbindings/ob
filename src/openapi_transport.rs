@@ -8,15 +8,13 @@ use crate::{
     },
     service::{self, prompt},
 };
-mod http;
-use dynamic_openapi_client::diagnostics::HostRefusal;
+use dynamic_openapi_client_reqwest::{Client, ClientBuilder, advanced};
 use openbindings_openapi::{
     Cancellation, Diagnostic, Outcome, Transport,
     diagnostics::{Code, DiagnosticReason, LimitKind},
     transport::{BodyState, DispatchEvidence, PreparedRequest},
 };
 use reqwest::Url;
-use reqwest::{Client, ClientBuilder};
 use std::{cell::RefCell, collections::HashMap, future::Future, pin::Pin, time::Duration};
 
 /// The client's words for a request that passed its deadline before its
@@ -52,11 +50,11 @@ impl RequestLimits {
         }
     }
     fn configure(self, builder: ClientBuilder) -> ClientBuilder {
-        let builder = builder.connect_timeout(self.connect);
-        match self.total {
-            Some(total) => builder.timeout(total),
-            None => builder,
-        }
+        // The client takes no absent total; one this long never passes
+        // (the timer caps it at decades), so the call's deadline governs.
+        builder
+            .connect_timeout(self.connect)
+            .timeout(self.total.unwrap_or(Duration::MAX))
     }
     /// The limit that ended a request whose outcome is `outcome`, as the
     /// client reports it, when one did: a connection that failed once the
@@ -118,7 +116,7 @@ impl Native {
         let client = limits
             .configure(builder)
             .build()
-            .map_err(|_| Diagnostic::from(HostRefusal::Configuration).to_string())?;
+            .map_err(|error| error.to_string())?;
         clients.insert(key, client.clone());
         Ok(client)
     }
@@ -168,7 +166,7 @@ impl Native {
                     crate::kinds::safe_openapi_method(method.as_str()),
                     Some(crate::kinds::openapi_repeat_hint(&request)),
                 );
-                let outcome = http::execute(&client, &request, cancellation).await;
+                let outcome = advanced::execute(&client, &request, cancellation).await;
                 (outcome, Some(dispatched))
             }
             Err(failure) => (unsent(failure, &cancellation), None),
@@ -188,7 +186,7 @@ impl Transport for Native {
 
     fn execute(&self, request: PreparedRequest, cancellation: Cancellation) -> Self::Execution<'_> {
         let route = proxy::route(request.target());
-        let builder = http::builder();
+        let builder = Client::builder().user_agent(crate::network::USER_AGENT);
         Box::pin(self.execute_with(
             request,
             cancellation,
@@ -552,7 +550,10 @@ mod tests {
         let request = read(Limits::default().body_bytes);
         let native = Native::default();
         let builder = Client::builder().user_agent("invalid\nvalue");
-        let failure = Diagnostic::from(HostRefusal::Configuration).to_string();
+        let failure = match Client::builder().user_agent("invalid\nvalue").build() {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("an invalid User-Agent built a client"),
+        };
         Exchange::observe(false, async {
             let outcome = native
                 .execute_with(

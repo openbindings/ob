@@ -794,7 +794,7 @@ fn exchange_failures() {
             .contains("more than 20 redirects")
     );
     host.expect(
-        Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
+        Wire::new("GET", "/read", JSON).field("accept-encoding", "identity"),
         Reply::new(200, "example")
             .field("Content-Type", JSON)
             .field("Content-Encoding", "br"),
@@ -1330,64 +1330,55 @@ fn a_completed_connection_failure_does_not_count_as_a_sent_write() {
 
 #[test]
 #[ignore = "requires a loopback socket for gzip responses"]
-fn gzip_description_and_bounded_operation_response() {
+fn gzip_descriptions_are_bounded() {
     use std::io::Write;
     let gzip = |body: &[u8]| {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         encoder.write_all(body).unwrap();
         encoder.finish().unwrap()
     };
-    let reply = |bytes| {
+    let reply = |coding, bytes| {
         Reply::new(200, bytes)
-            .field("Content-Encoding", "gzip")
+            .field("Content-Encoding", coding)
             .field("Content-Type", JSON)
     };
-    let j = Journey::new("read a gzip description and operation response", 1);
+    let j = Journey::new("read bounded gzip descriptions", 1);
     let host = &j.servers[0];
     let spec = api(
         "3.1.2",
         &host.url,
         json!({"/read":{"get":output("read",JSON,json!({"type":"object"}))}}),
     );
-    host.expect(
-        description_request("/spec"),
-        reply(gzip(spec.to_string().as_bytes())),
-    );
-    j.run(
-        &[
-            "source",
-            "add",
-            DOC,
-            "kiln",
-            "--from",
-            &format!("{}/spec", host.url),
-            "--pull",
-        ],
-        0,
-    );
     let limit = openbindings::JsonLimits::default().max_bytes;
-    let wire = || Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity");
-    let mut large = b"{}".to_vec();
+    let mut large = spec.to_string().into_bytes();
     large.resize(limit, b' ');
-    let compressed = gzip(&large);
-    host.expect(wire(), reply(compressed.clone()));
-    assert_eq!(call(&j, "read", &[], 0).json(), json!({}));
-    let mut truncated = compressed;
-    truncated.pop();
-    host.expect(wire(), reply(truncated.clone()));
-    let refused = call(&j, "read", &[], 1);
-    assert!(refused.out.is_empty());
-    large.resize(limit + 1, b' ');
-    let bomb = gzip(&large);
-    host.expect(wire(), reply(bomb.clone()));
-    let refused = call(&j, "read", &["-Fjson"], 1);
-    assert!(refused.out.is_empty());
-    refused.says(&["limits.body_bytes", "body exceeds 32 MiB"]);
-    for (path, body, reason) in [
-        ("/bomb", bomb, "over the 33,554,432 bytes"),
-        ("/truncated", truncated, "invalid gzip response body"),
+    let mut compressed = gzip(&large);
+    for (path, coding, bytes) in [
+        ("/spec", "gzip", compressed.clone()),
+        ("/alias", "x-gzip", gzip(spec.to_string().as_bytes())),
     ] {
-        host.expect(description_request(path), reply(body));
+        host.expect(description_request(path), reply(coding, bytes));
+        j.run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "kiln",
+                "--from",
+                &format!("{}{path}", host.url),
+                "--dry-run",
+            ],
+            0,
+        );
+    }
+    compressed.pop();
+    large.push(b' ');
+    for (path, body, reason) in [
+        ("/bomb", gzip(&large), "over the 33,554,432 bytes"),
+        ("/truncated", compressed, "invalid gzip response body"),
+        ("/empty", Vec::new(), "empty"),
+    ] {
+        host.expect(description_request(path), reply("gzip", body));
         j.run(
             &[
                 "source",
