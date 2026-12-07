@@ -92,12 +92,17 @@ struct Server {
     scope: String,
     registration: Option<PathBuf>,
 }
+fn metadata_url(annotation: &Value) -> Option<&Value> {
+    if annotation.get("authorizationUrl").is_some() && annotation.get("tokenUrl").is_some() {
+        None
+    } else {
+        annotation.get("metadataUrl")
+    }
+}
 impl Server {
     async fn resolve(annotation: &Value, client: &Client) -> Result<Self> {
         let mut metadata = Value::Null;
-        if (annotation.get("authorizationUrl").is_none() || annotation.get("tokenUrl").is_none())
-            && let Some(url) = annotation.get("metadataUrl")
-        {
+        if let Some(url) = metadata_url(annotation) {
             let url = endpoint(url.as_str())?;
             writeln!(
                 crate::output::stderr(),
@@ -110,6 +115,13 @@ impl Server {
                     .send()
                     .await
                     .map_err(|_| refused("cannot read OAuth server metadata"))?;
+                if !response.status().is_success() {
+                    return Err(refused(&format!(
+                        "OAuth server metadata at {} answered HTTP {}",
+                        text::public_url(url.as_str()),
+                        response.status().as_u16()
+                    )));
+                }
                 response_json(response).await
             })
             .await?;
@@ -299,7 +311,18 @@ const BROWSER_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 /// The access token, or `None` when the browser did not finish in time.
 pub(super) async fn acquire(annotation: &Value) -> Result<Option<String>> {
     let client = Client::default();
-    let server = Server::resolve(annotation, &client).await?;
+    let server = match Server::resolve(annotation, &client).await {
+        Ok(server) => server,
+        Err(error) if metadata_url(annotation).is_some() && error.code == "ERR_REFUSED" => {
+            writeln!(
+                crate::output::stderr(),
+                "  browser sign-in is unavailable: {}",
+                error.message
+            )?;
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|_| refused("cannot open the loopback callback for browser sign-in"))?;

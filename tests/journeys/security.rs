@@ -1283,3 +1283,38 @@ fn replacement_checks_kept_source_and_operation_servers() {
     ]);
     j.finish();
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a terminal and loopback OpenID discovery"]
+fn failed_discovery_offers_the_token_prompt() {
+    let mut j = Journey::new("enter a token after OpenID discovery fails", 1);
+    j.protect(&[TOKEN]);
+    let host = &j.servers[0];
+    let path = "/missing/.well-known/openid-configuration";
+    let metadata = format!("{}{path}", host.url);
+    let mut op = empty("read");
+    op["security"] = json!([{"oidc":[]}]);
+    let mut spec = api("3.0.3", &host.url, json!({"/read":{"get":op}}));
+    spec["components"] =
+        json!({"securitySchemes":{"oidc":{"type":"openIdConnect","openIdConnectUrl":metadata}}});
+    add(&j, &spec);
+    host.expect(Wire::new("GET", path, "*/*"), Reply::new(404, ""));
+    host.expect(
+        Wire::new("GET", "/read", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+        Reply::new(204, ""),
+    );
+    j.terminal(
+        &["invoke", DOC, "read"],
+        &[
+            ("for oidc? [y/N] ", "y"),
+            ("not echoed):", TOKEN),
+            ("[Y/n] ", "n"),
+        ],
+        0,
+    )
+    .says(&[&format!(
+        "OAuth server metadata at {metadata} answered HTTP 404"
+    )]);
+    j.finish();
+}

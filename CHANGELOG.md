@@ -407,6 +407,8 @@ and is not kept.
 
 ### Fixed
 
+- Failed OpenID discovery names the metadata URL and HTTP status and returns to the token prompt.
+
 - Invoke and preflight explain an unaccepted server.url when an OpenAPI operation offers several servers.
 
 - The sending notice for an unsafe OpenAPI call names the old document path when a moved source entry has one stored record there.
