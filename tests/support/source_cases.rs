@@ -2785,6 +2785,133 @@ fn replacement_check_uses_the_sources_checked_data() {
         assert_eq!(s.text("doc"), before);
     }
 }
+
+#[test]
+fn replacement_check_warns_about_proposed_data_without_a_file_location() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    s.cmd(&[
+        "add",
+        "doc",
+        "two",
+        "--kind",
+        "typed@1",
+        "--data",
+        r#"{"path":"p"}"#,
+    ])
+    .code(0);
+    let before = s.text("doc");
+    let replace = [
+        "add",
+        "doc",
+        "two",
+        "--kind",
+        "typed@1",
+        "--data",
+        r#"{"path":"p","returns":{"path":42}}"#,
+        "--replace",
+    ];
+    let message = "sources/two: the source add would write source data that fails typed@1's schema";
+    let detail = "42 is not a string (at /sources/two/data/path)";
+    let checked = s.cmd(&[&replace[..], &["--check"]].concat()).code(1);
+    assert_eq!(checked.stderr, format!("warning: {message}\n  {detail}\n"));
+    let checked = s
+        .cmd(&[&replace[..], &["--check", "-Fjson"]].concat())
+        .code(1)
+        .json();
+    let dry = s
+        .cmd(&[&replace[..], &["--dry-run", "-Fjson"]].concat())
+        .code(0)
+        .json();
+    assert_eq!(
+        checked["warnings"],
+        json!([{"message":message,"details":[detail]}])
+    );
+    assert_eq!(checked["warnings"], dry["warnings"]);
+    assert_eq!(s.text("doc"), before);
+}
+
+#[test]
+fn plain_apply_counts_kept_bindings_and_schemas() {
+    let s = Session::new();
+    for (binding, schema, selectors, kept) in [
+        (
+            json!({"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":1}}),
+            json!({"schema":"Item","status":"current"}),
+            &["--keep=bindings/b"][..],
+            "1 binding",
+        ),
+        (
+            json!({"binding":"b","status":"current"}),
+            json!({"schema":"Item","status":"stale","change":"non-breaking","proposal":{"schema":true}}),
+            &["--keep=schemas/Item"][..],
+            "1 schema",
+        ),
+        (
+            json!({"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":1}}),
+            json!({"schema":"Item","status":"unassessed","reasonCode":"unknown","message":"Cannot assess Item."}),
+            &["--keep=bindings/b", "--keep=schemas/Item"][..],
+            "1 binding and 1 schema",
+        ),
+    ] {
+        s.put_result(
+            json!({"added":[],"exhaustive":true,"existing":[binding,schema]}),
+            json!({}),
+        );
+        let mut doc = s.doc();
+        doc["schemas"] = json!({"Item":{"type":"integer"}});
+        s.put("doc", &doc.to_string());
+        s.cmd(&[&["pull", "doc", "s"][..], selectors].concat())
+            .code(0);
+        for (flags, verb) in [
+            (&["--apply"][..], "left"),
+            (&["--apply", "--dry-run"][..], "would leave"),
+        ] {
+            let result = s.cmd(&[&["pull", "doc", "s"][..], flags].concat()).code(0);
+            let closing = format!("{verb} {kept} as kept");
+            assert!(
+                result.stderr.lines().any(|line| line == closing),
+                "{}",
+                result.stderr
+            );
+        }
+    }
+}
+
+#[test]
+fn unmatched_schema_refusal_names_the_source_and_writes_no_keeps() {
+    let s = Session::new();
+    let source = |row| json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[row]}}}});
+    let doc = json!({"openbindings":"0.2.0","operations":{},"schemas":{"Item":{"type":"integer"}},"sources":{
+        "a":source(json!({"schema":"Item","status":"stale","change":"non-breaking","proposal":{"schema":true}})),
+        "b":source(json!({"schema":"Item","status":"unmatched"}))
+    }}).to_string();
+    s.put("doc", &doc);
+    let refused = s.cmd(&["pull", "doc", "--keep=schemas/Item"]).code(2);
+    assert!(
+        refused
+            .stderr
+            .contains("--keep cannot keep schemas/Item for source b: the schema is unmatched"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(s.text("doc"), doc);
+}
+
+#[test]
+fn an_incomplete_pull_preserves_a_schema_keep_missing_from_its_report() {
+    let s = Session::new();
+    let incomplete = json!({"added":[],"exhaustive":false,"limitation":{"code":"limited","message":"Only part of the source was read."},"existing":[{"binding":"b","status":"current"}]});
+    s.put_result(incomplete, json!({}));
+    let mut doc = s.doc();
+    doc["schemas"] = json!({"Item":{"type":"integer"}});
+    doc["sources"]["s"]["x-ob-pull"] = json!({"keptSchemas":{"Item":"saved"}});
+    s.put("doc", &doc.to_string());
+    let before = s.text("doc");
+    let result = s.cmd(&["pull", "doc", "s"]).code(0);
+    assert!(!result.stderr.contains("no longer reports"));
+    assert_eq!(s.text("doc"), before);
+}
 const CONFLICT_HINTS: &str = "hint: if it is the same operation, make its schemas equal to the source's in your editor and pull again; if not, give yours another key\nhint: ob source pull doc s --check -F json shows the schemas the source offers, as offered\n";
 #[test]
 fn report_lines_name_entries_and_say_what_is_left() {

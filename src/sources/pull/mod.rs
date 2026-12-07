@@ -490,11 +490,15 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
     proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
     apply(&mut rows, &mut plan, &original, m, result)?;
     repull(&mut rows, &mut plan, command, &mut remaining)?;
-    if !flag(m, "check") {
-        for row in &mut rows {
-            if let Some(p) = &row.pulled {
+    let check = flag(m, "check");
+    for row in &mut rows {
+        if let Some(p) = &row.pulled {
+            row.records.clear_unreported(report::latest(p));
+            if !check {
                 row.records.clear_resolved(p);
             }
+        }
+        if !check {
             row.records.write(&mut plan, &row.key)?;
         }
     }
@@ -707,6 +711,7 @@ fn stage(
     additions.find_unneeded(&report, full.document(), &proposals);
     let keep_problems = keep_problems(row, &report, &full, &pending.bindings, one(m, "obi"));
     let kept = row.records.compare(
+        &row.key,
         pending,
         &report,
         &proposals,

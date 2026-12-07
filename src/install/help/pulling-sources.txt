@@ -100,9 +100,9 @@ or --add once per entry.
 
 Plain --apply leaves a kept entry in place even when its proposal changes.
 The report says left as kept and counts it in the closing line.
-Use --apply=<entry> to take its proposal and clear the record.
-A writing pull clears records for current or missing entries and pruned
-bindings. A check warns about missing schemas and bindings that moved.
+Use --apply=<entry> to take it and clear its record. A writing pull clears
+keeps of current entries, pruned bindings and entries a check warns about:
+missing entries, moved bindings and schemas absent from a complete pull.
 
 --check writes nothing. Use -q for the exit status alone. Exit 1 means a stale
 entry without a matching keep record, an unmatched entry in a complete pull,

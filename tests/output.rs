@@ -163,6 +163,67 @@ fn output_with_no_final_newline_that_cannot_be_written_fails_the_run() {
     dir.fails(&["source", "pull", "-"], ONE_LINE, "");
 }
 
+#[test]
+fn a_dry_run_warns_about_terminal_escapes_before_its_hints() {
+    let dir = Dir::new();
+    let file = "one.obi.json";
+    let api = json!({"openapi":"3.1.0","info":{"title":"Fixture","version":"1"},
+    "servers":[{"url":"https://api.example.test"}],"paths":{
+        "/read":{"get":{"operationId":"read","responses":{"200":{"description":"Done",
+            "content":{"application/json":{"schema":{"type":"integer"}}}}}}},
+        "/list":{"get":{"operationId":"list","summary":"Read \u{202e} items",
+            "responses":{"204":{"description":"Done"}}}}
+    }});
+    dir.put("source.json", &api.to_string());
+    let add = dir
+        .command(env!("CARGO_BIN_EXE_ob"))
+        .args(["source", "add", file, "api", "--from", "source.json"])
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let pull = dir
+        .command(env!("CARGO_BIN_EXE_ob"))
+        .args(["source", "pull", file, "api", "--add", "read.api"])
+        .output()
+        .unwrap();
+    assert!(
+        pull.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pull.stderr)
+    );
+    let mut doc: Value = serde_json::from_str(&dir.text(file)).unwrap();
+    doc["operations"]["read"]["output"]["minimum"] = json!(1);
+    let before = serde_json::to_string_pretty(&doc).unwrap();
+    dir.put(file, &before);
+    let result = dir
+        .command("python3")
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/support/stdout_terminal.py"),
+        )
+        .arg(env!("CARGO_BIN_EXE_ob"))
+        .args(["source", "pull", file, "api", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let diff = String::from_utf8(result.stdout).unwrap();
+    assert!(diff.contains(r"Read \u202e items"), "{diff}");
+    let log = String::from_utf8(result.stderr).unwrap();
+    let summary = log.find("would add 1 operation and 1 binding").unwrap();
+    let warning = log.find("shown escaped; redirect standard output").unwrap();
+    let hint = log.find("hint:").unwrap();
+    assert!(summary < warning && warning < hint, "{log}");
+    assert_eq!(dir.text(file), before);
+}
+
 /// What the run did all the same follows the cause.
 #[test]
 fn a_run_that_wrote_a_file_says_so_when_its_report_cannot_be_written() {

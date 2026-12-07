@@ -65,6 +65,7 @@ pub(super) struct Records {
     bindings: BTreeMap<String, String>,
     schemas: BTreeMap<String, String>,
     pub orphaned: Vec<(Entry, String)>,
+    pub unreported_schemas: Vec<String>,
     pub current: Vec<(Entry, String)>,
     pub cleared: usize,
 }
@@ -128,6 +129,7 @@ impl Records {
     /// Compare the projection as returned, before applying any document edits.
     pub fn compare(
         &mut self,
+        source: &str,
         pending: &mut Requests,
         report: &PullReport,
         proposals: &[ProposalEdit],
@@ -162,6 +164,10 @@ impl Records {
                 continue;
             }
             let label = format!("{map}/{name}");
+            let keep_for = || match entry {
+                Entry::Binding => label.clone(),
+                Entry::Schema => format!("{label} for source {}", text::visible(source)),
+            };
             if let Some(problem) = keep_problems.get(&label) {
                 if requested {
                     return Err(problem.refusal(&label));
@@ -195,7 +201,8 @@ impl Records {
                 }
                 if requested {
                     return Err(Error::usage(format!(
-                        "--keep cannot keep {label}: the {} is {}",
+                        "--keep cannot keep {}: the {} is {}",
+                        keep_for(),
                         entry.noun(),
                         e.status().as_str()
                     )));
@@ -207,9 +214,9 @@ impl Records {
                 kept.insert(label, Comparison::Known(false));
                 continue;
             }
-            let edit = by_label
-                .get(label.as_str())
-                .ok_or_else(|| Error::refuse(format!("cannot read the proposal for {label}")))?;
+            let edit = by_label.get(label.as_str()).ok_or_else(|| {
+                Error::refuse(format!("cannot read the proposal for {}", keep_for()))
+            })?;
             let offered =
                 offers.get_or_insert_with(|| schemas::Offers::new(full, report, proposals));
             let fields = match offered
@@ -226,7 +233,7 @@ impl Records {
                 Err(reason) if requested => {
                     return Err(Error::new(
                         Status::NoVerdict,
-                        format!("cannot keep {label}: {}", text::visible(&reason)),
+                        format!("cannot keep {}: {}", keep_for(), text::visible(&reason)),
                     ));
                 }
                 Err(reason) => {
@@ -262,6 +269,30 @@ impl Records {
             kept.insert(label, Comparison::Known(saved.get(&name) == Some(&digest)));
         }
         Ok(kept)
+    }
+
+    /// An incomplete pull may be unable to account for a schema it reached
+    /// before. A complete pull's missing schema row ends that source's keep.
+    pub fn clear_unreported(&mut self, report: &PullReport) {
+        if self.schemas.is_empty() || !report.is_complete() {
+            return;
+        }
+        let reported: BTreeSet<_> = report
+            .existing()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| match entry.target() {
+                openbindings_source_pull::ExistingTarget::Schema(key) => Some(word(key)),
+                _ => None,
+            })
+            .collect();
+        self.schemas.retain(|key, _| {
+            if reported.contains(key) {
+                return true;
+            }
+            self.unreported_schemas.push(key.clone());
+            false
+        });
     }
 
     pub fn clear_resolved(&mut self, p: &Pulled) {

@@ -88,6 +88,65 @@ fn replace(j: &Journey, spec: &Value, extra: &[&str]) -> super::runner::Report {
 }
 
 #[test]
+fn a_complete_pull_clears_a_keep_for_a_schema_it_no_longer_reports() {
+    let j = Journey::new("clear the keep of a schema the source no longer reaches", 0);
+    let mut spec = api(
+        "3.1.1",
+        "https://api.example.test",
+        json!({
+            "/tiles":{"get":output("tiles",JSON,json!({"$ref":"#/components/schemas/Tile"}))},
+            "/ping":{"get":empty("ping")}
+        }),
+    );
+    spec["components"] = json!({"schemas":{"Tile":{"type":"integer"}}});
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["schemas"]["Tile"]["minimum"] = json!(5);
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "kiln", "--keep=schemas/Tile"], 0);
+
+    // Keep the named schema in the document while both the source and the
+    // OBI lose their only operation that references it.
+    spec["paths"].as_object_mut().unwrap().remove("/tiles");
+    let mut doc = j.obi();
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tiles.kiln");
+    doc["operations"].as_object_mut().unwrap().remove("tiles");
+    j.file(DOC, doc.to_string());
+    replace(&j, &spec, &[]);
+    let before = j.obi();
+    assert!(before["sources"]["kiln"]["x-ob-pull"]["keptSchemas"]["Tile"].is_string());
+    let checked = j.run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0);
+    let report = checked.json();
+    assert_eq!(report["sources"][0]["report"]["exhaustive"], true);
+    assert!(
+        report["sources"][0]["report"]["existing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("schema").is_none())
+    );
+    checked.says(&[
+        "source kiln no longer reports schemas/Tile",
+        "a writing pull clears its kept record",
+    ]);
+    j.run(&["source", "pull", DOC, "kiln", "--dry-run"], 0)
+        .says(&[
+            "would clear 1 kept record",
+            "source kiln no longer reports schemas/Tile",
+        ]);
+    assert_eq!(j.obi(), before);
+    j.run(&["source", "pull", DOC, "kiln"], 0)
+        .says(&["cleared 1 kept record"]);
+    let after = j.obi();
+    assert!(after["sources"]["kiln"].get("x-ob-pull").is_none());
+    assert_eq!(after["schemas"]["Tile"], before["schemas"]["Tile"]);
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires two loopback origins for a service replacement"]
 fn keep_apply_prune_and_replace() {
     let j = Journey::new(

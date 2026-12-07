@@ -221,8 +221,12 @@ pub(super) fn finish(
     if !json && changed && flag(m, "dry-run") {
         let before = loaded.validation.document().expect("a readable document");
         io.diff(obi::name(path).to_owned(), before.clone(), plan.doc);
+        // Drawing the diff on a terminal can add a warning. Print it with
+        // the other warnings, before the caller's hints.
+        io.defer_warnings();
+    } else {
+        warnings.print(&mut io.warnings())?;
     }
-    warnings.print(&mut io.warnings())?;
     if !dry {
         for hint in result.hints {
             crate::output::diagnostic(&mut io.err(), "hint", hint)?;

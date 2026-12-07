@@ -138,6 +138,13 @@ pub(super) fn render(
             ));
         }
         if !mode.written() {
+            for key in &row.records.unreported_schemas {
+                notes.warn(format!(
+                    "source {} no longer reports schemas/{}; a writing pull clears its kept record",
+                    text::visible(&row.key),
+                    text::visible(key)
+                ));
+            }
             for (entry, key) in &row.records.current {
                 notes.warn(format!(
                     "{}/{} is current. Its kept record for source {} is no longer needed. A writing pull clears it",
@@ -1199,7 +1206,8 @@ struct Totals {
     /// Proposals not applied.
     left: usize,
     stale: usize,
-    kept: usize,
+    kept_bindings: usize,
+    kept_schemas: usize,
     kept_without_verdict: usize,
     kept_schema_without_verdict: bool,
     cleared: usize,
@@ -1220,6 +1228,14 @@ struct Totals {
     skipped: usize,
 }
 impl Totals {
+    fn count_kept(&mut self, schema: bool) {
+        if schema {
+            self.kept_schemas += 1;
+        } else {
+            self.kept_bindings += 1;
+        }
+    }
+
     fn add(&mut self, p: &Pulled, mode: Mode, bare_apply: bool) {
         self.read += 1;
         for (total, n) in self.added.iter_mut().zip(counts(p, mode)) {
@@ -1236,13 +1252,15 @@ impl Totals {
             }
         }
         self.pruned += p.pruned.len();
-        let kept = kept_proposals(p)
-            .filter(|(_, matches)| {
-                !matches!(matches, Comparison::Observation(_))
-                    && (bare_apply || matches!(matches, Comparison::Known(true)))
-            })
-            .count();
-        self.kept += kept;
+        let mut kept = 0;
+        for (label, matches) in kept_proposals(p) {
+            if !matches!(matches, Comparison::Observation(_))
+                && (bare_apply || matches!(matches, Comparison::Known(true)))
+            {
+                self.count_kept(label.starts_with("schemas/"));
+                kept += 1;
+            }
+        }
         self.left += p.proposals.len() - p.applied.len() - kept;
         for e in p.report.existing().into_iter().flatten() {
             let (map, key) = proposal::target(&e);
@@ -1277,7 +1295,7 @@ impl Totals {
                     self.unmatched_other |= map != "bindings";
                 }
                 ExistingStatus::Unassessed => match super::kept_match(p, &e) {
-                    Some(Comparison::Observation(true)) => self.kept += 1,
+                    Some(Comparison::Observation(true)) => self.count_kept(map == "schemas"),
                     Some(Comparison::Observation(false)) => self.stale += 1,
                     _ => self.unassessed += 1,
                 },
@@ -1301,6 +1319,7 @@ impl Totals {
     /// pull would add.
     fn line(&self, mode: Mode, bare_apply: bool) -> String {
         let count = crate::documents::count;
+        let kept = self.kept_bindings + self.kept_schemas;
         let mut left = Vec::new();
         if mode != Mode::Check && self.left > 0 {
             let why = match self.left {
@@ -1414,18 +1433,26 @@ impl Totals {
                         count(self.pruned, "binding")
                     ));
                 }
-                if parts.is_empty() && self.kept == 0 && self.cleared == 0 {
+                if parts.is_empty() && kept == 0 && self.cleared == 0 {
                     parts.push("no change".into());
                 }
                 parts.extend(left);
             }
         }
-        if self.kept > 0 {
+        if kept > 0 {
             parts.push(if bare_apply {
                 let verb = Tense::of(!mode.written()).verb(("leave", "left"));
-                format!("{verb} {} as kept", count(self.kept, "binding"))
+                let kinds: Vec<_> = [
+                    (self.kept_bindings, "binding"),
+                    (self.kept_schemas, "schema"),
+                ]
+                .into_iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, noun)| count(n, noun))
+                .collect();
+                format!("{verb} {} as kept", series(&kinds))
             } else {
-                entries(self.kept, "kept")
+                entries(kept, "kept")
             });
         }
         if self.cleared > 0 {

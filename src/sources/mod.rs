@@ -248,6 +248,7 @@ enum Chunk {
         before: Document,
         after: Document,
     },
+    Warnings,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fd {
@@ -281,7 +282,7 @@ impl Output {
     }
     fn discard_out(&mut self) {
         self.written
-            .retain(|chunk| matches!(chunk, Chunk::Text(Fd::Err | Fd::Warnings, _)));
+            .retain(|chunk| !matches!(chunk, Chunk::Text(Fd::Out, _) | Chunk::Diff { .. }));
     }
     /// What was written to standard output, and what to standard error,
     /// each in its own order.
@@ -316,6 +317,9 @@ impl Output {
             after,
         });
     }
+    fn defer_warnings(&mut self) {
+        self.written.push(Chunk::Warnings);
+    }
     /// Write everything in order, flushing at each change of descriptor,
     /// until standard output fails: then only the warnings, as a command
     /// that writes directly prints them.
@@ -326,7 +330,6 @@ impl Output {
         warnings: &Warnings,
     ) -> io::Result<()> {
         let mut shown = Ok(());
-        let mut diffed = false;
         for chunk in self.written {
             match chunk {
                 Chunk::Text(fd, bytes) if fd == Fd::Warnings || fd == Fd::Err && shown.is_ok() => {
@@ -345,9 +348,12 @@ impl Output {
                         std::str::from_utf8(before.as_bytes()).expect("admitted JSON is UTF-8");
                     let after =
                         std::str::from_utf8(after.as_bytes()).expect("admitted JSON is UTF-8");
-                    diffed = true;
                     shown = crate::storage::diff_to(out, &name, before, after, warnings)
                         .and_then(|()| out.flush());
+                }
+                Chunk::Warnings => {
+                    warnings.print(err)?;
+                    err.flush()?;
                 }
                 _ => {}
             }
@@ -357,9 +363,6 @@ impl Output {
             {
                 return shown;
             }
-        }
-        if diffed {
-            warnings.print(err)?;
         }
         shown.map_err(|e| crate::output::after(e, self.done))
     }
@@ -712,7 +715,7 @@ fn rejected_data(
     if rejected.is_empty() {
         return None;
     }
-    let dry = flag(m, "dry-run");
+    let dry = preview(m);
     let kind = text::visible(kind);
     let what = if held.get("data").is_some() {
         format!("{part} data that fails {kind}'s schema")
@@ -727,7 +730,7 @@ fn rejected_data(
     for (value, message) in rejected {
         let place = findings::Place::new(written.as_bytes(), &value.location());
         let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
-        // No document holds the lines of a dry run's result.
+        // A preview only has pointers into the proposed document.
         let within = if dry {
             String::new()
         } else {
