@@ -161,7 +161,7 @@ impl Native {
                     path,
                     CREDENTIALS,
                     crate::kinds::safe_openapi_method(method.as_str()),
-                    Some(crate::kinds::openapi_repeat_hint(method.as_str())),
+                    Some(crate::kinds::openapi_repeat_hint(&request)),
                 );
                 let outcome = advanced::execute(&client, &request, cancellation).await;
                 (outcome, Some(dispatched))

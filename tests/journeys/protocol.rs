@@ -570,6 +570,26 @@ fn repeat_advice_follows_the_request_method() {
             }
         }
     }
+    for (reply, args) in [
+        (Reply::new(200, "x").advertised_length(12), vec!["-Fjson"]),
+        (
+            Reply::new(204, "").delayed(Duration::from_secs(2)),
+            vec!["-Fjson", "--timeout", "1s"],
+        ),
+    ] {
+        host.expect(
+            Wire::new("POST", "/post", "*/*"),
+            Reply::new(303, "").field("Location", "/done"),
+        );
+        host.expect(Wire::new("GET", "/done", "*/*"), reply);
+        let result = call(&j, "post", &args, 1);
+        let report: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["diagnostic"]["request"], "GET /done");
+        assert_eq!(report["mayHaveTakenEffect"], true);
+        result.says(&["Check the service's state before sending it again"]);
+        assert!(!result.err.contains("asked for no change"));
+    }
     j.finish();
 }
 

@@ -41,7 +41,7 @@ pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
         authenticate: authenticate(outcome)
             .map(|value| shown(&String::from_utf8_lossy(value)))
             .collect(),
-        repeat_hint: repeat_hint(request.method().as_str()),
+        repeat_hint: repeat_hint(request),
         media_type,
         empty_note: empty_note(request, outcome),
         insufficient_scope: (outcome.status() == Some(403)
@@ -87,8 +87,10 @@ pub fn safe_method(method: &str) -> bool {
     matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE")
 }
 
-/// Advice about repeating one request (RFC 9110 §9.2.1 and §9.2.2).
-pub fn repeat_hint(method: &str) -> &'static str {
+/// Invoking again repeats the original operation, even if a redirect changed the method.
+pub fn repeat_hint(request: &PreparedRequest) -> &'static str {
+    let method = request.operation().method();
+    let method = method.as_str();
     if safe_method(method) {
         "The request asked for no change and can be sent again."
     } else if matches!(method, "PUT" | "DELETE") {

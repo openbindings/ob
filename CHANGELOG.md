@@ -401,6 +401,8 @@ and is not kept.
 
 - Description ingestion gives the YAML parser’s cause for empty input, an under-indented quoted continuation, and other reported syntax errors.
 
+- After a redirect, OpenAPI transport failures and deadlines give repeat advice for the original operation. The diagnostic still identifies the last request.
+
 - A prune refusal lists the missing description files and gives the command to add the bundle.
   Both the check and the refusal include `--keep-context` when the replacement can carry stored context.
 
