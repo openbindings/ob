@@ -535,8 +535,11 @@ fn elect_servers() {
 
 #[test]
 #[ignore = "requires loopback origins for context-bound destinations"]
-fn a_copy_names_its_own_destination_before_an_unsafe_call() {
-    let j = Journey::new("call a copy without borrowing its source context", 2);
+fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
+    let j = Journey::new(
+        "call a copied or changed source at its declared destination",
+        2,
+    );
     let declared = &j.servers[0];
     let chosen = &j.servers[1];
     add(
@@ -584,7 +587,12 @@ fn a_copy_names_its_own_destination_before_an_unsafe_call() {
     changed["sources"]["kiln"]["data"]["document"]["info"]["version"] = json!("2");
     j.file(DOC, changed.to_string());
     declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
-    assert!(!call(&j, "write", &[], 0).err.contains("sending POST"));
+    let changed = call(&j, "write", &[], 0);
+    changed.says(&[&format!(
+        "using binding write.kiln\nsending POST to {}, the description's server. The context stored for source kiln was for an earlier version of this source entry and is not used.",
+        declared.url
+    )]);
+    assert!(!changed.err.contains("No context is stored"));
     j.finish();
 }
 

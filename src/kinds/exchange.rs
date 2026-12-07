@@ -120,7 +120,7 @@ struct Record {
     /// The context the call carried, which a request's credentials came
     /// from ([Carried::context]). Never part of the [Exchange] ob reads.
     held: RefCell<Option<JsonValue>>,
-    unconfigured_source: RefCell<Option<String>>,
+    unconfigured_source: RefCell<Option<UnconfiguredSource>>,
     credential_location: Cell<&'static str>,
     /// What the call's requests carried as credentials beyond what the
     /// context held, such as a header's whole value. Never part of the
@@ -130,6 +130,11 @@ struct Record {
     /// parameter, which a response can echo as it echoes a credential.
     /// Never part of the [Exchange] ob reads.
     sent: RefCell<Vec<String>>,
+}
+
+pub(super) struct UnconfiguredSource {
+    pub key: String,
+    pub stored_for_other_entry: bool,
 }
 
 impl Record {
@@ -378,14 +383,17 @@ impl Exchange {
         )
     }
 
-    /// Name the source for the first request of this attempt when the caller
-    /// has neither stored nor supplied context for it.
-    pub fn unconfigured_source(source: &str) {
-        let _ =
-            CURRENT.try_with(|record| record.unconfigured_source.replace(Some(source.to_owned())));
+    /// Record why the first request of this attempt has no context for its source.
+    pub fn unconfigured_source(source: &str, stored_for_other_entry: bool) {
+        let _ = CURRENT.try_with(|record| {
+            record.unconfigured_source.replace(Some(UnconfiguredSource {
+                key: source.to_owned(),
+                stored_for_other_entry,
+            }))
+        });
     }
 
-    pub fn take_unconfigured_source() -> Option<String> {
+    pub(super) fn take_unconfigured_source() -> Option<UnconfiguredSource> {
         CURRENT
             .try_with(|record| record.unconfigured_source.take())
             .ok()

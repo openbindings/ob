@@ -409,7 +409,7 @@ and is not kept.
 
 - On a 401 context challenge, invoke shows WWW-Authenticate fields before the response content.
 
-- Invoke suppresses the missing-context sending notice when the document has a stored record for an earlier version of the source entry.
+- Before an unsafe OpenAPI call, invoke names the description's server and explains when stored context belongs to an earlier version of the source entry.
 
 - Invoke explains constant OpenAPI headers with any ASCII casing. A misspelled input member absent from the selected operation’s parameters no longer triggers a full source pull when the operation can be inspected.
 

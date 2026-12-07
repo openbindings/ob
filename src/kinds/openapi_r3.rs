@@ -336,9 +336,19 @@ impl<T: BindingInvoker + 'static> BindingInvoker for Observed<T> {
 /// destination named by the responding service.
 pub fn sending_notice(method: &str, origin: &str) -> Option<String> {
     let source = Exchange::take_unconfigured_source()?;
-    (!safe_method(method)).then(|| format!(
-        "sending {method} to {origin}, the description's server. No context is stored or given for source {} in this document.",
-        crate::text::visible(&source)
+    if safe_method(method) {
+        return None;
+    }
+    let key = crate::text::visible(&source.key);
+    let context = if source.stored_for_other_entry {
+        format!(
+            "The context stored for source {key} was for an earlier version of this source entry and is not used."
+        )
+    } else {
+        format!("No context is stored or given for source {key} in this document.")
+    };
+    Some(format!(
+        "sending {method} to {origin}, the description's server. {context}"
     ))
 }
 
