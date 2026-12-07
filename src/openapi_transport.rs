@@ -51,11 +51,11 @@ impl RequestLimits {
         }
     }
     fn configure(self, builder: ClientBuilder) -> ClientBuilder {
-        // The client takes no absent total; one this long never passes
-        // (the timer caps it at decades), so the call's deadline governs.
-        builder
-            .connect_timeout(self.connect)
-            .timeout(self.total.unwrap_or(Duration::MAX))
+        let builder = builder.connect_timeout(self.connect);
+        match self.total {
+            Some(total) => builder.timeout(total),
+            None => builder,
+        }
     }
     /// The limit that ended a request whose outcome is `outcome`, as the
     /// client reports it, when one did: a connection that failed once the

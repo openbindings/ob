@@ -10,13 +10,7 @@ use dynamic_openapi_client::{
         ResponseAdmission, ResponseInput, TransportResult, UploadState,
     },
 };
-use std::{
-    error::Error,
-    io,
-    net::{Ipv4Addr, Ipv6Addr},
-    sync::Arc,
-    time::Duration,
-};
+use std::{error::Error, io, sync::Arc, time::Duration};
 
 const FORBIDDEN: &[&str] = &[
     "host",
@@ -33,28 +27,13 @@ const FORBIDDEN: &[&str] = &[
 ];
 
 pub(super) fn builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+    crate::network::builder()
         .tls_backend_rustls()
-        .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .referer(false)
-        .no_proxy()
-        .resolve_to_addrs(
-            "localhost",
-            &[
-                (Ipv4Addr::LOCALHOST, 0).into(),
-                (Ipv6Addr::LOCALHOST, 0).into(),
-            ],
-        )
-        .no_gzip()
-        .no_brotli()
-        .no_deflate()
-        .no_zstd()
         .http1_only()
         .pool_max_idle_per_host(8)
         .pool_idle_timeout(Duration::from_secs(90))
         .http1_max_headers(256)
-        .user_agent(crate::network::USER_AGENT)
 }
 
 pub(super) async fn execute(
@@ -177,13 +156,9 @@ fn backend_request(prepared: &PreparedRequest) -> Result<reqwest::Request, &'sta
     Ok(request)
 }
 
-fn failed(
-    response: Option<ResponseInput>,
-    upload: UploadState,
-    detail: &'static str,
-) -> TransportResult {
+fn failed(upload: UploadState, detail: &'static str) -> TransportResult {
     TransportResult {
-        response,
+        response: None,
         upload,
         error_detail: Some(Arc::from(detail)),
     }
@@ -233,7 +208,6 @@ async fn exchange(
 ) -> TransportResult {
     if cancellation.is_cancelled() {
         return failed(
-            None,
             UploadState::NotStarted,
             "local cancellation before backend execution",
         );
@@ -243,10 +217,10 @@ async fn exchange(
     let head = request.method() == reqwest::Method::HEAD;
     let mut response = tokio::select! {
         biased;
-        () = &mut cancelled => return failed(None, UploadState::Unknown, "local cancellation during request"),
+        () = &mut cancelled => return failed(UploadState::Unknown, "local cancellation during request"),
         result = client.execute(request) => match result {
             Ok(response) => response,
-            Err(error) => return failed(None, UploadState::Unknown, request_error(&error)),
+            Err(error) => return failed(UploadState::Unknown, request_error(&error)),
         },
     };
     let status = response.status().as_u16();
@@ -312,11 +286,7 @@ async fn exchange(
                 };
                 (decoded, state, None)
             }
-            Err(_) => (
-                Vec::new(),
-                BodyState::Failed,
-                Some("invalid gzip response body"),
-            ),
+            Err(_) => (Vec::new(), BodyState::Failed, Some(coding::INVALID_GZIP)),
         }
     } else {
         (bytes, state, detail)

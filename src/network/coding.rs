@@ -2,6 +2,8 @@
 //! decoded representation are bounded by the caller's body limit.
 use std::io::{self, Read};
 
+pub(crate) const UNSUPPORTED: &str = "the response has a content encoding ob does not decode";
+pub(crate) const INVALID_GZIP: &str = "invalid gzip response body";
 pub(crate) const ACCEPT: &str = "gzip, identity";
 
 /// Count gzip layers. Identity needs no work. An unknown coding leaves the

@@ -1374,14 +1374,33 @@ fn gzip_description_and_bounded_operation_response() {
     assert_eq!(call(&j, "read", &[], 0).json(), json!({}));
     let mut truncated = compressed;
     truncated.pop();
-    host.expect(wire(), reply(truncated));
+    host.expect(wire(), reply(truncated.clone()));
     let refused = call(&j, "read", &[], 1);
     assert!(refused.out.is_empty());
     large.resize(limit + 1, b' ');
-    host.expect(wire(), reply(gzip(&large)));
+    let bomb = gzip(&large);
+    host.expect(wire(), reply(bomb.clone()));
     let refused = call(&j, "read", &["-Fjson"], 1);
     assert!(refused.out.is_empty());
-    refused.says(&["body"]);
+    refused.says(&["limits.body_bytes", "body exceeds 32 MiB"]);
+    for (path, body, reason) in [
+        ("/bomb", bomb, "over the 33,554,432 bytes"),
+        ("/truncated", truncated, "invalid gzip response body"),
+    ] {
+        host.expect(description_request(path), reply(body));
+        j.run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "broken",
+                "--from",
+                &format!("{}{path}", host.url),
+            ],
+            2,
+        )
+        .says(&[reason]);
+    }
     j.finish();
 }
 

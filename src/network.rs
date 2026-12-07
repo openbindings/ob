@@ -371,6 +371,26 @@ pub(crate) struct Client {
     clients: RefCell<HashMap<Route, reqwest::Client>>,
 }
 
+/// Shared HTTP policy. Each caller selects a proxy and follows redirects itself.
+pub(crate) fn builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .no_proxy()
+        .resolve_to_addrs(
+            "localhost",
+            &[
+                (Ipv4Addr::LOCALHOST, 0).into(),
+                (Ipv6Addr::LOCALHOST, 0).into(),
+            ],
+        )
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+}
+
 impl Client {
     pub(crate) fn for_url(&self, url: &str) -> Result<(reqwest::Client, Route), String> {
         let route = proxy::route(url)?;
@@ -378,18 +398,7 @@ impl Client {
         if let Some(client) = clients.get(&route) {
             return Ok((client.clone(), route));
         }
-        let mut builder = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .redirect(reqwest::redirect::Policy::none())
-            .referer(false)
-            .no_proxy()
-            .resolve_to_addrs(
-                "localhost",
-                &[
-                    (Ipv4Addr::LOCALHOST, 0).into(),
-                    (Ipv6Addr::LOCALHOST, 0).into(),
-                ],
-            );
+        let mut builder = builder();
         if let Route::Proxy(endpoint) = &route {
             builder = builder.proxy(endpoint.proxy()?);
         }
@@ -666,31 +675,34 @@ where
             .find(|h| h.name.eq_ignore_ascii_case("content-length"))
             .and_then(|h| std::str::from_utf8(&h.value).ok()?.trim().parse().ok());
         let place = hops.borrow().place();
-        let bytes = body(&place, purpose, limit, &mut response.body)
-            .await
-            .map_err(|f| f.answered(status))?;
-        let (bytes, length) = if matches!(purpose, Purpose::Description(_)) {
-            let layers = coding::gzip_layers(
+        let decode_error = |message| {
+            unreadable(
+                &place,
+                purpose,
+                limit,
+                &RequestError::new(ErrorKind::Decode, message),
+            )
+            .answered(status)
+        };
+        let layers = if matches!(purpose, Purpose::Description(_)) {
+            coding::gzip_layers(
                 response
                     .headers
                     .iter()
                     .filter(|h| h.name.eq_ignore_ascii_case("content-encoding"))
                     .map(|h| h.value.as_slice()),
             )
-            .unwrap_or(0);
-            let bytes = coding::decode(bytes, layers, purpose.limit()).map_err(|_| {
-                unreadable(
-                    &place,
-                    purpose,
-                    limit,
-                    &RequestError::new(ErrorKind::Decode, "invalid gzip response body"),
-                )
-                .answered(status)
-            })?;
-            (bytes, if layers == 0 { length } else { None })
+            .ok_or_else(|| decode_error(coding::UNSUPPORTED))?
         } else {
-            (bytes, length)
+            0
         };
+        let bytes = body(&place, purpose, limit, &mut response.body)
+            .await
+            .map_err(|f| f.answered(status))?;
+        let bytes = coding::decode(bytes, layers, purpose.limit())
+            .map_err(|_| decode_error(coding::INVALID_GZIP))?;
+        // Content-Length on a coded response measures the wire bytes.
+        let length = if layers == 0 { length } else { None };
         return Ok(Retrieval {
             fetched: Fetched {
                 uri: served.unwrap_or(current),
@@ -1023,18 +1035,17 @@ async fn request(
         }
         Route::Direct => transport(error),
     })?;
-    let layers = coding::gzip_layers(
-        response
-            .headers()
-            .get_all(reqwest::header::CONTENT_ENCODING)
-            .iter()
-            .map(|v| v.as_bytes()),
-    );
-    if response.status().is_success() && !matches!(layers, Some(0)) && !(gzip && layers.is_some()) {
-        return Err(RequestError::new(
-            ErrorKind::Decode,
-            "the response has a content encoding ob does not decode",
-        ));
+    if !gzip
+        && response.status().is_success()
+        && coding::gzip_layers(
+            response
+                .headers()
+                .get_all(reqwest::header::CONTENT_ENCODING)
+                .iter()
+                .map(|v| v.as_bytes()),
+        ) != Some(0)
+    {
+        return Err(RequestError::new(ErrorKind::Decode, coding::UNSUPPORTED));
     }
     let headers = response
         .headers()
