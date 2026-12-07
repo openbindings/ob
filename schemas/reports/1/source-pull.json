@@ -42,15 +42,12 @@
                   "missingTargets": {
                     "description": "Bindings whose targets the kind found absent, even if its pull found a possible replacement.",
                     "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "entry": {"type": "string"},
-                        "code": {"type": "string"},
-                        "message": {"type": "string"}
-                      },
-                      "required": ["entry", "code", "message"]
-                    }
+                    "items": {"$ref": "#/$defs/BindingProblem"}
+                  },
+                  "unusableBindings": {
+                    "description": "Bindings whose kind reported a problem with calling them, apart from absent targets.",
+                    "type": "array",
+                    "items": {"$ref": "#/$defs/BindingProblem"}
                   },
                   "kept": {
                     "type": "array",
@@ -302,6 +299,15 @@
   ],
   "$comment": "Role definitions are from source-puller/0.1.json at interfaces revision 8be6f683. References are local to this report schema.",
   "$defs": {
+    "BindingProblem": {
+      "type": "object",
+      "properties": {
+        "entry": {"type": "string"},
+        "code": {"type": "string"},
+        "message": {"type": "string"}
+      },
+      "required": ["entry", "code", "message"]
+    },
     "PullReport": {
       "type": "object",
       "properties": {

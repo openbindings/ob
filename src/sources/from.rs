@@ -189,12 +189,47 @@ fn fetch(url: &str, policy: &'static Retrieval, sign_in: impl FnOnce() -> String
             _ => Error::from(obi::Problem::from(failure)),
         })?;
     Ok(Bytes {
-        html: read.media_type == "text/html",
+        html: read.media_type == "text/html" && looks_like_html(&read.fetched.bytes),
         moved: read.moved,
         redirected: read.redirected,
         bytes: read.fetched.bytes,
         size: read.length,
         served: Some(read.fetched.uri),
+    })
+}
+
+fn looks_like_html(bytes: &[u8]) -> bool {
+    let mut body = bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(bytes)
+        .trim_ascii_start();
+    while let Some(comment) = body.strip_prefix(b"<!--") {
+        let Some(end) = comment.windows(3).position(|bytes| bytes == b"-->") else {
+            return false;
+        };
+        body = comment[end + 3..].trim_ascii_start();
+    }
+    [
+        "<!doctype html",
+        "<html",
+        "<head",
+        "<body",
+        "<frameset",
+        "<title",
+        "<meta",
+        "<script",
+        "<style",
+        "<div",
+        "<h1",
+        "<p",
+    ]
+    .iter()
+    .any(|tag| {
+        body.get(..tag.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(tag.as_bytes()))
+            && body
+                .get(tag.len())
+                .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))
     })
 }
 

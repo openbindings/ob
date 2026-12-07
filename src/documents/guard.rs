@@ -46,6 +46,16 @@ impl<'a> Guard<'a> {
     /// Judge `doc`, the edit of `before`. Ok holds the warnings to give once
     /// the edit is written.
     pub(crate) fn check(&self, before: &Loaded, doc: &Document) -> Result<Vec<Warning>> {
+        self.check_validated(before, doc)
+            .map(|(warnings, _)| warnings)
+    }
+
+    /// Also return the conformant document for callers that need it after the guard.
+    pub(crate) fn check_validated(
+        &self,
+        before: &Loaded,
+        doc: &Document,
+    ) -> Result<(Vec<Warning>, Option<ConformantDocument>)> {
         // Every edit refuses a document that declares no version, whichever
         // command composed the change (e2e2-newcomer).
         let argument = if before.name == "<stdin>" {
@@ -72,7 +82,8 @@ impl<'a> Guard<'a> {
             validation,
             within: None,
         };
-        self.judge(before, &after)
+        let warnings = self.judge(before, &after)?;
+        Ok((warnings, after.validation.conformant()))
     }
 
     fn judge(&self, before: &Loaded, after: &Loaded) -> Result<Vec<Warning>> {

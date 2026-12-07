@@ -183,6 +183,7 @@ impl Records {
     pub fn clear_resolved(&mut self, p: &Pulled) {
         for entry in report::latest(p).existing().into_iter().flatten() {
             if entry.status() == ExistingStatus::Current
+                && keep_problem(p, &entry).is_none()
                 && let ("bindings", key) = proposal::target(&entry)
             {
                 self.saved.remove(&key);

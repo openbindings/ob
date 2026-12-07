@@ -86,9 +86,26 @@ struct KeepProblem {
 }
 enum KeepCause {
     MissingTarget { hints: Vec<String> },
-    UnusableBinding { apply: Option<String> },
+    UnusableBinding { hint: String },
 }
 impl KeepProblem {
+    fn new(code: String, mut message: String, cause: KeepCause) -> Self {
+        // The report supplies the code separately. Some kinds also end their
+        // check message with the code, or its unqualified part.
+        if let Some((text, suffix)) = message.strip_suffix(')').and_then(|m| m.rsplit_once(" ("))
+            && code
+                .strip_suffix(suffix)
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+        {
+            message.truncate(text.len());
+        }
+        Self {
+            code,
+            message,
+            cause,
+        }
+    }
+
     fn missing_target(&self) -> bool {
         matches!(self.cause, KeepCause::MissingTarget { .. })
     }
@@ -100,10 +117,7 @@ impl KeepProblem {
         .coded(self.code.clone());
         match &self.cause {
             KeepCause::MissingTarget { hints } => hints.iter().cloned().fold(error, Error::hint),
-            KeepCause::UnusableBinding {
-                apply: Some(command),
-            } => error.hint(format!("apply the proposal with {command}")),
-            _ => error,
+            KeepCause::UnusableBinding { hint } => error.hint(hint.clone()),
         }
     }
 }
@@ -743,8 +757,15 @@ fn keep_problems(
                 return None;
             }
             let label = format!("bindings/{key}");
+            let apply = || {
+                entry.proposal().map(|_| {
+                    let command = hints.pull(&format!(" --apply={}", text::shell(&label)));
+                    format!("apply the proposal with {command}")
+                })
+            };
             let missing = || {
-                let mut remedies = report::retarget_hints(row, &key, &hints);
+                let mut remedies: Vec<_> = apply().into_iter().collect();
+                remedies.extend(report::retarget_hints(row, &key, &hints));
                 if entry.status() == ExistingStatus::Unmatched && can_prune(report) {
                     remedies.push(format!(
                         "to remove unmatched bindings, run {}",
@@ -754,9 +775,12 @@ fn keep_problems(
                 KeepCause::MissingTarget { hints: remedies }
             };
             let unusable = || KeepCause::UnusableBinding {
-                apply: entry
-                    .proposal()
-                    .map(|_| hints.pull(&format!(" --apply={}", text::shell(&label)))),
+                hint: apply().unwrap_or_else(|| {
+                    format!(
+                        "run ob validate {} --kinds to check the binding's data",
+                        hint_document(path)
+                    )
+                }),
             };
             let notice = entry.notices().into_iter().flatten().find_map(|notice| {
                 let message = row
@@ -786,14 +810,7 @@ fn keep_problems(
                 }
                 (code, message, missing())
             };
-            Some((
-                label,
-                KeepProblem {
-                    code,
-                    message,
-                    cause,
-                },
-            ))
+            Some((label, KeepProblem::new(code, message, cause)))
         })
         .collect()
 }
@@ -1450,6 +1467,9 @@ fn kept_match<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a Comparison>
     }
 }
 fn keep_problem<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a KeepProblem> {
+    if pull.keep_problems.is_empty() {
+        return None;
+    }
     let openbindings_source_pull::ExistingTarget::Binding(key) = e.target() else {
         return None;
     };

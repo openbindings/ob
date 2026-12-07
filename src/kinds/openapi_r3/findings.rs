@@ -1,5 +1,5 @@
 use super::{
-    description::{References, bundle, shell_variable},
+    description::{bundle, shell_variable},
     explanation::embedding_hint,
 };
 use crate::kinds::{FindingExplanation, SourceFinding, SourceHints, SourceNote};
@@ -99,14 +99,7 @@ pub(super) fn explain(
                 .collect();
             let prior = bundle(location, |opts| hints.add(opts));
             let prior_files = hints.prior_details(&prior);
-            let mut files = unread(report, prior_files);
-            if prior_files.is_empty()
-                && location.is_none()
-                && !report.exhaustive()
-                && let Some(references) = data.and_then(References::from_data)
-            {
-                files.extend(references.files);
-            }
+            let files = unread(report, prior_files);
             let n = files.len();
             if n == 0 {
                 return explained;

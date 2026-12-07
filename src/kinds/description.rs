@@ -124,8 +124,9 @@ pub trait DescriptionReader {
     ) -> Option<SourceNote> {
         None
     }
-    /// Whether this description could call for credentials. An unknown answer is conservative.
-    fn may_require_credentials(&self, _data: JsonRef<'_>) -> bool {
+    /// Whether a call through this description could require context, including a choice.
+    /// Return true when the reader cannot rule out a challenge.
+    fn may_require_context(&self, _data: JsonRef<'_>) -> bool {
         true
     }
     fn replacement_note(

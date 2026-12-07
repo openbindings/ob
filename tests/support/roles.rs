@@ -48,6 +48,23 @@ pub(super) fn providers() -> Vec<Provider> {
     .map(|(kind, origin, pulls)| {
         let roles = std::rc::Rc::new(Roles(kind, origin));
         let mut provider = Provider::new(kind, origin, roles.clone()).with_checker(roles.clone());
+        if kind == "test@1" {
+            provider = provider.with_binding_check(std::rc::Rc::new(|doc, key| {
+                use crate::kinds::{BindingCheck, BindingProblem};
+                if doc
+                    .binding(key)
+                    .is_some_and(|binding| binding.value().get("x-unusable").is_some())
+                {
+                    BindingCheck::Problem(BindingProblem {
+                        at: "",
+                        code: "test.binding-unusable".into(),
+                        message: "the binding is unusable".into(),
+                    })
+                } else {
+                    BindingCheck::Met
+                }
+            }));
+        }
         if pulls {
             provider = provider.with_puller(roles.clone(), 0);
         }

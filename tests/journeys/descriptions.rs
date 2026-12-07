@@ -257,6 +257,15 @@ fn description_url_serves_html() {
         "give --from the URL of the raw source description",
     ]);
     assert_eq!(before, j.obi());
+    origin.expect(
+        description_request("/start"),
+        Reply::new(200, "openapi: 3.1.1\ninfo:\n\ttitle: Broken\n")
+            .field("Content-Type", "text/html"),
+    );
+    let invalid = j.run(&args, 2);
+    invalid.says(&["line 3, column 2", "indented with a tab"]);
+    assert!(!invalid.err.contains("HTML page"));
+    assert_eq!(before, j.obi());
     // A readable description still imports when its publisher mislabels it.
     let spec = api("3.1.1", &origin.url, json!({}));
     origin.expect(
@@ -264,6 +273,48 @@ fn description_url_serves_html() {
         Reply::new(200, spec.to_string()).field("Content-Type", "text/html"),
     );
     j.run(&args, 0);
+    j.finish();
+}
+
+#[test]
+fn replacement_compares_path_and_operation_servers() {
+    let j = Journey::new("replace a description with operation and path servers", 0);
+    let mut spec = api(
+        "3.1.1",
+        "https://root.example",
+        json!({
+            "/stock":{"servers":[{"url":"https://path.example"}],"get":empty("read"),"post":empty("write")}
+        }),
+    );
+    spec["paths"]["/stock"]["get"]["servers"] = json!([{"url":"https://operation.example"}]);
+    add(&j, &spec);
+    let args = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "service.json",
+        "--replace",
+        "-Fjson",
+    ];
+
+    spec["paths"]["/stock"]["servers"][0]["url"] = json!("https://new-path.example");
+    j.file("service.json", spec.to_string());
+    let preview = j.run(&[&args[..], &["--dry-run"]].concat(), 0).json();
+    assert_eq!(
+        preview["replacementNotes"],
+        json!(["server would change from https://path.example to https://new-path.example"])
+    );
+    j.run(&args, 0);
+
+    spec["paths"]["/stock"]["get"]["servers"][0]["url"] = json!("https://new-operation.example");
+    j.file("service.json", spec.to_string());
+    let written = j.run(&args, 0).json();
+    assert_eq!(
+        written["replacementNotes"],
+        json!(["server changed from https://operation.example to https://new-operation.example"])
+    );
     j.finish();
 }
 
@@ -331,6 +382,16 @@ fn check_names_the_missing_path_item_file_without_a_location() {
             .unwrap()
             .iter()
             .any(|w| w["details"] == json!(["parts/paths.yaml"]))
+    );
+    let pull = j.run(&["source", "pull", DOC, "kiln", "-Fjson"], 0).json();
+    assert_eq!(
+        pull["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["details"] == json!(["parts/paths.yaml"]))
+            .count(),
+        1
     );
     let prune = j.run(&["source", "pull", DOC, "kiln", "--prune"], 3);
     let bundle = format!("ob source add {DOC} kiln --from '<file>' --replace --pull");
