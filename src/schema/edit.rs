@@ -81,8 +81,7 @@ pub(super) fn finish(
     for warning in found {
         warnings.add(warning);
     }
-    // The result, then the summary, or what a dry run would do, then the
-    // warnings (STYLE S2), as every edit orders them.
+    // A text dry run says what it would do before computing the diff.
     let summary = change.summary(Tense::of(dry_run));
     if as_json {
         let report = json::edit_report(
@@ -96,7 +95,12 @@ pub(super) fn finish(
         let files = wrote.then(|| text::name(path));
         json::report(&mut out, report, warnings)
             .map_err(|e| output::after(e, output::written(files.as_slice())))?;
-    } else if changed && dry_run {
+    }
+    if dry_run && !as_json {
+        output::summary(&mut err, &summary)?;
+        err.flush()?;
+    }
+    if dry_run && changed && !as_json {
         let old = std::str::from_utf8(&loaded.text)
             .map_err(|_| Error::trouble("cannot read original document text"))?;
         let new = std::str::from_utf8(change.doc.as_bytes())
@@ -105,7 +109,9 @@ pub(super) fn finish(
         crate::storage::diff_to(&mut out, &shown, old, new, warnings)?;
     }
     out.flush()?;
-    output::summary(&mut err, summary)?;
+    if as_json || !dry_run {
+        output::summary(&mut err, summary)?;
+    }
     warnings.print(&mut err)?;
     Ok(())
 }

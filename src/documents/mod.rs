@@ -11,7 +11,7 @@ use crate::{
     error::{Error, Result},
     storage,
 };
-pub(crate) use write::{Splices, Style, write};
+pub(crate) use write::{Splices, Style, parse_for_source_check, source_data_layout, write};
 
 use crate::{
     command_id::CommandId,

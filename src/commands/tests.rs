@@ -532,7 +532,11 @@ fn example_groups(page: &str) -> Vec<(String, Vec<Vec<String>>)> {
         .take_while(|l| l.is_empty() || l.starts_with(' '))
         .copied()
         .collect();
-    let joined = body.join("\n").replace("\\\n", " ").replace("|\n", "| ");
+    let joined = body
+        .join("\n")
+        .replace("\\\n", " ")
+        .replace("|\n", "| ")
+        .replace("&&\n", "&& ");
     joined
         .split("\n\n")
         .filter(|group| !group.trim().is_empty())
@@ -914,12 +918,12 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
             .contains("left out as a conflict")
     );
     // The CI example checks in a second step, after && (item 47), once a
-    // re-add's dry run finds the source unchanged (panel g16, Opus 2).
-    assert!(pull.contains("jq -e '.change == \"no-change\"' > /dev/null &&\n"));
+    // replacement check finds the source unchanged.
+    assert!(pull.contains("--replace --check &&\n"));
     assert!(pull.contains("    ob source pull tasks.obi.json httpApi --check"));
     let add = page_text(&["source", "add"]);
-    assert!(add.contains("jq -e '.change == \"no-change\"' > /dev/null &&\n"));
-    assert!(!help::rows(&add).iter().any(|row| row.0 == "--check"));
+    assert!(add.contains("--replace --check &&\n"));
+    assert!(help::rows(&add).iter().any(|row| row.0 == "--check"));
     assert!(pull.contains("--check shows what a pull would do without writing"));
     for page in ["exit-codes", "pulling-sources"] {
         let prose = topic(page)

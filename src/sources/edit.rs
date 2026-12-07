@@ -134,7 +134,8 @@ pub(super) fn finish(
     registry: &Registry,
 ) -> Result<()> {
     let changed = plan.changed();
-    let dry = flag(m, "dry-run");
+    let check = flag(m, "check");
+    let dry = preview(m);
     let path = one(m, "obi");
     // Warnings follow the summary (STYLE S2): the guard's, about examples
     // the change makes fail, a dry run's, about context it would remove, and
@@ -144,6 +145,9 @@ pub(super) fn finish(
     if changed {
         let (checked, conformant) =
             crate::documents::Guard::named(command).check_validated(loaded, &plan.doc)?;
+        if flag(m, "quiet") {
+            return Ok(());
+        }
         found = checked;
         super::refresh::report(
             loaded,
@@ -153,6 +157,9 @@ pub(super) fn finish(
             &mut advisory,
             registry,
         )?;
+    }
+    if flag(m, "quiet") {
+        return Ok(());
     }
     if dry && path != "-" {
         // A dry run removes nothing, but says what the edit would remove.
@@ -192,10 +199,8 @@ pub(super) fn finish(
     for warning in found {
         warnings.add(warning);
     }
-    // The result, then the summary: what the edit did, or what a dry run
-    // would do or that it changes nothing (STYLE S10), as every edit orders
-    // them; then the warnings and hints (STYLE S2).
-    if one(m, "format") == "json" {
+    let json = one(m, "format") == "json";
+    if json {
         let report = json::edit_report(
             path,
             changed,
@@ -204,22 +209,24 @@ pub(super) fn finish(
             result.fields,
         );
         json::report(&mut io.out(), report, warnings)?;
-    } else if dry && changed {
-        let old = std::str::from_utf8(&loaded.text)
-            .map_err(|_| Error::usage("invalid UTF-8 document"))?;
-        let new = std::str::from_utf8(plan.doc.as_bytes())
-            .map_err(|_| Error::usage("invalid UTF-8 document"))?;
-        let name = text::visible(obi::name(path));
-        crate::storage::diff_to(&mut io.out(), &name, old, new, warnings)?;
     }
     io.append(advisory);
+    let mut summary = if check && !json { io.out() } else { io.err() };
     if !result.summary.is_empty() {
-        crate::output::summary(&mut io.err(), result.summary)?;
+        crate::output::summary(&mut summary, result.summary)?;
     }
     for detail in result.summary_details {
-        crate::output::summary(&mut io.err(), detail)?;
+        crate::output::summary(&mut summary, detail)?;
     }
-    warnings.print(&mut io.warnings())?;
+    if !json && changed && flag(m, "dry-run") {
+        let before = loaded.validation.document().expect("a readable document");
+        io.diff(obi::name(path).to_owned(), before.clone(), plan.doc);
+        // Drawing the diff on a terminal can add a warning. Print it with
+        // the other warnings, before the caller's hints.
+        io.defer_warnings();
+    } else {
+        warnings.print(&mut io.warnings())?;
+    }
     if !dry {
         for hint in result.hints {
             crate::output::diagnostic(&mut io.err(), "hint", hint)?;

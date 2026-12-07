@@ -1456,18 +1456,20 @@ fn finish(
         let files = wrote.then(|| text::name(path));
         report::write(report, warnings)
             .map_err(|e| output::after(e, output::written(files.as_slice())))?;
-    } else if dry && changed {
-        let before = std::str::from_utf8(original.as_bytes())
-            .map_err(|_| trouble("document is not UTF-8"))?;
-        let after =
-            std::str::from_utf8(result.as_bytes()).map_err(|_| trouble("document is not UTF-8"))?;
-        crate::storage::diff(&text::visible(&merge.ours.name), before, after, warnings)?;
     }
     // A dry run says what the merge would do, as the merge says what it did.
     crate::output::summary(
         &mut err,
         summary(e, changed, Tense::of(dry), &merge.from.name),
     )?;
+    if dry && changed && !json {
+        err.flush()?;
+        let before = std::str::from_utf8(original.as_bytes())
+            .map_err(|_| trouble("document is not UTF-8"))?;
+        let after =
+            std::str::from_utf8(result.as_bytes()).map_err(|_| trouble("document is not UTF-8"))?;
+        crate::storage::diff(&text::visible(&merge.ours.name), before, after, warnings)?;
+    }
     // Summary lines, then warnings, then hints (STYLE S2).
     warnings.print(&mut err)?;
     for hint in &e.hints {

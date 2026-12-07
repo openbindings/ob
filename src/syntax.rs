@@ -90,7 +90,7 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
         && values(m, "obi").first() == Some(&"-")
         && values(m, "format").first() == Some(&"json")
         && !on(m, "dry-run")
-        && !(id == SourcePull && on(m, "check"))
+        && !(matches!(id, SourceAdd | SourcePull) && on(m, "check"))
     {
         return usage(
             "-F json needs --dry-run when <obi> is -: standard output carries the document",
@@ -224,14 +224,22 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 if on(m, "check") {
                     return usage("--keep cannot be used with --check");
                 }
-                let key = entry.strip_prefix("bindings/").unwrap_or(entry);
+                let schema = entry.strip_prefix("schemas/");
+                let key =
+                    schema.unwrap_or_else(|| entry.strip_prefix("bindings/").unwrap_or(entry));
                 if !openbindings::is_valid_name(key) {
-                    return usage("--keep takes a binding key, with or without bindings/");
+                    return usage(
+                        "--keep takes a binding key (with or without bindings/) or schemas/<key>",
+                    );
                 }
-                if apply
-                    .iter()
-                    .chain(values(m, "add").iter())
-                    .any(|v| v.strip_prefix("bindings/").unwrap_or(v) == key)
+                if schema.is_some() && apply.contains(&entry) {
+                    return usage("--keep cannot name the same schema as --apply");
+                }
+                if schema.is_none()
+                    && apply
+                        .iter()
+                        .chain(values(m, "add").iter())
+                        .any(|v| v.strip_prefix("bindings/").unwrap_or(v) == key)
                 {
                     return usage("--keep cannot name the same binding as --apply or --add");
                 }
@@ -264,6 +272,16 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
 
 /// Check the two input flags before asking the built-in readers about a location.
 fn source_add(m: &ArgMatches) -> Result<(), String> {
+    let check = on(m, "check");
+    if on(m, "quiet") && !check {
+        return Err("ob source add takes -q only with --check".into());
+    }
+    if check && !on(m, "replace") {
+        return Err("ob source add --check needs --replace".into());
+    }
+    if check && (on(m, "dry-run") || on(m, "pull")) {
+        return Err("ob source add --check does not combine with --dry-run or --pull".into());
+    }
     let from = values(m, "from").first().copied();
     if from.is_some() && present(m, "data") {
         return Err("--from and --data both give the source's data; give one of them".into());

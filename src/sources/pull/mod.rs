@@ -46,7 +46,7 @@ impl Row<'_> {
 }
 
 struct Pulled {
-    /// Original binding proposals with a keep record, by entry label and whether it matches.
+    /// Original proposals with a keep record, by entry label and whether it matches.
     kept: BTreeMap<String, Comparison>,
     keep_problems: BTreeMap<String, KeepProblem>,
     report: PullReport,
@@ -318,10 +318,7 @@ pub(super) fn run(
         edit::finish(
             "pull", loaded, m, plan, result, &mut edit, warnings, registry,
         )?;
-        let (out, err) = edit.split();
-        io.append(out);
-        io.append(rendered);
-        io.append(err);
+        io.append_edit(rendered, edit, m);
     }
     notes.write(io)?;
     Ok(status)
@@ -359,10 +356,18 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         warnings,
     } = pull;
     let doc = plan.doc.clone();
-    let mut pending = many(m, "keep")
-        .into_iter()
-        .map(|s| s.strip_prefix("bindings/").unwrap_or(s).to_owned())
-        .collect::<BTreeSet<_>>();
+    let mut pending = kept::Requests::default();
+    for value in many(m, "keep") {
+        let (entry, name) = kept::Entry::parse(value);
+        match entry {
+            kept::Entry::Binding => {
+                pending.bindings.insert(name.into());
+            }
+            kept::Entry::Schema => {
+                pending.schemas.insert(name.into(), false);
+            }
+        }
+    }
     // The delegates a warning has said --context is not sent to.
     let mut unsent = HashSet::new();
     let mut remaining = PullLimits::default().max_relationship_allocation_bytes;
@@ -438,9 +443,21 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         }
         rows.push(row);
     }
-    if let Some(name) = pending.first() {
+    if let Some((entry, name)) = pending
+        .bindings
+        .first()
+        .map(|name| (kept::Entry::Binding, name))
+        .or_else(|| {
+            pending
+                .schemas
+                .iter()
+                .find(|(_, matched)| !**matched)
+                .map(|(name, _)| (kept::Entry::Schema, name))
+        })
+    {
         return Err(Error::usage(format!(
-            "--keep found no existing binding named {} in the pulled sources",
+            "--keep found no existing {} named {} in the pulled sources",
+            entry.noun(),
             json::quoted(name)
         )));
     }
@@ -473,11 +490,15 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
     proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
     apply(&mut rows, &mut plan, &original, m, result)?;
     repull(&mut rows, &mut plan, command, &mut remaining)?;
-    if !flag(m, "check") {
-        for row in &mut rows {
-            if let Some(p) = &row.pulled {
+    let check = flag(m, "check");
+    for row in &mut rows {
+        if let Some(p) = &row.pulled {
+            row.records.clear_unreported(report::latest(p));
+            if !check {
                 row.records.clear_resolved(p);
             }
+        }
+        if !check {
             row.records.write(&mut plan, &row.key)?;
         }
     }
@@ -645,7 +666,7 @@ fn stage(
     m: &ArgMatches,
     prior: &[Row],
     remaining: &mut usize,
-    pending: &mut BTreeSet<String>,
+    pending: &mut kept::Requests,
 ) -> Result<Pulled> {
     let Observed {
         result,
@@ -688,8 +709,9 @@ fn stage(
     let mut additions = Additions::select(&result, full.document(), m)?;
     let proposals = proposal::offered(&report, full.document());
     additions.find_unneeded(&report, full.document(), &proposals);
-    let keep_problems = keep_problems(row, &report, &full, pending, one(m, "obi"));
+    let keep_problems = keep_problems(row, &report, &full, &pending.bindings, one(m, "obi"));
     let kept = row.records.compare(
+        &row.key,
         pending,
         &report,
         &proposals,
@@ -1460,11 +1482,11 @@ fn prune_refusal(
     error
 }
 fn kept_match<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a Comparison> {
-    if let openbindings_source_pull::ExistingTarget::Binding(key) = e.target() {
-        pull.kept.get(&format!("bindings/{}", key.as_str()?))
-    } else {
-        None
+    if pull.kept.is_empty() {
+        return None;
     }
+    let (map, key) = proposal::target(e);
+    pull.kept.get(&format!("{map}/{key}"))
 }
 fn keep_problem<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a KeepProblem> {
     if pull.keep_problems.is_empty() {

@@ -203,6 +203,25 @@ impl Offers {
             (&alternative, &alternative_edges)
         };
 
+        self.collect(doc, edges, roots, &own)
+    }
+
+    pub fn schema(&self, label: &str) -> Evidence<Values> {
+        self.collect(
+            &self.doc,
+            &self.edges,
+            vec![label.to_owned()],
+            &BTreeSet::new(),
+        )
+    }
+
+    fn collect(
+        &self,
+        doc: &Document,
+        edges: &Evidence<Edges>,
+        mut roots: Vec<String>,
+        own: &BTreeSet<String>,
+    ) -> Evidence<Values> {
         let mut seen = BTreeSet::new();
         let mut fields = Values::new();
         while let Some(label) = roots.pop() {

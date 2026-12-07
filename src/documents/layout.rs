@@ -248,6 +248,7 @@ struct Writer<'a> {
     /// Everything on one line, with no whitespace between the tokens, as
     /// what an edit writes into a document on one line is (write::Style).
     one_line: bool,
+    max_bytes: usize,
 }
 impl<'a> Writer<'a> {
     fn new(indent: &'a str, line_ending: &'a str, column: usize) -> Self {
@@ -259,12 +260,13 @@ impl<'a> Writer<'a> {
             base: 0,
             expanded: Expanded::default(),
             one_line: false,
+            max_bytes: JsonLimits::default().max_bytes,
         }
     }
     /// A layout past the byte limit is a result ob declines (exit 3), as
     /// any change it cannot admit is.
     fn reserve(&self, n: usize) -> Result<()> {
-        if self.output.len().saturating_add(n) > JsonLimits::default().max_bytes {
+        if self.output.len().saturating_add(n) > self.max_bytes {
             return Err(Error::refused(super::past_limit()));
         }
         Ok(())
@@ -324,10 +326,29 @@ pub(crate) fn fragment_in(
     comma: bool,
     style: &Style,
 ) -> Result<String> {
+    fragment(
+        value,
+        path,
+        column,
+        comma,
+        style,
+        JsonLimits::default().max_bytes,
+    )
+}
+
+pub(super) fn fragment(
+    value: JsonRef<'_>,
+    path: &[&str],
+    column: usize,
+    comma: bool,
+    style: &Style,
+    max_bytes: usize,
+) -> Result<String> {
     let role = path.iter().fold(Role::Root, |role, key| role.child(key));
     let mut out = Writer::new(&style.indent, style.newline, column);
     out.expanded = style.expanded;
     out.one_line = style.one_line;
+    out.max_bytes = max_bytes;
     render(&mut out, value, role, path.len(), comma, Order::Ob)?;
     Ok(out.output)
 }

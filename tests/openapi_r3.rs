@@ -517,10 +517,8 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     );
 }
 
-/// ob gives the OpenAPI kinds byte limits as large as the OBIs it reads,
-/// so what an OBI holds a kind reads, and the OBI's own limit refuses a
-/// description too large for it as the OBI lays it out (S15), where its
-/// compact spelling fit.
+/// The kind sees the source's data as ob would write it (S15). Its own
+/// check refuses an over-limit value even when the input fits compactly.
 #[test]
 fn a_description_over_the_limit_as_the_obi_lays_it_out_writes_nothing() {
     let work = Work::new();
@@ -528,16 +526,6 @@ fn a_description_over_the_limit_as_the_obi_lays_it_out_writes_nothing() {
         .limits
         .document_bytes;
     assert_eq!(limit, openbindings::JsonLimits::default().max_bytes);
-    let grouped = |n: usize| {
-        let digits = n.to_string();
-        let groups: Vec<_> = digits
-            .as_bytes()
-            .rchunks(3)
-            .rev()
-            .map(|group| std::str::from_utf8(group).unwrap())
-            .collect();
-        groups.join(",")
-    };
     let add = |extra: &[&str], code| {
         let mut args = vec![
             "source",
@@ -583,13 +571,10 @@ fn a_description_over_the_limit_as_the_obi_lays_it_out_writes_nothing() {
     assert!(compact.len() < limit);
     work.file("source.json", compact);
     for extra in [&["--dry-run"][..], &[]] {
-        let out = add(extra, 3);
+        let out = add(extra, 2);
         let said = notes(&out);
         assert!(
-            said.contains(&format!(
-                "the result would exceed the admission limit of 32 MiB ({} bytes); nothing was written",
-                grouped(limit)
-            )),
+            said.contains("could not check the source: OpenAPI adapter admission: source-limit (openbindings.openapi.source-limit)"),
             "{said}"
         );
         assert_eq!(work.read("doc.obi.json"), before);

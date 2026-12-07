@@ -116,28 +116,39 @@ pub(super) fn render(
     };
     let mut prefix_reach = None;
     for (row, report_rows) in rows.iter().zip(reports) {
-        for key in &row.records.orphaned {
+        for (entry, key) in &row.records.orphaned {
             if mode.written()
                 && doc
                     .value()
                     .get("sources")
                     .and_then(|s| s.get(&row.key))
-                    .and_then(|s| s.get(PULL_SETTINGS)?.get("kept")?.get(key))
+                    .and_then(|s| s.get(PULL_SETTINGS)?.get(entry.namespace())?.get(key))
                     .is_none()
             {
                 continue;
             }
+            let missing = match entry {
+                kept::Entry::Binding => "no binding of that source",
+                kept::Entry::Schema => "no schema in the document",
+            };
             notes.warn(format!(
-                "source {} has a kept record for {}, which is no binding of that source; a writing pull clears the record",
+                "source {} has a kept record for {}, which is {missing}; a writing pull clears the record",
                 text::visible(&row.key),
                 text::visible(key)
             ));
         }
         if !mode.written() {
-            for key in &row.records.current {
+            for key in &row.records.unreported_schemas {
                 notes.warn(format!(
-                    "bindings/{} is current. Its kept record for source {} is no longer needed. A writing pull clears it",
-                    text::visible(key), text::visible(&row.key)
+                    "source {} no longer reports schemas/{}; a writing pull clears its kept record",
+                    text::visible(&row.key),
+                    text::visible(key)
+                ));
+            }
+            for (entry, key) in &row.records.current {
+                notes.warn(format!(
+                    "{}/{} is current. Its kept record for source {} is no longer needed. A writing pull clears it",
+                    entry.map(), text::visible(key), text::visible(&row.key)
                 ));
             }
         }
@@ -247,27 +258,60 @@ pub(super) fn render(
                         text::shell(&row.key),
                     ));
                 }
-                let mut unassessed = p.report.existing().into_iter().flatten().filter_map(|e| {
-                    let (map, key) = proposal::target(&e);
-                    let needs_review = match kept_match(p, &e) {
-                        Some(Comparison::Observation(matches)) => !matches,
-                        _ => !binding_judged_parts_current(&e),
-                    };
-                    (e.status() == ExistingStatus::Unassessed
-                        && map == "bindings"
-                        && keep_problem(p, &e).is_none()
-                        && needs_review)
-                        .then(|| format!("bindings/{key}"))
-                });
-                if let Some(first) = unassessed.next() {
-                    let entry = if unassessed.next().is_some() {
-                        "bindings/<key>"
+                let mut schemas = p
+                    .proposals
+                    .iter()
+                    .map(|q| q.label.as_str())
+                    .filter(|label| label.starts_with("schemas/") && !p.kept.contains_key(*label));
+                if let Some(first) = schemas.next() {
+                    let entry = if schemas.next().is_some() {
+                        "schemas/<key>"
                     } else {
-                        &first
+                        first
                     };
-                    let command = hints.pull(&format!(" --keep={entry}"));
                     notes.hint(format!(
-                        "after reviewing an unassessed binding, {command} records the pull's observation for later checks"
+                        "if you adapted the schema by hand, ob source pull {} {} --keep={entry} keeps it as it is",
+                        hint_document(one(m, "obi")),
+                        text::shell(&row.key),
+                    ));
+                }
+                let unassessed: Vec<_> = p
+                    .report
+                    .existing()
+                    .into_iter()
+                    .flatten()
+                    .filter(|e| e.status() == ExistingStatus::Unassessed)
+                    .filter_map(|e| {
+                        let (map, key) = proposal::target(&e);
+                        let needs_review = match kept_match(p, &e) {
+                            Some(Comparison::Observation(matches)) => !matches,
+                            _ => !binding_judged_parts_current(&e),
+                        };
+                        (matches!(map, "bindings" | "schemas")
+                            && keep_problem(p, &e).is_none()
+                            && needs_review)
+                            .then_some((map, key))
+                    })
+                    .collect();
+                for map in ["bindings", "schemas"] {
+                    let mut names = unassessed.iter().filter(|(kind, _)| *kind == map);
+                    let Some((_, first)) = names.next() else {
+                        continue;
+                    };
+                    let key = if names.next().is_some() {
+                        "<key>"
+                    } else {
+                        first
+                    };
+                    let entry = format!("{map}/{key}");
+                    let command = hints.pull(&format!(" --keep={entry}"));
+                    let noun = if map == "bindings" {
+                        "binding"
+                    } else {
+                        "schema"
+                    };
+                    notes.hint(format!(
+                        "after reviewing an unassessed {noun}, {command} records the pull's observation for later checks"
                     ));
                 }
             }
@@ -1094,7 +1138,14 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
             "kept"
         }
         Comparison::Known(false) => {
-            detail.push_str("; the source proposes something else since the binding was kept");
+            let noun = if map == "bindings" {
+                "binding"
+            } else {
+                "schema"
+            };
+            detail.push_str(&format!(
+                "; the source proposes something else since the {noun} was kept"
+            ));
             "stale"
         }
         Comparison::Unknown(reason) => {
@@ -1155,8 +1206,10 @@ struct Totals {
     /// Proposals not applied.
     left: usize,
     stale: usize,
-    kept: usize,
+    kept_bindings: usize,
+    kept_schemas: usize,
     kept_without_verdict: usize,
+    kept_schema_without_verdict: bool,
     cleared: usize,
     unmatched: usize,
     /// Whether an unmatched entry is something other than a binding.
@@ -1175,6 +1228,14 @@ struct Totals {
     skipped: usize,
 }
 impl Totals {
+    fn count_kept(&mut self, schema: bool) {
+        if schema {
+            self.kept_schemas += 1;
+        } else {
+            self.kept_bindings += 1;
+        }
+    }
+
     fn add(&mut self, p: &Pulled, mode: Mode, bare_apply: bool) {
         self.read += 1;
         for (total, n) in self.added.iter_mut().zip(counts(p, mode)) {
@@ -1191,13 +1252,15 @@ impl Totals {
             }
         }
         self.pruned += p.pruned.len();
-        let kept = kept_proposals(p)
-            .filter(|(_, matches)| {
-                !matches!(matches, Comparison::Observation(_))
-                    && (bare_apply || matches!(matches, Comparison::Known(true)))
-            })
-            .count();
-        self.kept += kept;
+        let mut kept = 0;
+        for (label, matches) in kept_proposals(p) {
+            if !matches!(matches, Comparison::Observation(_))
+                && (bare_apply || matches!(matches, Comparison::Known(true)))
+            {
+                self.count_kept(label.starts_with("schemas/"));
+                kept += 1;
+            }
+        }
         self.left += p.proposals.len() - p.applied.len() - kept;
         for e in p.report.existing().into_iter().flatten() {
             let (map, key) = proposal::target(&e);
@@ -1221,7 +1284,10 @@ impl Totals {
             match e.status() {
                 ExistingStatus::Stale => match super::kept_match(p, &e) {
                     Some(Comparison::Known(true)) => {}
-                    Some(Comparison::Unknown(_)) => self.kept_without_verdict += 1,
+                    Some(Comparison::Unknown(_)) => {
+                        self.kept_without_verdict += 1;
+                        self.kept_schema_without_verdict |= map == "schemas";
+                    }
                     _ => self.stale += 1,
                 },
                 ExistingStatus::Unmatched if !(map == "bindings" && p.pruned.contains(&key)) => {
@@ -1229,7 +1295,7 @@ impl Totals {
                     self.unmatched_other |= map != "bindings";
                 }
                 ExistingStatus::Unassessed => match super::kept_match(p, &e) {
-                    Some(Comparison::Observation(true)) => self.kept += 1,
+                    Some(Comparison::Observation(true)) => self.count_kept(map == "schemas"),
                     Some(Comparison::Observation(false)) => self.stale += 1,
                     _ => self.unassessed += 1,
                 },
@@ -1253,6 +1319,7 @@ impl Totals {
     /// pull would add.
     fn line(&self, mode: Mode, bare_apply: bool) -> String {
         let count = crate::documents::count;
+        let kept = self.kept_bindings + self.kept_schemas;
         let mut left = Vec::new();
         if mode != Mode::Check && self.left > 0 {
             let why = match self.left {
@@ -1294,9 +1361,14 @@ impl Totals {
         let conflicts = (self.conflicts > 0).then(|| count(self.conflicts, "conflict"));
         if mode == Mode::Check {
             if self.kept_without_verdict > 0 {
+                let noun = if self.kept_schema_without_verdict {
+                    "kept entry"
+                } else {
+                    "kept binding"
+                };
                 found.push(format!(
                     "{} without a verdict",
-                    count(self.kept_without_verdict, "kept binding")
+                    count(self.kept_without_verdict, noun)
                 ));
             }
             found.extend(unmatched.into_iter().chain(unassessed).chain(conflicts));
@@ -1361,18 +1433,26 @@ impl Totals {
                         count(self.pruned, "binding")
                     ));
                 }
-                if parts.is_empty() && self.kept == 0 && self.cleared == 0 {
+                if parts.is_empty() && kept == 0 && self.cleared == 0 {
                     parts.push("no change".into());
                 }
                 parts.extend(left);
             }
         }
-        if self.kept > 0 {
+        if kept > 0 {
             parts.push(if bare_apply {
                 let verb = Tense::of(!mode.written()).verb(("leave", "left"));
-                format!("{verb} {} as kept", count(self.kept, "binding"))
+                let kinds: Vec<_> = [
+                    (self.kept_bindings, "binding"),
+                    (self.kept_schemas, "schema"),
+                ]
+                .into_iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, noun)| count(n, noun))
+                .collect();
+                format!("{verb} {} as kept", series(&kinds))
             } else {
-                entries(self.kept, "kept")
+                entries(kept, "kept")
             });
         }
         if self.cleared > 0 {

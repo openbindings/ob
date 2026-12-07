@@ -3,7 +3,8 @@ use edit::{Finish, Plan};
 use openbindings_context::Context;
 use openbindings_invocation::INVOKE_BINDING;
 use openbindings_kind_description::{
-    CHECK_SOURCE, CheckFailure, CheckResult, CheckSourceRequest, SourceCheckerExt, SourceEntry,
+    CHECK_SOURCE, CarrierErrorKind, CheckFailure, CheckResult, CheckSourceRequest,
+    DescriptionLimits, SourceCheckerExt, SourceEntry,
 };
 
 pub(super) fn run(
@@ -124,12 +125,10 @@ pub(super) fn run(
             return Err(prompt::unconfirmed());
         }
     }
-    let data = match data {
-        Some(data) if crate::kinds::checks_written_data(provider) => {
-            Some(as_written(doc, key, provider.kind(), &data)?)
-        }
-        data => data,
-    };
+    let data = data
+        .as_ref()
+        .map(|data| crate::documents::source_data_layout(doc, key, provider.kind(), data))
+        .transpose()?;
     let (checked, acquired) = checked(provider, &rt, data, ctx, m).map_err(|e| {
         // A check that could not say what the data stands for cannot show
         // the entry identical; the key stays taken.
@@ -187,24 +186,6 @@ struct Checked<'a> {
     registry: &'a Registry,
     /// The --context given, which --pull pulls with too.
     explicit: Option<Context>,
-}
-
-/// The data as source add will write it, laid out in the destination OBI,
-/// so the r3 checker's size limits count the bytes pull will read back
-/// (S15). The writer lays a value out by its place alone, so the entry
-/// written after the check, with any description kept, holds these bytes.
-fn as_written(doc: &Document, key: &str, kind: &str, data: &JsonValue) -> Result<JsonValue> {
-    let kind_value = JsonValue::string(kind).map_err(|e| Error::usage(e.to_string()))?;
-    let fields = std::collections::BTreeMap::from([("data", data.clone()), ("kind", kind_value)]);
-    let source = JsonValue::from_serializable(&fields).map_err(|e| Error::usage(e.to_string()))?;
-    let entry = label("sources", key);
-    let plan = place(doc, &entry, &source)?;
-    plan.doc
-        .value()
-        .at(&entry)
-        .and_then(|source| source.get("data"))
-        .map(|data| data.to_owned())
-        .ok_or_else(|| Error::refuse("cannot locate the written source data"))
 }
 
 fn place(doc: &Document, entry: &str, source: &JsonValue) -> Result<Plan> {
@@ -464,7 +445,7 @@ fn command(m: &ArgMatches, kind: Option<&str>, given: &str) -> String {
         command.push_str(&format!(" --kind {}", text::shell(kind)));
     }
     command.push_str(given);
-    for option in ["replace", "keep-context", "pull", "yes", "dry-run"] {
+    for option in ["replace", "keep-context", "pull", "yes", "dry-run", "check"] {
         if flag(m, option) {
             command.push_str(&format!(" --{option}"));
         }
@@ -657,7 +638,7 @@ fn write_checked(
         if identical {
             "no change".into()
         } else {
-            let tense = crate::output::Tense::of(flag(m, "dry-run"));
+            let tense = crate::output::Tense::of(preview(m));
             summary(
                 &tense.verb(verb),
                 key,
@@ -667,7 +648,7 @@ fn write_checked(
         },
     );
     if !identical && let Some(old) = old {
-        let verb = crate::output::Tense::of(flag(m, "dry-run")).verb(("change", "changed"));
+        let verb = crate::output::Tense::of(preview(m)).verb(("change", "changed"));
         let prior = old.get("kind").and_then(JsonRef::as_str);
         if let Some(prior) = prior.filter(|kind| *kind != checked.provider.kind()) {
             result.summary_details.push(format!(
@@ -739,11 +720,7 @@ fn write_checked(
             .iter()
             .map(|name| text::visible(name).into_owned());
         let fields: Vec<String> = fields.collect();
-        let would = if flag(m, "dry-run") {
-            "would take"
-        } else {
-            "takes"
-        };
+        let would = if preview(m) { "would take" } else { "takes" };
         result.warnings.push(Warning::new(format!(
             "source {} {would} the {} {} gives in place of its own, which {} not kept",
             text::visible(key),
@@ -765,11 +742,7 @@ fn write_checked(
             .get("description")
             .and_then(JsonRef::as_str)
     {
-        let keeps = if flag(m, "dry-run") {
-            "would keep"
-        } else {
-            "keeps"
-        };
+        let keeps = if preview(m) { "would keep" } else { "keeps" };
         result.warnings.push(
             Warning::new(format!(
                 "source {} {keeps} its description {}, though {} now derives {}",
@@ -793,7 +766,7 @@ fn write_checked(
     {
         let same_kind = context::same(o.get("kind"), source.value().get("kind"))
             && checked.provider.credentials_stay_bound();
-        let dry = flag(m, "dry-run");
+        let dry = preview(m);
         if flag(m, "keep-context")
             && !same_kind
             && path != "-"
@@ -827,7 +800,7 @@ fn write_checked(
         }
         match kept(m, key, o, same_kind)? {
             Some(context) => {
-                let dry = flag(m, "dry-run");
+                let dry = preview(m);
                 result.fields.push(("contextKept", Json::Bool(true)));
                 result.summary.push_str(if dry {
                     "; would keep its stored context"
@@ -853,7 +826,7 @@ fn write_checked(
         .or(kept_context);
     if acquired.is_some()
         && path != "-"
-        && !flag(m, "dry-run")
+        && !preview(m)
         && prompt::yes(&format!(
             "Store this for {} in {}?",
             text::visible(key),
@@ -873,6 +846,11 @@ fn write_checked(
         ));
     }
     if !flag(m, "pull") {
+        let status = if flag(m, "check") && plan.changed() {
+            Status::No
+        } else {
+            Status::Done
+        };
         edit::finish(
             "source add",
             loaded,
@@ -883,7 +861,7 @@ fn write_checked(
             warnings,
             checked.registry,
         )?;
-        return Ok(Status::Done);
+        return Ok(status);
     }
     let pull::AfterAdd {
         plan,
@@ -918,10 +896,7 @@ fn write_checked(
         warnings,
         checked.registry,
     )?;
-    let (out, err) = edit.split();
-    io.append(out);
-    io.append(rendered);
-    io.append(err);
+    io.append_edit(rendered, edit, m);
     hints.write(io)?;
     Ok(Status::Done)
 }
@@ -941,7 +916,7 @@ fn unbound(
     provider: &Provider,
 ) -> Option<Warning> {
     let doc = written.validate().ok()?.conformant()?;
-    let dry = flag(m, "dry-run");
+    let dry = preview(m);
     let mut failing = Vec::new();
     for (binding, entry) in entries(written.value().view(), "bindings") {
         if entry.get("source").and_then(JsonRef::as_str) != Some(key) {
@@ -1008,7 +983,7 @@ fn unbound(
 fn kept(m: &ArgMatches, key: &str, old: JsonRef<'_>, same_kind: bool) -> Result<Option<Context>> {
     let path = one(m, "obi");
     let flagged = flag(m, "keep-context");
-    let asked = !flag(m, "dry-run") && prompt::terminal();
+    let asked = !preview(m) && prompt::terminal();
     if !same_kind || path == "-" || !(flagged || asked) {
         return Ok(None);
     }
@@ -1120,8 +1095,11 @@ fn checked(
     let kind = provider.kind();
     let key = one(m, "key");
     let call = |ctx: Option<Context>, prompted: bool| -> Result<_> {
-        let request = CheckSourceRequest::new(kind, data.clone(), ctx.clone())
-            .map_err(|e| Error::usage(e.to_string()))?;
+        let request = check_request(kind, data.as_ref(), ctx.as_ref())?;
+        let mut limits = DescriptionLimits::default();
+        limits.max_request_bytes = limits
+            .max_request_bytes
+            .max(request.value().value().text().len());
         let answer = crate::install::answer::Answer::check(
             provider.origin(),
             &request,
@@ -1130,9 +1108,11 @@ fn checked(
         .map_err(|e| Error::refuse(e.to_string()))?;
         Ok(rt.block_on(crate::install::answer::run(
             answer,
-            provider
-                .descriptor()
-                .check_source(request, CancellationToken::new()),
+            provider.descriptor().check_source_with_limits(
+                request,
+                CancellationToken::new(),
+                limits,
+            ),
         )))
     };
     let failure = format!("{} could not check the source", text::visible(kind));
@@ -1206,4 +1186,28 @@ fn checked(
             _ => return Err(unusable("is not a check result ob can use")),
         }
     }
+}
+
+fn check_request(
+    kind: &str,
+    data: Option<&JsonValue>,
+    context: Option<&Context>,
+) -> Result<CheckSourceRequest> {
+    let error = match CheckSourceRequest::new(kind, data.cloned(), context.cloned()) {
+        Ok(request) => return Ok(request),
+        Err(error) => error,
+    };
+    let Some(data) = data.filter(|_| error.kind() == CarrierErrorKind::InputLimit) else {
+        return Err(Error::usage(error.to_string()));
+    };
+    // The default carrier builder uses the document's JSON limits. Data
+    // laid out for a check may grow beyond them before the kind shrinks it.
+    let mut body = format!("{{\"kind\":{},\"data\":{}", json::quoted(kind), data.text());
+    if let Some(context) = context {
+        body.push_str(",\"context\":");
+        body.push_str(context.value().value().text());
+    }
+    body.push('}');
+    CheckSourceRequest::from_json(crate::documents::parse_for_source_check(body)?)
+        .map_err(|e| Error::usage(e.to_string()))
 }

@@ -227,11 +227,6 @@ pub(crate) fn adapter() -> OpenApi {
     OpenApi::new(options()).expect("ob's OpenAPI options are within the adapter's own")
 }
 
-/// The two built-in checkers whose size limit counts the persisted bytes (S15).
-pub fn checks_written_data(provider: &Provider) -> bool {
-    provider.origin() == "built-in" && matches!(provider.kind(), KIND_30 | KIND_31)
-}
-
 pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transport: T) {
     let api = Rc::new(adapter().with_transport(transport));
     let check = validation::rule();

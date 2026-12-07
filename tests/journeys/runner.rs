@@ -80,6 +80,12 @@ impl<S: LocalService> Journey<S> {
     pub fn run(&self, args: &[&str], code: i32) -> Report {
         self.input(args, None, code)
     }
+    pub fn merged(&self, args: &[&str], code: i32) -> String {
+        let mut command = Command::new(&self.binary);
+        command.args(args).stdin(Stdio::null());
+        self.execute_captured(command, args, code, None, |_| (), true)
+            .out
+    }
     pub fn at_columns(&self, args: &[&str], columns: &str) -> Report {
         let mut command = Command::new(&self.binary);
         command
@@ -142,11 +148,24 @@ impl<S: LocalService> Journey<S> {
     #[track_caller]
     fn execute(
         &self,
+        command: Command,
+        args: &[&str],
+        code: i32,
+        input: Option<&str>,
+        while_running: impl FnMut(&std::process::Child),
+    ) -> Report {
+        self.execute_captured(command, args, code, input, while_running, false)
+    }
+
+    #[track_caller]
+    fn execute_captured(
+        &self,
         mut command: Command,
         args: &[&str],
         code: i32,
         input: Option<&str>,
         mut while_running: impl FnMut(&std::process::Child),
+        merge: bool,
     ) -> Report {
         let dir = self.work.path();
         command
@@ -175,7 +194,11 @@ impl<S: LocalService> Journey<S> {
         let mut stderr = tempfile::tempfile_in(dir).unwrap();
         let mut child = command
             .stdout(stdout.try_clone().unwrap())
-            .stderr(stderr.try_clone().unwrap())
+            .stderr(if merge {
+                stdout.try_clone().unwrap()
+            } else {
+                stderr.try_clone().unwrap()
+            })
             .spawn()
             .unwrap();
         let writer = input.map(|text| {
