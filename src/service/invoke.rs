@@ -240,6 +240,10 @@ pub(super) fn run(
             }
         })
         .map_err(|mut error| {
+            error
+                .report
+                .text_details
+                .extend(deadline.reprompt_text_details.take());
             error.frame.binding = opts.first_binding.take();
             if let Some(binding) = opts.selected_binding.take() {
                 error.report.binding = Some(binding.key);
@@ -599,6 +603,8 @@ struct Deadline {
     waiting_for_lock: Cell<bool>,
     kind: RefCell<Option<String>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
+    /// Available to cancellation or timeout while a context question is pending.
+    reprompt_text_details: Cell<Vec<String>>,
     // Available to the outer timeout only while an attempt has emitted no value.
     alternatives: Cell<Vec<(String, String)>>,
     emitted: Cell<bool>,
@@ -645,6 +651,7 @@ impl Deadline {
             waiting_for_lock: Cell::new(false),
             kind: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
+            reprompt_text_details: Cell::default(),
             alternatives: Cell::default(),
             emitted: Cell::new(false),
             dispatches: Default::default(),
@@ -879,7 +886,6 @@ async fn execute(
                         .await;
                     call.deadline.reprompt_diagnostic.take();
                     context = Some(next.map_err(|mut e| {
-                        e.report.text_details = explanation.text_details;
                         if e.code == error.code() {
                             e.report.context_rejected = context.is_some();
                             e.report.challenge = Some(challenge.value().value().clone());
@@ -1842,7 +1848,6 @@ impl Call<'_> {
                                 self.acquire(ch, context.as_ref(), &why, held)
                                     .await
                                     .map_err(|mut error| {
-                                        error.report.text_details = why.text_details;
                                         if error.code == "CONTEXT_REQUIRED" {
                                             error.report.diagnostic = why.diagnostic;
                                             error.report.challenge =
@@ -2102,6 +2107,23 @@ impl Call<'_> {
             ));
         }
     }
+    async fn acquire(
+        &self,
+        ch: &ContextChallenge,
+        context: Option<&Context>,
+        explanation: &kinds::Explanation,
+        held: &mut Held,
+    ) -> Result<Context> {
+        self.deadline
+            .reprompt_text_details
+            .set(explanation.text_details.clone());
+        let answer = self.answer_challenge(ch, context, explanation, held).await;
+        let details = self.deadline.reprompt_text_details.take();
+        answer.map_err(|mut error| {
+            error.report.text_details = details;
+            error
+        })
+    }
     /// Acquire what the challenge asks for: from what the call holds,
     /// `held`, when that answers it whole ([Call::unasked]), with or without
     /// a terminal; otherwise at a terminal, where ob asks only for what what
@@ -2112,7 +2134,7 @@ impl Call<'_> {
     /// ([context::merged]): each challenge asks only for what its binding
     /// lacks. The provider names any carried context to set aside.
     /// ob says why before asking for its replacement.
-    async fn acquire(
+    async fn answer_challenge(
         &self,
         ch: &ContextChallenge,
         context: Option<&Context>,

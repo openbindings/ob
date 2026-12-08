@@ -146,6 +146,25 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             }
         }
     }
+    #[cfg(unix)]
+    for preflight in [false, true] {
+        let mut args = vec!["invoke", DOC, "read", "--context", "@other"];
+        if preflight {
+            args.push("--preflight");
+        }
+        let cancelled = j.terminal(&args, &[("key (not echoed):", "<Ctrl-C>")], 130);
+        let (_, details) = cancelled
+            .err
+            .split_once("error: cancelled; nothing was sent")
+            .unwrap();
+        assert!(
+            details.contains(
+                "\n  credentials for key are given for https://another.test, https://elsewhere.test"
+            ),
+            "{}",
+            cancelled.err
+        );
+    }
     let expired = || {
         Reply::new(401, format!("expired {SECRET}"))
             .field(
