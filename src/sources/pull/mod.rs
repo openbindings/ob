@@ -1524,7 +1524,10 @@ fn prune_refusal(
         .filter(|loss| loss.status() == OmittedStatus::ImplementationUnsupported)
         .collect();
     let (shown, more) = crate::output::shown_items(&losses);
-    error.details.extend(shown.iter().map(report::omitted));
+    error.details.extend(shown.iter().map(|loss| {
+        let explanation = row.explain(SourceFinding::Omission(loss), commands);
+        report::omitted(loss, explanation.omission_at.as_deref())
+    }));
     if more > 0 {
         error.details.push(format!("and {more} more"));
     }

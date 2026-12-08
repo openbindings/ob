@@ -50,6 +50,11 @@ pub(super) fn explain(
             }
         }
         SourceFinding::Omission(loss) => match loss.reason_code().as_str() {
+            Some("openbindings.openapi.operation-description-unavailable") => {
+                explained.omission_at = loss
+                    .details()
+                    .and_then(|d| Some(d.get("declaration")?.as_str()?.to_owned()));
+            }
             Some("openbindings.openapi.webhook-excluded") => {
                 if let Some(name) = loss.details().and_then(webhook_name) {
                     explained.sentence = Some("A webhook describes requests the API makes, which are not targets of the kind.".into());

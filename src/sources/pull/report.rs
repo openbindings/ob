@@ -2178,10 +2178,13 @@ pub(super) fn latest(p: &Pulled) -> &PullReport {
 /// An item the pull left out, other than as a conflict: what it is, and the
 /// kind's message. The rule comes before the message: a final parenthesis
 /// would hold only a code (STYLE S4).
-pub(super) fn omitted(loss: &openbindings_source_pull::OmittedEntry) -> String {
+pub(super) fn omitted(loss: &openbindings_source_pull::OmittedEntry, at: Option<&str>) -> String {
     let mut what = loss.status().as_str().to_owned();
     if let Some(item) = loss.item() {
         what.push_str(&format!(" {}", word(item)));
+    }
+    if let Some(at) = at {
+        what.push_str(&format!(" at {at}"));
     }
     if let Some(rule) = loss.rule() {
         what.push_str(&format!(" under {}", word(rule)));
@@ -2224,11 +2227,17 @@ fn warnings(
             .or(explained.omission_label)
             .map(|label| text::visible(&label).into_owned());
         let cause = (loss.status().as_str(), word(loss.reason_code()), rule);
-        omissions.add(cause, (loss, item, message));
+        let at = explained.omission_at.as_deref();
+        let item = match (item, at) {
+            (Some(label), Some(at)) => Some(format!("{label} at {}", text::visible(at))),
+            (None, Some(at)) => Some(text::visible(at).into_owned()),
+            (item, None) => item,
+        };
+        omissions.add(cause, ((loss, explained.omission_at), item, message));
     }
     for ((status, _, rule), items) in omissions.0 {
-        if let [(loss, _, _)] = items.as_slice() {
-            notes.warn(format!("{key}: {}", omitted(loss)));
+        if let [((loss, at), _, _)] = items.as_slice() {
+            notes.warn(format!("{key}: {}", omitted(loss, at.as_deref())));
             continue;
         }
         let heading = format!("{key}: {status} {} items{rule}", items.len());

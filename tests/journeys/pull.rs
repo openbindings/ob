@@ -6,6 +6,30 @@ use super::{
 use serde_json::{Value, json};
 
 #[test]
+fn unsupported_declaration_names_its_location_in_pull_and_prune() {
+    let j = Journey::new("locate an unsupported form declaration", 0);
+    let mut paths = json!({});
+    for name in ["first", "second"] {
+        let mut op = empty(name);
+        body(
+            &mut op,
+            "multipart/form-data",
+            json!({"type":"object","properties":["v"]}),
+        );
+        paths[format!("/{name}")] = json!({"post":op});
+    }
+    let report = add(&j, &api("3.1.1", "https://example.org", paths));
+    let pointers = [
+        "/paths/~1first/post/requestBody/content/multipart~1form-data/schema/properties",
+        "/paths/~1second/post/requestBody/content/multipart~1form-data/schema/properties",
+    ];
+    report.says(&pointers);
+    j.run(&["source", "pull", DOC, "kiln", "--prune"], 3)
+        .says(&pointers);
+    j.finish();
+}
+
+#[test]
 fn exclusions_share_a_heading_and_keep_each_operations_reason() {
     for (count, distinct) in [(11, true), (177, false)] {
         let j = Journey::new("group omitted operations by cause", 0);
