@@ -370,6 +370,18 @@ impl Warnings {
             self.added.borrow_mut().push(warning.into());
         }
     }
+    /// Show this warning ahead of pending warnings and keep it in the report
+    /// in that order. The pending warnings still print at their usual point.
+    pub(crate) fn show_first(&self, warning: Warning, out: &mut impl Write) -> io::Result<()> {
+        if !self.quiet {
+            debug_assert!(!self.reported.get());
+            warning.print(out)?;
+            let at = self.printed.get();
+            self.added.borrow_mut().insert(at, warning);
+            self.printed.set(at + 1);
+        }
+        Ok(())
+    }
     /// Takes a warning a command prints as it goes, on standard error at
     /// once: a closed standard error leaves nothing to tell.
     pub(crate) fn warn(&self, warning: impl Into<Warning>) {

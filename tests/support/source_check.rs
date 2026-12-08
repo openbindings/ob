@@ -191,6 +191,25 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
     }
     s.ob(&["invoke", "doc", "read", "--preflight"]).code(0);
     s.ob(&["invoke", "doc", "choose", "--preflight"]).code(0);
+    api["info"]["version"] = json!("3");
+    s.put_json("api.json", &api);
+    let report = add(&["--replace"]);
+    let data: Value = serde_json::from_str(&report.stdout).unwrap();
+    let changes = data["contextChanges"].as_array().unwrap();
+    assert_eq!(changes.len(), 3);
+    assert!(
+        report
+            .stderr
+            .contains("3 bindings of source api newly need context")
+    );
+    assert!(!report.stderr.contains("-F json lists each binding"));
+    for change in changes {
+        assert!(
+            report.stderr.contains(change["command"].as_str().unwrap()),
+            "{}",
+            report.stderr
+        );
+    }
 }
 
 #[test]

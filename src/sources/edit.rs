@@ -162,6 +162,7 @@ pub(super) fn finish(
         return Ok(());
     }
     let mut removed = false;
+    let mut removal = Output::default();
     if dry && path != "-" {
         // A dry run removes nothing, but says what the edit would remove.
         let old = loaded
@@ -174,7 +175,9 @@ pub(super) fn finish(
             result.fields.push(("contextRemoved", Json::Bool(true)));
         }
         let keeps: Vec<String> = result.keeps.iter().cloned().collect();
-        found.extend(would.into_iter().map(|w| w.hints(keeps.clone())));
+        for warning in would {
+            warnings.show_first(warning.hints(keeps.clone()), &mut removal.warnings())?;
+        }
     }
     found.append(&mut result.warnings);
     if !dry {
@@ -223,7 +226,7 @@ pub(super) fn finish(
         crate::output::summary(&mut summary, detail)?;
     }
     if removed {
-        warnings.print(&mut io.warnings())?;
+        io.append(removal);
         if !dry && let Some(keep) = result.keeps {
             crate::output::diagnostic(&mut io.err(), "hint", keep)?;
         }

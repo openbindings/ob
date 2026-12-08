@@ -969,6 +969,58 @@ fn move_and_refresh_context() {
     j.finish();
 }
 
+#[test]
+fn replacing_context_gives_the_shared_command_and_keeps_other_warnings_after_the_diff() {
+    let j = Journey::new("restore one answer for two bindings after a replacement", 0);
+    let origin = "https://kiln.example";
+    let mut spec = api(
+        "3.1.0",
+        origin,
+        json!({
+            "/read":{"get":empty("read")}, "/list":{"get":empty("list")}
+        }),
+    );
+    spec["components"] =
+        json!({"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}});
+    spec["security"] = json!([{"key":[]}]);
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"credentials":{(origin):{"key":"test-key"}}}).to_string()),
+        0,
+    );
+    spec["paths"]["/extra"] = json!({"$ref":"extra.json"});
+    j.file("service.json", spec.to_string());
+    let replace = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "service.json",
+        "--replace",
+    ];
+    let preview = j.merged(&[&replace[..], &["--dry-run"]].concat(), 0);
+    let lines = [
+        "would replace source", "warning: the context stored", "hint: --keep-context",
+        "2 bindings of source kiln would newly need context according to preflight. -F json lists each binding and its command",
+        "@@", "warning: the description refers to a resource it does not hold"
+    ].map(|line| preview.find(line).unwrap_or_else(|| panic!("{line}: {preview}")));
+    assert!(lines.windows(2).all(|p| p[0] < p[1]), "{preview}");
+    let applied = j.run(&[&replace[..], &["-Fjson"]].concat(), 0);
+    let command = format!("ob context set {DOC} kiln -");
+    applied.says(&[&format!("2 bindings of source kiln newly need context according to preflight. Supply it with {command}")]);
+    assert!(!applied.err.contains("-F json lists each binding"));
+    assert_eq!(applied.err.matches(&command).count(), 1);
+    let report = applied.json();
+    let changes = report["contextChanges"].as_array().unwrap();
+    assert_eq!(changes.len(), 2);
+    for change in changes {
+        assert_eq!(change["command"], command);
+    }
+    j.finish();
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "requires a terminal and a loopback service for credential prompts"]

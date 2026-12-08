@@ -3,7 +3,7 @@ use super::*;
 use crate::service::store::{Found, Store};
 use crate::service::{ContextNeed, refresh_preflight};
 use openbindings::ConformantDocument;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 struct Snapshot<'a> {
     doc: &'a ConformantDocument,
@@ -175,6 +175,7 @@ pub(super) fn report(
         );
         let mut new_needs = 0;
         let mut lost = 0;
+        let mut commands = BTreeSet::new();
         let mut details = Output::default();
         for ((binding, op, added), was) in bindings.into_iter().zip(prior) {
             let (was, without) = was.unzip();
@@ -225,6 +226,9 @@ pub(super) fn report(
                         )
                     {
                         lost += 1;
+                        if !preview(m) {
+                            commands.insert(command.clone());
+                        }
                     } else {
                         writeln!(
                             details.err(),
@@ -264,11 +268,25 @@ pub(super) fn report(
             } else {
                 "newly need"
             };
-            writeln!(
+            write!(
                 io.err(),
-                "{noun} of source {} {verb} context according to preflight. -F json lists each binding and its command",
+                "{noun} of source {} {verb} context according to preflight. ",
                 text::visible(source)
             )?;
+            let commands: Vec<_> = commands.into_iter().collect();
+            match commands.as_slice() {
+                [] => writeln!(io.err(), "-F json lists each binding and its command")?,
+                [command] => writeln!(io.err(), "Supply it with {command}")?,
+                _ => {
+                    writeln!(io.err(), "Supply it with these commands:")?;
+                    for line in
+                        crate::output::capped(&commands, |n| format!("and {n} more commands"))
+                            .iter()
+                    {
+                        writeln!(io.err(), "    {line}")?;
+                    }
+                }
+            }
         }
         io.append(details);
         if new_needs > 0 {
