@@ -1748,7 +1748,7 @@ mod tests {
         assert_eq!(
             at_hand,
             [
-                "at /: anyOf: the value satisfies none of the alternatives; the evaluator gave no detail of its alternatives within its limits"
+                "at /: const: the string is not the value the schema requires; in anyOf/0 at /, the closest of 99 failing alternatives; the evaluator's detail is incomplete, so another alternative may be closer"
             ]
         );
         // 34 items and two alternatives each pass the evaluator's 100

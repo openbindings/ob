@@ -1255,7 +1255,7 @@ fn pull_and_check_print_each_delegate_notice_on_a_current_binding() {
 }
 
 #[test]
-fn omission_warnings_group_by_message_even_when_the_reason_code_matches() {
+fn omission_warnings_group_by_code_and_rule_and_keep_each_message() {
     let s = Session::new();
     let omitted = json!([
         {"status":"excluded","rule":"rule 1","message":"First reason.","reasonCode":"same","item":"operations/first"},
@@ -1270,7 +1270,7 @@ fn omission_warnings_group_by_message_even_when_the_reason_code_matches() {
     let check = s.cmd(&["pull", "doc", "s", "--check"]).code(0);
     assert!(
         check.stderr.starts_with(
-            "warning: s: excluded 2 items under rule 1: First reason.\n  operations/first\n  operations/third\nwarning: s: excluded 2 items under rule 1: Second reason.\n  operations/second\n  operations/fourth\nhint: "
+            "warning: s: excluded 4 items under rule 1\n  operations/first: First reason.\n  operations/second: Second reason.\n  operations/third: First reason.\n  operations/fourth: Second reason.\nhint: "
         ),
         "{}",
         check.stderr
