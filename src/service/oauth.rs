@@ -282,7 +282,7 @@ impl Grant {
         drop(pairs);
         url
     }
-    async fn redeem(&self, code: &str, client: &Client, token: &Url) -> Result<String> {
+    async fn redeem(&self, code: &str, client: &Client, token: &Url) -> Result<Tokens> {
         let form = [
             ("grant_type", "authorization_code"),
             ("code", code),
@@ -290,28 +290,83 @@ impl Grant {
             ("redirect_uri", &self.redirect),
             ("code_verifier", &self.verifier),
         ];
-        within(token, client, async |client| {
-            let response = client
-                .post(token.clone())
-                .form(&form)
-                .send()
-                .await
-                .map_err(|_| refused("cannot exchange the OAuth authorization code"))?;
-            response_json(response).await
-        })
-        .await?
-        .get("access_token")
-        .and_then(JsonRef::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| refused("OAuth server returned no access token"))
+        exchange(token, &self.client_id, client, &form).await
     }
+}
+
+/// The only part of a token response that goes into context is `access`.
+pub(super) struct Tokens {
+    pub access: String,
+    pub renewal: Option<Renewal>,
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(super) struct Renewal {
+    endpoint: String,
+    client_id: String,
+    refresh_token: String,
+}
+impl Renewal {
+    /// The destination and registration come only from the original sign-in.
+    pub(super) async fn redeem(self) -> Option<(String, Self)> {
+        let token = endpoint(Some(&self.endpoint)).ok()?;
+        if token.scheme() != "https" {
+            return None;
+        }
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", self.refresh_token.as_str()),
+            ("client_id", self.client_id.as_str()),
+        ];
+        let tokens = exchange(&token, &self.client_id, &Client::default(), &form)
+            .await
+            .ok()?;
+        Some((tokens.access, tokens.renewal.unwrap_or(self)))
+    }
+}
+
+async fn exchange(
+    token: &Url,
+    client_id: &str,
+    client: &Client,
+    form: &[(&str, &str)],
+) -> Result<Tokens> {
+    let response = within(token, client, async |client| {
+        let response = client
+            .post(token.clone())
+            .form(form)
+            .send()
+            .await
+            .map_err(|_| refused("cannot exchange the OAuth authorization code"))?;
+        response_json(response).await
+    })
+    .await?;
+    if response.get("error").is_some() {
+        return Err(refused("the OAuth server refused the request"));
+    }
+    let field = |name| {
+        response
+            .get(name)
+            .and_then(JsonRef::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let access = field("access_token")
+        .ok_or_else(|| refused("OAuth server returned no access token"))?
+        .to_owned();
+    let renewal = field("refresh_token")
+        .filter(|_| token.scheme() == "https")
+        .map(|s| Renewal {
+            endpoint: token.to_string(),
+            client_id: client_id.to_owned(),
+            refresh_token: s.to_owned(),
+        });
+    Ok(Tokens { access, renewal })
 }
 /// How long ob waits for the browser before it asks for the token instead.
 const BROWSER_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The access token, or `None` when the browser did not finish in time.
-pub(super) async fn acquire(annotation: &Value) -> Result<Option<String>> {
+pub(super) async fn acquire(annotation: &Value) -> Result<Option<Tokens>> {
     let client = Client::default();
     let server = match Server::resolve(annotation, &client).await {
         Ok(server) => server,

@@ -748,6 +748,7 @@ fn select<'a>(
         other_entry: Default::default(),
         stored: Default::default(),
         candidates: Default::default(),
+        renewal_places: RefCell::default(),
         replaced: Default::default(),
         narrowed: Default::default(),
         asked: Default::default(),
@@ -800,7 +801,7 @@ async fn execute(
                 .alternatives
                 .set(call.other_bindings(op, registry));
         }
-        let (outcome, explanation) = kinds::observe_call(
+        let (outcome, mut explanation) = kinds::observe_call(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
             async {
@@ -868,7 +869,25 @@ async fn execute(
                 // A challenge is the binding's, unless the kind carrying the
                 // call to a delegate raised it, which no answer reaches.
                 let carrier = call.provider.carrier(&error);
-                let challenge = error.context_required().filter(|_| carrier.is_none());
+                let mut challenge = error.context_required().filter(|_| carrier.is_none());
+                if let Some((retry, original)) = held.renewed.take()
+                    && (challenge.is_some() || error.code() == "ERR_REFUSED")
+                    && let Some(key) = &call.lookup_key
+                {
+                    store::Store::configured()?.discard(key, &retry)?;
+                    held.withhold(std::slice::from_ref(&retry.place))?;
+                    // The kind may refuse the new credential before it can send it.
+                    // The earlier service rejection still supplies the sign-in offer.
+                    if challenge.is_none()
+                        && carrier.is_none()
+                        && !explanation.service_answered
+                        && !call.deadline.emitted.get()
+                        && !call.deadline.dispatches.may_have_taken_effect()
+                    {
+                        explanation.context_refused = true;
+                        challenge = Some(original);
+                    }
+                }
                 if let Some(challenge) = challenge {
                     if explanation.request_rejected {
                         call.deadline.dispatches.rejected_last();
@@ -881,7 +900,7 @@ async fn execute(
                         .await;
                     call.deadline.reprompt_diagnostic.take();
                     context = Some(next.map_err(|mut e| {
-                        if e.code == error.code() {
+                        if e.code == "CONTEXT_REQUIRED" {
                             e.report.context_rejected = context.is_some();
                             e.report.challenge = Some(challenge.value().value().clone());
                             e.report.diagnostic = explanation.diagnostic;
@@ -1280,6 +1299,8 @@ struct Call<'a> {
     /// The choices stored for the source's other operations, which ob
     /// offers where this operation offers the same ([prompt::held]).
     candidates: std::cell::OnceCell<store::Choices>,
+    /// Credential paths from this call's record, consumed together for one grant.
+    renewal_places: RefCell<Vec<String>>,
     /// ob has said that an answer it gave from what it holds replaced a
     /// choice the context made.
     replaced: Cell<bool>,
@@ -1310,6 +1331,7 @@ struct Held {
     /// Each context an attempt carried, so ob never gives one again unasked.
     carried: Vec<Context>,
     pending: Option<SaveContext>,
+    renewed: Option<(store::Renewed, ContextChallenge)>,
 }
 
 struct SaveContext {
@@ -1318,14 +1340,15 @@ struct SaveContext {
     rest: Context,
     open: Vec<String>,
     choice: Option<Context>,
+    sign_ins: store::SignIns,
 }
 
 impl SaveContext {
     fn save(self, call: &Call<'_>) -> Result<()> {
         let choice = self.choice.as_ref().map(|c| (call.operation.as_str(), c));
-        if let Some(stored) = self
-            .store
-            .merge(&self.key, &self.rest, &self.open, choice)?
+        if let Some(stored) =
+            self.store
+                .merge(&self.key, &self.rest, &self.open, choice, &self.sign_ins)?
         {
             context::stored_message(&stored, call.opts.doc, &self.key.source, false)?;
         } else {
@@ -1526,6 +1549,7 @@ impl Call<'_> {
             keeps,
             carried: Vec::new(),
             pending: None,
+            renewed: None,
         }
     }
     fn key(&self) -> Result<Option<store::Key>> {
@@ -1562,6 +1586,7 @@ impl Call<'_> {
     /// offers the same ([prompt::held]).
     fn using(&self, found: store::Found) -> Result<Context> {
         let context = found.for_operation(&self.operation)?;
+        self.renewal_places.replace(found.renewal_places);
         let _ = self.stored.set(found.context);
         let _ = self.candidates.set(found.choices);
         Ok(context)
@@ -2104,6 +2129,42 @@ impl Call<'_> {
             ));
         }
     }
+    /// On a live rejection, try one stored grant before answering the challenge.
+    async fn renew(
+        &self,
+        challenge: &ContextChallenge,
+        sent: &Context,
+        places: &[String],
+        held: &mut Held,
+    ) -> Result<Option<Context>> {
+        let (Some(key), Some(original)) = (&self.lookup_key, self.stored.get()) else {
+            return Ok(None);
+        };
+        let eligible: Vec<_> = self
+            .renewal_places
+            .borrow()
+            .iter()
+            .filter(|p| places.contains(p))
+            .cloned()
+            .collect();
+        if eligible.is_empty() {
+            return Ok(None);
+        }
+        self.renewal_places.borrow_mut().clear();
+        let store = store::Store::configured()?;
+        let Some(retry) = store.renew(key, &eligible, sent, original).await? else {
+            return Ok(None);
+        };
+        let replace = |ctx: &Context| context::renewed(ctx, &retry.place, &retry.access);
+        let Some((next, values)) = replace(sent).zip(held.values.as_ref().and_then(replace)) else {
+            store.discard(key, &retry)?;
+            return Ok(None);
+        };
+        held.values = Some(values);
+        held.renewed = Some((retry, challenge.clone()));
+        Ok(Some(next))
+    }
+
     /// Acquire what the challenge asks for: from what the call holds,
     /// `held`, when that answers it whole ([Call::unasked]), with or without
     /// a terminal; otherwise at a terminal, where ob asks only for what what
@@ -2125,6 +2186,12 @@ impl Call<'_> {
         let refused = explanation.context_refused || explanation.rejected.is_some();
         let rejected = match &explanation.rejected {
             Some(Rejected { said, held: places }) => {
+                if rejection
+                    && let Some(sent) = context
+                    && let Some(next) = self.renew(ch, sent, places, held).await?
+                {
+                    return Ok(next);
+                }
                 held.withhold(places)?;
                 Some(text::visible(said).into_owned())
             }
@@ -2192,7 +2259,7 @@ impl Call<'_> {
         // An answer made of what ob holds that the binding was given and
         // asked again for is wanted otherwise: nothing ob holds is used.
         let reused = held.values.as_ref().filter(|_| !given);
-        let answer = match prompt::acquire(ch, &from, self.binding.document(), reused).await {
+        let mut answer = match prompt::acquire(ch, &from, self.binding.document(), reused).await {
             // No value was given: nothing is sent or stored, and the call
             // stops with the challenge and how to supply it.
             Err(unanswered) if unanswered.code == prompt::UNANSWERED => {
@@ -2212,8 +2279,17 @@ impl Call<'_> {
             } else {
                 " once used"
             };
+            let (rest, choice) = context::split(&answer.value, self.provider.choices())?;
+            answer
+                .sign_ins
+                .retain(|at, _| rest.value().value().at(at).is_some());
+            let with = if answer.sign_ins.values().any(Option::is_some) {
+                " with a renewal token"
+            } else {
+                ""
+            };
             let question = format!(
-                "Store this for {} in {}{when}? [Y/n] ",
+                "Store this{with} for {} in {}{when}? [Y/n] ",
                 text::visible(&key.source),
                 store.destination(&key)?
             );
@@ -2225,13 +2301,13 @@ impl Call<'_> {
                 // What the person chose among the operation's alternatives
                 // is stored for the operation; the rest, credentials
                 // included, for the source.
-                let (rest, choice) = context::split(&answer.value, self.provider.choices())?;
                 let pending = SaveContext {
                     store,
                     key,
                     rest,
                     open: answer.open.clone(),
                     choice,
+                    sign_ins: std::mem::take(&mut answer.sign_ins),
                 };
                 if self.opts.preflight {
                     pending.save(self)?;
@@ -2305,6 +2381,7 @@ pub(crate) async fn refresh_preflight(
         keeps: true,
         carried: Vec::new(),
         pending: None,
+        renewed: None,
     };
     let control = CancellationToken::new();
     loop {

@@ -43,6 +43,7 @@ impl<'a> Snapshot<'a> {
             new = Some(Found {
                 context: acquired.clone(),
                 choices,
+                renewal_places: Vec::new(),
             });
         }
         Some((

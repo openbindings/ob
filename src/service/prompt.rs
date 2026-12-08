@@ -235,6 +235,7 @@ pub(crate) fn held<'a>(
             value: context::parse(one.text.as_bytes()).ok()?,
             open: one.open.clone(),
             acquired: false,
+            sign_ins: Default::default(),
         }),
         _ => None,
     };
@@ -333,6 +334,7 @@ pub(crate) async fn acquire(
         value: context::parse(asked.text.as_bytes())?,
         open: asked.open,
         acquired: asked.acquired,
+        sign_ins: asked.sign_ins,
     })
 }
 /// A challenge answered: the object the next attempt supplies.
@@ -347,6 +349,7 @@ pub(crate) struct Answer {
     /// Whether a person gave any of it, by typing it, choosing it from a
     /// menu or signing in for it, so there is something new to store.
     pub acquired: bool,
+    pub(super) sign_ins: store::SignIns,
 }
 /// What was answered for one place in the context: its JSON text, the
 /// places within it that are open objects ([Answer]), and whether a person
@@ -356,6 +359,7 @@ struct Asked {
     text: String,
     open: Vec<String>,
     acquired: bool,
+    sign_ins: store::SignIns,
 }
 impl Asked {
     /// A value the schema fixes, or one ob holds.
@@ -364,6 +368,7 @@ impl Asked {
             text,
             open: Vec::new(),
             acquired: false,
+            sign_ins: Default::default(),
         }
     }
     fn typed(text: String) -> Self {
@@ -371,6 +376,7 @@ impl Asked {
             text,
             open: Vec::new(),
             acquired: true,
+            sign_ins: Default::default(),
         }
     }
 }
@@ -559,6 +565,7 @@ impl<'a> Walk<'a> {
                     text: format!("{{{text}}}"),
                     open,
                     acquired: false,
+                    sign_ins: Default::default(),
                 });
                 return many.collect();
             }
@@ -578,6 +585,7 @@ impl<'a> Walk<'a> {
                     text,
                     open,
                     acquired: false,
+                    sign_ins: Default::default(),
                 },
             );
         }
@@ -605,6 +613,7 @@ impl<'a> Walk<'a> {
     {
         Box::pin(async move {
             let mut acquired = false;
+            let mut sign_ins = store::SignIns::new();
             while let Some((place, branches)) = level.choice.take() {
                 let viable: Vec<usize> = (0..branches.len())
                     .filter(|i| branches[*i].as_bool() != Some(false))
@@ -655,6 +664,7 @@ impl<'a> Walk<'a> {
                     }
                 };
                 acquired |= asked.acquired;
+                sign_ins.extend(asked.sign_ins);
                 open.extend(asked.open);
                 if json.len() > 1 {
                     json.push(',');
@@ -679,6 +689,7 @@ impl<'a> Walk<'a> {
                     text: json,
                     open,
                     acquired,
+                    sign_ins,
                 })),
                 Some(problems) => {
                     let shown = name.map_or("the context".into(), text::visible);
@@ -722,7 +733,9 @@ impl<'a> Walk<'a> {
                     }
                     // Asked for whole, then, and without echo, since ob did
                     // not walk all of it.
-                    return self.leaf(name, title, places, required, true, false).await;
+                    return self
+                        .leaf((name, title, at), places, required, true, false)
+                        .await;
                 }
                 _ => {}
             }
@@ -746,7 +759,8 @@ impl<'a> Walk<'a> {
             let n = choose(Some(title.unwrap_or(name)), &labels).await?;
             return Ok(Some(Asked::typed(values[n].text().to_owned())));
         }
-        self.leaf(name, title, places, required, secret, true).await
+        self.leaf((name, title, at), places, required, secret, true)
+            .await
     }
     /// What the schema says of a member, as `from`'s words, on a line of its
     /// own.
@@ -779,8 +793,7 @@ impl<'a> Walk<'a> {
     /// `describe`: what its schema says of it is still to be said.
     async fn leaf(
         &self,
-        name: &str,
-        title: Option<&str>,
+        (name, title, at): (&str, Option<&str>, &str),
         places: &[(String, JsonRef<'a>)],
         required: bool,
         secret: bool,
@@ -799,6 +812,7 @@ impl<'a> Walk<'a> {
             .find(|(_, s)| s.get("type").is_some())
             .map_or(places[0].1, |(_, s)| *s);
         let entry = Entry {
+            at,
             name,
             title,
             spec: places[0].1,
@@ -806,8 +820,7 @@ impl<'a> Walk<'a> {
             required,
             secret,
         };
-        let answer = property(entry, described, self, check).await?;
-        Ok(answer.map(Asked::typed))
+        property(entry, described, self, check).await
     }
 }
 /// `asked` added to `found`, unless a value equal to it is there already.
@@ -1074,6 +1087,7 @@ fn fragment(pointer: &str) -> String {
 }
 /// One member a person types the value of.
 struct Entry<'e> {
+    at: &'e str,
     name: &'e str,
     /// What names the value, when its schema gives a title.
     title: Option<&'e str>,
@@ -1095,8 +1109,9 @@ async fn property(
     described: Option<JsonRef<'_>>,
     walk: &Walk<'_>,
     check: impl Fn(&str) -> Option<String>,
-) -> Result<Option<String>> {
+) -> Result<Option<Asked>> {
     let Entry {
+        at,
         name,
         title,
         spec,
@@ -1128,19 +1143,21 @@ async fn property(
             )?;
         } else {
             let hosts = oauth::hosts(annotation);
-            let at = match hosts.as_slice() {
+            let location = match hosts.as_slice() {
                 [] => String::new(),
                 hosts => format!(" at {}", text::visible(&text::series(hosts, "and"))),
             };
             if confirm(
-                &format!("Sign in through your browser{at} for {shown}? [y/N] "),
+                &format!("Sign in through your browser{location} for {shown}? [y/N] "),
                 false,
                 CONTEXT_HINT,
             )
             .await?
                 && let Some(token) = oauth::acquire(annotation).await?
             {
-                return Ok(Some(quoted(&token)));
+                let mut asked = Asked::typed(quoted(&token.access));
+                asked.sign_ins.insert(at.to_owned(), token.renewal);
+                return Ok(Some(asked));
             }
             // Declined, or the browser did not finish: the token can still
             // be typed.
@@ -1206,7 +1223,7 @@ async fn property(
         let mut first = None;
         for reading in readings {
             match check(&reading) {
-                None => return Ok(Some(reading)),
+                None => return Ok(Some(Asked::typed(reading))),
                 Some(problems) => {
                     first.get_or_insert(problems);
                 }

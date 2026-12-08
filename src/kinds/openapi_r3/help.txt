@@ -6,22 +6,22 @@ nested at most 128 levels deep.
 
 Credentials
 
-Run ob invoke <obi> <operation> --preflight --no-input to print any
-outstanding challenge without prompting. The schema in the result tells
-you which object to supply.
+ob invoke <obi> <operation> --preflight --no-input prints the schema of any
+outstanding challenge. Supply the object it describes.
 
-Credentials go under credentials, then the origin, then the OpenAPI
-security scheme's name. The security array chooses one of the operation's
-alternatives by its scheme names. A stored security choice adapts to the
-alternatives each operation offers. A security choice in --context is used
-whole and is refused if the operation does not offer it.
+Under credentials, key each value by origin and then by OpenAPI scheme name.
+The security array selects an alternative by scheme names. A stored choice
+adapts to each operation. An explicit --context choice must match in full.
 
-These kinds send bearer tokens over plain HTTP only to loopback hosts
-(localhost, 127.0.0.0/8 and ::1).
-OAuth 2.0 and OpenID Connect access tokens count as bearer tokens here.
-ob requests the operation's declared scopes when it runs browser sign-in.
-It never checks scopes on a token it already holds.
+Bearer tokens, including OAuth 2.0 and OpenID Connect access tokens, travel
+over plain HTTP only to loopback hosts (localhost, 127.0.0.0/8 and ::1).
 API keys and Basic credentials can go over plain HTTP to any host.
+Browser sign-in requests the operation's declared scopes. ob never checks
+scopes on a token it already holds. If you store the access token, ob keeps
+any refresh token from the HTTPS token endpoint in the same credential record.
+When the service rejects that access token, ob renews it once at the original
+token endpoint and retries the call. Local removal leaves the provider's grant
+in effect.
 
 After successful browser sign-in, ob remembers the public OAuth client ID
 under oauth-client-ids in its per-user config, beside delegate registrations.
@@ -113,7 +113,7 @@ error="insufficient_scope", ob names the scopes declared for the selected
 alternative. The JSON diagnostic gives bearerError and scopes.
 
 On failure, ob shows available status, Retry-After and masked content.
-It makes no retry and does not wait on Retry-After. It masks credentials
+It does not retry on Retry-After. It masks credentials
 everywhere and sent header, cookie and query values of eight or more
 characters in exchanges and in values quoted by the adapter. This includes
 their decoded forms. A redirected 401 can show where ob sent no credential.

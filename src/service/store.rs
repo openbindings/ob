@@ -14,6 +14,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// Per credential (its JSON Pointer), the grant from the sign-in that supplied it.
+/// A sign-in without a renewal token clears any previous grant for that credential.
+pub(super) type SignIns = BTreeMap<String, Option<oauth::Renewal>>;
+type Renewals = BTreeMap<String, oauth::Renewal>;
+
 #[derive(Deserialize, Serialize)]
 struct Record {
     pub document: String,
@@ -31,12 +36,15 @@ struct Record {
     /// as each one's JSON object: the rest of the context is the source's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     choices: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    renewals: Renewals,
 }
 impl Record {
     fn found(&self, at: &Place) -> Read<Found> {
         Ok(Found {
             context: self.context(at)?,
             choices: self.choices(at)?,
+            renewal_places: self.renewals.keys().cloned().collect(),
         })
     }
     fn context(&self, at: &Place) -> Read<Context> {
@@ -130,7 +138,7 @@ fn identity(id: &str, bytes: &[u8]) -> Option<(String, String)> {
 /// system's credential store.
 struct Place {
     path: PathBuf,
-    native: bool,
+    backend: Backend,
 }
 impl Place {
     /// The record there is not one ob writes.
@@ -138,7 +146,7 @@ impl Place {
         Unreadable {
             path: self.path.clone(),
             repair: None,
-            cause: if self.native {
+            cause: if self.backend != Backend::Files {
                 "its record in the system credential store is not a valid context record".into()
             } else {
                 format!(
@@ -314,6 +322,13 @@ impl Key {
             && self.entry.is_some()
             && self.entry == record.entry
     }
+    fn current(&self) -> bool {
+        obi::is_url(&self.document)
+            || matches!(
+                context::freshness(self, &mut std::collections::HashMap::new()),
+                context::Freshness::Current { .. }
+            )
+    }
     fn found(&self, record: &Record, at: &Place) -> Result<Option<Found>> {
         if !self.matches(record) {
             return Ok(None);
@@ -334,6 +349,7 @@ pub(crate) type Choices = BTreeMap<String, Context>;
 pub(crate) struct Found {
     pub context: Context,
     pub choices: Choices,
+    pub renewal_places: Vec<String>,
 }
 impl Found {
     /// The source context with any choice stored specifically for this operation.
@@ -343,6 +359,11 @@ impl Found {
             None => Ok(self.context.clone()),
         }
     }
+}
+pub(super) struct Renewed {
+    pub place: String,
+    pub access: String,
+    renewal: oauth::Renewal,
 }
 /// What storing changed, by member name, never by value.
 #[derive(Default)]
@@ -452,6 +473,10 @@ fn failed<'a>(path: &'a Path, access: &'static str) -> impl FnOnce(io::Error) ->
         }
     }
 }
+fn record_limit() -> u64 {
+    openbindings::JsonLimits::default().max_bytes as u64 * 12 + 65536
+}
+
 fn record_id(document: &str, source: &str) -> String {
     let mut hash = Sha256::new();
     hash.update((document.len() as u64).to_be_bytes());
@@ -551,7 +576,7 @@ impl Store {
     fn place(&self, id: &str, backend: Backend) -> Place {
         Place {
             path: self.dir.join(id),
-            native: backend != Backend::Files,
+            backend,
         }
     }
     /// The store a new record goes to.
@@ -617,7 +642,7 @@ impl Store {
         // one full admitted JSON value. A JSON string escapes at most 6:1.
         // A record in the earlier form held the source's data in place of
         // the digest, and its key and data fit in that one document.
-        let limit = openbindings::JsonLimits::default().max_bytes as u64 * 12 + 65536;
+        let limit = record_limit();
         let damaged = || self.place(id, Backend::Files).damaged();
         if meta.len() > limit {
             return Err(damaged().into());
@@ -898,12 +923,97 @@ impl Store {
             None => Lookup::OtherEntry,
         })
     }
+    /// Claim the grant for one credential the service actually rejected.
+    /// Remove it before the exchange, so cancellation and a failed grant
+    /// both leave it gone. The lock prevents a concurrent rotation, removal
+    /// or replacement from being undone when the exchange finishes.
+    pub(super) async fn renew(
+        &self,
+        key: &Key,
+        places: &[String],
+        sent: &Context,
+        original: &Context,
+    ) -> Result<Option<Renewed>> {
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(None);
+        };
+        let Some((mut record, at)) = self
+            .read_for(&key.document, &key.source)?
+            .filter(|(r, _)| key.matches(r) && !r.renewals.is_empty())
+        else {
+            return Ok(None);
+        };
+        let stored = record
+            .context(&at)
+            .map_err(|e| e.stored_for(&key.document, &key.source))?;
+        let Some(place) = places.iter().find(|p| {
+            let access = stored.value().value().at(p).and_then(|v| v.as_str());
+            record.renewals.contains_key(*p)
+                && access.is_some()
+                && access == sent.value().value().at(p).and_then(|v| v.as_str())
+                && access == original.value().value().at(p).and_then(|v| v.as_str())
+        }) else {
+            return Ok(None);
+        };
+        if !key.current() {
+            return Ok(None);
+        }
+        let grant = record
+            .renewals
+            .remove(place)
+            .expect("matched a stored grant");
+        self.write_record(&record, at.backend, true)?;
+        let Some((access, renewal)) = grant.redeem().await else {
+            return Ok(None);
+        };
+        if !key.current() {
+            return Ok(None);
+        }
+        let Some(next) = context::renewed(&stored, place, &access) else {
+            return Ok(None);
+        };
+        record.context = next.value().value().text().into();
+        record.renewals.insert(place.clone(), renewal.clone());
+        self.write_record(&record, at.backend, true)?;
+        Ok(Some(Renewed {
+            place: place.clone(),
+            access,
+            renewal,
+        }))
+    }
+
+    /// A second rejection discards only the grant that furnished that retry.
+    pub(super) fn discard(&self, key: &Key, retry: &Renewed) -> Result<()> {
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(());
+        };
+        if let Some((mut record, at)) = self.read_for(&key.document, &key.source)?
+            && key.matches(&record)
+            && record.renewals.get(&retry.place) == Some(&retry.renewal)
+        {
+            let stored = record
+                .context(&at)
+                .map_err(|e| e.stored_for(&key.document, &key.source))?;
+            if stored
+                .value()
+                .value()
+                .at(&retry.place)
+                .and_then(|v| v.as_str())
+                == Some(&retry.access)
+            {
+                record.renewals.remove(&retry.place);
+                self.write_record(&record, at.backend, true)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Store `value` as the whole object for the entry (ob context set). The
     /// choices stored for its operations are kept: they are no member of
     /// the object, and ob context remove removes them.
     pub fn set(&self, key: &Key, value: &Context, dry_run: bool) -> Result<Stored> {
         let _lock = self.lock(!dry_run)?;
-        self.store_locked(key, value, None, None, dry_run)
+        self.store_locked(key, value, None, None, &SignIns::new(), dry_run)
     }
     /// Store `value` as the whole choice object for `operation`, in place
     /// of what is stored for it (ob context set --operation), keeping the
@@ -922,10 +1032,7 @@ impl Store {
         let mut stored = Stored::default();
         let mut found = || -> Read<Option<Found>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
-                Some((r, at)) if key.matches(&r) => Some(Found {
-                    context: r.context(&at)?,
-                    choices: r.choices(&at)?,
-                }),
+                Some((r, at)) if key.matches(&r) => Some(r.found(&at)?),
                 Some((r, at)) => {
                     stored.earlier = true;
                     r.removed_by(&at, None, Some((operation, value)), &mut stored.removed);
@@ -961,7 +1068,7 @@ impl Store {
         stored.choice = Some((operation.to_owned(), Box::new(chosen)));
         if !dry_run {
             choices.insert(operation.to_owned(), value.clone());
-            stored.changed = self.set_locked(key, &context, Some(&choices))?;
+            stored.changed = self.set_locked(key, &context, Some(&choices), |_| {})?;
         }
         Ok(stored)
     }
@@ -985,7 +1092,7 @@ impl Store {
         if choices.is_empty() && context::members(&context).is_empty() {
             self.remove_locked(&document, source)?;
         } else {
-            self.set_locked(&record.key(), &context, Some(&choices))?;
+            self.set_locked(&record.key(), &context, Some(&choices), |_| {})?;
         }
         Ok(true)
     }
@@ -997,26 +1104,22 @@ impl Store {
     /// `choice`: what the person chose for an operation among the
     /// alternatives the kind elects between, added the same way to what is
     /// stored for that operation alone.
-    pub fn merge(
+    pub(super) fn merge(
         &self,
         key: &Key,
         value: &Context,
         open: &[String],
         choice: Option<(&str, &Context)>,
+        sign_ins: &SignIns,
     ) -> Result<Option<Stored>> {
         let _lock = self.lock(true)?;
         // A source replacement can publish while an invocation is trying
         // the answer. Check under the same lock that publishes replacements.
         // A URL is never fetched again just to save context.
-        if !obi::is_url(&key.document)
-            && !matches!(
-                context::freshness(key, &mut std::collections::HashMap::new()),
-                context::Freshness::Current { .. }
-            )
-        {
+        if !key.current() {
             return Ok(None);
         }
-        self.store_locked(key, value, Some(open), choice, false)
+        self.store_locked(key, value, Some(open), choice, sign_ins, false)
             .map(Some)
     }
     /// `open`: whether `value` is merged, and where.
@@ -1026,16 +1129,14 @@ impl Store {
         value: &Context,
         open: Option<&[String]>,
         choice: Option<(&str, &Context)>,
+        sign_ins: &SignIns,
         dry_run: bool,
     ) -> Result<Stored> {
         let merge = open.is_some();
         let mut stored = Stored::default();
         let mut found = || -> Read<Option<Found>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
-                Some((r, at)) if key.matches(&r) => Some(Found {
-                    context: r.context(&at)?,
-                    choices: r.choices(&at)?,
-                }),
+                Some((r, at)) if key.matches(&r) => Some(r.found(&at)?),
                 Some((r, at)) => {
                     stored.earlier = true;
                     if !merge {
@@ -1101,12 +1202,33 @@ impl Store {
             stored.choice = Some((operation.to_owned(), Box::new(chosen)));
             choices.insert(operation.to_owned(), next);
         }
-        stored.changed = self.set_locked(key, &next, Some(&choices))?;
+        stored.changed = self.set_locked(key, &next, Some(&choices), |renewals| {
+            for (place, renewal) in sign_ins {
+                if let Some(renewal) = renewal
+                    && value
+                        .value()
+                        .value()
+                        .at(place)
+                        .and_then(|v| v.as_str())
+                        .is_some()
+                {
+                    renewals.insert(place.clone(), renewal.clone());
+                } else {
+                    renewals.remove(place);
+                }
+            }
+        })?;
         Ok(stored)
     }
     /// Write `value` as the context stored for the entry, with `choices`
     /// for its operations; None keeps those of the entry's record, if any.
-    fn set_locked(&self, key: &Key, value: &Context, choices: Option<&Choices>) -> Result<bool> {
+    fn set_locked(
+        &self,
+        key: &Key,
+        value: &Context,
+        choices: Option<&Choices>,
+        update: impl FnOnce(&mut Renewals),
+    ) -> Result<bool> {
         let id = record_id(&key.document, &key.source);
         // A record ob cannot read is replaced, in the store it names, if any.
         let existing = match self.record_file(&id) {
@@ -1136,7 +1258,22 @@ impl Store {
                 .map(|r| r.choices.clone())
                 .unwrap_or_default(),
         };
+        let mut renewals = previous
+            .as_ref()
+            .map(|r| r.renewals.clone())
+            .unwrap_or_default();
+        if !renewals.is_empty() {
+            let old = previous.as_ref().and_then(|r| r.context(&place).ok());
+            renewals.retain(|at, _| {
+                let before = old
+                    .as_ref()
+                    .and_then(|c| c.value().value().at(at)?.as_str());
+                before.is_some() && before == value.value().value().at(at).and_then(|v| v.as_str())
+            });
+        }
+        update(&mut renewals);
         if let Some(r) = &previous
+            && r.renewals == renewals
             && r.context(&place).is_ok_and(|stored| {
                 stored.value().value().semantic_eq(value.value().value()) == Some(true)
             })
@@ -1151,12 +1288,25 @@ impl Store {
             entry: key.entry.clone(),
             context: value.value().value().text().into(),
             choices,
+            renewals,
         };
-        let bytes = serde_json::to_vec(&record)
+        self.write_record(&record, backend, has_marker)?;
+        Ok(true)
+    }
+    fn write_record(&self, record: &Record, backend: Backend, has_marker: bool) -> Result<()> {
+        let id = record_id(&record.document, &record.source);
+        let bytes = serde_json::to_vec(record)
             .map_err(|_| Error::usage("cannot write the context record"))?;
 
         match backend.marker() {
-            None => self.persist(&id, &bytes)?,
+            None => {
+                if bytes.len() as u64 > record_limit() {
+                    return Err(Error::usage(
+                        "the context record exceeds the file store's size limit",
+                    ));
+                }
+                self.persist(&id, &bytes)?;
+            }
             Some(marker) => {
                 // Publish the index under the lock first. A missing native
                 // record reads as absent, including after an interrupted create.
@@ -1171,7 +1321,7 @@ impl Store {
                 }
             }
         }
-        Ok(true)
+        Ok(())
     }
     fn persist(&self, id: &str, bytes: &[u8]) -> Result<()> {
         let write = || failed(&self.dir, WRITE);
@@ -1192,13 +1342,13 @@ impl Store {
     pub(super) fn list<T>(
         &self,
         only: Option<(&str, &str)>,
-        mut project: impl FnMut(Key, &Context, &Choices) -> T,
+        mut project: impl FnMut(Key, &Context, &Choices, bool) -> T,
     ) -> Result<(Vec<T>, Vec<Unlisted>)> {
-        self.scan(only, |key, context, choices, lock| {
+        self.scan(only, |key, context, choices, renewal, lock| {
             // Each record is already read in full. Checking its document can
             // take time, and other calls must still be able to use the store.
             lock.unlock().map_err(failed(&self.dir, READ))?;
-            let row = project(key, context, choices);
+            let row = project(key, context, choices, renewal);
             self.wait_for_lock(lock, READ)?;
             Ok(row)
         })
@@ -1207,7 +1357,7 @@ impl Store {
     fn scan<T>(
         &self,
         only: Option<(&str, &str)>,
-        mut project: impl FnMut(Key, &Context, &Choices, &File) -> Result<T>,
+        mut project: impl FnMut(Key, &Context, &Choices, bool, &File) -> Result<T>,
     ) -> Result<(Vec<T>, Vec<Unlisted>)> {
         let (mut entries, mut unlisted) = (vec![], vec![]);
         let Some(lock) = self.lock(false)? else {
@@ -1227,19 +1377,20 @@ impl Store {
             }
         }
         for id in ids {
-            let found = || -> Read<Option<(Key, Context, Choices)>> {
+            let found = || -> Read<Option<(Key, Context, Choices, bool)>> {
                 Ok(match self.read(&id)? {
                     Some((r, at)) => {
                         let context = r.context(&at)?;
                         let choices = r.choices(&at)?;
-                        Some((r.key(), context, choices))
+                        let renewal = !r.renewals.is_empty();
+                        Some((r.key(), context, choices, renewal))
                     }
                     None => None,
                 })
             };
             match found() {
-                Ok(Some((key, context, choices))) => {
-                    entries.push(project(key, &context, &choices, &lock)?);
+                Ok(Some((key, context, choices, renewal))) => {
+                    entries.push(project(key, &context, &choices, renewal, &lock)?);
                 }
                 Ok(None) => (),
                 Err(Unread::Record(record)) => unlisted.push(Unlisted {
@@ -1257,7 +1408,7 @@ impl Store {
     /// another document: where its context was kept before the document
     /// was moved or copied (Decision panel 2026-12-02, item 55).
     pub(crate) fn elsewhere(&self, key: &Key) -> Result<Vec<Key>> {
-        let (found, _) = self.scan(None, |record, _, _, _| Ok(record))?;
+        let (found, _) = self.scan(None, |record, _, _, _, _| Ok(record))?;
         Ok((found.into_iter())
             .filter(|record| {
                 record.document != key.document
@@ -1284,11 +1435,10 @@ impl Store {
             return Ok(None);
         };
         let damaged = |unread: Unread| unread.stored_for(&from.document, &from.source);
-        let found = Found {
-            context: record.context(&at).map_err(damaged)?,
-            choices: record.choices(&at).map_err(damaged)?,
-        };
-        self.set_locked(to, &found.context, Some(&found.choices))?;
+        let found = record.found(&at).map_err(damaged)?;
+        self.set_locked(to, &found.context, Some(&found.choices), |grants| {
+            *grants = record.renewals
+        })?;
         if let Err(error) = self.remove_locked(&from.document, &from.source) {
             // Kept under one document only: the new record goes again.
             let _ = self.remove_locked(&to.document, &to.source);
@@ -1335,23 +1485,20 @@ impl Store {
                     Next::Kept(replaced) if !holds(replaced) => continue,
                     _ => (),
                 }
-                let prior = old
-                    .map(|(r, at)| -> Result<_> {
-                        let ctx = r.context(&at).map_err(named)?;
-                        let choices = r.choices(&at).map_err(named)?;
-                        Ok((r.key(), ctx, choices))
-                    })
+                let found = old
+                    .as_ref()
+                    .map(|(r, at)| r.found(at).map_err(named))
                     .transpose()?;
-                // What a kept record held, which it holds for the new entry.
-                let kept = prior.clone().filter(|_| matches!(next, Next::Kept(_)));
-                undo.push((key, prior));
+                undo.push((key, old));
                 match next {
                     Next::Acquired(value) => {
-                        self.set_locked(key, value, None)?;
+                        self.set_locked(key, value, None, |_| {})?;
                     }
                     Next::Kept(_) => {
-                        if let Some((_, context, choices)) = &kept {
-                            self.set_locked(key, context, Some(choices))?;
+                        // A changed entry can keep its context and choices. Grants belonged
+                        // to the entry used for sign-in and stay bound to that entry.
+                        if let Some(found) = found {
+                            self.set_locked(key, &found.context, Some(&found.choices), |_| {})?;
                         }
                     }
                     Next::Removed => {
@@ -1366,8 +1513,12 @@ impl Store {
             let mut recovered = true;
             for (key, prior) in undo.into_iter().rev() {
                 let result = match prior {
-                    Some((old, value, choices)) => self.set_locked(&old, &value, Some(&choices)),
-                    None => self.remove_locked(&key.document, &key.source),
+                    Some((record, at)) => at
+                        .path
+                        .try_exists()
+                        .map_err(failed(&self.dir, WRITE))
+                        .and_then(|exists| self.write_record(&record, at.backend, exists)),
+                    None => self.remove_locked(&key.document, &key.source).map(|_| ()),
                 };
                 recovered &= result.is_ok();
             }
@@ -1734,6 +1885,45 @@ mod records {
         ));
     }
 
+    #[test]
+    fn a_renewal_is_restored_on_failed_publication_and_removed_with_the_source() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let key = Key::new("https://document.example/doc", "api", "k", None)
+            .ok()
+            .unwrap();
+        let grant = serde_json::from_value(serde_json::json!({
+            "endpoint": "https://issuer.example/token",
+            "client_id": "fixture-client",
+            "refresh_token": "fixture-renewal"
+        }))
+        .unwrap();
+        let sign_ins = SignIns::from([("/access".into(), Some(grant))]);
+        store
+            .merge(
+                &key,
+                &context(r#"{"access":"first"}"#),
+                &[],
+                None,
+                &sign_ins,
+            )
+            .ok()
+            .flatten()
+            .unwrap();
+
+        let file = store.dir.join(record_id(&key.document, &key.source));
+        let before = fs::read(&file).unwrap();
+        let changes = [(key, Next::Removed)];
+        let failed = store.publish(&changes, || {
+            assert!(!file.exists());
+            Err(io::Error::other("fixture publication failure").into())
+        });
+        assert!(failed.is_err());
+        assert!(fs::read(&file).unwrap() == before);
+        assert!(store.publish(&changes, || Ok(())).ok().unwrap());
+        assert!(!file.exists());
+    }
+
     /// A record in the form ob wrote before records named their entry by a
     /// digest holds the entry's kind and data themselves. It matches no
     /// entry: no call uses it, a listing finds it stale, and storing context
@@ -1774,10 +1964,19 @@ mod records {
             Lookup::OtherEntry
         ));
         assert!(read(Some(data.view())).is_none());
-        let (listed, unlisted) = store.list(None, |k, _, _| k.same_entry(&key)).ok().unwrap();
+        let (listed, unlisted) = store
+            .list(None, |k, _, _, _| k.same_entry(&key))
+            .ok()
+            .unwrap();
         assert_eq!((listed, unlisted.len()), (vec![false], 0));
         let stored = store
-            .merge(&key, &context(r#"{"token":"u"}"#), &[], None)
+            .merge(
+                &key,
+                &context(r#"{"token":"u"}"#),
+                &[],
+                None,
+                &SignIns::new(),
+            )
             .ok()
             .flatten()
             .unwrap();
@@ -1791,13 +1990,25 @@ mod records {
             .ok()
             .unwrap();
         store
-            .merge(&new_key, &context(r#"{"token":"new"}"#), &[], None)
+            .merge(
+                &new_key,
+                &context(r#"{"token":"new"}"#),
+                &[],
+                None,
+                &SignIns::new(),
+            )
             .ok()
             .flatten()
             .unwrap();
         assert!(
             store
-                .merge(&key, &context(r#"{"token":"late"}"#), &[], None)
+                .merge(
+                    &key,
+                    &context(r#"{"token":"late"}"#),
+                    &[],
+                    None,
+                    &SignIns::new()
+                )
                 .ok()
                 .unwrap()
                 .is_none()

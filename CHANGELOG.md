@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- When you store a browser sign-in, ob keeps any refresh token from the HTTPS token endpoint in the credential record. On a challenge rejecting the stored access token, ob renews it once and retries the call. Context list shows when a renewal token is kept.
+
 - Invoke and preflight show the credential origins as an indented detail before the terminal context question and on the unmet challenge. When input ends at the question, the origins appear only before the question. Invoke also renders the redirected 401 and content negotiation facts as escaped details. Their JSON fields are in the kind diagnostic. An error carrying a delegate call omits the carrier's text-only facts along with its diagnostic.
 
 - OpenAPI calls and description reads name unremoved response codings and the codings ob removes. An HTTP 406 names the Accept and Accept-Encoding values the request sent. When a binding maps a redirected 406, text shows this note on its own line after the redirect.
