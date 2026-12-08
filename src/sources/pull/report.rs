@@ -2113,7 +2113,7 @@ fn warnings(
     let commands = SourceCommands::new(one(m, "obi"), &row.key);
     // What the pull left out, other than as a conflict, which is a row of
     // the report whose remedy is a next step; and what the additions lose.
-    // Count omissions that say the same thing and list the items they name.
+    // Count one cause once, retaining each item's own explanation.
     let mut omissions = Alike::default();
     for loss in latest(p).omitted().into_iter().flatten() {
         if loss.status() == OmittedStatus::Conflict {
@@ -2131,16 +2131,36 @@ fn warnings(
             .map(word)
             .or(explained.omission_label)
             .map(|label| text::visible(&label).into_owned());
-        omissions.add((loss.status().as_str(), rule, message), (loss, item));
+        let cause = (loss.status().as_str(), word(loss.reason_code()), rule);
+        omissions.add(cause, (loss, item, message));
     }
-    for ((status, rule, message), items) in omissions.0 {
-        notes.warn(match items.as_slice() {
-            [(loss, _)] => Warning::new(format!("{key}: {}", omitted(loss))),
-            _ => alike(
-                format!("{key}: {status} {} items{rule}: {message}", items.len()),
-                items.into_iter().filter_map(|(_, label)| label).collect(),
-            ),
-        });
+    for ((status, _, rule), items) in omissions.0 {
+        if let [(loss, _, _)] = items.as_slice() {
+            notes.warn(format!("{key}: {}", omitted(loss)));
+            continue;
+        }
+        let heading = format!("{key}: {status} {} items{rule}", items.len());
+        let message = &items[0].2;
+        if items.iter().all(|(_, _, other)| other == message) {
+            notes.warn(alike(
+                format!("{heading}: {message}"),
+                items
+                    .into_iter()
+                    .filter_map(|(_, label, _)| label)
+                    .collect(),
+            ));
+        } else {
+            notes.warn(alike(
+                heading,
+                items
+                    .into_iter()
+                    .map(|(_, label, message)| match label {
+                        Some(label) => format!("{label}: {message}"),
+                        None => message,
+                    })
+                    .collect(),
+            ));
+        }
     }
     if let Some(warning) = warning {
         notes.warn(Warning::from(warning).capped());

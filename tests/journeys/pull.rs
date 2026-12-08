@@ -6,6 +6,40 @@ use super::{
 use serde_json::{Value, json};
 
 #[test]
+fn exclusions_share_a_heading_and_keep_each_operations_reason() {
+    for (count, distinct) in [(11, true), (177, false)] {
+        let j = Journey::new("group omitted operations by cause", 0);
+        let mut paths = json!({});
+        for index in 0..count {
+            let reference = if distinct {
+                format!("resources/{index}.yaml")
+            } else {
+                "same.yaml".into()
+            };
+            paths[format!("/op{index}")] =
+                json!({"get":{"operationId":format!("op{index}"),"$ref":reference}});
+        }
+        let report = add(&j, &api("3.0.4", "https://example.test", paths));
+        let heading = format!("excluded {count} items under OA30-009");
+        assert_eq!(report.err.matches(&heading).count(), 1, "{}", report.err);
+        if distinct {
+            for index in 0..count {
+                let line = report
+                    .err
+                    .lines()
+                    .find(|line| line.contains(&format!("operations/op{index}:")))
+                    .unwrap();
+                assert!(line.contains(&format!("resources/{index}.yaml")), "{line}");
+            }
+        } else {
+            assert_eq!(report.err.matches("same.yaml").count(), 1);
+            report.says(&["and 167 more"]);
+        }
+        j.finish();
+    }
+}
+
+#[test]
 #[ignore = "requires a loopback socket to call the usable part of a description"]
 fn explain_exclusions() {
     let j = Journey::new("pull the usable part of a publisher's catalogue", 1);
