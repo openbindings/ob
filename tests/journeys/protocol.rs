@@ -94,7 +94,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             "needs different context",
         ),
         (
-            json!({"credentials":{"https://elsewhere.test":{"key":SECRET}}}),
+            json!({"credentials":{"https://elsewhere.test":{"key":SECRET},"https://another.test":{"key":SECRET},"https://unrelated.test":{"other":SECRET}}}),
             "credential-origin",
             "needs more context",
         ),
@@ -114,6 +114,18 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             );
             assert!(report["message"].as_str().unwrap().contains(lead));
             assert!(report["challenge"].get("reason").is_none());
+            if reason == "credential-origin" {
+                assert_eq!(
+                    report["diagnostic"]["credentialOrigins"],
+                    json!([{
+                        "scheme":"key","givenFor":["https://another.test","https://elsewhere.test"],"neededFor":host.url
+                    }])
+                );
+                assert!(!report["details"].to_string().contains("elsewhere.test"));
+                if !preflight {
+                    call(&j, "read", &["--context", "@other"], 3).says(&["credentials for key are given for https://another.test, https://elsewhere.test", "credentials apply to one origin"]);
+                }
+            }
         }
     }
     let expired = || {

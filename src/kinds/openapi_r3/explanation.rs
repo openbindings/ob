@@ -99,7 +99,12 @@ pub(super) fn explain<T: Transport>(
                         "rejected"
                     }
                 } else {
-                    challenge_reason(&challenge, hints.and_then(CallHints::context))
+                    challenge_reason(
+                        &challenge,
+                        hints.and_then(CallHints::context),
+                        &mask,
+                        &mut explanation,
+                    )
                 };
                 set_challenge_reason(&mut explanation, reason);
             }
@@ -142,10 +147,13 @@ pub(super) fn explain<T: Transport>(
         }
         CallEnd::Challenge(challenge) => {
             let mut explanation = Explanation::default();
-            set_challenge_reason(
+            let reason = challenge_reason(
+                challenge,
+                hints.and_then(CallHints::context),
+                &mask,
                 &mut explanation,
-                challenge_reason(challenge, hints.and_then(CallHints::context)),
             );
+            set_challenge_reason(&mut explanation, reason);
             explanation
         }
         CallEnd::Preflight(request, control) => {
@@ -219,6 +227,8 @@ fn set_challenge_reason(explanation: &mut Explanation, reason: &'static str) {
 fn challenge_reason(
     challenge: &openbindings_context::ContextChallenge,
     context: Option<&openbindings::JsonValue>,
+    mask: &MessageMask,
+    explanation: &mut Explanation,
 ) -> &'static str {
     use openbindings::JsonRef;
     use std::collections::BTreeSet;
@@ -288,31 +298,53 @@ fn challenge_reason(
         if missing.peek().is_none() {
             satisfied += 1;
         } else {
-            missing_schemes.extend(missing);
+            missing_schemes.extend(missing.map(|name| (origin, name)));
         }
     }
     if selected.is_some() && !offered {
         "security-not-offered"
     } else if satisfied > 1 {
         "security-choice"
-    } else if !missing_schemes.is_empty()
-        && credentials
-            .and_then(JsonRef::members)
-            .into_iter()
-            .flatten()
-            .any(|origin| {
-                origin.value.members().into_iter().flatten().any(|scheme| {
-                    scheme
-                        .name
-                        .as_str()
-                        .is_some_and(|name| missing_schemes.contains(name))
-                })
-            })
-    {
-        // A missing scheme was supplied, but outside the elected origin.
-        "credential-origin"
     } else {
-        "missing"
+        let mut lines = Vec::new();
+        let mut origins = Vec::new();
+        for (needed, scheme) in missing_schemes {
+            let given: BTreeSet<_> = credentials
+                .and_then(JsonRef::members)
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry.value.get(scheme).is_some())
+                .filter_map(|entry| entry.name.as_str())
+                .filter(|key| {
+                    *key != needed
+                        && url::Url::parse(key).is_ok_and(|u| {
+                            u.origin().is_tuple() && u.origin().ascii_serialization() == *key
+                        })
+                })
+                .map(|key| mask.words(key))
+                .collect();
+            if !given.is_empty() {
+                let needed = mask.words(needed);
+                let scheme = mask.words(scheme);
+                lines.push(format!(
+                    "credentials for {scheme} are given for {}. This request needs {needed}",
+                    given.iter().cloned().collect::<Vec<_>>().join(", ")
+                ));
+                origins.push(json!({"scheme":scheme, "givenFor":given, "neededFor":needed}));
+            }
+        }
+        if lines.is_empty() {
+            return "missing";
+        }
+        explanation.hints.push(format!(
+            "{}, and credentials apply to one origin",
+            lines.join(". ")
+        ));
+        explanation
+            .diagnostic
+            .get_or_insert_with(Map::new)
+            .insert("credentialOrigins".into(), origins.into());
+        "credential-origin"
     }
 }
 
