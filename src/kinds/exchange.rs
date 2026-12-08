@@ -326,22 +326,6 @@ pub struct Hop {
 }
 
 impl Hop {
-    /// The companion's fixed failure labels. Other host details can contain echoed values.
-    pub(super) fn failure_reason(&self) -> Option<&'static str> {
-        match self.failure.as_deref() {
-            Some("request dispatch failed") => Some("request-dispatch-failed"),
-            Some("connection closed before a response was received") => Some("connection-closed"),
-            Some("DNS resolution failed") => Some("dns-resolution"),
-            Some("connection refused") => Some("connection-refused"),
-            Some("TLS establishment failed") => Some("tls-establishment"),
-            Some(CONNECT_FAILED) => Some("connection-or-tls"),
-            Some("request deadline exceeded") => Some("request-deadline"),
-            Some("response body deadline exceeded") => Some("response-body-deadline"),
-            Some("response body delivery failed") => Some("response-body-delivery"),
-            _ => None,
-        }
-    }
-
     /// Whether no connection to its origin could be made, TLS included: the
     /// service may be elsewhere.
     pub fn unconnected(&self) -> bool {

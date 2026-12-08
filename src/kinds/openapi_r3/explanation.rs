@@ -1,5 +1,5 @@
 use super::{qualified, response::RedirectLocation};
-use crate::kinds::{CONTENT_SHOWN, exchange::MessageMask};
+use crate::kinds::{CONNECT_FAILED, CONTENT_SHOWN, Hop, exchange::MessageMask};
 use crate::kinds::{CallEnd, CallHints, Content, Exchange, Explanation, Response};
 use openbindings_openapi::{
     Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, Transport, diagnostics::Code,
@@ -370,6 +370,24 @@ fn challenge_reason(
     }
 }
 
+impl Hop {
+    /// The companion's fixed failure labels. Other host details can contain echoed values.
+    pub(in crate::kinds) fn failure_reason(&self) -> Option<&'static str> {
+        match self.failure.as_deref() {
+            Some("request dispatch failed") => Some("request-dispatch-failed"),
+            Some("connection closed before a response was received") => Some("connection-closed"),
+            Some("DNS resolution failed") => Some("dns-resolution"),
+            Some("connection refused") => Some("connection-refused"),
+            Some("TLS establishment failed") => Some("tls-establishment"),
+            Some(CONNECT_FAILED) => Some("connection-or-tls"),
+            Some("request deadline exceeded") => Some("request-deadline"),
+            Some("response body deadline exceeded") => Some("response-body-deadline"),
+            Some("response body delivery failed") => Some("response-body-delivery"),
+            _ => None,
+        }
+    }
+}
+
 fn transport_hint(
     exchange: &Exchange,
     hints: Option<&dyn CallHints>,
@@ -662,7 +680,7 @@ fn describe(
         let reason = exchange
             .hops
             .last()
-            .and_then(|hop| hop.failure_reason())
+            .and_then(Hop::failure_reason)
             .or(exchange.stop_reason);
         if let Some(reason) = reason {
             client["reason"] = reason.into();
@@ -749,7 +767,7 @@ pub fn embedding_hint(location: &str, add: impl FnOnce(&str) -> String) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kinds::{Bound, Hop};
+    use crate::kinds::Bound;
     use std::time::Duration;
 
     #[tokio::test]
