@@ -981,7 +981,28 @@ fn exchange_failures() {
             .field("Content-Type", JSON)
             .field("Content-Encoding", "br"),
     );
-    call(&j, "read", &[], 1).says(&["status 200", "openbindings.openapi.response"]);
+    call(&j, "read", &[], 1).says(&[
+        "status 200",
+        "openbindings.openapi.response",
+        "response Content-Encoding: br. ob removes gzip and x-gzip",
+    ]);
+    for args in [&[][..], &["-Fjson"][..]] {
+        host.expect(
+            Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
+            Reply::new(406, ""),
+        );
+        let result = call(&j, "read", args, 1);
+        if args.is_empty() {
+            result
+                .says(&["request sent Accept: application/json, Accept-Encoding: gzip, identity"]);
+        } else {
+            let report: serde_json::Value =
+                serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+            assert_eq!(report["diagnostic"]["sentAccept"], JSON);
+            assert_eq!(report["diagnostic"]["sentAcceptEncoding"], "gzip, identity");
+            assert!(!report["details"].to_string().contains("Accept-Encoding"));
+        }
+    }
     host.expect(
         Wire::new("GET", "/read", JSON),
         Reply::new(200, "<p>clay</p>").field("Content-Type", "text/html"),
@@ -1617,7 +1638,37 @@ fn gzip_descriptions_are_bounded() {
         call(&j, "read", &[], 1).says(&["status 401", "openbindings.openapi.status"]);
     }
     host.expect(read(), reply("gzip", b"invalid gzip".to_vec()));
-    call(&j, "read", &[], 1).says(&["status 200", "openbindings.openapi.response"]);
+    let corrupt = call(&j, "read", &["-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(corrupt.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["diagnostic"]["contentEncoding"], "gzip");
+    assert_eq!(error["diagnostic"]["status"], 200);
+    assert_eq!(error["code"], "openbindings.openapi.response");
+    assert!(!error["details"].to_string().contains("Content-Encoding"));
+    for (response, line) in [
+        (
+            Reply::new(406, ""),
+            "request sent Accept: */*, Accept-Encoding: gzip, identity",
+        ),
+        (
+            reply("gzip, br", vec![1]),
+            "response Content-Encoding: gzip, br. ob removes gzip and x-gzip",
+        ),
+    ] {
+        host.expect(description_request("/negotiation"), response);
+        j.run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "broken",
+                "--from",
+                &format!("{}/negotiation", host.url),
+            ],
+            2,
+        )
+        .says(&[line]);
+    }
     compressed.pop();
     large.push(b' ');
     host.expect(read(), reply("gzip", gzip(&large)));

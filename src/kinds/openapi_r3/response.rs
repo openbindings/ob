@@ -13,6 +13,8 @@ pub(in crate::kinds) struct ResponseFacts {
     pub(super) media_type: Option<String>,
     pub(super) unauthorized: Option<Unauthorized>,
     pub(super) authenticate: Vec<String>,
+    pub(super) sent_accept: Option<(String, String)>,
+    pub(super) unremoved_coding: Option<String>,
     pub(super) prompt_hints: Vec<String>,
     pub(super) repeat_hint: &'static str,
     pub(super) redirect_location: Option<RedirectLocation>,
@@ -53,7 +55,51 @@ pub fn observe_openapi_response(
         .and_then(|h| std::str::from_utf8(h.value()).ok())
         .map(|media| Exchange::field_display()(media));
     let shown = Exchange::field_display_with_limit(CONTENT_SHOWN);
+    let values = |name: &'static str| {
+        outcome
+            .headers()
+            .into_iter()
+            .flatten()
+            .filter(move |h| h.name().eq_ignore_ascii_case(name))
+            .map(|h| h.value())
+    };
+    let sent_accept = (outcome.status() == Some(406)).then(|| {
+        // The companion preserves prepared fields. It supplies Accept-Encoding
+        // when missing, and the underlying HTTP client defaults Accept to */*.
+        let sent = |name: &str, fallback: &str| {
+            let values: Vec<_> = request
+                .headers()
+                .iter()
+                .filter(|h| h.name().eq_ignore_ascii_case(name))
+                .map(|h| String::from_utf8_lossy(h.value()))
+                .collect();
+            if values.is_empty() {
+                shown(fallback)
+            } else {
+                shown(&values.join(", "))
+            }
+        };
+        (
+            sent("accept", super::negotiation::DEFAULT_ACCEPT),
+            sent("accept-encoding", super::negotiation::ACCEPT),
+        )
+    });
+    let unremoved_coding = (outcome.provenance()
+        == Some(dynamic_openapi_client::transport::Provenance::Wire)
+        && outcome.body_state() == Some(BodyState::Complete)
+        && outcome.raw().is_some_and(|body| !body.is_empty())
+        && super::negotiation::gzip_layers(values("content-encoding")) != Some(0))
+    .then(|| {
+        shown(
+            &values("content-encoding")
+                .map(String::from_utf8_lossy)
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
+    });
     Exchange::set_response(ResponseFacts {
+        sent_accept,
+        unremoved_coding,
         prompt_hints,
         authenticate: authenticate(outcome)
             .map(|value| shown(&String::from_utf8_lossy(value)))

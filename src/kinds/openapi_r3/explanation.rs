@@ -120,6 +120,7 @@ pub(super) fn explain<T: Transport>(
                 explanation.details.extend(explanation.note.clone());
             }
             explain_scope(&mut explanation, &exchange, error.is_none());
+            explain_negotiation(&mut explanation, &exchange, error.is_none());
             if error.is_some() {
                 explain_redirected_401(&mut explanation, &exchange);
                 explain_authentication(&mut explanation, &exchange);
@@ -410,6 +411,45 @@ fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) 
     }
     if explanation.rejected.is_none() {
         explanation.details.splice(0..0, exchange.said());
+    }
+}
+
+fn explain_negotiation(explanation: &mut Explanation, exchange: &Exchange, success: bool) {
+    let facts = Exchange::response_facts();
+    if facts.sent_accept.is_none() && facts.unremoved_coding.is_none() {
+        return;
+    }
+    let fields = if success {
+        &mut explanation.success_note
+    } else {
+        &mut explanation.diagnostic
+    }
+    .get_or_insert_with(|| exchange_fields(exchange));
+    let mut lines = Vec::new();
+    if let Some((accept, encoding)) = facts.sent_accept {
+        lines.push(super::negotiation::sent_accept(
+            Some(&accept),
+            Some(&encoding),
+        ));
+        fields.insert("sentAccept".into(), accept.into());
+        fields.insert("sentAcceptEncoding".into(), encoding.into());
+    }
+    if let Some(encoding) = facts.unremoved_coding {
+        lines.push(super::negotiation::unremoved(&encoding));
+        fields.insert("contentEncoding".into(), encoding.into());
+    }
+    if success {
+        explanation.note = Some(
+            explanation
+                .note
+                .take()
+                .into_iter()
+                .chain(lines)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    } else {
+        explanation.hints.extend(lines);
     }
 }
 

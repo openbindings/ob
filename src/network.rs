@@ -290,7 +290,7 @@ pub(crate) fn unanswered(place: &str, limit: Duration) -> String {
 /// tells an unreadable <obi> from them by the code.
 impl From<Failure> for obi::Problem {
     fn from(failure: Failure) -> Self {
-        let problem = match failure.reason {
+        let mut problem = match failure.reason {
             Reason::Gated { status, place, .. } => match failure.purpose {
                 Purpose::Document => obi::gated(&place, status),
                 Purpose::Schema => obi::gated_with_hint(&place, status, SCHEMA_SIGN_IN.to_owned()),
@@ -308,6 +308,14 @@ impl From<Failure> for obi::Problem {
             Reason::TimedOut => obi::unread(Unread::Deadline, failure.status, failure.message),
             Reason::Other(why) => obi::unread(why, failure.status, failure.message),
         };
+        if let Purpose::Description(policy) = failure.purpose
+            && failure.status == Some(406)
+        {
+            problem.details.push(coding::sent_accept(
+                policy.accept.or(Some(coding::DEFAULT_ACCEPT)),
+                Some(coding::ACCEPT),
+            ));
+        }
         match failure.purpose {
             Purpose::Document => problem,
             Purpose::Schema | Purpose::Description(_) => obi::Problem {
@@ -670,7 +678,18 @@ where
             .find(|h| h.name.eq_ignore_ascii_case("content-length"))
             .and_then(|h| std::str::from_utf8(&h.value).ok()?.trim().parse().ok());
         let place = hops.borrow().place();
-        let decode_error = |message| {
+        let decode_error = |message: &str| {
+            let codings = response
+                .headers
+                .iter()
+                .filter(|h| h.name.eq_ignore_ascii_case("content-encoding"))
+                .map(|h| String::from_utf8_lossy(&h.value))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let message = format!(
+                "{message}. {}",
+                coding::unremoved(&crate::text::visible(&codings))
+            );
             unreadable(
                 &place,
                 purpose,

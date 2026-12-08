@@ -3,6 +3,8 @@ mod description;
 mod explanation;
 mod findings;
 mod input;
+#[path = "../network/negotiation.rs"]
+mod negotiation;
 mod response;
 pub(super) use response::ResponseFacts;
 pub use response::observe_openapi_response;

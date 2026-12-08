@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- OpenAPI calls and description reads name unremoved response codings and the codings ob removes. An HTTP 406 names the Accept and Accept-Encoding values the request sent.
+
 - A final 401 after a credentialed request redirects to another origin reports that the final request carried no credential.
 
 - A missing OpenAPI credential supplied for another origin names the scheme, its configured origins and the origin the request needs.
