@@ -14,7 +14,7 @@ fn a_response_over_the_value_limit_offers_a_smaller_response() {
     add(&j, &api("3.1.2", &host.url, json!({"/read":{"get":output("read",JSON,json!({}))}})));
     let body = format!("[{}0]", "0,".repeat(999_999));
     for flags in [&[][..], &["-Fjson"][..]] {
-        host.expect(Wire::new("GET", "/read", JSON), Reply::new(200, &body).field("Content-Type", JSON));
+        host.expect(Wire::new("GET", "/read", JSON), Reply::new(200, body.as_bytes()).field("Content-Type", JSON));
         let failure = call(&j, "read", flags, 1);
         failure.says(&["ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."]);
         assert!(!failure.err.contains("limit: limits.nodes"));
