@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- An unknown operation name can suggest keys and aliases that start with it when no near spelling matches.
+
 - Invocation help explains when a failed call may have taken effect.
 
 - `ob source pull --keep=schemas/<key>` keeps an adapted named schema against a specific source's proposal.
