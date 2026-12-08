@@ -212,7 +212,7 @@ fn record_request(
     prompt_hints: Vec<String>,
 ) {
     Exchange::record_request(hop, masked);
-    crate::kinds::observe_openapi_response(request, outcome, prompt_hints);
+    Exchange::observe_native_openapi_response(request, outcome, prompt_hints);
 }
 
 fn masked_request(method: &str, path: &str) -> MaskedRequest {

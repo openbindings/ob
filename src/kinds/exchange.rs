@@ -122,7 +122,7 @@ struct Record {
     /// from ([Carried::context]). Never part of the [Exchange] ob reads.
     held: RefCell<Option<JsonValue>>,
     unconfigured_source: RefCell<Option<UnconfiguredSource>>,
-    credential_location: Cell<&'static str>,
+    credential_location: Cell<Option<&'static str>>,
     /// What the call's requests carried as credentials beyond what the
     /// context held, such as a header's whole value. Never part of the
     /// [Exchange] ob reads.
@@ -184,7 +184,7 @@ impl MessageMask {
         let mut values = Vec::new();
         let mut sent = Vec::new();
         let _ = CURRENT.try_with(|record| {
-            values = record.credentials(Some(record.credential_location.get()));
+            values = record.credentials(record.credential_location.get());
             sent = record
                 .sent
                 .borrow()
@@ -420,7 +420,7 @@ pub struct Response<'a> {
     /// The canonical origin of the request it answered.
     pub origin: &'a str,
     pub status: u16,
-    pub reason: Option<Shown>,
+    pub reason: Option<&'a str>,
     /// Its `Retry-After` field value, when it has one.
     pub retry_after: Option<&'a str>,
     /// Its content, when it has some the kind could give.
@@ -504,7 +504,7 @@ impl Exchange {
     pub fn hold(context: Option<JsonValue>, credential_location: &'static str) {
         let _ = CURRENT.try_with(|record| {
             *record.held.borrow_mut() = context;
-            record.credential_location.set(credential_location);
+            record.credential_location.set(Some(credential_location));
         });
     }
 
@@ -545,7 +545,9 @@ impl Exchange {
                 Diagnosed {
                     origin: response.origin.to_owned(),
                     status: response.status,
-                    reason: response.reason,
+                    reason: response
+                        .reason
+                        .and_then(|reason| shown(reason.as_bytes(), CONTENT_SHOWN)),
                     retry_after: (response.retry_after)
                         .and_then(|value| shown(value.as_bytes(), FIELD_SHOWN)),
                     content: response.content.map(|content| {
@@ -642,7 +644,9 @@ impl Exchange {
 
     pub(super) fn field_display_with_limit(bound: usize) -> impl Fn(&str) -> String {
         let forms = CURRENT
-            .try_with(|record| record.mask_forms(Some(record.credential_location.get())))
+            .try_with(|record| {
+                record.mask_forms(Some(record.credential_location.get().unwrap_or("")))
+            })
             .unwrap_or_default();
         move |field| {
             Shown::of(field.as_bytes(), &forms, bound)
@@ -757,7 +761,8 @@ impl Exchange {
     fn redirect_source(&self, final_origin: &str) -> Option<String> {
         let first = &self.hops.first()?.origin;
         (first != final_origin).then(|| {
-            let show = Self::field_display_with_limit(usize::MAX);
+            let mask = MessageMask::for_call(None);
+            let show = |text: &str| mask.show(text, None, usize::MAX).text;
             format!(
                 " from {}, where a redirect from {} led",
                 show(final_origin),
@@ -806,7 +811,8 @@ impl Exchange {
     /// follows its status.
     pub fn said(&self) -> Option<String> {
         let last = self.hops.last()?;
-        let show = Self::field_display_with_limit(usize::MAX);
+        let mask = MessageMask::for_call(None);
+        let show = |text: &str| mask.show(text, None, usize::MAX).text;
         let origin = show(&last.origin);
         let through = match &last.proxy {
             Some(proxy) if last.unconnected() => format!(" through the proxy {}", show(proxy)),
@@ -815,7 +821,6 @@ impl Exchange {
         let with_failure = |said: String| match (last.bound, &last.failure) {
             (Some(bound), _) => format!("{said}: {}", bound.words(last.status.is_some())),
             (None, Some(failure)) => {
-                let mask = MessageMask::for_call(None);
                 let spans = self.stop_reason.map(|_| [].as_slice());
                 let failure = mask.show(failure, spans, CONTENT_SHOWN).line();
                 format!("{said}: {failure}")

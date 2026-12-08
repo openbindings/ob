@@ -39,11 +39,22 @@ pub(super) struct Unauthorized {
     pub(super) invalid_token: bool,
 }
 
-pub fn observe_openapi_response(
-    request: &PreparedRequest,
-    outcome: &Outcome,
-    prompt_hints: Vec<String>,
-) {
+pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
+    observe(request, outcome, None);
+}
+
+impl Exchange {
+    /// The native companion's defaults are known, as is any failed resend prompt.
+    pub fn observe_native_openapi_response(
+        request: &PreparedRequest,
+        outcome: &Outcome,
+        prompt_hints: Vec<String>,
+    ) {
+        observe(request, outcome, Some(prompt_hints));
+    }
+}
+
+fn observe(request: &PreparedRequest, outcome: &Outcome, native_hints: Option<Vec<String>>) {
     let mut types = outcome
         .headers()
         .into_iter()
@@ -63,7 +74,7 @@ pub fn observe_openapi_response(
             .filter(move |h| h.name().eq_ignore_ascii_case(name))
             .map(|h| h.value())
     };
-    let sent_accept = (outcome.status() == Some(406)).then(|| {
+    let sent_accept = (native_hints.is_some() && outcome.status() == Some(406)).then(|| {
         // The companion preserves prepared fields. It supplies Accept-Encoding
         // when missing, and the underlying HTTP client defaults Accept to */*.
         let sent = |name: &str, fallback: &str| {
@@ -100,7 +111,7 @@ pub fn observe_openapi_response(
     Exchange::set_response(ResponseFacts {
         sent_accept,
         unremoved_coding,
-        prompt_hints,
+        prompt_hints: native_hints.unwrap_or_default(),
         authenticate: authenticate(outcome)
             .map(|value| shown(&String::from_utf8_lossy(value)))
             .collect(),

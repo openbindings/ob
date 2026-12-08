@@ -49,13 +49,16 @@ pub(super) fn explain<T: Transport>(
                 exchange.diagnosed = Exchange::masked_response(Response {
                     origin: response.origin(),
                     status: response.status(),
-                    reason: diagnostic.map(|d| masked_reason(d, &mask, CONTENT_SHOWN)),
+                    reason: None,
                     retry_after: response.retry_after(),
                     content: response.content(),
                     proxy,
                     credentials: Some("/credentials"),
                 })
-                .map(Box::new);
+                .map(|mut response| {
+                    response.reason = diagnostic.map(|d| masked_reason(d, &mask, CONTENT_SHOWN));
+                    Box::new(response)
+                });
             }
             let unmapped = error.is_some_and(|e| e.code() == "openbindings.openapi.status");
             let mut explanation = exchange.explanation(error, unmapped, hints);
