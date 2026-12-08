@@ -578,6 +578,12 @@ fn repeat_advice_follows_the_request_method() {
             }
         }
     }
+    let help = j.run(&["help", "invoking"], 0);
+    assert!(help.out.contains("mayHaveTakenEffect stays true while any attempt could have made a change"));
+    host.expect(Wire::new("POST", "/post", "*/*"), Reply::new(403, ""));
+    let refused = call(&j, "post", &["-Fjson"], 1);
+    let report: serde_json::Value = serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["mayHaveTakenEffect"], true);
     for (reply, args) in [
         (Reply::new(200, "x").advertised_length(12), vec!["-Fjson"]),
         (

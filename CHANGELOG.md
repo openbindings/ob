@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Invocation help explains when a failed call may have taken effect.
+
 - `ob source pull --keep=schemas/<key>` keeps an adapted named schema against a specific source's proposal.
 - `ob source add --replace --check` exits 1 when the source would change. Use `-q` for the exit status alone.
 
