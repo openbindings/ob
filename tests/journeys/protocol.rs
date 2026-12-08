@@ -1726,6 +1726,30 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         r#"so add "null" to the type at /properties/count in schema Reading and keep the change:"#,
         "--keep=schemas/Reading",
     ]);
+    doc["schemas"]["Reading"]["required"] = json!(["title"]);
+    j.file(DOC, doc.to_string());
+    start.expect(
+        Wire::new("GET", "/read", JSON),
+        json_reply(&json!({"count":null})),
+    );
+    let mixed = call(&j, "read", &[], 1);
+    mixed.says(&[
+        r#"required: "title" is missing"#,
+        "at /count",
+        "so edit schema Reading and keep the change.",
+        "--keep=schemas/Reading",
+    ]);
+    doc["schemas"]["Unit"] = json!({"type":"string"});
+    doc["schemas"]["Reading"]["properties"]["unit"] = json!({"$ref":"#/schemas/Unit"});
+    j.file(DOC, doc.to_string());
+    start.expect(
+        Wire::new("GET", "/read", JSON),
+        json_reply(&json!({"count":null,"unit":null})),
+    );
+    call(&j, "read", &[], 1).says(&[
+        r#"so add "null" to the type at / in schema Unit and edit schema Reading"#,
+        "--keep=schemas/Reading --keep=schemas/Unit",
+    ]);
     doc["operations"]["read"]["output"] = json!({"type":"integer"});
     j.file(DOC, doc.to_string());
     start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(null)));

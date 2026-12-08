@@ -2681,6 +2681,11 @@ struct Advice<'a> {
     initial_context: Option<&'a Context>,
 }
 
+/// The primary problems grouped by output schema. A missing pointer means
+/// at least one problem in that schema needs an edit other than admitting null.
+type OutputSchemaEdits =
+    std::collections::BTreeMap<Option<String>, std::collections::BTreeSet<Option<String>>>;
+
 impl Advice<'_> {
     fn pull_command(&self) -> String {
         let doc = self.call.opts.doc;
@@ -2715,7 +2720,7 @@ impl Advice<'_> {
 
     fn withheld_output(
         &self,
-        schemas: &std::collections::BTreeMap<Option<String>, std::collections::BTreeSet<String>>,
+        schemas: &OutputSchemaEdits,
         keep_context: bool,
     ) -> kinds::Explanation {
         let mut why = self.call.provider.explain(
@@ -2738,10 +2743,10 @@ impl Advice<'_> {
                     || "the operation's output".into(),
                     |k| format!("schema {}", text::visible(k)),
                 );
-                if paths.is_empty() {
+                if paths.contains(&None) {
                     targets.push(target);
                 } else {
-                    for path in paths {
+                    for path in paths.iter().flatten() {
                         edits.push(format!(
                             "add \"null\" to the type at {} in {target}",
                             text::visible(path)
@@ -3248,19 +3253,19 @@ fn invalid_value(
             .call
             .explain_input_omissions(&mut outcome, &CancellationToken::new());
     }
-    let mut schemas = std::collections::BTreeMap::new();
+    let mut schemas = OutputSchemaEdits::new();
     if failure.direction() == Direction::Output
         && let crate::values::Outcome::Fails { problems, .. } = &outcome
     {
         for problem in problems.iter().filter(|p| !p.secondary) {
-            let paths = schemas
+            schemas
                 .entry(problem.output_schema.clone())
-                .or_insert_with(std::collections::BTreeSet::new);
-            paths.extend(problem.null_type_at.iter().cloned());
+                .or_default()
+                .insert(problem.null_type_at.clone());
         }
     }
     if schemas.is_empty() {
-        schemas.entry(None).or_default();
+        schemas.entry(None).or_default().insert(None);
     }
     let mut details = input::details(outcome, &mut error.report);
     match failure.direction() {

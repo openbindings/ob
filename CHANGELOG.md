@@ -28,7 +28,7 @@ and is not kept.
 
 - After a writing pull, a shared context challenge gives the source-wide command once. A choice that can be stored per operation also gives the first operation as an example.
 
-- When an output schema rejects null under type, invoke gives the type’s location and the edit that admits null.
+- When every reported problem the hint covers in an output schema is a type rejecting null, invoke gives each type's location and the edit that admits null. When the schema also needs another edit, the hint names the schema to edit.
 
 - Invoke offers other callable bindings when the connection closed before a response, no output was emitted and the call could not have taken effect.
 
