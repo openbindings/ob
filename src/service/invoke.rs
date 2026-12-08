@@ -2649,7 +2649,7 @@ impl Advice<'_> {
 
     fn withheld_output(
         &self,
-        schemas: &std::collections::BTreeSet<Option<String>>,
+        schemas: &std::collections::BTreeMap<Option<String>, std::collections::BTreeSet<String>>,
         keep_context: bool,
     ) -> kinds::Explanation {
         let mut why = self.call.provider.explain(
@@ -2662,19 +2662,28 @@ impl Advice<'_> {
         if let Some(compare) = why.compare_source.take() {
             let pull = self.pull_command();
             let options: Vec<_> = schemas
-                .iter()
+                .keys()
                 .map(|s| self.keep_option(s.as_deref()))
                 .collect();
-            let edits: Vec<_> = schemas
-                .iter()
-                .map(|s| match s {
-                    Some(key) => format!("schema {}", text::visible(key)),
-                    None => "the operation's output".into(),
-                })
-                .collect();
-            let target = text::series(&edits, "and");
+            let mut targets = Vec::new();
+            let mut edits = Vec::new();
+            for (key, paths) in schemas {
+                let target = key.as_ref().map_or_else(|| "the operation's output".into(), |k| format!("schema {}", text::visible(k)));
+                if paths.is_empty() {
+                    targets.push(target);
+                } else {
+                    for path in paths {
+                        edits.push(format!("add \"null\" to the type at {} in {target}", text::visible(path)));
+                    }
+                }
+            }
+            let end = if edits.is_empty() { "." } else { ":" };
+            if !targets.is_empty() {
+                edits.push(format!("edit {}", text::series(&targets, "and")));
+            }
+            let edit = text::series(&edits, "and");
             why.hints.push(format!(
-                "First compare the operation with the embedded description.\n    {pull} --check\n  {compare}\n  If neither changed, the publisher's description may be wrong, so edit {target} and keep the change.\n    {pull} {}",
+                "First compare the operation with the embedded description.\n    {pull} --check\n  {compare}\n  If neither changed, the publisher's description may be wrong, so {edit} and keep the change{end}\n    {pull} {}",
                 options.join(" ")
             ));
         }
@@ -3167,19 +3176,17 @@ fn invalid_value(
             .call
             .explain_input_omissions(&mut outcome, &CancellationToken::new());
     }
-    let mut schemas = std::collections::BTreeSet::new();
+    let mut schemas = std::collections::BTreeMap::new();
     if failure.direction() == Direction::Output
         && let crate::values::Outcome::Fails { problems, .. } = &outcome
     {
-        schemas.extend(
-            problems
-                .iter()
-                .filter(|p| !p.secondary)
-                .map(|p| p.output_schema.clone()),
-        );
+        for problem in problems.iter().filter(|p| !p.secondary) {
+            let paths = schemas.entry(problem.output_schema.clone()).or_insert_with(std::collections::BTreeSet::new);
+            paths.extend(problem.null_type_at.iter().cloned());
+        }
     }
     if schemas.is_empty() {
-        schemas.insert(None);
+        schemas.entry(None).or_default();
     }
     let mut details = input::details(outcome, &mut error.report);
     match failure.direction() {

@@ -1680,6 +1680,10 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     let named = call(&j, "read", &[], 1);
     named.says(&["at /count", "edit schema Reading", "--keep=schemas/Reading"]);
     assert!(!named.err.contains("--keep=bindings/"));
+    start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!({"count":null})));
+    let nullable = call(&j, "read", &[], 1);
+    nullable.says(&[r#"so add "null" to the type at /properties/count in schema Reading and keep the change:"#,
+        "--keep=schemas/Reading"]);
     j.file(DOC, original.to_string());
     let offline = report
         .err

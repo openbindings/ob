@@ -348,6 +348,8 @@ pub(crate) struct Problem {
     pub(crate) forbidden_member: Option<String>,
     /// The named schema containing the failed output keyword.
     pub(crate) output_schema: Option<String>,
+    /// The schema-relative pointer to a type that rejected an actual null output.
+    pub(crate) null_type_at: Option<String>,
     pub(crate) message: String,
     /// The one scalar type the schema takes for the whole value, when the
     /// evaluator reports that type problem at the root of an object.
@@ -508,6 +510,9 @@ pub(crate) fn judged_with(
                         .iter()
                         .find(|step| !step.decided)
                         .map_or(*p, |step| step.applicator);
+                    let schema = (view == ProblemView::InvokeOutput && target.schema.retrieval_uri.is_none())
+                        .then(|| target.schema.pointer.as_str()?.strip_prefix("/schemas/"))
+                        .flatten();
                     let mut worded = match value.filter(|_| view != ProblemView::InvokeOutput) {
                         Some(value) => problem(p, value, document),
                         None => Problem {
@@ -516,19 +521,19 @@ pub(crate) fn judged_with(
                             code: p.code.clone(),
                             keyword: keyword(p).to_owned(),
                             forbidden_member: None,
-                            output_schema: if view == ProblemView::InvokeOutput
-                                && target.schema.retrieval_uri.is_none()
-                            {
-                                target
-                                    .schema
-                                    .pointer
-                                    .as_str()
-                                    .and_then(|p| p.strip_prefix("/schemas/"))
-                                    .and_then(|s| s.split('/').next())
-                                    .map(|name| name.replace("~1", "/").replace("~0", "~"))
-                            } else {
-                                None
-                            },
+                            output_schema: schema.and_then(|s| s.split('/').next())
+                                .map(|name| name.replace("~1", "/").replace("~0", "~")),
+                            null_type_at: schema.and_then(|s| {
+                                if !std::ptr::eq(target, *p) || p.code != "type" || value?.at_pointer(&p.instance)?.kind() != JsonKind::Null {
+                                    return None;
+                                }
+                                let (_, at) = s.split_once('/')?;
+                                if at == "type" {
+                                    Some("/".into())
+                                } else {
+                                    Some(format!("/{}", at.strip_suffix("/type")?))
+                                }
+                            }),
                             message: if view == ProblemView::InvokeOutput
                                 && value.is_some()
                                 && matches!(p.code.as_str(), "enum" | "type" | "const")
@@ -851,6 +856,7 @@ fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocum
             .map(|at| Place::new(value.original_source(), &at)),
         code: problem.code.clone(),
         output_schema: None,
+        null_type_at: None,
         forbidden_member: (problem.code == "not")
             .then(|| {
                 let rule = operand(problem, schemas(problem, document))?;
