@@ -152,23 +152,31 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         if preflight {
             args.push("--preflight");
         }
-        let cancelled = j.terminal(&args, &[("key (not echoed):", "<Ctrl-C>")], 130);
-        let (before, after) = cancelled.err.split_once("key (not echoed):").unwrap();
         let line = format!(
             "  credentials for key are given for https://another.test, https://elsewhere.test. This request needs {}, and credentials apply to one origin",
             host.url
         );
-        assert_eq!(
-            before.lines().filter(|&s| s == line).count(),
-            1,
-            "{}",
-            cancelled.err
-        );
-        assert!(
-            after.contains("error: cancelled; nothing was sent"),
-            "{after}"
-        );
-        assert!(!after.contains("credentials for key"), "{after}");
+        for (key, code, message) in [
+            ("<Ctrl-C>", 130, "error: cancelled; nothing was sent"),
+            ("<Ctrl-D>", 3, "error: terminal input ended"),
+        ] {
+            let stopped = j.terminal(&args, &[("key (not echoed):", key)], code);
+            let (before, after) = stopped.err.split_once("key (not echoed):").unwrap();
+            assert_eq!(
+                before.lines().filter(|&s| s == line).count(),
+                1,
+                "{}",
+                stopped.err
+            );
+            assert!(after.contains(message), "{after}");
+            assert!(!after.contains("credentials for key"), "{after}");
+        }
+
+        let blanks = [("key (not echoed):", ""), ("key (not echoed):", "")];
+        let unmet = j.terminal(&args, &blanks, 3);
+        let (asking, error) = unmet.err.split_once("error: ").unwrap();
+        assert_eq!(asking.lines().filter(|&s| s == line).count(), 1, "{asking}");
+        assert_eq!(error.lines().filter(|&s| s == line).count(), 1, "{error}");
 
         args.push("-Fjson");
         let cancelled = j.terminal(&args, &[("key (not echoed):", "<Ctrl-C>")], 130);
@@ -176,6 +184,22 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
         assert_eq!(report["code"], "ERR_CANCELLED");
         assert_eq!(report["diagnostic"], json!({"kind":KIND31,"method":"GET"}));
+
+        let ended = j.terminal(&args, &[("key (not echoed):", "<Ctrl-D>")], 3);
+        let report: serde_json::Value =
+            serde_json::from_str(ended.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "ERR_REFUSED");
+        assert_eq!(report["message"], "terminal input ended");
+        assert!(report["diagnostic"].get("credentialOrigins").is_none());
+
+        let unmet = j.terminal(&args, &blanks, 3);
+        let report: serde_json::Value =
+            serde_json::from_str(unmet.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "CONTEXT_REQUIRED");
+        assert_eq!(
+            report["diagnostic"]["credentialOrigins"][0]["neededFor"],
+            host.url
+        );
     }
     let expired = || {
         Reply::new(401, format!("expired {SECRET}"))

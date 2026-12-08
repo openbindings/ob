@@ -885,6 +885,7 @@ async fn execute(
                             e.report.context_rejected = context.is_some();
                             e.report.challenge = Some(challenge.value().value().clone());
                             e.report.diagnostic = explanation.diagnostic;
+                            e.report.text_details.extend(explanation.text_details);
                             e.hints.extend(explanation.hints);
                             e.details.extend(
                                 explanation
@@ -1845,6 +1846,7 @@ impl Call<'_> {
                                     .map_err(|mut error| {
                                         if error.code == "CONTEXT_REQUIRED" {
                                             error.report.diagnostic = why.diagnostic;
+                                            error.report.text_details.extend(why.text_details);
                                             error.report.challenge =
                                                 Some(ch.value().value().clone());
                                         }
@@ -2102,23 +2104,6 @@ impl Call<'_> {
             ));
         }
     }
-    async fn acquire(
-        &self,
-        ch: &ContextChallenge,
-        context: Option<&Context>,
-        explanation: &kinds::Explanation,
-        held: &mut Held,
-    ) -> Result<Context> {
-        self.answer_challenge(ch, context, explanation, held)
-            .await
-            .map_err(|mut error| {
-                error
-                    .report
-                    .text_details
-                    .extend_from_slice(&explanation.text_details);
-                error
-            })
-    }
     /// Acquire what the challenge asks for: from what the call holds,
     /// `held`, when that answers it whole ([Call::unasked]), with or without
     /// a terminal; otherwise at a terminal, where ob asks only for what what
@@ -2129,7 +2114,7 @@ impl Call<'_> {
     /// ([context::merged]): each challenge asks only for what its binding
     /// lacks. The provider names any carried context to set aside.
     /// ob says why before asking for its replacement.
-    async fn answer_challenge(
+    async fn acquire(
         &self,
         ch: &ContextChallenge,
         context: Option<&Context>,
