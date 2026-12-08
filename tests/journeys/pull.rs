@@ -324,6 +324,308 @@ fn exclude_nonobject_form() {
 }
 
 #[test]
+fn an_applied_binding_drops_the_notice_for_its_old_map() {
+    let j = Journey::new("apply a moved stock binding", 0);
+    let spec = |path: &str, parameter: &str| {
+        let mut read = empty("getStock");
+        read["parameters"] =
+            json!([{"in":"path","name":parameter,"required":true,"schema":{"type":"string"}}]);
+        api("3.1.0", "https://example.org", json!({(path):{"get":read}}))
+    };
+    add(&j, &spec("/items/{id}", "id"));
+    let mut doc = j.obi();
+    doc["operations"]["getStock"]["input"]["properties"] = json!({"itemId":{"type":"string"}});
+    doc["operations"]["getStock"]["input"]["required"] = json!(["itemId"]);
+    doc["bindings"]["getStock.kiln"]["data"]["input"]["path"]["id"] = json!("itemId");
+    j.file(DOC, doc.to_string());
+    j.file("service.json", spec("/products/{sku}", "sku").to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+        ],
+        0,
+    );
+    let notice = "member map leaves out the declared path";
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 1)
+        .says(&[notice]);
+    let applied = j.run(
+        &[
+            "source",
+            "pull",
+            DOC,
+            "kiln",
+            "--apply=bindings/getStock.kiln",
+        ],
+        0,
+    );
+    applied.says(&["applied", "bindings/getStock.kiln"]);
+    assert!(!applied.err.contains(notice), "{}", applied.err);
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
+    j.finish();
+}
+
+#[test]
+fn selective_add_lists_every_selected_binding_before_other_offers() {
+    let j = Journey::new("select late additions from a large source", 0);
+    let mut spec = api("3.0.3", "https://example.org", json!({}));
+    for i in 0..26 {
+        let key = format!("item{i:02}");
+        let schema = format!("Part{i:02}");
+        spec["components"]["schemas"][&schema] = json!({"type":"integer"});
+        let reference = json!({"$ref":format!("#/components/schemas/{schema}")});
+        spec["paths"][format!("/{key}")] = json!({"get":output(&key, JSON, reference)});
+    }
+    j.file("service.json", spec.to_string());
+    j.run(&["source", "add", DOC, "kiln", "--from", "service.json"], 0);
+    let keys: Vec<_> = (14..26).map(|i| format!("item{i:02}.kiln")).collect();
+    let mut args = vec!["source", "pull", DOC, "kiln"];
+    for key in &keys {
+        args.extend(["--add", key]);
+    }
+    for flags in [&["--dry-run"][..], &[]] {
+        let report = j.run(&[&args, flags].concat(), 0);
+        let (written, offers) = report.err.split_once("a pull would add").unwrap();
+        let (bindings, schemas) = written.split_once("schemas/Part14").unwrap();
+        for key in &keys {
+            assert!(bindings.contains(&format!("bindings/{key}")), "{bindings}");
+        }
+        assert!(schemas.contains("schemas/Part23 and 2 more; -F json lists them all"));
+        assert!(!schemas.contains("schemas/Part24"));
+        assert!(offers.contains("bindings/item09.kiln"));
+        assert!(!offers.contains("bindings/item10.kiln"));
+        assert!(offers.contains("and 4 more"));
+    }
+    for key in keys {
+        assert!(j.obi()["bindings"].get(&key).is_some());
+    }
+    assert_eq!(j.obi()["schemas"].as_object().unwrap().len(), 12);
+    j.finish();
+}
+
+fn bind_carrier_and_weather_alerts(j: &Journey) {
+    let zone = json!({"$ref":"#/components/schemas/Zone"});
+    for (source, shape, paths, binding) in [
+        (
+            "carrier",
+            "string",
+            json!({"/track":{"get":output("track", JSON, zone.clone())}}),
+            "track.carrier",
+        ),
+        (
+            "nws",
+            "integer",
+            json!({"/alerts":{"get":empty("getAlerts")},
+            "/zones":{"get":output("getZone", JSON, zone)}}),
+            "getAlerts.nws",
+        ),
+    ] {
+        let mut spec = api("3.1.0", "https://example.org", paths);
+        spec["components"]["schemas"]["Zone"] = json!({"type":shape});
+        j.file("service.json", spec.to_string());
+        j.run(&["source", "add", DOC, source, "--from", "service.json"], 0);
+        j.run(&["source", "pull", DOC, source, "--add", binding], 0);
+    }
+}
+
+#[test]
+fn a_carriers_zone_is_outside_the_weather_bindings() {
+    let j = Journey::new("bind alerts while keeping the carrier's Zone", 0);
+    bind_carrier_and_weather_alerts(&j);
+    let before = j.obi();
+    for sources in [&["nws"][..], &[]] {
+        let args = [&["source", "pull", DOC], sources, &["--check"]].concat();
+        let check = j.run(&args, 0);
+        check.says(&[
+            "stale schema outside what the document binds",
+            "1 conflict outside what the document binds",
+        ]);
+        assert!(!check.err.contains("--keep=schemas/"), "{}", check.err);
+        assert!(!check.err.contains("--apply"), "{}", check.err);
+        j.run(&[args, vec!["-q"]].concat(), 0);
+    }
+    assert_eq!(j.obi(), before);
+
+    for flags in [&["--dry-run"][..], &[]] {
+        let pull = ["source", "pull", DOC, "nws"];
+        let report = j.run(&[&pull[..], flags].concat(), 0);
+        report.says(&["schemas/Zone", "track.carrier"]);
+        assert!(
+            !report.err.contains("--apply=schemas/Zone"),
+            "{}",
+            report.err
+        );
+        let refused = j.run(&[&pull[..], flags, &["--add", "getZone.nws"]].concat(), 2);
+        assert!(
+            !refused.err.contains("--apply=schemas/Zone"),
+            "{}",
+            refused.err
+        );
+        assert_eq!(j.obi(), before);
+    }
+
+    // The same proposal fails once a weather binding's output reaches Zone.
+    let mut doc = before;
+    doc["operations"]["getZone"] = doc["operations"]["track"].clone();
+    doc["bindings"]["getZone.nws"] = json!({"operation":"getZone","source":"nws",
+        "data":{"path":"/zones","method":"get","input":{},"responseMedia":JSON}});
+    j.file(DOC, doc.to_string());
+    let bound = j.run(&["source", "pull", DOC, "nws", "--check"], 1);
+    bound.says(&[
+        "stale       schemas/Zone",
+        "--keep=schemas/Zone",
+        "--apply=schemas/Zone",
+    ]);
+    j.finish();
+}
+
+#[test]
+fn a_check_reports_the_keep_comparison_and_each_outside_entry() {
+    let j = Journey::new("keep a schema outside the weather bindings", 0);
+    bind_carrier_and_weather_alerts(&j);
+    let check = ["source", "pull", DOC, "nws", "--check"];
+    j.run(&["source", "pull", DOC, "nws", "--keep=schemas/Zone"], 0);
+    j.run(&check, 0)
+        .says(&["the proposal matches the one kept"]);
+    let mut doc = j.obi();
+    doc["sources"]["nws"]["data"]["document"]["components"]["schemas"]["Zone"] =
+        json!({"type":"boolean"});
+    j.file(DOC, doc.to_string());
+    j.run(&check, 0).says(&[
+        "outside what the document binds",
+        "the source proposes something else since the schema was kept",
+    ]);
+    let report = j.run(&[&check[..], &["-Fjson"]].concat(), 0).json();
+    let row = &report["sources"][0];
+    assert_eq!(
+        row["kept"],
+        json!([{"entry":"schemas/Zone","matches":false}])
+    );
+    let outside: Vec<_> = row["outsideBindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|at| row.pointer(at.as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(outside.len(), 2);
+    assert_eq!(outside[0]["schema"], "Zone");
+    assert_eq!(outside[0]["status"], "stale");
+    assert_eq!(outside[1]["item"], "operations/getZone");
+    assert_eq!(outside[1]["status"], "conflict");
+    let dry = j
+        .run(&["source", "pull", DOC, "nws", "--dry-run", "-Fjson"], 0)
+        .json();
+    assert!(dry["sources"][0].get("outsideBindings").is_none());
+    assert_eq!(j.obi(), doc);
+
+    doc["sources"]["nws"]["data"]["document"]["paths"]
+        .as_object_mut()
+        .unwrap()
+        .remove("/zones");
+    j.file(DOC, doc.to_string());
+    j.run(&check, 0)
+        .says(&["a writing pull clears its kept record"]);
+    assert_eq!(j.obi(), doc);
+    j.run(&["source", "pull", DOC, "nws"], 0)
+        .says(&["cleared 1 kept record"]);
+    assert!(
+        j.obi()
+            .pointer("/sources/nws/x-ob-pull/keptSchemas/Zone")
+            .is_none()
+    );
+    j.finish();
+}
+
+#[test]
+fn a_contested_schema_names_the_source_that_can_apply_it() {
+    let j = Journey::new("settle a contested Zone through its carrier binding", 0);
+    bind_carrier_and_weather_alerts(&j);
+    let pull = ["source", "pull", DOC];
+    // Only nws proposes a change. Carrier already has its shape.
+    let check = j.run(&[&pull[..], &["--check"]].concat(), 0);
+    check.says(&["schemas/Zone is contested by carrier, nws"]);
+    assert!(!check.err.contains("--apply=schemas/Zone"), "{}", check.err);
+
+    let mut doc = j.obi();
+    doc["sources"]["carrier"]["data"]["document"]["components"]["schemas"]["Zone"] =
+        json!({"type":"boolean"});
+    let mut outside = doc.clone();
+    outside["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("track.carrier");
+    outside["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("track");
+    j.file(DOC, outside.to_string());
+    let check = j.run(&[&pull[..], &["--check"]].concat(), 0);
+    check.says(&[
+        "schemas/Zone is contested by carrier, nws",
+        "2 stale schemas outside",
+    ]);
+    assert!(!check.err.contains("--apply=schemas/Zone"), "{}", check.err);
+
+    j.file(DOC, doc.to_string());
+    for (flags, status) in [
+        (&["nws", "carrier", "--check"][..], 1),
+        (&["--dry-run"], 0),
+        (&[], 0),
+    ] {
+        j.run(&[&pull[..], flags].concat(), status).says(&[
+            "schemas/Zone is contested by carrier, nws; pull carrier with --apply=schemas/Zone",
+        ]);
+    }
+    j.run(
+        &[&pull[..], &["carrier", "--apply=schemas/Zone"]].concat(),
+        0,
+    );
+    j.run(&[&pull[..], &["--check"]].concat(), 0);
+    assert_eq!(j.obi()["schemas"]["Zone"], json!({"type":"boolean"}));
+    j.finish();
+}
+
+#[test]
+fn a_check_counts_a_binding_the_pull_would_add() {
+    let j = Journey::new("check a stale schema reached by a reused operation", 0);
+    let mut spec = api(
+        "3.1.0",
+        "https://example.org",
+        json!({"/zones":{"get":output("getZone", JSON, json!({"$ref":"#/components/schemas/Zone"}))}}),
+    );
+    spec["components"]["schemas"]["Zone"] = json!({"type":"string"});
+    j.file("service.json", spec.to_string());
+    j.run(&["source", "add", DOC, "nws", "--from", "service.json"], 0);
+    j.run(&["source", "pull", DOC, "nws", "--prefix", "nws_"], 0);
+    let mut doc = j.obi();
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("nws_getZone.nws")
+        .unwrap();
+    doc["schemas"]["nws_Zone"] = json!({"type":"integer"});
+    j.file(DOC, doc.to_string());
+
+    let check = ["source", "pull", DOC, "nws", "--check"];
+    let row = &j.run(&[&check[..], &["-Fjson"]].concat(), 1).json()["sources"][0];
+    assert_eq!(row["report"]["added"][0]["reused"], true);
+    assert_eq!(row["affected"][0]["operation"], "nws_getZone");
+    assert!(row["affected"][0].get("bound").is_none());
+    assert_eq!(j.obi(), doc);
+    j.run(&["source", "pull", DOC, "nws"], 0).says(&[
+        "added",
+        "bindings/nws_getZone.nws (reused operations/nws_getZone)",
+    ]);
+    j.run(&check, 1).says(&["found 1 stale entry"]);
+    j.finish();
+}
+
+#[test]
 fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
     for twin in [false, true] {
         let j = Journey::new("pull the binding the ambiguity hint identifies", 0);
@@ -456,6 +758,54 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
             &format!("ob source pull {DOC} kiln --prune"),
         ]);
     assert_eq!(doc, j.obi());
+    let checked = j.run(&["source", "pull", DOC, "kiln", "--check"], 1);
+    let rename = checked
+        .err
+        .lines()
+        .find(|line| line.contains("may have renamed"))
+        .unwrap();
+    j.run(&["source", "pull", DOC, "kiln", "--keep=getItem.kiln"], 3)
+        .says(&[rename]);
+
+    let bundled = spec.clone();
+    spec["paths"]["/split"] = json!({"$ref":"parts/split.yaml"});
+    j.file("service.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+        ],
+        0,
+    );
+    let partial = j.obi();
+    let refused = j.run(&["source", "pull", DOC, "kiln", "--keep=getItem.kiln"], 2);
+    refused.says(&[
+        "the binding is unmatched",
+        "edit the path and method",
+        "redocly bundle",
+        &format!("ob source add {DOC} kiln --from '<file>' --replace --pull"),
+        "or remove the binding in your editor",
+    ]);
+    assert!(!refused.err.contains("--prune"));
+    assert_eq!(j.obi(), partial);
+    j.file("service.json", bundled.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+        ],
+        0,
+    );
     let input = doc["operations"]["getItem"]["input"].clone();
     doc["bindings"]["getItem.kiln"]["data"]["path"] = json!("/inventory");
     j.file(DOC, doc.to_string());
@@ -673,6 +1023,7 @@ fn context_advice_includes_unsecured_server_choices() {
         .unwrap()
         .remove("/read")
         .unwrap();
+    spec["paths"]["/external"] = json!({"$ref":"./other.json"});
     j.file("service.json", spec.to_string());
     let replaced = j.run(
         &[
@@ -687,14 +1038,28 @@ fn context_advice_includes_unsecured_server_choices() {
         ],
         0,
     );
-    replaced
-        .says(&["preflight for read through read.kiln: unknown whether context is newly required"]);
+    assert!(!replaced.err.contains("unknown whether context"));
     assert_eq!(
         replaced.json()["contextChanges"],
         json!([{
             "source":"kiln", "binding":"read.kiln", "operation":"read", "status":"unknown"
         }])
     );
+    spec["components"]["securitySchemes"]["token"] = json!({"type":"http","scheme":"bearer"});
+    j.file("service.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--replace",
+        ],
+        0,
+    )
+    .says(&["preflight for read through read.kiln: unknown whether context is newly required"]);
     j.finish();
 }
 

@@ -129,7 +129,7 @@ impl Additions {
                 &parts,
                 &there,
             ));
-            for hint in held_back(&report, full, m) {
+            for hint in held_back(&report, full, &offered, m) {
                 error = error.hint(hint);
             }
             return Err(error);
@@ -344,8 +344,33 @@ fn needed(full: &Document, writes: Vec<edit::Change>) -> Result<Vec<String>> {
 /// the operation left out, not the binding the kind would add for it, so the
 /// hint names the operations. One hint for each proposal that settles some,
 /// then one for those settled otherwise.
-fn held_back(report: &PullReport, full: &Document, m: &ArgMatches) -> Vec<String> {
-    let proposals = proposal::offered(report, full);
+fn held_back(
+    report: &PullReport,
+    full: &Document,
+    offered: &[&str],
+    m: &ArgMatches,
+) -> Vec<String> {
+    if !has_conflict(report) {
+        return Vec::new();
+    }
+    let mut proposals = proposal::offered(report, full);
+    // The refused --add writes none of the offered bindings in full. Only
+    // give a named schema remedy within the source's existing bindings.
+    if proposals.iter().any(|p| p.label.starts_with("schemas/")) {
+        let keys = many(m, "key");
+        let offered: BTreeSet<_> = offered.iter().copied().collect();
+        let operations = binding_operations(full, keys[0])
+            .filter(|(name, _)| !offered.contains(name))
+            .map(|(_, op)| op);
+        let bindings = SourceBindings::new(report, operations);
+        let reach = Reach::of(full).ok();
+        proposals.retain(|p| {
+            !p.label.starts_with("schemas/")
+                || reach
+                    .as_ref()
+                    .is_some_and(|r| bindings.reaches(&p.label, r))
+        });
+    }
     let mut groups: Vec<(Option<&str>, Vec<String>)> = Vec::new();
     for conflict in report.omitted().into_iter().flatten() {
         let Some(key) = conflict

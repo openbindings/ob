@@ -427,9 +427,26 @@ and is not kept.
 
 - Source description reads accept gzip and x-gzip and bound compressed and decoded bodies to the same byte limit.
 
+- Source add lists missing OpenAPI files and locates the references to them other than Path Items. JSON includes every such pointer.
+
+- A location-only replacement compares absolute OpenAPI server URLs the same way with or without a description location.
+
+- An applied proposal omits notices from before the edit on its text row.
+
+- A pull with `--add` lists every selected binding and a capped row of its schemas before the other offers.
+
+- A refused binding keep includes rename candidates for a confirmed missing target. For an unmatched binding in an incomplete pull it gives retarget, bundle (when applicable) and editor steps.
+
+- A prune refusal caps its lists of missing files and unsupported omissions.
+
+- A source check counts the bindings the pull would add. Its JSON report identifies stale schemas and conflicts outside the source's bindings in `outsideBindings`. The text reports any keep comparison for those schemas.
+- Pull suggests applying a contested schema only through a source with a proposal its bindings reach. A pull and its dry run also omit the named apply hint for an outside schema.
+
+- Replacing an OpenAPI description without declared security schemes omits the unknown context line. The JSON report still records the unknown preflight result.
+
 - In OpenAPI 3.1.0 and 3.1.1, a form string with `format: binary` and no explicit media type or content coding defaults to `application/octet-stream`. A FastAPI multipart upload sends the decoded bytes with filename `blob`. In 3.1.2 the file field defaults to text.
 
-- First pulls skip context preflight for new bindings when the source kind can rule out a context challenge. OpenAPI also considers server choices and missing base URLs when reporting uncertain context needs on replacement.
+- First pulls skip context preflight for new bindings when the source kind can rule out a context challenge.
 
 - Source refresh reads the context record before hashing source data and reuses the write guard's validation. OpenAPI pull uses the adapter's missing resource list, and replacement compares inline server declarations without rebuilding the description graph.
 

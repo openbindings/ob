@@ -83,18 +83,19 @@ impl DescriptionReader for Reader {
         &self,
         data: JsonRef<'_>,
         hints: &dyn crate::kinds::SourceHints,
-    ) -> Option<Warning> {
+    ) -> Vec<Warning> {
+        let Some(resources) = References::from_data(data) else {
+            return Vec::new();
+        };
         let location = data.get("location").and_then(JsonRef::as_str);
-        References::from_data(data)?
-            .warning()
-            .map(|warning| warning.hints(vec![bundle(location, |opts| hints.add(opts))]))
+        resources.warnings(bundle(location, |opts| hints.add(opts)))
     }
 
     fn may_require_context(&self, data: JsonRef<'_>) -> bool {
         let Some(document) = data.get("document").filter(|d| d.members().is_some()) else {
             return true;
         };
-        if super::declared_schemes(data).is_none_or(|schemes| !schemes.is_empty()) {
+        if self.may_require_credentials(data) {
             return true;
         }
         let base = data
@@ -134,6 +135,10 @@ impl DescriptionReader for Reader {
         new: JsonRef<'a>,
     ) -> Option<crate::kinds::KeptContextCheck<'a>> {
         Some(kept_server::check(old, new))
+    }
+
+    fn may_require_credentials(&self, data: JsonRef<'_>) -> bool {
+        super::declared_schemes(data).is_none_or(|schemes| !schemes.is_empty())
     }
 
     fn replacement_note(
@@ -195,7 +200,7 @@ impl DescriptionReader for Reader {
             notes.push(relative(key));
         }
         let hint = bundle(input.location, |opts| input.hints.add(opts));
-        notes.extend(resources.warning().map(|w| w.hints(vec![hint])));
+        notes.extend(resources.warnings(hint));
         Ok(Some(Ingested {
             kind,
             data,
@@ -600,21 +605,24 @@ fn server_choices_changed(
         return Some(format!("server choices {verb}"));
     }
     let effective = |url: &str, base: Option<&str>| {
-        base.and_then(|base| reqwest::Url::parse(base).ok()?.join(url).ok())
+        reqwest::Url::parse(url)
+            .ok()
+            .or_else(|| base.and_then(|base| reqwest::Url::parse(base).ok()?.join(url).ok()))
             .map(|url| url.to_string())
             .unwrap_or_else(|| url.to_owned())
     };
-    for ((a, a_variables), (b, b_variables)) in prior.iter().zip(now) {
-        let a = effective(a, old_base);
-        let b = effective(b, new_base);
+    for ((old, a_variables), (new, b_variables)) in prior.iter().zip(now) {
+        let a = effective(old, old_base);
+        let b = effective(new, new_base);
         let same_variables = a_variables == b_variables
             || matches!((a_variables, b_variables), (Some(a), Some(b)) if same_json(a, b));
         if a != b || !same_variables {
             if prior.len() == 1 && text::public_url(&a) != text::public_url(&b) {
+                // Without a base, show the absolute URL as the author wrote it.
                 return Some(format!(
                     "server {verb} from {} to {}",
-                    text::public_url(&a),
-                    text::public_url(&b)
+                    text::public_url(if old_base.is_some() { &a } else { old }),
+                    text::public_url(if new_base.is_some() { &b } else { new })
                 ));
             }
             return Some(format!("server choices {verb}"));
@@ -929,9 +937,8 @@ fn default_server_url(mut expanded: String, variables: Option<&Value>) -> String
 struct References {
     files: BTreeSet<String>,
     relative: bool,
-    /// A reference outside path discovery, whose absence can limit a schema
-    /// projection without making its operation uncallable.
-    other_reference: Option<String>,
+    /// References other than Path Items, which the file list already covers.
+    other_sites: BTreeSet<String>,
 }
 
 impl References {
@@ -947,7 +954,8 @@ impl References {
                 .resource_need()
                 .map(|need| need.source())
                 .or_else(|| description.root().pointer(&issue.location()?.pointer).ok());
-            if let Some(raw) = reference.as_ref().and_then(|v| v.as_str())
+            if let Some(reference) = reference
+                && let Some(raw) = reference.as_str()
                 && found.record(raw, &issue)
             {
                 found.relative |= relative_reference(raw);
@@ -988,9 +996,8 @@ impl References {
                         && relative_reference(raw);
                     if let Err(issue) = edge.resolve_static()
                         && self.record(raw, &issue)
-                        && self.other_reference.is_none()
                     {
-                        self.other_reference = Some(authored.location().pointer);
+                        self.other_sites.insert(authored.location().pointer);
                     }
                 }
             }
@@ -1019,9 +1026,8 @@ impl References {
                 if let Err(issue) = doc.resolve_protocol(&site)
                     && self.record(raw, &issue)
                     && site.kind() != PathItem
-                    && self.other_reference.is_none()
                 {
-                    self.other_reference = Some(reference.location().pointer);
+                    self.other_sites.insert(reference.location().pointer);
                 }
             }
         }
@@ -1040,16 +1046,17 @@ impl References {
         true
     }
 
-    fn warning(self) -> Option<Warning> {
+    fn warnings(self, hint: String) -> Vec<Warning> {
         let noun = match self.files.len() {
-            0 => return None,
+            0 => return Vec::new(),
             1 => "a resource",
             _ => "resources",
         };
         let mut message = format!("the description refers to {noun} it does not hold");
-        if let Some(pointer) = self.other_reference {
-            message.push_str(&format!(", at {}", text::visible(&pointer)));
-        } else {
+        let single_site = self.files.len() == 1 && self.other_sites.len() == 1;
+        if single_site && let Some(pointer) = self.other_sites.first() {
+            message.push_str(&format!(", at {}", text::visible(pointer)));
+        } else if self.other_sites.is_empty() {
             message.push_str(if self.files.len() == 1 {
                 ", so the operations that use it cannot be called"
             } else {
@@ -1058,7 +1065,20 @@ impl References {
         }
         let mut warning = Warning::new(message);
         warning.details.extend(self.files);
-        Some(warning)
+        let mut warnings = vec![warning.hints(vec![hint])];
+        if !single_site && !self.other_sites.is_empty() {
+            let mut sites = Warning::new(match self.other_sites.len() {
+                1 => "1 reference names a resource the description does not hold".into(),
+                n => format!("{n} references name resources the description does not hold"),
+            });
+            sites.details.extend(
+                self.other_sites
+                    .iter()
+                    .map(|site| text::visible(site).into_owned()),
+            );
+            warnings.push(sites);
+        }
+        warnings
     }
 }
 
