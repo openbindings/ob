@@ -136,10 +136,11 @@ impl Native {
             Ok(Route::Proxy(endpoint)) => Some(endpoint.authority().to_owned()),
             _ => None,
         };
+        let mut prompt_hints = Vec::new();
         let refusal = if request.body().is_some()
             && let Some(previous) = Exchange::redirected_from(&origin)
         {
-            confirm_redirect(&previous, &origin).await
+            confirm_redirect(&previous, &origin, &mut prompt_hints).await
         } else {
             None
         };
@@ -176,7 +177,7 @@ impl Native {
         if let Some(dispatched) = dispatched {
             dispatched(hop.dispatched || hop.status.is_some());
         }
-        record_request(&request, masked, hop, &outcome);
+        record_request(&request, masked, hop, &outcome, prompt_hints);
         outcome
     }
 }
@@ -203,9 +204,15 @@ impl Transport for Native {
 /// string under it is one, keyed by origin and scheme.
 const CREDENTIALS: &str = "/credentials";
 
-fn record_request(request: &PreparedRequest, masked: MaskedRequest, hop: Hop, outcome: &Outcome) {
+fn record_request(
+    request: &PreparedRequest,
+    masked: MaskedRequest,
+    hop: Hop,
+    outcome: &Outcome,
+    prompt_hints: Vec<String>,
+) {
     Exchange::record_request(hop, masked);
-    crate::kinds::observe_openapi_response(request, outcome);
+    crate::kinds::observe_openapi_response(request, outcome, prompt_hints);
 }
 
 fn masked_request(method: &str, path: &str) -> MaskedRequest {
@@ -392,7 +399,7 @@ fn hop(
     hop
 }
 
-async fn confirm_redirect(previous: &str, origin: &str) -> Option<String> {
+async fn confirm_redirect(previous: &str, origin: &str, hints: &mut Vec<String>) -> Option<String> {
     let sent = format!("the earlier request to {previous} was already sent");
     if !Exchange::may_ask() || !prompt::interactive() {
         Exchange::stopped("body-resend-needs-confirmation");
@@ -409,11 +416,10 @@ async fn confirm_redirect(previous: &str, origin: &str) -> Option<String> {
             Exchange::stopped("body-resend-declined");
             Some(format!("redirect of the request body was declined; {sent}"))
         }
-        Err(_) => {
+        Err(error) => {
             Exchange::stopped("body-resend-confirmation-unreadable");
-            Some(format!(
-                "could not read confirmation to redirect the request body; {sent}"
-            ))
+            *hints = error.hints;
+            Some(format!("{}; {sent}", error.message))
         }
     }
 }
@@ -652,6 +658,7 @@ mod tests {
                     ),
                     hop(&request, origin, &outcome, None, None),
                     &outcome,
+                    Vec::new(),
                 );
                 outcome
             })

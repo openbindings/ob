@@ -320,6 +320,20 @@ fn redirected_operations() {
             if matches!(status, 307 | 308) {
                 #[cfg(unix)]
                 if status == 307 {
+                    let ended = j.terminal(
+                        &["invoke", DOC, "write", "--input", r#"{"payload":8}"#],
+                        &[(" [y/N] ", "<Ctrl-D>")],
+                        1,
+                    );
+                    ended.says(&[
+                        "terminal input ended",
+                        "was already sent",
+                        "hint: answer at a terminal",
+                    ]);
+                    start.expect(
+                        bearer(Wire::new("POST", "/items", "*/*").body(JSON, "8")),
+                        moved(status, format!("{}/new", other.url)),
+                    );
                     let cancelled = j.terminal(
                         &[
                             "invoke",

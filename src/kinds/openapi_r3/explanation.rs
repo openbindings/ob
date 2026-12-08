@@ -291,6 +291,9 @@ fn transport_hint(
         _ => None,
     };
     explanation.hints.extend(hint);
+    explanation
+        .hints
+        .extend(Exchange::response_facts().prompt_hints);
 }
 
 fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) {

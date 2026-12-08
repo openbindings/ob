@@ -13,6 +13,7 @@ pub(in crate::kinds) struct ResponseFacts {
     pub(super) media_type: Option<String>,
     pub(super) unauthorized: Option<Unauthorized>,
     pub(super) authenticate: Vec<String>,
+    pub(super) prompt_hints: Vec<String>,
     pub(super) repeat_hint: &'static str,
     pub(super) redirect_location: Option<RedirectLocation>,
 }
@@ -36,7 +37,11 @@ pub(super) struct Unauthorized {
     pub(super) invalid_token: bool,
 }
 
-pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
+pub fn observe_openapi_response(
+    request: &PreparedRequest,
+    outcome: &Outcome,
+    prompt_hints: Vec<String>,
+) {
     let mut types = outcome
         .headers()
         .into_iter()
@@ -49,6 +54,7 @@ pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
         .map(|media| Exchange::field_display()(media));
     let shown = Exchange::field_display_with_limit(CONTENT_SHOWN);
     Exchange::set_response(ResponseFacts {
+        prompt_hints,
         authenticate: authenticate(outcome)
             .map(|value| shown(&String::from_utf8_lossy(value)))
             .collect(),
