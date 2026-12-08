@@ -2,6 +2,8 @@
 use crate::{command_id, commands, sources, syntax, task_fixture};
 #[path = "kinds.rs"]
 mod kinds;
+#[path = "prefix_splits.rs"]
+mod prefix_splits;
 use serde_json::{Value, json};
 use std::{
     fs,

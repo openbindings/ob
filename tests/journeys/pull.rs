@@ -1225,6 +1225,70 @@ fn apply_two_prefixed_schemas_through_one_page() {
 }
 
 #[test]
+fn a_conflicting_intermediate_copy_keeps_the_unaffected_splits_together() {
+    let j = Journey::new("confirm changes that copy different versions of desk.A", 0);
+    let mut doc = j.obi();
+    for (source, prefix, shape) in [("catalog", "", "string"), ("desk", "desk.", "integer")] {
+        let mut spec = api("3.1.1", "https://example.org", json!({}));
+        for name in ["A", "B", "C", "D"] {
+            let op = format!("read{name}");
+            let path = format!("/{op}");
+            let reference = |root: &str| json!({"$ref":format!("#/{root}schemas/{name}")});
+            spec["paths"][&path] = json!({"get":output(&op,JSON,reference("components/"))});
+            let schema = |root: &str| {
+                if name == "A" {
+                    json!({"type":"object","properties":{"child":{"$ref":format!("#/{root}schemas/C")},"value":{"type":shape}}})
+                } else {
+                    json!({"type":shape})
+                }
+            };
+            spec["components"]["schemas"][name] = schema("components/");
+            if source == "catalog" {
+                doc["schemas"][name] = schema("");
+            }
+            let op = format!("{prefix}{op}");
+            doc["operations"][&op] = json!({"input":{"type":"object","properties":{},"additionalProperties":false},"output":reference("")});
+            doc["bindings"][format!("{op}.{source}")] = json!({"operation":op,"source":source,"data":{"path":path,"method":"get","responseMedia":JSON,"input":{}}});
+        }
+        doc["sources"][source] = json!({"kind":KIND31,"data":{"document":spec}});
+    }
+    doc["sources"]["desk"]["x-ob-pull"] = json!({"prefix":"desk."});
+    j.file(DOC, doc.to_string());
+    let pull = ["source", "pull", DOC, "desk"];
+    let r = j
+        .run(&[&pull[..], &["--check", "-Fjson"]].concat(), 1)
+        .json();
+    // C would copy the authored A, while the split for A copies desk's shape.
+    let names: Vec<_> = r["sources"][0]["prefixProposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["entry"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["schemas/desk.A", "schemas/desk.B", "schemas/desk.D"]
+    );
+    let bd = ["--apply=schemas/desk.B", "--apply=schemas/desk.D"];
+    j.run(&[&pull[..], &bd, &["--apply=schemas/desk.A"]].concat(), 3)
+        .says(&[
+            &format!("ob source pull {DOC} desk --apply=schemas/desk.B --apply=schemas/desk.D"),
+            &format!("ob source pull {DOC} desk --apply=schemas/desk.A"),
+        ]);
+    assert_eq!(j.obi(), doc);
+    j.run(&[&pull[..], &bd].concat(), 0);
+    let after = j.obi();
+    for name in ["B", "D"] {
+        assert_eq!(
+            after["operations"][format!("desk.read{name}")]["output"]["$ref"],
+            format!("#/schemas/desk.{name}")
+        );
+    }
+    assert_eq!(after["schemas"]["A"], doc["schemas"]["A"]);
+    j.finish();
+}
+
+#[test]
 fn retarget_a_moved_binding_and_keep_its_authored_input() {
     let j = Journey::new(
         "keep the public input when the path and operationId change",

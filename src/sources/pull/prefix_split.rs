@@ -5,6 +5,8 @@ use openbindings::Edit;
 pub(super) struct Split {
     pub label: String,
     pub operations: Vec<String>,
+    // First candidate in the group that confirmed this split, within its source.
+    group: usize,
     writes: Writes,
 }
 
@@ -89,13 +91,14 @@ fn collision(path: impl std::fmt::Display) -> Error {
 /// Check all selected paths before changing the plan, independent of source
 /// and report order. An ordinary proposal may replace a whole output while
 /// a split moves just one reference within it.
-pub(super) fn apply(rows: &[Row], flags: &[&str], plan: &mut Plan) -> Result<()> {
+pub(super) fn apply(rows: &[Row], flags: &[&str], plan: &mut Plan, m: &ArgMatches) -> Result<()> {
     let proposals = rows
         .iter()
-        .filter_map(|r| r.pulled.as_ref())
-        .flat_map(|p| p.proposals.iter().map(move |q| (p, q)));
+        .filter_map(|r| Some((&r.key, r.pulled.as_ref()?)))
+        .flat_map(|(source, p)| p.proposals.iter().map(move |q| (source, p, q)));
     let mut selected = Vec::new();
-    for (_, proposal) in proposals.clone() {
+    let mut groups = BTreeMap::new();
+    for (source, _, proposal) in proposals.clone() {
         if let Some(split) = &proposal.split
             && flags.contains(&split.label.as_str())
         {
@@ -105,14 +108,34 @@ pub(super) fn apply(rows: &[Row], flags: &[&str], plan: &mut Plan) -> Result<()>
                     proposal.label, split.label
                 )));
             }
+            groups
+                .entry((source, split.group))
+                .or_insert_with(Vec::new)
+                .push(&split.label);
             selected.push(split);
         }
     }
     if selected.is_empty() {
         return Ok(());
     }
+    if groups.len() > 1 {
+        let mut error = Error::refuse(
+            "apply these prefixed schema proposals in separate runs because no pull confirmed them together",
+        );
+        for ((source, _), labels) in groups {
+            let mut options = String::new();
+            for label in labels {
+                options.push_str(&format!(" --apply={}", text::shell(label)));
+            }
+            if flag(m, "dry-run") {
+                options.push_str(" --dry-run");
+            }
+            error = error.hint(SourceCommands::new(one(m, "obi"), source).pull(&options));
+        }
+        return Err(error);
+    }
     let writes = Writes::combine(&selected).map_err(collision)?;
-    for (pull, p) in proposals {
+    for (_, pull, p) in proposals {
         if !p.selected(flags, &pull.kept)
             || p.split
                 .as_ref()
@@ -263,6 +286,7 @@ impl References<'_> {
         Some(Split {
             label: candidate.copy.strip_prefix('/')?.to_owned(),
             operations: candidate.operations.clone(),
+            group: candidate.index,
             writes,
         })
     }
@@ -277,6 +301,16 @@ pub(super) fn offer(
     remaining: &mut usize,
     confirm: impl Fn(&ConformantDocument) -> Option<PullReport>,
 ) -> Result<()> {
+    if !pull.report.exhaustive()
+        || pull
+            .report
+            .omitted()
+            .into_iter()
+            .flatten()
+            .any(|o| o.status() == OmittedStatus::ImplementationUnsupported)
+    {
+        return Ok(());
+    }
     let candidates: Vec<_> = pull
         .proposals
         .iter()
@@ -324,15 +358,28 @@ pub(super) fn offer(
             splits.push((c.index, split));
         }
     }
-    let prior: BTreeSet<_> = pull
+    let prior: BTreeMap<_, _> = pull
         .report
         .existing()
         .into_iter()
         .flatten()
         .filter(|e| e.status() != ExistingStatus::Current)
-        .map(|e| proposal::target(&e))
+        .map(|e| (proposal::target(&e), e.status()))
         .collect();
-    let mut accepted = vec![false; splits.len()];
+    let mut conflicts = BTreeMap::new();
+    for o in pull
+        .report
+        .omitted()
+        .into_iter()
+        .flatten()
+        .filter(|o| o.status() == OmittedStatus::Conflict)
+    {
+        conflicts
+            .entry((o.existing().map(word), o.item().map(word)))
+            .or_insert_with(Vec::new)
+            .push(o.value().value().clone());
+    }
+    let mut accepted = vec![None; splits.len()];
     let assess = |group: &[usize]| {
         let selected: Vec<_> = group.iter().map(|i| &splits[*i].1).collect();
         let changes = Writes::combine(&selected)
@@ -354,7 +401,11 @@ pub(super) fn offer(
             if e.status() == ExistingStatus::Current {
                 current.insert(entry);
             } else {
-                if e.status() == ExistingStatus::Unassessed || !prior.contains(&target) {
+                let before = prior.get(&target);
+                if before.is_none()
+                    || e.status() == ExistingStatus::Unassessed
+                        && before != Some(&ExistingStatus::Unassessed)
+                {
                     let at = label(map, key);
                     if *map == "bindings"
                         && let Some(op) = doc
@@ -370,12 +421,26 @@ pub(super) fn offer(
                 stale.insert(entry);
             }
         }
+        let mut prior_conflicts = conflicts.clone();
+        let mut blocked_by_report = !report.exhaustive();
         for o in report.omitted().into_iter().flatten().filter(|o| {
             matches!(
                 o.status(),
                 OmittedStatus::Conflict | OmittedStatus::ImplementationUnsupported
             )
         }) {
+            if o.status() == OmittedStatus::Conflict
+                && let Some(earlier) =
+                    prior_conflicts.get_mut(&(o.existing().map(word), o.item().map(word)))
+                && let Some(i) = earlier
+                    .iter()
+                    .position(|v| v.semantic_eq(o.value().value()) == Some(true))
+            {
+                earlier.swap_remove(i);
+                continue;
+            }
+            // An unsupported omission can have no location.
+            blocked_by_report = true;
             problems.extend(
                 o.existing()
                     .into_iter()
@@ -385,7 +450,7 @@ pub(super) fn offer(
                     .map(|v| format!("/{}", word(v))),
             );
         }
-        if !problems.is_empty() || !report.is_complete() || has_conflict(&report) {
+        if blocked_by_report || !problems.is_empty() {
             return Err(problems);
         }
         Ok(group
@@ -405,8 +470,9 @@ pub(super) fn offer(
                 .and_then(|p| p.split('/').next())
                 .is_some_and(|op| split.operations.iter().any(|s| s == op))
     });
-    for ((index, split), accepted) in splits.into_iter().zip(accepted) {
-        if accepted {
+    for ((index, mut split), group) in splits.into_iter().zip(accepted) {
+        if let Some(group) = group {
+            split.group = group;
             reserve(remaining, split.writes.bytes())?;
             pull.proposals[index].split = Some(split);
         }
@@ -414,11 +480,11 @@ pub(super) fn offer(
     Ok(())
 }
 
-/// A complete report can confirm individual names even if a different split
+/// A report can confirm individual names even if a different split
 /// was not recognized. For a conflict or new drift, check the remaining names
 /// together without the implicated writes. An unlocated failure is bisected.
 fn confirm_groups(
-    accepted: &mut [bool],
+    accepted: &mut [Option<usize>],
     assess: impl Fn(&[usize]) -> std::result::Result<Vec<bool>, Vec<String>>,
     touches: impl Fn(usize, &str) -> bool,
 ) {
@@ -429,44 +495,38 @@ fn confirm_groups(
     while let Some(mut group) = groups.pop() {
         match assess(&group) {
             Ok(results) => {
-                let size = group.len();
-                let mut results = results.into_iter();
-                group.retain(|i| {
-                    accepted[*i] = results.next().unwrap();
-                    !accepted[*i]
-                });
-                if group.len() < size {
-                    if !group.is_empty() {
-                        groups.push(group);
+                let confirmed = group[0];
+                for (i, recognized) in group.into_iter().zip(results) {
+                    if recognized {
+                        accepted[i] = Some(confirmed);
                     }
-                    continue;
                 }
             }
-            Err(paths) if group.len() > 1 && !paths.is_empty() => {
+            Err(_) if group.len() == 1 => {}
+            Err(paths) if paths.is_empty() => {
+                let rest = group.split_off(group.len() / 2);
+                groups.extend([rest, group]);
+            }
+            Err(paths) => {
                 let (implicated, others): (Vec<_>, Vec<_>) = group
-                    .iter()
-                    .copied()
+                    .into_iter()
                     .partition(|i| paths.iter().any(|path| touches(*i, path)));
-                if !implicated.is_empty() && !others.is_empty() {
-                    groups.push(others);
-                    groups.push(implicated);
-                    continue;
+                if others.is_empty() {
+                    // The same location implicates every split in this group.
+                    groups.extend(implicated.into_iter().rev().map(|i| vec![i]));
+                } else if !implicated.is_empty() {
+                    groups.extend([others, implicated]);
                 }
             }
-            Err(_) => {}
-        }
-        if group.len() > 1 {
-            let rest = group.split_off(group.len() / 2);
-            groups.extend([rest, group]);
         }
     }
 }
 
 #[test]
-fn retry_only_the_splits_the_confirmation_did_not_recognize() {
+fn keep_only_the_splits_the_confirmation_recognized() {
     use std::cell::RefCell;
     let pulls = RefCell::new(Vec::new());
-    let mut accepted = [false; 4];
+    let mut accepted = [None; 4];
     confirm_groups(
         &mut accepted,
         |group| {
@@ -475,15 +535,15 @@ fn retry_only_the_splits_the_confirmation_did_not_recognize() {
         },
         |_, _| false,
     );
-    assert_eq!(accepted, [true, true, false, true]);
-    assert_eq!(pulls.into_inner(), [vec![0, 1, 2, 3], vec![2]]);
+    assert_eq!(accepted, [Some(0), Some(0), None, Some(0)]);
+    assert_eq!(pulls.into_inner(), [vec![0, 1, 2, 3]]);
 }
 
 #[test]
 fn isolate_a_conflicting_copy_and_check_the_other_splits_together() {
     use std::cell::RefCell;
     let pulls = RefCell::new(Vec::new());
-    let mut accepted = [false; 5];
+    let mut accepted = [None; 5];
     confirm_groups(
         &mut accepted,
         |group| {
@@ -496,7 +556,7 @@ fn isolate_a_conflicting_copy_and_check_the_other_splits_together() {
         },
         |i, _| i == 1 || i == 4,
     );
-    assert_eq!(accepted, [true; 5]);
+    assert_eq!(accepted, [Some(0), Some(1), Some(0), Some(0), Some(4)]);
     assert_eq!(
         pulls.into_inner(),
         [

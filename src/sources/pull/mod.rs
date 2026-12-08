@@ -1768,7 +1768,7 @@ fn apply(
         }
         return Err(error);
     }
-    prefix_split::apply(rows, &flags, plan)?;
+    prefix_split::apply(rows, &flags, plan, m)?;
     for row in rows {
         let Some(p) = &mut row.pulled else { continue };
         for proposal in &p.proposals {
