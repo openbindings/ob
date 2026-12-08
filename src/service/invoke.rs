@@ -1170,6 +1170,7 @@ fn binding_count(count: usize) -> String {
 struct Candidates {
     callable: Vec<Binding>,
     unavailable: Vec<String>,
+    unsupported: Vec<String>,
 }
 
 impl Candidates {
@@ -1182,7 +1183,7 @@ impl Candidates {
                 .for_invoke(source.kind())
                 .filter(|p| p.invoker().is_some())
             else {
-                result.unavailable.push(format!(
+                result.unsupported.push(format!(
                     "this ob cannot invoke {key}, whose kind is {}",
                     text::visible(source.kind())
                 ));
@@ -1220,6 +1221,7 @@ impl Candidates {
                 format!("{key} has no binding this ob can invoke{through}"),
             );
             err.details = self.unavailable;
+            err.details.extend(self.unsupported);
             if let Some(source) = source {
                 let others = ordered_bindings(op)
                     .into_iter()
@@ -1270,7 +1272,7 @@ impl Candidates {
 }
 /// The next step after naming no binding this ob can invoke: the call
 /// again through each of the operation's bindings it can invoke (STYLE S6),
-/// or, with none, ob kind, which lists what it can.
+/// or, with none, the kind listing or the binding-data check.
 fn next_calls(
     err: &mut Error,
     registry: &Registry,
@@ -1283,17 +1285,14 @@ fn next_calls(
         .iter()
         .filter_map(|name| op.document().binding(name))
         .collect();
-    // Selection has already described the named bindings whose kind has no invoker.
-    let supported = all
-        .iter()
-        .filter(|b| registry.can_act_on(b.source().kind()));
-    Candidates::of(registry, supported.cloned()).offer(err, opts, &named);
+    Candidates::of(registry, all.iter().cloned()).offer(err, opts, &named);
     no_call_hint(err, registry, op, opts);
 }
 
 fn no_call_hint(err: &mut Error, registry: &Registry, op: &Operation, opts: &Options<'_>) {
     if err.hints.is_empty() {
-        let unsupported = ordered_bindings(op)
+        let unsupported = op
+            .bindings()
             .iter()
             .any(|b| !registry.can_act_on(b.source().kind()));
         err.hints.push(if unsupported {

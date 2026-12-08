@@ -60,6 +60,19 @@ fn selection_explains_why_no_binding_can_be_called() {
         "this ob cannot invoke second.unknown, whose kind is example.unknown",
         "ob kind shows the kinds this ob supports",
     ]);
+    doc["bindings"]["read.kiln"]["data"]["input"] = json!({});
+    j.file(DOC, doc.to_string());
+    let through = call(
+        &j,
+        "read",
+        &["--binding", "unknown", "--context", "@private", "-Fjson"],
+        2,
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(through.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["candidates"], json!(["read.kiln"]));
+    through.says(&["--binding read.kiln --no-input -F json"]);
+    assert!(!through.err.contains("@private"));
     j.finish();
 }
 
