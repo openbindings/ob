@@ -1250,6 +1250,37 @@ assert connection.getresponse().status == 200
         );
     }
 
+    host.expect(
+        Wire::new("POST", "/token", "*/*").form(&[
+            ("grant_type", "authorization_code"),
+            ("code", "fixture-authorization-code"),
+            ("client_id", "other-client"),
+        ]),
+        Reply::new(200, ""),
+    );
+    host.expect(
+        Wire::new("GET", "/login", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+        Reply::new(204, ""),
+    );
+    j.terminal_with_env(
+        &["invoke", DOC, "login"],
+        &[
+            ("for login? [y/N] ", "y"),
+            (r#"(Enter to use "other-client"): "#, ""),
+            ("login (not echoed):", TOKEN),
+            ("once used? [Y/n] ", "n"),
+        ],
+        0,
+        &[
+            ("BROWSER", "python3 browser.py"),
+            ("JOURNEY_OAUTH_CLIENT", "other-client"),
+        ],
+    )
+    .says(&[&format!(
+        "token exchange at {}/token failed: the OAuth response holds no JSON value",
+        host.url
+    )]);
+
     // A different endpoint on the same server, or the same endpoint
     // paired with a different token origin, gets no remembered ID.
     let original = j.obi();

@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- When a browser sign-in token exchange fails, ob names the token URL and cause, including an unsuccessful HTTP status, and asks for a token without echo.
+
 - When input validation quotes a style disclosure for a nested member, it names the member to leave out and the object that can still be sent.
 
 - Invalid gzip responses now name the cause in the invocation error message and JSON details alongside the reported content coding.
