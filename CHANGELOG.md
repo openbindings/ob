@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- After a writing pull, a shared context challenge gives the source-wide command once. A choice that can be stored per operation also gives the first operation as an example.
+
 - When a named output schema rejects null under type, invoke names the type’s location and the edit that admits null.
 
 - Invoke offers other callable bindings when the connection closed before a response, no output was emitted and the call could not have taken effect.
@@ -790,6 +792,8 @@ and is not kept.
 ## 0.1.0 — 2026-04-15
 
 ### Added
+
+- After a writing pull, a shared context challenge gives the source-wide command once. A choice that can be stored per operation also gives the first operation as an example.
 
 - When a named output schema rejects null under type, invoke names the type’s location and the edit that admits null.
 

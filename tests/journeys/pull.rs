@@ -1491,6 +1491,7 @@ fn new_secured_bindings_and_form_losses_are_grouped() {
         "2 bindings have form members that take canonical Base64 (openbindings.openapi.form-member-octets)",
     ]);
     assert!(!report.err.contains("unknown whether context"));
+    assert!(!report.err.contains("or per operation"));
     let data = report.json();
     let changes = data["contextChanges"].as_array().unwrap();
     assert_eq!(changes.len(), 2);
@@ -1596,6 +1597,22 @@ fn keep_of_a_missing_target_offers_the_retargeting_proposal_first() {
     );
     assert_eq!(j.obi()["bindings"]["other.kiln"]["data"]["path"], "/other");
     j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
+    j.finish();
+}
+
+#[test]
+fn shared_choice_after_pull_gives_one_operation_example() {
+    let j = Journey::new("choose a server for both new bindings or for one", 0);
+    let mut spec = api("3.1.2", "https://first.example", json!({"/a":{"get":empty("alpha")},"/b":{"get":empty("beta")}}));
+    spec["servers"] = json!([{"url":"https://first.example"},{"url":"https://second.example"}]);
+    j.file("service.json", spec.to_string());
+    let report = j.run(&["source","add",DOC,"kiln","--from","service.json","--pull","-Fjson"],0);
+    let expected = format!("Supply it with ob context set {DOC} kiln -\n    or per operation, such as: ob context set {DOC} kiln --operation alpha -");
+    report.says(&[&expected]);
+    assert!(!report.err.contains("--operation beta"));
+    for (change, op) in report.json()["contextChanges"].as_array().unwrap().iter().zip(["alpha", "beta"]) {
+        assert_eq!(change["command"],format!("ob context set {DOC} kiln --operation {op} -"));
+    }
     j.finish();
 }
 
