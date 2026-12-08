@@ -40,6 +40,49 @@ fn exclusions_share_a_heading_and_keep_each_operations_reason() {
 }
 
 #[test]
+fn a_rare_omission_sentence_is_visible_before_repeated_targets_fill_the_cap() {
+    let j = Journey::new("show both omission sentences", 0);
+    let mut paths = json!({});
+    for i in 0..25 {
+        let reference = if i == 24 {
+            "different.yaml"
+        } else {
+            "same.yaml"
+        };
+        paths[format!("/op{i:02}")] =
+            json!({"get":{"operationId":format!("op{i:02}"),"$ref":reference}});
+    }
+    let report = add(&j, &api("3.0.4", "https://example.test", paths));
+    for needle in [
+        "excluded 25 items under OA30-009",
+        "same.yaml",
+        "different.yaml",
+        "operations/op24",
+    ] {
+        assert_eq!(report.err.matches(needle).count(), 1, "{}", report.err);
+    }
+    report.says(&["and 15 more"]);
+    let check = j
+        .run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0)
+        .json();
+    let warning = check["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["message"].as_str().unwrap().contains("excluded 25 items"))
+        .unwrap();
+    assert_eq!(warning["details"].as_array().unwrap().len(), 25);
+    assert_eq!(
+        check["sources"][0]["report"]["omitted"]
+            .as_array()
+            .unwrap()
+            .len(),
+        25
+    );
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket to call the usable part of a description"]
 fn explain_exclusions() {
     let j = Journey::new("pull the usable part of a publisher's catalogue", 1);

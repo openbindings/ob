@@ -2150,16 +2150,36 @@ fn warnings(
                     .collect(),
             ));
         } else {
-            notes.warn(alike(
-                heading,
-                items
-                    .into_iter()
-                    .map(|(_, label, message)| match label {
-                        Some(label) => format!("{label}: {message}"),
-                        None => message,
-                    })
-                    .collect(),
-            ));
+            let budget = crate::output::shown_items(&items).0.len();
+            let mut groups = BTreeMap::<_, Vec<_>>::new();
+            for (_, label, sentence) in &items {
+                groups.entry(sentence.as_str()).or_default().extend(label);
+            }
+            // Reserve a target for each distinct sentence before spending the
+            // remaining text slots on other targets with the same explanation.
+            let mut extra = budget.saturating_sub(groups.len());
+            let mut details = Vec::new();
+            let mut overflow = Vec::new();
+            for (_, _, sentence) in &items {
+                let Some(labels) = groups.remove(sentence.as_str()) else {
+                    continue;
+                };
+                match labels.as_slice() {
+                    [] => details.push(sentence.clone()),
+                    [only] => details.push(format!("{only}: {sentence}")),
+                    [first, rest @ ..] => {
+                        details.push(format!("{sentence}\n    {first}"));
+                        let (shown, hidden) = rest.split_at(extra.min(rest.len()));
+                        extra -= shown.len();
+                        details.extend(shown.iter().map(|label| format!("  {label}")));
+                        // Beyond the text cap, JSON still identifies the sentence
+                        // for every target, including the rest of a split group.
+                        overflow.extend(hidden.iter().map(|label| format!("{label}: {sentence}")));
+                    }
+                }
+            }
+            details.extend(overflow);
+            notes.warn(alike(heading, details));
         }
     }
     if let Some(warning) = warning {
