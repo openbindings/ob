@@ -39,10 +39,6 @@ pub(super) struct Unauthorized {
     pub(super) invalid_token: bool,
 }
 
-pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
-    observe(request, outcome, None);
-}
-
 impl Exchange {
     /// The native companion's defaults are known, as is any failed resend prompt.
     pub fn observe_native_openapi_response(
@@ -50,80 +46,76 @@ impl Exchange {
         outcome: &Outcome,
         prompt_hints: Vec<String>,
     ) {
-        observe(request, outcome, Some(prompt_hints));
-    }
-}
-
-fn observe(request: &PreparedRequest, outcome: &Outcome, native_hints: Option<Vec<String>>) {
-    let mut types = outcome
-        .headers()
-        .into_iter()
-        .flatten()
-        .filter(|h| h.name().eq_ignore_ascii_case("content-type"));
-    let media_type = types
-        .next()
-        .filter(|_| types.next().is_none())
-        .and_then(|h| std::str::from_utf8(h.value()).ok())
-        .map(|media| Exchange::field_display()(media));
-    let shown = Exchange::field_display_with_limit(CONTENT_SHOWN);
-    let values = |name: &'static str| {
-        outcome
+        let mut types = outcome
             .headers()
             .into_iter()
             .flatten()
-            .filter(move |h| h.name().eq_ignore_ascii_case(name))
-            .map(|h| h.value())
-    };
-    let sent_accept = (native_hints.is_some() && outcome.status() == Some(406)).then(|| {
-        // The companion preserves prepared fields. It supplies Accept-Encoding
-        // when missing, and the underlying HTTP client defaults Accept to */*.
-        let sent = |name: &str, fallback: &str| {
-            let values: Vec<_> = request
+            .filter(|h| h.name().eq_ignore_ascii_case("content-type"));
+        let media_type = types
+            .next()
+            .filter(|_| types.next().is_none())
+            .and_then(|h| std::str::from_utf8(h.value()).ok())
+            .map(|media| Exchange::field_display()(media));
+        let shown = Exchange::field_display_with_limit(CONTENT_SHOWN);
+        let values = |name: &'static str| {
+            outcome
                 .headers()
-                .iter()
-                .filter(|h| h.name().eq_ignore_ascii_case(name))
-                .map(|h| String::from_utf8_lossy(h.value()))
-                .collect();
-            if values.is_empty() {
-                shown(fallback)
-            } else {
-                shown(&values.join(", "))
-            }
+                .into_iter()
+                .flatten()
+                .filter(move |h| h.name().eq_ignore_ascii_case(name))
+                .map(|h| h.value())
         };
-        (
-            sent("accept", super::negotiation::DEFAULT_ACCEPT),
-            sent("accept-encoding", super::negotiation::ACCEPT),
-        )
-    });
-    let unremoved_coding = (outcome.provenance()
-        == Some(dynamic_openapi_client::transport::Provenance::Wire)
-        && outcome.body_state() == Some(BodyState::Complete)
-        && outcome.raw().is_some_and(|body| !body.is_empty())
-        && super::negotiation::gzip_layers(values("content-encoding")) != Some(0))
-    .then(|| {
-        shown(
-            &values("content-encoding")
-                .map(String::from_utf8_lossy)
-                .collect::<Vec<_>>()
-                .join(", "),
-        )
-    });
-    Exchange::set_response(ResponseFacts {
-        sent_accept,
-        unremoved_coding,
-        prompt_hints: native_hints.unwrap_or_default(),
-        authenticate: authenticate(outcome)
-            .map(|value| shown(&String::from_utf8_lossy(value)))
-            .collect(),
-        repeat_hint: repeat_hint(request),
-        redirect_location: redirect_location(request, outcome),
-        media_type,
-        empty_note: empty_note(request, outcome),
-        insufficient_scope: (outcome.status() == Some(403)
-            && bearer_error(authenticate(outcome), b"insufficient_scope"))
-        .then(|| declared_scopes(request)),
-        unauthorized: unauthorized(outcome),
-    });
+        let sent_accept = (outcome.status() == Some(406)).then(|| {
+            // The companion preserves prepared fields. It supplies Accept-Encoding
+            // when missing, and the underlying HTTP client defaults Accept to */*.
+            let sent = |name: &str, fallback: &str| {
+                let values: Vec<_> = request
+                    .headers()
+                    .iter()
+                    .filter(|h| h.name().eq_ignore_ascii_case(name))
+                    .map(|h| String::from_utf8_lossy(h.value()))
+                    .collect();
+                if values.is_empty() {
+                    shown(fallback)
+                } else {
+                    shown(&values.join(", "))
+                }
+            };
+            (
+                sent("accept", super::negotiation::DEFAULT_ACCEPT),
+                sent("accept-encoding", super::negotiation::ACCEPT),
+            )
+        });
+        let unremoved_coding = (outcome.provenance()
+            == Some(dynamic_openapi_client::transport::Provenance::Wire)
+            && outcome.body_state() == Some(BodyState::Complete)
+            && outcome.raw().is_some_and(|body| !body.is_empty())
+            && super::negotiation::gzip_layers(values("content-encoding")) != Some(0))
+        .then(|| {
+            shown(
+                &values("content-encoding")
+                    .map(String::from_utf8_lossy)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+        });
+        Exchange::set_response(ResponseFacts {
+            sent_accept,
+            unremoved_coding,
+            prompt_hints,
+            authenticate: authenticate(outcome)
+                .map(|value| shown(&String::from_utf8_lossy(value)))
+                .collect(),
+            repeat_hint: repeat_hint(request),
+            redirect_location: redirect_location(request, outcome),
+            media_type,
+            empty_note: empty_note(request, outcome),
+            insufficient_scope: (outcome.status() == Some(403)
+                && bearer_error(authenticate(outcome), b"insufficient_scope"))
+            .then(|| declared_scopes(request)),
+            unauthorized: unauthorized(outcome),
+        });
+    }
 }
 
 /// Read the one complete Location to which OA31-113 applies. Keep only

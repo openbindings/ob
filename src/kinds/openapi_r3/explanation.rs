@@ -40,7 +40,9 @@ pub(super) fn explain<T: Transport>(
                 .as_deref()
                 .and_then(|d| d.downcast_ref::<OpenApiDiagnostic>());
             let mut exchange = Exchange::current().unwrap_or_default();
-            if let Some(response) = diagnostic.and_then(OpenApiDiagnostic::response) {
+            if let Some(diagnostic) = diagnostic
+                && let Some(response) = diagnostic.response()
+            {
                 let proxy = exchange
                     .hops
                     .last()
@@ -49,16 +51,13 @@ pub(super) fn explain<T: Transport>(
                 exchange.diagnosed = Exchange::masked_response(Response {
                     origin: response.origin(),
                     status: response.status(),
-                    reason: None,
+                    reason: Some(masked_reason(diagnostic, &mask, CONTENT_SHOWN)),
                     retry_after: response.retry_after(),
                     content: response.content(),
                     proxy,
                     credentials: Some("/credentials"),
                 })
-                .map(|mut response| {
-                    response.reason = diagnostic.map(|d| masked_reason(d, &mask, CONTENT_SHOWN));
-                    Box::new(response)
-                });
+                .map(Box::new);
             }
             let unmapped = error.is_some_and(|e| e.code() == "openbindings.openapi.status");
             let mut explanation = exchange.explanation(error, unmapped, hints);

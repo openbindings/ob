@@ -5,9 +5,7 @@ use std::io::{self, Read};
 pub(crate) const UNSUPPORTED: &str = "the response has a content encoding ob does not decode";
 pub(crate) const INVALID_GZIP: &str = "invalid gzip response body";
 
-#[path = "negotiation.rs"]
-mod negotiation;
-pub(crate) use negotiation::*;
+pub(crate) use openbindings_cli::negotiation::*;
 
 /// Keep at most one byte past the limit, so reaching it exactly still
 /// checks the gzip trailer and distinguishes a complete representation.

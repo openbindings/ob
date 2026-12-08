@@ -420,7 +420,8 @@ pub struct Response<'a> {
     /// The canonical origin of the request it answered.
     pub origin: &'a str,
     pub status: u16,
-    pub reason: Option<&'a str>,
+    /// The kind's reason, masked at its marked value spans.
+    pub reason: Option<Shown>,
     /// Its `Retry-After` field value, when it has one.
     pub retry_after: Option<&'a str>,
     /// Its content, when it has some the kind could give.
@@ -545,9 +546,7 @@ impl Exchange {
                 Diagnosed {
                     origin: response.origin.to_owned(),
                     status: response.status,
-                    reason: response
-                        .reason
-                        .and_then(|reason| shown(reason.as_bytes(), CONTENT_SHOWN)),
+                    reason: response.reason,
                     retry_after: (response.retry_after)
                         .and_then(|value| shown(value.as_bytes(), FIELD_SHOWN)),
                     content: response.content.map(|content| {
