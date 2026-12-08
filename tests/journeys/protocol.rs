@@ -1180,6 +1180,51 @@ fn a_matching_const_breaks_a_tie_in_either_union() {
 }
 
 #[test]
+#[ignore = "requires a loopback socket for withheld union outputs"]
+fn the_keep_target_follows_only_a_decided_branch() {
+    let j = Journey::new(
+        "keep the schema identified by the retained branch evidence",
+        1,
+    );
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            &host.url,
+            json!({"/values":{"get":output("values", JSON, json!({}))}}),
+        ),
+    );
+    let mut doc = j.obi();
+    doc["operations"]["values"]["output"] = json!({"$ref":"#/schemas/Event"});
+    for (count, value, expected) in [
+        (2, "unknown", "Event"),
+        (2, "1", "Event1"),
+        (125, "1", "Event"),
+    ] {
+        let mut alternatives = Vec::new();
+        for i in 0..count {
+            let key = format!("Event{i}");
+            doc["schemas"][&key] =
+                json!({"properties":{"kind":{"const":i.to_string()}, "n":{"type":"integer"}}});
+            alternatives.push(json!({"$ref":format!("#/schemas/{key}")}));
+        }
+        doc["schemas"]["Event"] = json!({"oneOf":alternatives});
+        j.file(DOC, doc.to_string());
+        host.expect(
+            Wire::new("GET", "/values", JSON),
+            json_reply(&json!({"kind":value, "n":"wrong"})),
+        );
+        let result = call(&j, "values", &[], 1);
+        result.says(&[
+            &format!("edit schema {expected} and keep"),
+            &format!("--keep=schemas/{expected}\n"),
+        ]);
+    }
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for the withheld output"]
 fn a_withheld_output_discloses_the_explanation_cap() {
     let j = Journey::new(

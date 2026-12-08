@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- A withheld output with tied or incomplete branch evidence points to the schema containing the union. A uniquely closest branch with complete evidence still names its own schema.
+
 - A matching const or single-value enum breaks an anyOf branch tie, as it already does for oneOf.
 
 - When a browser sign-in token exchange fails, ob names the token URL and cause, including an unsuccessful HTTP status, and asks for a token without echo.
