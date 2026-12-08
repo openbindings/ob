@@ -1141,6 +1141,11 @@ fn duplicate_keys_name_the_member_in_its_source_format() {
             .code(2);
         assert!(result.stderr.contains(expected), "{}", result.stderr);
         assert!(result.stderr.contains("first at line 1, column"));
+        assert!(
+            result
+                .stderr
+                .contains("hint: correct the description file and add it again")
+        );
     }
 }
 

@@ -1137,3 +1137,39 @@ fn source_add_caps_missing_files_only_in_text() {
     );
     j.finish();
 }
+
+#[test]
+#[ignore = "requires a loopback origin for unreadable source descriptions"]
+fn recover_a_description_from_its_location() {
+    let j = Journey::new("correct a published description in a local copy", 1);
+    let host = &j.servers[0];
+    let location = format!("{}/description", host.url);
+    for (body, hint) in [
+        ("", "check that the URL serves the source description"),
+        (
+            "name: first\nname: second\n",
+            "correct a copy of the description and add it with --from FILE --location URL",
+        ),
+    ] {
+        host.expect(description_request("/description"), Reply::new(200, body));
+        j.run(&["source", "add", DOC, "api", "--from", &location], 2)
+            .says(&[hint]);
+    }
+    let fixed = api("3.1.1", &host.url, json!({"/ping":{"get":empty("ping")}}));
+    j.file("fixed.json", fixed.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "api",
+            "--from",
+            "fixed.json",
+            "--location",
+            &location,
+        ],
+        0,
+    );
+    assert_eq!(j.obi()["sources"]["api"]["data"]["location"], location);
+    j.finish();
+}

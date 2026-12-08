@@ -221,7 +221,26 @@ pub(super) fn ingest(
                 }
             }
             Err(error) => {
-                first_error.get_or_insert_with(|| error.into());
+                first_error.get_or_insert_with(|| {
+                    let mut error = Error::from(error);
+                    // Keep the reader's more specific remedies, such as reducing a
+                    // description that exceeded its limits. Read and fetch failures
+                    // before ingestion already have their own recovery paths.
+                    if error.status == Status::Trouble && error.code.is_empty()
+                        && error.hints.is_empty() && from != "-"
+                        && error.message.starts_with(&format!("cannot read {shown}: "))
+                    {
+                        let hint = if served.is_none() {
+                            "correct the description file and add it again"
+                        } else if bytes.bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes.bytes).trim_ascii().is_empty() {
+                            "check that the URL serves the source description"
+                        } else {
+                            "correct a copy of the description and add it with --from FILE --location URL"
+                        };
+                        error.hints.push(hint.into());
+                    }
+                    error
+                });
             }
         }
     }
