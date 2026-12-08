@@ -14,6 +14,8 @@ fn current_rows_are_capped_in_text_and_complete_in_json() {
         paths[format!("/{op}")] = json!({"get":empty(&op)});
     }
     add(&j, &api("3.0.3", "https://example.org", paths));
+    j.run(&["help", "pulling-sources"], 0)
+        .says(&["ten current entries per source", "prefixProposals"]);
     let args = ["source", "pull", DOC, "kiln", "--check"];
     let text = j.run(&args, 0);
     assert_eq!(
@@ -927,6 +929,38 @@ fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
 }
 
 #[test]
+fn recover_two_named_additions_with_the_stored_prefix() {
+    let j = Journey::new("move two bindings under the stored prefix", 0);
+    let paths = json!({"/one":{"get":empty("one")}, "/two":{"get":empty("two")}});
+    add(&j, &api("3.1.1", "https://example.org", paths));
+    j.run(&["source", "pull", DOC, "kiln", "--prefix", "next."], 0);
+    let args = [
+        "source",
+        "pull",
+        DOC,
+        "kiln",
+        "--add",
+        "next.one.kiln",
+        "--add",
+        "bindings/next.two.kiln",
+    ];
+    let command = format!("ob {}", args.join(" "));
+    j.run(&args, 2)
+        .says(&["remove bindings/one.kiln and bindings/two.kiln", &command]);
+    let mut doc = j.obi();
+    for name in ["one.kiln", "two.kiln"] {
+        doc["bindings"].as_object_mut().unwrap().remove(name);
+    }
+    j.file(DOC, doc.to_string());
+    j.run(&args, 0);
+    let doc = j.obi();
+    for op in ["next.one", "next.two"] {
+        assert_eq!(doc["bindings"][format!("{op}.kiln")]["operation"], op);
+    }
+    j.finish();
+}
+
+#[test]
 #[ignore = "calls both sources after repairing inherited references"]
 fn apply_the_prefixed_schema_after_the_hinted_repull() {
     let j = Journey::new(
@@ -972,11 +1006,29 @@ fn apply_the_prefixed_schema_after_the_hinted_repull() {
     j.file(DOC, doc.to_string());
     j.run(&["source", "pull", DOC, "desk"], 0);
     let before = j.obi();
+    let mut reached = before.clone();
+    reached["operations"]["getItem"]["output"] = json!({"$ref":"#/operations/desk.getItem/output"});
+    j.file(DOC, reached.to_string());
+    let held = j.run(&["source", "pull", DOC, "desk", "--check"], 1);
+    assert!(
+        !held.err.contains("--apply=schemas/desk.Item"),
+        "{}",
+        held.err
+    );
+    j.file(DOC, before.to_string());
     let command = format!("ob source pull {DOC} desk --apply=schemas/desk.Item");
     j.run(&check, 1)
         .says(&[&command, "desk.getItem", "desk.list"]);
     let args: Vec<_> = command.split_whitespace().skip(1).collect();
-    j.run(&[&args[..], &["--dry-run"]].concat(), 0);
+    let preview = j
+        .run(&[&args[..], &["--dry-run", "-Fjson"]].concat(), 0)
+        .json();
+    let source = &preview["sources"][0];
+    assert_eq!(
+        source["prefixProposals"],
+        json!([{"entry":"schemas/desk.Item", "shared":"schemas/Item", "operations":["desk.getItem","desk.list"]}])
+    );
+    assert_eq!(source["appliedProposals"], json!(["schemas/desk.Item"]));
     assert_eq!(j.obi(), before);
     j.run(&args, 0);
     j.run(&check, 0);

@@ -238,20 +238,16 @@ pub(super) fn render(
                 }
             }
             for proposal in &p.proposals {
-                if let Some(split) = &proposal.split {
-                    steps
-                        .contested
-                        .schemas
-                        .retain(|label| label != &proposal.label);
-                    if !p.applied.contains(&split.label) {
-                        notes.hint(format!(
-                            "to keep {} for the other source bindings, run {} to use {} for {}",
-                            proposal.label,
-                            hints.pull(&format!(" --apply={}", text::shell(&split.label))),
-                            split.label,
-                            few(&split.operations)
-                        ));
-                    }
+                if let Some(split) = &proposal.split
+                    && !p.applied.contains(&split.label)
+                {
+                    notes.hint(format!(
+                        "to keep {} for the other source bindings, run {} to use {} for {}",
+                        proposal.label,
+                        hints.pull(&format!(" --apply={}", text::shell(&split.label))),
+                        split.label,
+                        few(&split.operations)
+                    ));
                 }
             }
             warnings(&mut notes, row, p, explained.warning, &mut contests, m);
@@ -1813,7 +1809,7 @@ impl Contested {
         };
         let contested: Vec<_> = pulls()
             .flat_map(|(_, p)| &p.proposals)
-            .filter(|item| item.label.starts_with("schemas/"))
+            .filter(|item| !item.contested.is_empty() && item.label.starts_with("schemas/"))
             .filter_map(|item| Some((item, &contests.get(&item.label)?.sources)))
             .collect();
         if contested.is_empty() {
@@ -1836,7 +1832,17 @@ impl Contested {
                 bound.entry(operation).or_default().insert(&row.key);
             }
         }
+        // A named split can settle a two-source contest. With more sources
+        // the remaining participants can still disagree after it is applied.
+        let settled: BTreeSet<_> = contested
+            .iter()
+            .filter(|(item, sources)| item.split.is_some() && sources.len() == 2)
+            .map(|(item, _)| item.label.as_str())
+            .collect();
         for (item, sources) in contested {
+            if settled.contains(item.label.as_str()) {
+                continue;
+            }
             if !found.schemas.contains(&item.label) {
                 found.schemas.push(item.label.clone());
             }
