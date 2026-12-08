@@ -1019,7 +1019,10 @@ fn kept_context_warnings(
         }
     }
     let mut notes = Vec::new();
-    let mut warn = |message: String, select: &str, context: JsonRef<'_>| {
+    let mut warn = |messages: Vec<String>, select: &str, context: JsonRef<'_>| {
+        if messages.is_empty() {
+            return;
+        }
         let mut members: Vec<_> = context
             .members()
             .into_iter()
@@ -1037,27 +1040,27 @@ fn kept_context_warnings(
             text::shell(key),
             text::series(&members, "and")
         );
-        notes.push(Json::Object(vec![
-            ("message", Json::string(&message)),
-            ("hint", Json::string(&hint)),
-        ]));
-        result
-            .warnings
-            .push(Warning::new(message).hints(vec![hint]));
+        let mut messages = messages.into_iter().peekable();
+        while let Some(message) = messages.next() {
+            let mut fields = vec![("message", Json::string(&message))];
+            let mut warning = Warning::new(message);
+            if messages.peek().is_none() {
+                fields.push(("hint", Json::string(&hint)));
+                warning = warning.hints(vec![hint.clone()]);
+            }
+            notes.push(Json::Object(fields));
+            result.warnings.push(warning);
+        }
     };
     let context = record.context.value().value().view();
-    for message in check(context, None) {
-        warn(message, "", context);
-    }
+    warn(check(context, None), "", context);
     for (op, bindings) in targets {
         let context = record.choices[op].value().value().view();
-        for message in check(context, Some(&bindings)) {
-            warn(
-                message,
-                &format!(" --operation {}", text::shell(op)),
-                context,
-            );
-        }
+        warn(
+            check(context, Some(&bindings)),
+            &format!(" --operation {}", text::shell(op)),
+            context,
+        );
     }
     if !notes.is_empty() {
         result

@@ -25,6 +25,29 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
         if let Some(note) = removed_server(context, targets, before.as_ref(), after) {
             warnings.push(note);
         }
+        let kept_origin = |servers: &Servers| {
+            let server = context.get("server")?;
+            let url = if let Some(base) = server.get("baseUrl") {
+                reqwest::Url::parse(base.as_str()?).ok()?
+            } else {
+                let mut rest = server.get("url")?.as_str()?;
+                let mut expanded = String::new();
+                while let Some((literal, tail)) = rest.split_once('{') {
+                    let (name, tail) = tail.split_once('}')?;
+                    expanded.push_str(literal);
+                    expanded.push_str(server.get("variables")?.get(name)?.as_str()?);
+                    rest = tail;
+                }
+                expanded.push_str(rest);
+                reqwest::Url::options()
+                    .base_url(servers.1.as_ref())
+                    .parse(&expanded)
+                    .ok()?
+            };
+            Some(url.origin().ascii_serialization())
+        };
+        let old_origin = before.as_ref().and_then(kept_origin);
+        let new_origin = kept_origin(after);
         for member in context
             .get("credentials")
             .and_then(JsonRef::members)
@@ -41,11 +64,18 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
             }) {
                 continue;
             }
-            let offers = server_offers(&after.0, targets, |url, vars| {
-                matches_origin(url, vars, after.1.as_ref(), origin)
-            });
-            if let Some(Offer::Others(choices)) = offers
+            if new_origin.as_deref() == Some(origin) {
+                continue;
+            }
+            let offers = |(description, base): &Servers| {
+                server_offers(description, targets, |url, vars| {
+                    matches_origin(url, vars, base.as_ref(), origin)
+                })
+            };
+            if let Some(Offer::Others(choices)) = offers(after)
                 && !choices.is_empty()
+                && (old_origin.as_deref() == Some(origin)
+                    || matches!(before.as_ref().and_then(offers), Some(Offer::Matches)))
             {
                 warnings.push(format!("the kept credentials name the origin {origin}, but the new description offers {}", choices.into_iter().collect::<Vec<_>>().join(" or ")));
             }

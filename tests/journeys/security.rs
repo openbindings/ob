@@ -1447,31 +1447,62 @@ fn replacement_names_kept_credential_origins_and_only_stored_member_names() {
     same.says(&["the kept server.baseUrl"]);
     spec["servers"] = json!([{"url": next}]);
     j.file("next.json", spec.to_string());
+    let preview = [&replace[..], &["--dry-run"]].concat();
+    let report = j.run(&preview, 0);
+    report.says(&["the kept server.baseUrl", "holds credentials and server"]);
+    assert!(
+        !report.err.contains("the kept credentials"),
+        "{}",
+        report.err
+    );
+
+    // A caller's own destination stays in effect across replacements.
+    let stage = "https://staging.example";
+    spec["servers"] = json!([{"url":old},{"url":format!("{stage}/v1")}]);
+    j.file("next.json", spec.to_string());
+    j.run(&replace, 0);
+    spec["servers"] = json!([{"url":next}]);
+    j.file("next.json", spec.to_string());
+    for server in [
+        json!({"baseUrl":format!("{stage}/v1")}),
+        json!({"url":"https://{env}.example/v1","variables":{"env":"staging"}}),
+    ] {
+        j.file(
+            "ctx.json",
+            json!({"server":server,"credentials":{(stage):{"staff":TOKEN}}}).to_string(),
+        );
+        j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
+        assert!(!j.run(&preview, 0).err.contains("the kept credentials"));
+    }
+    // Only the two origins actually removed get warnings, with one remedy.
+    let second = "https://second.example";
+    spec["servers"] = json!([{"url":old},{"url":second}]);
+    j.file("next.json", spec.to_string());
+    j.run(&replace, 0);
+    j.file("ctx.json", json!({"credentials":{(old):{"staff":TOKEN},(second):{"staff":TOKEN},(stage):{"staff":TOKEN}}}).to_string());
+    j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
+    spec["servers"] = json!([{"url":next}]);
+    j.file("next.json", spec.to_string());
+    let report = j.run(&[&preview[..], &["-Fjson"]].concat(), 0).json();
+    let warnings = report["keptContextWarnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2);
+    assert_eq!(
+        warnings.iter().filter(|w| w.get("hint").is_some()).count(),
+        1
+    );
     for flags in [&["--dry-run"][..], &[]] {
         let report = j.run(&[&replace[..], flags].concat(), 0);
-        report.says(&[
-            "the kept credentials name the origin https://old.example",
-            next,
-            "replaces the stored object, which holds credentials and server",
-            "include the members you want to keep",
-        ]);
+        assert_eq!(
+            report
+                .err
+                .matches("the kept credentials name the origin")
+                .count(),
+            2
+        );
+        assert_eq!(report.err.matches("which holds credentials (").count(), 1);
+        report.says(&[old, second, next, "include the members you want to keep"]);
+        assert!(!report.err.contains(stage));
     }
-    // A credential record can have no server election.
-    j.file("ctx.json", json!({"credentials":credentials}).to_string());
-    j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
-    spec["info"]["version"] = json!("3");
-    j.file("next.json", spec.to_string());
-    let report = j
-        .run(&[&replace[..], &["--dry-run", "-Fjson"]].concat(), 0)
-        .json();
-    let warning = &report["keptContextWarnings"][0];
-    assert!(warning["message"].as_str().unwrap().contains(old));
-    assert!(
-        warning["hint"]
-            .as_str()
-            .unwrap()
-            .contains("holds credentials (")
-    );
     j.finish();
 }
 
