@@ -551,6 +551,9 @@ fn transport_hint(
     hints: Option<&dyn CallHints>,
     explanation: &mut Explanation,
 ) {
+    explanation.connection_lost_before_response = exchange.hops.last().is_some_and(|hop| {
+        hop.status.is_none() && hop.failure_reason() == Some("connection-closed")
+    });
     let hint = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
         Some("request dispatch failed" | "connection closed before a response was received") => {
             Some(format!(

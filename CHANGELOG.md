@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Invoke offers other callable bindings when the connection closed before a response, no output was emitted and the call could not have taken effect.
+
 - Invoke keeps the limit identifier in diagnostic.limit and drops its separate detail line. For the response value bound it suggests asking for a smaller response.
 
 - Credential challenges name stored schemes the operation does not declare. Their JSON lists them in diagnostic.credentialSchemes.undeclared.
@@ -786,6 +788,8 @@ and is not kept.
 ## 0.1.0 — 2026-04-15
 
 ### Added
+
+- Invoke offers other callable bindings when the connection closed before a response, no output was emitted and the call could not have taken effect.
 
 - Invoke keeps the limit identifier in diagnostic.limit and drops its separate detail line. For the response value bound it suggests asking for a smaller response.
 

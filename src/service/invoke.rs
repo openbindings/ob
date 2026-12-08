@@ -952,7 +952,7 @@ async fn execute(
                         err.hints.extend(input_hint(opts, op));
                     }
                     if explanation.unreached
-                        || explanation.attempt_timed_out
+                        || (explanation.attempt_timed_out || explanation.connection_lost_before_response)
                             && !call.deadline.emitted.get()
                             && err.report.may_have_taken_effect == Some(false)
                     {

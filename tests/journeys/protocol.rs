@@ -1180,6 +1180,28 @@ fn respond_to_a_call() {
 }
 
 #[test]
+#[ignore = "requires a loopback socket for a dropped request"]
+fn a_dropped_safe_request_offers_the_other_binding() {
+    let j = Journey::new("choose another binding after a dropped request", 1);
+    let host = &j.servers[0];
+    add(&j, &api("3.1.1", &host.url, json!({"/read":{"get":empty("read")}})));
+    let mut doc = j.obi();
+    doc["bindings"]["fallback"] = doc["bindings"]["read.kiln"].clone();
+    j.file(DOC, doc.to_string());
+    for (reply, candidates) in [(Reply::disconnect(), json!(["fallback"])), (Reply::new(503, ""), json!(null))] {
+        host.expect(Wire::new("GET", "/read", "*/*"), reply);
+        let result = call(&j, "read", &["--binding","read.kiln","-Fjson"], 1);
+        let report: serde_json::Value = serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["mayHaveTakenEffect"], false);
+        assert_eq!(report["candidates"], candidates);
+        if !candidates.is_null() {
+            result.says(&["no usable response arrived", "--binding fallback"]);
+        }
+    }
+    j.finish();
+}
+
+#[test]
 #[ignore = "waits for the binding's own request limit on loopback"]
 fn a_binding_timeout_offers_another_binding_without_a_call_deadline() {
     let j = Journey::new("choose another binding after the request limit", 1);

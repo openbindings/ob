@@ -148,6 +148,8 @@ pub struct Explanation {
     pub unreached: bool,
     /// The binding attempt reached its own time limit.
     pub attempt_timed_out: bool,
+    /// The kind observed the connection close before a response arrived.
+    pub connection_lost_before_response: bool,
     pub service_answered: bool,
     /// The kind established that the request was rejected before this challenge.
     pub request_rejected: bool,
