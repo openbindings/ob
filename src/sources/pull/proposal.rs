@@ -1029,11 +1029,31 @@ pub(super) fn contests(rows: &mut [Row], doc: &Document, remaining: &mut usize) 
     }
     let mut contests: Vec<((usize, usize), BTreeSet<String>)> = Vec::new();
     let mut outside = Vec::new();
-    for (path, mut at) in owners {
+    for (path, at) in owners {
         if at.len() < 2 {
             continue;
         }
-        at.retain(|&(i, j)| {
+        let mut writes: Vec<_> = at
+            .into_iter()
+            .filter_map(|(i, j)| {
+                let p = rows[i].pulled.as_ref()?;
+                let value = &p.proposals[j]
+                    .writes
+                    .iter()
+                    .find(|(key, _)| key == &path)?
+                    .1;
+                Some((i, j, value.as_ref().map(JsonValue::view)))
+            })
+            .collect();
+        let differ = |writes: &[(usize, usize, Option<JsonRef<'_>>)]| {
+            writes.split_first().is_some_and(|(first, rest)| {
+                rest.iter().any(|(_, _, v)| !context::same(first.2, *v))
+            })
+        };
+        if !differ(&writes) {
+            continue;
+        }
+        writes.retain(|&(i, j, _)| {
             let p = rows[i].pulled.as_ref().unwrap();
             if p.outside(&p.proposals[j].label) {
                 outside.push((i, j));
@@ -1041,26 +1061,17 @@ pub(super) fn contests(rows: &mut [Row], doc: &Document, remaining: &mut usize) 
             }
             true
         });
-        let values: Vec<_> = at
-            .iter()
-            .filter_map(|&(i, j)| {
-                let p = &rows[i].pulled.as_ref()?.proposals[j];
-                Some((i, p.writes.iter().find(|(key, _)| key == &path)?.1.clone()))
-            })
-            .collect();
-        let Some((_, first)) = values.first() else {
-            continue;
-        };
-        if values.iter().all(|(_, v)| {
-            context::same(
-                first.as_ref().map(JsonValue::view),
-                v.as_ref().map(JsonValue::view),
-            )
-        }) {
-            continue;
+        if differ(&writes) {
+            let sources: BTreeSet<_> = writes
+                .iter()
+                .map(|(i, _, _)| rows[*i].key.clone())
+                .collect();
+            contests.extend(
+                writes
+                    .into_iter()
+                    .map(|(i, j, _)| ((i, j), sources.clone())),
+            );
         }
-        let sources: BTreeSet<_> = values.iter().map(|(i, _)| rows[*i].key.clone()).collect();
-        contests.extend(at.into_iter().map(|at| (at, sources.clone())));
     }
     let stands: Vec<_> = rows
         .iter()
