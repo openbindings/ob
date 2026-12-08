@@ -490,18 +490,34 @@ fn renamed_operation_alias() {
     let pull =
         |args: &[&str], code| j.run(&[&["source", "pull", DOC, "kiln"][..], args].concat(), code);
     let report = pull(&["--check", "-F", "json"], 1);
-    for name in ["inventoryCount", "reservedCount"] {
-        let command = format!("ob source pull {DOC} kiln --add {name}.kiln --prune");
-        assert!(report.err.lines().any(|line| line == format!(
-            "hint: the source may have renamed \"stock\" to \"{name}\". If so, in your editor add \"{name}\" to the aliases of \"stock\", then run {command}. An alias means others may rely on the operation. Plain --apply holds breaking or dangerous proposals that carry its input or output. Take one with --apply=<entry>."
-        )), "{}", report.err);
-    }
-    pull(&["--apply=bindings/count.kiln"], 2).says(&[
-        "no proposal named",
-        "edit the path and method",
-        "--add inventoryCount.kiln --prune",
-        "--add reservedCount.kiln --prune",
-    ]);
+    let check_hints = |report: &super::runner::Report, command: &str| {
+        report.says(&[command]);
+        assert_eq!(
+            report.err.matches("the source may have renamed").count(),
+            1,
+            "{}",
+            report.err
+        );
+        let hint = report
+            .err
+            .split("the source may have renamed")
+            .nth(1)
+            .unwrap()
+            .split("\nhint:")
+            .next()
+            .unwrap();
+        assert!(
+            hint.contains("inventoryCount.kiln") && hint.contains("reservedCount.kiln"),
+            "{hint}"
+        );
+        assert_eq!(hint.matches(command).count(), 1, "{hint}");
+    };
+    let add_one = format!("ob source pull {DOC} kiln --add '<binding>' --prune");
+    check_hints(&report, &add_one);
+    check_hints(&pull(&["--keep=bindings/count.kiln"], 3), &add_one);
+    let apply = pull(&["--apply=bindings/count.kiln"], 2);
+    apply.says(&["no proposal named", "edit the path and method"]);
+    check_hints(&apply, &add_one);
     let data = &report.json()["sources"][0]["report"];
     assert_eq!(
         data["existing"][0]["details"]["renameCandidates"],
@@ -514,9 +530,16 @@ fn renamed_operation_alias() {
     // When a plain pull has already written the additions,
     // the new key must be freed before it can be claimed as an alias.
     let mut doc = j.obi();
-    pull(&[], 0).says(&[
-        &format!(r#"point its bindings at "stock", remove operation "inventoryCount" and add "inventoryCount" to the aliases of "stock", then run ob source pull {DOC} kiln --prune"#),
-    ]);
+    let selected = pull(&["--add", "reservedCount.kiln"], 0);
+    check_hints(&selected, &add_one);
+    selected.says(&["If it was added, point its bindings at"]);
+    j.file(DOC, doc.to_string());
+    let written_report = pull(&[], 0);
+    check_hints(
+        &written_report,
+        &format!("ob source pull {DOC} kiln --prune"),
+    );
+    written_report.says(&["point its bindings at", "remove the chosen operation"]);
     let mut written = j.obi();
     written["bindings"]["inventoryCount.kiln"]["operation"] = json!("stock");
     written["operations"]
@@ -550,6 +573,42 @@ fn renamed_operation_alias() {
         );
         assert_eq!(call(&j, name, &[], 0).json(), 6);
     }
+    // The cap applies to the choice, not the underlying evidence.
+    let mut many = json!({});
+    for i in 0..13 {
+        many[format!("/shelf{i}/count")] =
+            json!({"get":output(&format!("count{i:02}"), JSON, json!({"type":"integer"}))});
+    }
+    spec["paths"] = many;
+    replace(&j, &spec, &[]);
+    let check = pull(&["--check", "-Fjson"], 1);
+    let choices = check
+        .err
+        .split("the source may have renamed")
+        .nth(1)
+        .unwrap()
+        .split("\nhint:")
+        .next()
+        .unwrap();
+    assert!(
+        choices.contains("and 3 more") && !choices.contains("count10.kiln"),
+        "{choices}"
+    );
+    assert_eq!(
+        check.json()["sources"][0]["report"]["existing"][0]["details"]["renameCandidates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        13
+    );
+    let help = j.run(&["help", "pulling-sources"], 0);
+    assert!(
+        help.out
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("lists tied alternatives")
+    );
     j.finish();
 }
 

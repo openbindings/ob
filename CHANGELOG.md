@@ -451,6 +451,8 @@ and is not kept.
 
 ### Fixed
 
+- Pull gives one rename hint per unmatched binding and lists tied alternatives with one command.
+
 - If terminal input ends at the redirect body resend question, invoke keeps the prompt error and its recovery hint.
 
 - When a connection closes before a reply, invoke reports `connection-closed` as the client cause and gives repeat advice for the operation’s method.

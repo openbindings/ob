@@ -445,7 +445,7 @@ pub(super) fn rename_hints(
     mode: Mode,
     only: Option<&str>,
 ) -> Vec<String> {
-    let mut hints = Vec::new();
+    let mut alternatives = BTreeMap::<String, BTreeSet<(String, String)>>::new();
     let mut pull = format!(
         "ob source pull {} {}",
         hint_document(one(m, "obi")),
@@ -486,13 +486,6 @@ pub(super) fn rename_hints(
             else {
                 continue;
             };
-            let Some(old) = doc
-                .value()
-                .at(&format!("{}/operation", label("bindings", &word(key))))
-                .and_then(JsonRef::as_str)
-            else {
-                continue;
-            };
             for label in candidates
                 .filter_map(|v| v.as_str())
                 .filter(|l| selected.is_none_or(|s| s.contains(*l)))
@@ -500,55 +493,101 @@ pub(super) fn rename_hints(
                 if let Some(binding) = label.strip_prefix("bindings/")
                     && let Some(new) = offers.get(binding)
                 {
-                    hints.push(rename_hint(
-                        &pull,
-                        mode.written().then_some(doc),
-                        *prunable,
-                        old,
-                        new,
-                        binding,
-                    ));
+                    alternatives
+                        .entry(word(key))
+                        .or_default()
+                        .insert((new.clone(), binding.to_owned()));
                 }
             }
         }
     }
-    hints
+    alternatives
+        .into_iter()
+        .filter_map(|(key, candidates)| {
+            let old = doc
+                .value()
+                .at(&format!("{}/operation", label("bindings", &key)))?
+                .as_str()?;
+            let candidates: Vec<_> = candidates.into_iter().collect();
+            Some(rename_hint(
+                &pull,
+                mode.written().then_some(doc),
+                *prunable,
+                &key,
+                old,
+                &candidates,
+            ))
+        })
+        .collect()
 }
 
-/// Give the edit and command that work on the document the reader now has.
-/// A writing pull may already have claimed the proposed alias as a key.
+/// A writing pull may have claimed some of the aliases. Give one choice and
+/// command for this unmatched binding, including when only some offers were taken.
 fn rename_hint(
     pull: &str,
     written: Option<&Document>,
     prunable: bool,
+    key: &str,
     old: &str,
-    new: &str,
-    binding: &str,
+    candidates: &[(String, String)],
 ) -> String {
     let has = |map, key: &str| {
         written.is_some_and(|doc| doc.value().get(map).is_some_and(|m| m.get(key).is_some()))
     };
-    let claimed = has("operations", new);
-    let bound = has("bindings", binding);
-    let (old, new) = (json::quoted(old), json::quoted(new));
-    let edit = if claimed {
-        format!("point its bindings at {old}, remove operation {new} and ")
+    let old = json::quoted(old);
+    let (intro, edit, add) = if let [(new, binding)] = candidates {
+        let new_name = json::quoted(new);
+        let edit = if has("operations", new) {
+            format!("point its bindings at {old}, remove operation {new_name} and ")
+        } else {
+            String::new()
+        };
+        let add = (!has("bindings", binding)).then(|| text::shell(binding).into_owned());
+        (
+            format!(
+                "for bindings/{key}, the source may have renamed {old} to {new_name}. If so, in your editor"
+            ),
+            format!("{edit}add {new_name} to the aliases of {old}"),
+            add,
+        )
     } else {
-        String::new()
-    };
-    let add = if bound {
-        String::new()
-    } else {
-        format!(" --add {}", text::shell(binding))
+        let (shown, more) = crate::output::shown_items(candidates);
+        let mut intro = format!(
+            "for bindings/{key}, the source may have renamed {old} to one of these operations:"
+        );
+        for (operation, binding) in shown {
+            intro.push_str(&format!(
+                "\n    {} (bindings/{binding})",
+                json::quoted(operation)
+            ));
+        }
+        if more > 0 {
+            intro.push_str(&format!("\n    and {more} more"));
+        }
+        intro.push_str("\n  Choose the matching operation.");
+        if candidates.iter().any(|(op, _)| has("operations", op)) {
+            intro.push_str(&format!(" If it was added, point its bindings at {old} and remove the chosen operation first."));
+        }
+        intro.push_str(" In your editor");
+        let add = candidates
+            .iter()
+            .any(|(_, b)| !has("bindings", b))
+            .then(|| "'<binding>'".to_owned());
+        (
+            intro,
+            format!("add the chosen name to the aliases of {old}"),
+            add,
+        )
     };
     let when = "once the pull is exhaustive with no implementation-unsupported omissions";
-    let finish = match (prunable, bound) {
-        (true, _) => format!("{pull}{add} --prune"),
-        (false, true) => format!("{pull} --prune {when}"),
-        (false, false) => format!("{pull}{add} and, {when}, {pull} --prune"),
+    let finish = match (prunable, add) {
+        (true, Some(binding)) => format!("{pull} --add {binding} --prune"),
+        (true, None) => format!("{pull} --prune"),
+        (false, None) => format!("{pull} --prune {when}"),
+        (false, Some(binding)) => format!("{pull} --add {binding} and, {when}, {pull} --prune"),
     };
     format!(
-        "the source may have renamed {old} to {new}. If so, in your editor {edit}add {new} to the aliases of {old}, then run {finish}. An alias means others may rely on the operation. Plain --apply holds breaking or dangerous proposals that carry its input or output. Take one with --apply=<entry>."
+        "{intro} {edit}, then run {finish}. An alias means others may rely on the operation. Plain --apply holds breaking or dangerous proposals that carry its input or output. Take one with --apply=<entry>."
     )
 }
 

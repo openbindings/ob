@@ -60,8 +60,8 @@ What pull writes, and what it leaves to you:
   - Removals: a binding that nothing the source offers corresponds to any
     more (unmatched) is listed and left; --prune removes it. ob never removes
     an operation. The report names each operation left without a binding
-    (unboundOperations in JSON). A hint gives the alias for a possible
-    rename. An entry the kind could not judge (unassessed) is listed with its
+    (unboundOperations in JSON). A rename hint names the best match or lists
+    tied alternatives. An entry the kind could not judge is unassessed, with its
     reason and left as it is, with no proposal and no second binding beside it.
 
 Pruning requires an exhaustive pull with no implementation-unsupported
