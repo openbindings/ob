@@ -2249,7 +2249,19 @@ fn input_refusals_use_the_disclosures_for_their_own_members() {
             .iter()
             .find(|n| n["details"]["inputPointer"] == pointer);
         match notice {
-            Some(notice) => assert_eq!(message, notice["message"].as_str().unwrap()),
+            Some(notice) => {
+                let disclosure = notice["message"].as_str().unwrap();
+                if pointer.ends_with("/t~1~0") {
+                    assert_eq!(
+                        message,
+                        format!(
+                            "{disclosure} If the operation's input allows it, leave \"t/~\" out of \"v\" to send the remaining members."
+                        )
+                    );
+                } else {
+                    assert_eq!(message, disclosure);
+                }
+            }
             None => assert!(!message.contains("OA31-059")),
         }
         assert_eq!(error["mayHaveTakenEffect"], false);
