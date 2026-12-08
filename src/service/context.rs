@@ -310,6 +310,15 @@ pub(super) fn merged(
 pub(super) fn without(context: &Context, places: &[String]) -> Result<Context> {
     parse(pruned(context.value().value().view(), "", places).as_bytes())
 }
+/// Replace the string at a credential's pointer, preserving every other value.
+pub(super) fn renewed(context: &Context, place: &str, access: &str) -> Option<Context> {
+    let root = context.value().value();
+    let old = root.at(place).filter(|v| v.as_str().is_some())?;
+    let offset = old.location().byte_offset - root.location().byte_offset;
+    let mut text = root.text().to_owned();
+    text.replace_range(offset..offset + old.text().len(), &quoted(access));
+    parse(text.as_bytes()).ok()
+}
 /// The object at `at` in a context without the values at `places`.
 fn pruned(object: JsonRef<'_>, at: &str, places: &[String]) -> String {
     let mut parts = vec![];
@@ -633,7 +642,7 @@ fn operation(doc: &str, loaded: &Loaded, name: &str, source: &str) -> Result<Str
 pub(crate) fn stored_text(doc: &str, source: &str) -> Option<String> {
     let store = Store::configured().ok()?;
     let document = document_name(doc).ok()?;
-    let text = |_, context: &Context, _: &_| context.value().value().text().to_owned();
+    let text = |_, context: &Context, _: &_, _| context.value().value().text().to_owned();
     let (found, _) = store.list(Some((&document, source)), text).ok()?;
     found.into_iter().next()
 }
@@ -909,7 +918,7 @@ fn list(
     warnings: &Warnings,
 ) -> Result<u8> {
     let mut documents = HashMap::new();
-    let row = |record: Key, c: &Context, choices: &Choices| {
+    let row = |record: Key, c: &Context, choices: &Choices, renewal: bool| {
         if only
             .as_ref()
             .is_some_and(|(_, document, _)| *document != record.document)
@@ -956,6 +965,7 @@ fn list(
             freshness.stale(),
             gone,
             removed_userinfo,
+            renewal,
         ))
     };
     let one = match &only {
@@ -982,7 +992,7 @@ fn list(
     if json {
         let entries = rows
             .iter()
-            .map(|(record, _, masked, choices, stale, gone, _)| {
+            .map(|(record, _, masked, choices, stale, gone, _, renewal)| {
                 let mut fields = vec![
                     ("document", Json::string(record.document.as_str())),
                     ("source", Json::string(record.source.as_str())),
@@ -998,6 +1008,9 @@ fn list(
                                 .collect(),
                         ),
                     ));
+                }
+                if *renewal {
+                    fields.push(("renewalTokenKept", Json::Bool(true)));
                 }
                 if !gone.is_empty() {
                     fields.push((
@@ -1016,8 +1029,14 @@ fn list(
             "STALE".into(),
             "MEMBERS".into(),
         ]];
-        for (record, members, _, _, stale, gone, _) in &rows {
-            let members = members.clone();
+        for (record, members, _, _, stale, gone, _, renewal) in &rows {
+            let mut members = members.clone();
+            if *renewal {
+                if !members.is_empty() {
+                    members.push_str("; ");
+                }
+                members.push_str("a renewal token is kept");
+            }
             // Every record says whether it still applies, and one ob cannot
             // judge says so rather than passing for current.
             let stale = match stale {
@@ -1060,7 +1079,7 @@ fn list(
     warnings.print(&mut crate::output::stderr())?;
     // A record is addressed by its document and source, even when the
     // listing has removed userinfo from its member names.
-    for (record, _, _, _, stale, _, removed_userinfo) in &rows {
+    for (record, _, _, _, stale, _, removed_userinfo, _) in &rows {
         let reason = if *stale == Some(true) {
             "removes stale context, which no call uses"
         } else if *removed_userinfo {

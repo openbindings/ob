@@ -14,6 +14,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// Renewal tokens supplied with newly acquired credentials, keyed by JSON Pointer.
+/// A credential acquired without a renewal token clears the previous one.
+pub(super) type AcquiredRenewals = BTreeMap<String, Option<Renewal>>;
+type Renewals = BTreeMap<String, Renewal>;
+
 #[derive(Deserialize, Serialize)]
 struct Record {
     pub document: String,
@@ -31,12 +36,34 @@ struct Record {
     /// as each one's JSON object: the rest of the context is the source's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     choices: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    renewals: Renewals,
+    /// Per credential, the digest of the value its last renewal replaced.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    renewed_from: BTreeMap<String, String>,
+}
+struct RecordWrite {
+    record: Record,
+    backend: Backend,
+    has_marker: bool,
+}
+impl RecordWrite {
+    fn save(&self, store: &Store) -> Result<()> {
+        store.write_record(&self.record, self.backend, self.has_marker)
+    }
 }
 impl Record {
+    fn fits(&self, limit: u64) -> Result<bool> {
+        Ok(self.bytes()?.len() as u64 <= limit)
+    }
+    fn bytes(&self) -> Result<Vec<u8>> {
+        serde_json::to_vec(self).map_err(|_| Error::usage("cannot write the context record"))
+    }
     fn found(&self, at: &Place) -> Read<Found> {
         Ok(Found {
             context: self.context(at)?,
             choices: self.choices(at)?,
+            renewal_places: self.renewals.keys().cloned().collect(),
         })
     }
     fn context(&self, at: &Place) -> Read<Context> {
@@ -130,7 +157,7 @@ fn identity(id: &str, bytes: &[u8]) -> Option<(String, String)> {
 /// system's credential store.
 struct Place {
     path: PathBuf,
-    native: bool,
+    backend: Backend,
 }
 impl Place {
     /// The record there is not one ob writes.
@@ -138,7 +165,7 @@ impl Place {
         Unreadable {
             path: self.path.clone(),
             repair: None,
-            cause: if self.native {
+            cause: if self.backend != Backend::Files {
                 "its record in the system credential store is not a valid context record".into()
             } else {
                 format!(
@@ -272,6 +299,12 @@ pub(crate) struct Key {
     entry: Option<String>,
 }
 impl Key {
+    fn warn_renewal_removed(&self, warnings: &Warnings) {
+        warnings.warn(format!(
+            "could not renew the stored credential for {}; its renewal token was removed",
+            text::visible(&self.source)
+        ));
+    }
     pub fn from_source(doc: &str, source: &Source) -> Result<Self> {
         Self::new(
             doc,
@@ -314,6 +347,13 @@ impl Key {
             && self.entry.is_some()
             && self.entry == record.entry
     }
+    fn current(&self) -> bool {
+        obi::is_url(&self.document)
+            || matches!(
+                context::freshness(self, &mut std::collections::HashMap::new()),
+                context::Freshness::Current { .. }
+            )
+    }
     fn found(&self, record: &Record, at: &Place) -> Result<Option<Found>> {
         if !self.matches(record) {
             return Ok(None);
@@ -326,7 +366,7 @@ impl Key {
 }
 /// The choices stored for each operation of a source, by its key: what a
 /// person chose among the alternatives the kind elects between per call,
-/// such as the OpenAPI kinds' security and server ([Provider::choices]).
+/// as declared by its kind ([Provider::choices]).
 pub(crate) type Choices = BTreeMap<String, Context>;
 /// What a record holds for a source: the context every binding of the
 /// source gets, and the choices stored for each operation.
@@ -334,6 +374,7 @@ pub(crate) type Choices = BTreeMap<String, Context>;
 pub(crate) struct Found {
     pub context: Context,
     pub choices: Choices,
+    pub renewal_places: Vec<String>,
 }
 impl Found {
     /// The source context with any choice stored specifically for this operation.
@@ -341,6 +382,24 @@ impl Found {
         match self.choices.get(operation) {
             Some(choice) => super::context::merged(Some(&self.context), choice, &[]),
             None => Ok(self.context.clone()),
+        }
+    }
+}
+pub(super) struct Renewed {
+    pub place: String,
+    pub access: String,
+    renewal: Option<Renewal>,
+}
+/// Once the claim is on disk, dropping the exchange also reports its loss.
+struct ClaimedRenewal<'a> {
+    key: &'a Key,
+    warnings: &'a Warnings,
+    saved: bool,
+}
+impl Drop for ClaimedRenewal<'_> {
+    fn drop(&mut self) {
+        if !self.saved {
+            self.key.warn_renewal_removed(self.warnings);
         }
     }
 }
@@ -452,6 +511,18 @@ fn failed<'a>(path: &'a Path, access: &'static str) -> impl FnOnce(io::Error) ->
         }
     }
 }
+pub(super) fn record_limit() -> u64 {
+    #[cfg(all(unix, test))]
+    if let Some(limit) = crate::oauth_renewal::RECORD_LIMIT.get() {
+        return *limit;
+    }
+    openbindings::JsonLimits::default().max_bytes as u64 * 12 + 65536
+}
+
+fn credential_digest(value: &str) -> String {
+    format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
 fn record_id(document: &str, source: &str) -> String {
     let mut hash = Sha256::new();
     hash.update((document.len() as u64).to_be_bytes());
@@ -551,7 +622,7 @@ impl Store {
     fn place(&self, id: &str, backend: Backend) -> Place {
         Place {
             path: self.dir.join(id),
-            native: backend != Backend::Files,
+            backend,
         }
     }
     /// The store a new record goes to.
@@ -566,6 +637,9 @@ impl Store {
     /// the OS keychain, or the directory of plain files. A record already
     /// there stays where it is, as [Store::set_locked] keeps it.
     pub(crate) fn destination(&self, key: &Key) -> Result<String> {
+        Ok(self.destination_and_limit(key)?.0)
+    }
+    pub(super) fn destination_and_limit(&self, key: &Key) -> Result<(String, Option<u64>)> {
         let id = record_id(&key.document, &key.source);
         let found = match self.lock(false)? {
             Some(_lock) => match self.record_file(&id) {
@@ -575,11 +649,13 @@ impl Store {
             },
             None => None,
         };
-        Ok(match found.unwrap_or_else(|| self.default_backend()) {
+        let backend = found.unwrap_or_else(|| self.default_backend());
+        let name = match backend {
             Backend::Files => text::visible(&self.dir.to_string_lossy()).into_owned(),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             _ => "the OS keychain".to_owned(),
-        })
+        };
+        Ok((name, backend.record_limit()))
     }
     /// The bytes of the record's file, which must be a regular file and the
     /// user's alone. `exposed`: of one that other users could have written
@@ -617,7 +693,7 @@ impl Store {
         // one full admitted JSON value. A JSON string escapes at most 6:1.
         // A record in the earlier form held the source's data in place of
         // the digest, and its key and data fit in that one document.
-        let limit = openbindings::JsonLimits::default().max_bytes as u64 * 12 + 65536;
+        let limit = record_limit();
         let damaged = || self.place(id, Backend::Files).damaged();
         if meta.len() > limit {
             return Err(damaged().into());
@@ -898,12 +974,162 @@ impl Store {
             None => Lookup::OtherEntry,
         })
     }
+    /// Claim one renewal token after the service rejected a stored credential.
+    /// Remove it before the exchange, so cancellation and a failed renewal
+    /// both leave it gone. The lock prevents a concurrent rotation, removal
+    /// or replacement from being undone when the exchange finishes.
+    pub(super) async fn renew(
+        &self,
+        key: &Key,
+        places: &[String],
+        sent: &Context,
+        original: &Context,
+        warnings: &Warnings,
+        answer: impl AsyncFn(&str, &str) -> Option<Context>,
+    ) -> Result<Option<(Renewed, Context)>> {
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(None);
+        };
+        let Some((mut record, at)) = self
+            .read_for(&key.document, &key.source)?
+            .filter(|(r, _)| key.matches(r) && key.current())
+        else {
+            return Ok(None);
+        };
+        let stored = record
+            .context(&at)
+            .map_err(|e| e.stored_for(&key.document, &key.source))?;
+        let Some((place, previous, reuse)) = places.iter().find_map(|place| {
+            let sent = sent.value().value().at(place)?.as_str()?;
+            let original = original.value().value().at(place)?.as_str()?;
+            if sent != original {
+                return None;
+            }
+            let access = stored.value().value().at(place)?.as_str()?;
+            let reuse = access != sent
+                && record
+                    .renewed_from
+                    .get(place)
+                    .is_some_and(|digest| *digest == credential_digest(sent));
+            // Renew only the credential the service rejected. One stored since this
+            // call's request went out, by hand or by another sign-in, is not this call's.
+            let claim = access == sent && record.renewals.contains_key(place);
+            (reuse || claim).then_some((place, access, reuse))
+        }) else {
+            return Ok(None);
+        };
+        if reuse {
+            // Another caller renewed exactly the credential we sent.
+            let Some(next) = answer(place, previous).await else {
+                return Ok(None);
+            };
+            let retry = Renewed {
+                place: place.clone(),
+                access: previous.to_owned(),
+                renewal: None,
+            };
+            return Ok(Some((retry, next)));
+        }
+        let renewal = record
+            .renewals
+            .remove(place)
+            .expect("matched a stored renewal");
+        record.renewed_from.remove(place);
+        self.write_record(&record, at.backend, true)?;
+        let mut claim = ClaimedRenewal {
+            key,
+            warnings,
+            saved: false,
+        };
+        let Some((access, renewal)) = renewal.renew().await else {
+            return Ok(None);
+        };
+        let Some(retry) = answer(place, &access).await else {
+            return Ok(None);
+        };
+        if !key.current() {
+            return Ok(None);
+        }
+        let Some(next) = context::renewed(&stored, place, &access) else {
+            return Ok(None);
+        };
+        record.context = next.value().value().text().into();
+        record
+            .renewed_from
+            .insert(place.clone(), credential_digest(previous));
+        record.renewals.insert(place.clone(), renewal);
+        if let Some(limit) = at.backend.record_limit()
+            && !record.fits(limit)?
+        {
+            record.renewals.remove(place);
+            // If only the credential fits, callers can still use it on a new call.
+            if !record.fits(limit)? {
+                record.renewed_from.remove(place);
+            }
+        }
+        if self.write_record(&record, at.backend, true).is_err() {
+            return Ok(None);
+        }
+        claim.saved = true;
+        let kept = record.renewals.remove(place);
+        if kept.is_none() {
+            warnings.warn(format!(
+                "could not keep the renewal token for {} because the credential record would exceed the store's size limit",
+                text::visible(&key.source)
+            ));
+        }
+        Ok(Some((
+            Renewed {
+                place: place.clone(),
+                access,
+                renewal: kept,
+            },
+            retry,
+        )))
+    }
+
+    /// A second rejection discards only the renewal token this caller used.
+    pub(super) fn discard(&self, key: &Key, retry: &Renewed, warnings: &Warnings) -> Result<()> {
+        let Some(renewal) = &retry.renewal else {
+            return Ok(());
+        };
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(());
+        };
+        if let Some((mut record, at)) = self.read_for(&key.document, &key.source)?
+            && key.matches(&record)
+            && record.renewals.get(&retry.place) == Some(renewal)
+        {
+            let stored = record
+                .context(&at)
+                .map_err(|e| e.stored_for(&key.document, &key.source))?;
+            if stored
+                .value()
+                .value()
+                .at(&retry.place)
+                .and_then(|v| v.as_str())
+                == Some(&retry.access)
+            {
+                record.renewals.remove(&retry.place);
+                record.renewed_from.remove(&retry.place);
+                self.write_record(&record, at.backend, true)?;
+                key.warn_renewal_removed(warnings);
+            }
+        }
+        Ok(())
+    }
+
     /// Store `value` as the whole object for the entry (ob context set). The
     /// choices stored for its operations are kept: they are no member of
     /// the object, and ob context remove removes them.
     pub fn set(&self, key: &Key, value: &Context, dry_run: bool) -> Result<Stored> {
         let _lock = self.lock(!dry_run)?;
-        self.store_locked(key, value, None, None, dry_run)
+        let (stored, write) =
+            self.prepare_store(key, value, None, None, &AcquiredRenewals::new(), dry_run)?;
+        if let Some(write) = write {
+            write.save(self)?;
+        }
+        Ok(stored)
     }
     /// Store `value` as the whole choice object for `operation`, in place
     /// of what is stored for it (ob context set --operation), keeping the
@@ -922,10 +1148,7 @@ impl Store {
         let mut stored = Stored::default();
         let mut found = || -> Read<Option<Found>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
-                Some((r, at)) if key.matches(&r) => Some(Found {
-                    context: r.context(&at)?,
-                    choices: r.choices(&at)?,
-                }),
+                Some((r, at)) if key.matches(&r) => Some(r.found(&at)?),
                 Some((r, at)) => {
                     stored.earlier = true;
                     r.removed_by(&at, None, Some((operation, value)), &mut stored.removed);
@@ -961,7 +1184,7 @@ impl Store {
         stored.choice = Some((operation.to_owned(), Box::new(chosen)));
         if !dry_run {
             choices.insert(operation.to_owned(), value.clone());
-            stored.changed = self.set_locked(key, &context, Some(&choices))?;
+            stored.changed = self.set_locked(key, &context, Some(&choices), |_| {})?;
         }
         Ok(stored)
     }
@@ -985,7 +1208,7 @@ impl Store {
         if choices.is_empty() && context::members(&context).is_empty() {
             self.remove_locked(&document, source)?;
         } else {
-            self.set_locked(&record.key(), &context, Some(&choices))?;
+            self.set_locked(&record.key(), &context, Some(&choices), |_| {})?;
         }
         Ok(true)
     }
@@ -997,45 +1220,87 @@ impl Store {
     /// `choice`: what the person chose for an operation among the
     /// alternatives the kind elects between, added the same way to what is
     /// stored for that operation alone.
-    pub fn merge(
+    pub(super) fn merge(
         &self,
         key: &Key,
         value: &Context,
         open: &[String],
         choice: Option<(&str, &Context)>,
+        acquired_renewals: &AcquiredRenewals,
     ) -> Result<Option<Stored>> {
         let _lock = self.lock(true)?;
         // A source replacement can publish while an invocation is trying
         // the answer. Check under the same lock that publishes replacements.
         // A URL is never fetched again just to save context.
-        if !obi::is_url(&key.document)
-            && !matches!(
-                context::freshness(key, &mut std::collections::HashMap::new()),
-                context::Freshness::Current { .. }
-            )
-        {
+        if !key.current() {
             return Ok(None);
         }
-        self.store_locked(key, value, Some(open), choice, false)
-            .map(Some)
+        let (stored, write) =
+            self.prepare_store(key, value, Some(open), choice, acquired_renewals, false)?;
+        if let Some(mut write) = write {
+            // Another process can add to the record while the question is open.
+            if acquired_renewals.values().any(Option::is_some)
+                && let Some(limit) = write.backend.record_limit()
+                && !write.record.fits(limit)?
+            {
+                write
+                    .record
+                    .renewals
+                    .retain(|p, _| !acquired_renewals.contains_key(p));
+            }
+            write.save(self)?;
+        }
+        Ok(Some(stored))
+    }
+
+    /// Use the same merged record for the size decision and the eventual write.
+    pub(super) fn offer_renewal(
+        &self,
+        key: &Key,
+        value: &Context,
+        open: &[String],
+        choice: Option<(&str, &Context)>,
+        acquired_renewals: &mut AcquiredRenewals,
+        limit: Option<u64>,
+    ) -> Result<bool> {
+        if !acquired_renewals.values().any(Option::is_some) {
+            return Ok(false);
+        }
+        let Some(limit) = limit else {
+            return Ok(true);
+        };
+        let _lock = self.lock(false)?;
+        let (_, write) =
+            self.prepare_store(key, value, Some(open), choice, acquired_renewals, false)?;
+        if let Some(write) = write
+            && !write.record.fits(limit)?
+        {
+            acquired_renewals
+                .values_mut()
+                .for_each(|renewal| *renewal = None);
+            return Ok(false);
+        }
+        Ok(true)
     }
     /// `open`: whether `value` is merged, and where.
-    fn store_locked(
+    fn prepare_store(
         &self,
         key: &Key,
         value: &Context,
         open: Option<&[String]>,
         choice: Option<(&str, &Context)>,
+        acquired_renewals: &AcquiredRenewals,
         dry_run: bool,
-    ) -> Result<Stored> {
+    ) -> Result<(Stored, Option<RecordWrite>)> {
         let merge = open.is_some();
         let mut stored = Stored::default();
         let mut found = || -> Read<Option<Found>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
-                Some((r, at)) if key.matches(&r) => Some(Found {
-                    context: r.context(&at)?,
-                    choices: r.choices(&at)?,
-                }),
+                Some((r, at)) if key.matches(&r) => {
+                    // A whole-object write clears renewal history even at equal values.
+                    stored.changed = !merge && !r.renewed_from.is_empty();
+                    Some(r.found(&at)?)
+                }
                 Some((r, at)) => {
                     stored.earlier = true;
                     if !merge {
@@ -1064,10 +1329,10 @@ impl Store {
             compared(&mut stored, base, value, &next, open);
         }
         if dry_run {
-            stored.changed = base.as_ref().is_none_or(|old| {
+            stored.changed |= base.as_ref().is_none_or(|old| {
                 old.value().value().semantic_eq(next.value().value()) != Some(true)
             });
-            return Ok(stored);
+            return Ok((stored, None));
         }
         // A choice the source's context makes already needs no copy for
         // the operation, unless the operation's own differs.
@@ -1101,12 +1366,51 @@ impl Store {
             stored.choice = Some((operation.to_owned(), Box::new(chosen)));
             choices.insert(operation.to_owned(), next);
         }
-        stored.changed = self.set_locked(key, &next, Some(&choices))?;
-        Ok(stored)
+        let write = self.prepare_record(key, &next, Some(&choices), |record| {
+            // An explicit write to this place supersedes even an equal renewed value.
+            record
+                .renewed_from
+                .retain(|place, _| value.value().value().at(place).is_none());
+            for (place, renewal) in acquired_renewals {
+                if let Some(renewal) = renewal
+                    && value
+                        .value()
+                        .value()
+                        .at(place)
+                        .and_then(|v| v.as_str())
+                        .is_some()
+                {
+                    record.renewals.insert(place.clone(), renewal.clone());
+                } else {
+                    record.renewals.remove(place);
+                }
+            }
+        })?;
+        stored.changed = write.is_some();
+        Ok((stored, write))
     }
     /// Write `value` as the context stored for the entry, with `choices`
     /// for its operations; None keeps those of the entry's record, if any.
-    fn set_locked(&self, key: &Key, value: &Context, choices: Option<&Choices>) -> Result<bool> {
+    fn set_locked(
+        &self,
+        key: &Key,
+        value: &Context,
+        choices: Option<&Choices>,
+        update: impl FnOnce(&mut Record),
+    ) -> Result<bool> {
+        if let Some(write) = self.prepare_record(key, value, choices, update)? {
+            write.save(self)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    fn prepare_record(
+        &self,
+        key: &Key,
+        value: &Context,
+        choices: Option<&Choices>,
+        update: impl FnOnce(&mut Record),
+    ) -> Result<Option<RecordWrite>> {
         let id = record_id(&key.document, &key.source);
         // A record ob cannot read is replaced, in the store it names, if any.
         let existing = match self.record_file(&id) {
@@ -1136,27 +1440,59 @@ impl Store {
                 .map(|r| r.choices.clone())
                 .unwrap_or_default(),
         };
-        if let Some(r) = &previous
-            && r.context(&place).is_ok_and(|stored| {
-                stored.value().value().semantic_eq(value.value().value()) == Some(true)
-            })
-            && r.choices(&place)
-                .is_ok_and(|stored| same_choices(&stored, &choices))
-        {
-            return Ok(false);
-        }
-        let record = Record {
+        let mut record = Record {
             document: key.document.clone(),
             source: key.source.clone(),
             entry: key.entry.clone(),
             context: value.value().value().text().into(),
             choices,
+            renewals: Default::default(),
+            renewed_from: Default::default(),
         };
-        let bytes = serde_json::to_vec(&record)
-            .map_err(|_| Error::usage("cannot write the context record"))?;
+        if let Some(r) = &previous
+            && !(r.renewals.is_empty() && r.renewed_from.is_empty())
+            && let Ok(old) = r.context(&place)
+        {
+            let unchanged = |at: &str| {
+                let before = old.value().value().at(at).and_then(|v| v.as_str());
+                before.is_some() && before == value.value().value().at(at).and_then(|v| v.as_str())
+            };
+            record.renewals = r.renewals.clone();
+            record.renewals.retain(|at, _| unchanged(at));
+            record.renewed_from = r.renewed_from.clone();
+            record.renewed_from.retain(|at, _| unchanged(at));
+        }
+        update(&mut record);
+        if let Some(r) = &previous
+            && r.renewals == record.renewals
+            && r.renewed_from == record.renewed_from
+            && r.context(&place).is_ok_and(|stored| {
+                stored.value().value().semantic_eq(value.value().value()) == Some(true)
+            })
+            && r.choices(&place)
+                .is_ok_and(|stored| same_choices(&stored, &record.choices))
+        {
+            return Ok(None);
+        }
+        Ok(Some(RecordWrite {
+            record,
+            backend,
+            has_marker,
+        }))
+    }
+    fn write_record(&self, record: &Record, backend: Backend, has_marker: bool) -> Result<()> {
+        let id = record_id(&record.document, &record.source);
+        let bytes = record.bytes()?;
 
         match backend.marker() {
-            None => self.persist(&id, &bytes)?,
+            None => {
+                if bytes.len() as u64 > record_limit() {
+                    return Err(Error::usage(
+                        "the context record exceeds the file store's size limit",
+                    ));
+                }
+                self.persist(&id, &bytes)?;
+            }
             Some(marker) => {
                 // Publish the index under the lock first. A missing native
                 // record reads as absent, including after an interrupted create.
@@ -1171,7 +1507,7 @@ impl Store {
                 }
             }
         }
-        Ok(true)
+        Ok(())
     }
     fn persist(&self, id: &str, bytes: &[u8]) -> Result<()> {
         let write = || failed(&self.dir, WRITE);
@@ -1192,13 +1528,13 @@ impl Store {
     pub(super) fn list<T>(
         &self,
         only: Option<(&str, &str)>,
-        mut project: impl FnMut(Key, &Context, &Choices) -> T,
+        mut project: impl FnMut(Key, &Context, &Choices, bool) -> T,
     ) -> Result<(Vec<T>, Vec<Unlisted>)> {
-        self.scan(only, |key, context, choices, lock| {
+        self.scan(only, |key, context, choices, renewal, lock| {
             // Each record is already read in full. Checking its document can
             // take time, and other calls must still be able to use the store.
             lock.unlock().map_err(failed(&self.dir, READ))?;
-            let row = project(key, context, choices);
+            let row = project(key, context, choices, renewal);
             self.wait_for_lock(lock, READ)?;
             Ok(row)
         })
@@ -1207,7 +1543,7 @@ impl Store {
     fn scan<T>(
         &self,
         only: Option<(&str, &str)>,
-        mut project: impl FnMut(Key, &Context, &Choices, &File) -> Result<T>,
+        mut project: impl FnMut(Key, &Context, &Choices, bool, &File) -> Result<T>,
     ) -> Result<(Vec<T>, Vec<Unlisted>)> {
         let (mut entries, mut unlisted) = (vec![], vec![]);
         let Some(lock) = self.lock(false)? else {
@@ -1227,19 +1563,20 @@ impl Store {
             }
         }
         for id in ids {
-            let found = || -> Read<Option<(Key, Context, Choices)>> {
+            let found = || -> Read<Option<(Key, Context, Choices, bool)>> {
                 Ok(match self.read(&id)? {
                     Some((r, at)) => {
                         let context = r.context(&at)?;
                         let choices = r.choices(&at)?;
-                        Some((r.key(), context, choices))
+                        let renewal = !r.renewals.is_empty();
+                        Some((r.key(), context, choices, renewal))
                     }
                     None => None,
                 })
             };
             match found() {
-                Ok(Some((key, context, choices))) => {
-                    entries.push(project(key, &context, &choices, &lock)?);
+                Ok(Some((key, context, choices, renewal))) => {
+                    entries.push(project(key, &context, &choices, renewal, &lock)?);
                 }
                 Ok(None) => (),
                 Err(Unread::Record(record)) => unlisted.push(Unlisted {
@@ -1257,7 +1594,7 @@ impl Store {
     /// another document: where its context was kept before the document
     /// was moved or copied (Decision panel 2026-12-02, item 55).
     pub(crate) fn elsewhere(&self, key: &Key) -> Result<Vec<Key>> {
-        let (found, _) = self.scan(None, |record, _, _, _| Ok(record))?;
+        let (found, _) = self.scan(None, |record, _, _, _, _| Ok(record))?;
         Ok((found.into_iter())
             .filter(|record| {
                 record.document != key.document
@@ -1284,11 +1621,11 @@ impl Store {
             return Ok(None);
         };
         let damaged = |unread: Unread| unread.stored_for(&from.document, &from.source);
-        let found = Found {
-            context: record.context(&at).map_err(damaged)?,
-            choices: record.choices(&at).map_err(damaged)?,
-        };
-        self.set_locked(to, &found.context, Some(&found.choices))?;
+        let found = record.found(&at).map_err(damaged)?;
+        self.set_locked(to, &found.context, Some(&found.choices), |new| {
+            new.renewals = record.renewals;
+            new.renewed_from = record.renewed_from;
+        })?;
         if let Err(error) = self.remove_locked(&from.document, &from.source) {
             // Kept under one document only: the new record goes again.
             let _ = self.remove_locked(&to.document, &to.source);
@@ -1335,23 +1672,20 @@ impl Store {
                     Next::Kept(replaced) if !holds(replaced) => continue,
                     _ => (),
                 }
-                let prior = old
-                    .map(|(r, at)| -> Result<_> {
-                        let ctx = r.context(&at).map_err(named)?;
-                        let choices = r.choices(&at).map_err(named)?;
-                        Ok((r.key(), ctx, choices))
-                    })
+                let found = old
+                    .as_ref()
+                    .map(|(r, at)| r.found(at).map_err(named))
                     .transpose()?;
-                // What a kept record held, which it holds for the new entry.
-                let kept = prior.clone().filter(|_| matches!(next, Next::Kept(_)));
-                undo.push((key, prior));
+                undo.push((key, old));
                 match next {
                     Next::Acquired(value) => {
-                        self.set_locked(key, value, None)?;
+                        self.set_locked(key, value, None, |record| record.renewed_from.clear())?;
                     }
                     Next::Kept(_) => {
-                        if let Some((_, context, choices)) = &kept {
-                            self.set_locked(key, context, Some(choices))?;
+                        // Only context and choices carry over to a changed entry.
+                        // Renewal tokens stay bound to their original entry.
+                        if let Some(found) = found {
+                            self.set_locked(key, &found.context, Some(&found.choices), |_| {})?;
                         }
                     }
                     Next::Removed => {
@@ -1366,8 +1700,12 @@ impl Store {
             let mut recovered = true;
             for (key, prior) in undo.into_iter().rev() {
                 let result = match prior {
-                    Some((old, value, choices)) => self.set_locked(&old, &value, Some(&choices)),
-                    None => self.remove_locked(&key.document, &key.source),
+                    Some((record, at)) => at
+                        .path
+                        .try_exists()
+                        .map_err(failed(&self.dir, WRITE))
+                        .and_then(|exists| self.write_record(&record, at.backend, exists)),
+                    None => self.remove_locked(&key.document, &key.source).map(|_| ()),
                 };
                 recovered &= result.is_ok();
             }
@@ -1734,6 +2072,98 @@ mod records {
         ));
     }
 
+    #[test]
+    fn store_question_uses_the_size_of_the_whole_merged_record() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let key = Key::new("https://document.example/doc", "api", "k", None)
+            .ok()
+            .unwrap();
+        let path = store.dir.join(record_id(&key.document, &key.source));
+        let access = context(r#"{"access":"fixture-access"}"#);
+        let choice = context(r#"{"choice":"other"}"#);
+        let acquired_renewals =
+            AcquiredRenewals::from([("/access".into(), Some(Renewal::fixture()))]);
+        store
+            .set_choice(&key, "other", &choice, false)
+            .ok()
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+        store
+            .merge(&key, &access, &[], None, &acquired_renewals)
+            .ok()
+            .unwrap();
+        let size = fs::metadata(&path).unwrap().len();
+        fs::write(&path, &before).unwrap();
+
+        for (limit, expected) in [(size, true), (size - 1, false)] {
+            let mut offered = acquired_renewals.clone();
+            assert_eq!(
+                store
+                    .offer_renewal(&key, &access, &[], None, &mut offered, Some(limit))
+                    .ok()
+                    .unwrap(),
+                expected
+            );
+            assert!(fs::read(&path).unwrap() == before);
+            assert_eq!(offered["/access"].is_some(), expected);
+            if !expected {
+                store
+                    .merge(&key, &access, &[], None, &offered)
+                    .ok()
+                    .unwrap();
+                let Lookup::Found(found) = store.lookup(&key).ok().unwrap() else {
+                    panic!()
+                };
+                assert!(found.renewal_places.is_empty());
+                assert!(
+                    found
+                        .context
+                        .value()
+                        .value()
+                        .semantic_eq(access.value().value())
+                        == Some(true)
+                );
+                assert!(found.choices.contains_key("other"));
+                assert!(fs::metadata(&path).unwrap().len() <= limit);
+            }
+        }
+    }
+
+    #[test]
+    fn a_renewal_is_restored_on_failed_publication_and_removed_with_the_source() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let key = Key::new("https://document.example/doc", "api", "k", None)
+            .ok()
+            .unwrap();
+        let renewal = Renewal::fixture();
+        let acquired_renewals = AcquiredRenewals::from([("/access".into(), Some(renewal))]);
+        store
+            .merge(
+                &key,
+                &context(r#"{"access":"first"}"#),
+                &[],
+                None,
+                &acquired_renewals,
+            )
+            .ok()
+            .flatten()
+            .unwrap();
+
+        let file = store.dir.join(record_id(&key.document, &key.source));
+        let before = fs::read(&file).unwrap();
+        let changes = [(key, Next::Removed)];
+        let failed = store.publish(&changes, || {
+            assert!(!file.exists());
+            Err(io::Error::other("fixture publication failure").into())
+        });
+        assert!(failed.is_err());
+        assert!(fs::read(&file).unwrap() == before);
+        assert!(store.publish(&changes, || Ok(())).ok().unwrap());
+        assert!(!file.exists());
+    }
+
     /// A record in the form ob wrote before records named their entry by a
     /// digest holds the entry's kind and data themselves. It matches no
     /// entry: no call uses it, a listing finds it stale, and storing context
@@ -1774,10 +2204,19 @@ mod records {
             Lookup::OtherEntry
         ));
         assert!(read(Some(data.view())).is_none());
-        let (listed, unlisted) = store.list(None, |k, _, _| k.same_entry(&key)).ok().unwrap();
+        let (listed, unlisted) = store
+            .list(None, |k, _, _, _| k.same_entry(&key))
+            .ok()
+            .unwrap();
         assert_eq!((listed, unlisted.len()), (vec![false], 0));
         let stored = store
-            .merge(&key, &context(r#"{"token":"u"}"#), &[], None)
+            .merge(
+                &key,
+                &context(r#"{"token":"u"}"#),
+                &[],
+                None,
+                &AcquiredRenewals::new(),
+            )
             .ok()
             .flatten()
             .unwrap();
@@ -1791,13 +2230,25 @@ mod records {
             .ok()
             .unwrap();
         store
-            .merge(&new_key, &context(r#"{"token":"new"}"#), &[], None)
+            .merge(
+                &new_key,
+                &context(r#"{"token":"new"}"#),
+                &[],
+                None,
+                &AcquiredRenewals::new(),
+            )
             .ok()
             .flatten()
             .unwrap();
         assert!(
             store
-                .merge(&key, &context(r#"{"token":"late"}"#), &[], None)
+                .merge(
+                    &key,
+                    &context(r#"{"token":"late"}"#),
+                    &[],
+                    None,
+                    &AcquiredRenewals::new()
+                )
                 .ok()
                 .unwrap()
                 .is_none()

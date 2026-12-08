@@ -733,6 +733,25 @@ fn command_pages_use_plain_words_and_stay_short() {
 }
 
 #[test]
+fn help_describes_renewal_and_the_choices_an_operation_accepts() {
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let openapi = words(topic("openapi").unwrap());
+    for phrase in [
+        "only from an HTTPS token endpoint",
+        "Plain HTTP keeps none, even on loopback",
+        "renews it once at the original",
+        "Local removal leaves the provider's grant in effect",
+        "is refused if the operation does not offer it",
+        "does not wait on Retry-After",
+    ] {
+        assert!(openapi.contains(phrase), "{phrase}");
+    }
+    assert!(!openapi.contains("makes no retry"));
+    let remove = words(&page_text(&["context", "remove"]));
+    assert!(remove.contains("Removing the record also deletes any renewal token kept with it"));
+}
+
+#[test]
 fn help_lines_fit_in_eighty_columns() {
     let pages = full_help_pages();
     let commands = pages

@@ -402,6 +402,10 @@ impl Client {
             .no_brotli()
             .no_deflate()
             .no_zstd();
+        #[cfg(all(test, target_os = "macos"))]
+        if let Some(root) = crate::oauth_renewal::test_root() {
+            builder = builder.tls_certs_only([root]);
+        }
         if let Route::Proxy(endpoint) = &route {
             builder = builder.proxy(endpoint.proxy()?);
         }

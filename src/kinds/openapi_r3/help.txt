@@ -1,27 +1,27 @@
 The built-in OpenAPI kinds
 
-local.openapi-3.1.r3 and local.openapi-3.0.r3 call HTTP APIs described
-by OpenAPI 3.1 and 3.0 respectively. The OpenAPI client reads descriptions
-nested at most 128 levels deep.
+local.openapi-3.1.r3 and local.openapi-3.0.r3 call OpenAPI 3.1 and 3.0 HTTP
+APIs respectively. The client reads descriptions nested at most 128 levels deep.
 
 Credentials
 
-Run ob invoke <obi> <operation> --preflight --no-input to print any
-outstanding challenge without prompting. The schema in the result tells
-you which object to supply.
+ob invoke <obi> <operation> --preflight --no-input prints the schema of any
+outstanding challenge. Supply the object it describes.
 
-Credentials go under credentials, then the origin, then the OpenAPI
-security scheme's name. The security array chooses one of the operation's
-alternatives by its scheme names. A stored security choice adapts to the
-alternatives each operation offers. A security choice in --context is used
-whole and is refused if the operation does not offer it.
+Under credentials, key values by origin and then by OpenAPI scheme name.
+The security array names one alternative's schemes. A stored choice adapts to
+each operation. An explicit --context choice is used whole and is refused
+if the operation does not offer it.
 
-These kinds send bearer tokens over plain HTTP only to loopback hosts
-(localhost, 127.0.0.0/8 and ::1).
-OAuth 2.0 and OpenID Connect access tokens count as bearer tokens here.
-ob requests the operation's declared scopes when it runs browser sign-in.
-It never checks scopes on a token it already holds.
+Bearer tokens, including OAuth 2.0 and OpenID Connect access tokens, travel
+over plain HTTP only to loopback hosts (localhost, 127.0.0.0/8 and ::1).
 API keys and Basic credentials can go over plain HTTP to any host.
+Browser sign-in requests the operation's declared scopes. ob never checks scopes
+on a token it already holds. When you store the access token, ob keeps a refresh
+token in the same record only from an HTTPS token endpoint. Plain HTTP keeps
+none, even on loopback. If the service rejects the access token, ob renews it
+once at the original endpoint and retries the call. Local removal leaves the
+provider's grant in effect.
 
 After successful browser sign-in, ob remembers the public OAuth client ID
 under oauth-client-ids in its per-user config, beside delegate registrations.
@@ -113,10 +113,10 @@ error="insufficient_scope", ob names the scopes declared for the selected
 alternative. The JSON diagnostic gives bearerError and scopes.
 
 On failure, ob shows available status, Retry-After and masked content.
-It makes no retry and does not wait on Retry-After. It masks credentials
-everywhere and sent header, cookie and query values of eight or more
-characters in exchanges and in values quoted by the adapter. This includes
-their decoded forms. A redirected 401 can show where ob sent no credential.
+It does not wait on Retry-After. It masks credentials everywhere and sent
+header, cookie and query values of eight or more characters in exchanges and in
+values quoted by the adapter. This includes their decoded forms. A redirected
+401 can show where ob sent no credential.
 Malformed JSON is for the service to correct, including a truncated body.
 
 With ob invoke -F json, the diagnostic block's kind field names the kind

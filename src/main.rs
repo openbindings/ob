@@ -17,6 +17,9 @@ mod kind_commands;
 mod kind_data;
 mod names;
 mod network;
+#[cfg(all(unix, test))]
+#[path = "../tests/support/oauth_renewal.rs"]
+mod oauth_renewal;
 mod obi;
 mod openapi_transport;
 mod output;
@@ -294,7 +297,7 @@ const REMOVED: &[(&str, &str)] = &[
 
 fn main() -> ExitCode {
     service::no_core_dumps();
-    let failure = match run() {
+    let failure = match run(std::env::args_os().collect()) {
         Ok(code) => match output::finish() {
             Err(error) if !output::gone(&error) => error,
             _ => return ExitCode::from(code),
@@ -309,8 +312,8 @@ fn main() -> ExitCode {
     ExitCode::from(Status::Trouble.code())
 }
 
-fn run() -> io::Result<u8> {
-    let args = syntax::end_of_help_options(std::env::args_os().collect());
+fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
+    let args = syntax::end_of_help_options(args);
     // Only the preliminary command-name scan needs Unicode. Clap gets the original bytes.
     let words: Vec<_> = args
         .iter()

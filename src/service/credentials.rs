@@ -1,6 +1,6 @@
 //! Native credential storage. A private index marker contains only the backend
 //! name. The native record holds the document and source key, the digest of
-//! the exact source entry, and its context.
+//! the exact source entry, its context and any renewal tokens from sign-in.
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -14,6 +14,15 @@ pub(super) enum Backend {
     Windows,
 }
 impl Backend {
+    pub fn record_limit(self) -> Option<u64> {
+        match self {
+            Self::Files => Some(store::record_limit()),
+            #[cfg(windows)]
+            Self::Windows => Some(windows::RECORD_LIMIT as u64),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            _ => None,
+        }
+    }
     pub fn default_for_user() -> Self {
         #[cfg(target_os = "macos")]
         {

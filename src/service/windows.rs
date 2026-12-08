@@ -36,8 +36,10 @@ pub(super) fn read(id: &str) -> Result<Option<Vec<u8>>> {
         result.map(Some)
     }
 }
+pub(super) const RECORD_LIMIT: usize = CRED_MAX_CREDENTIAL_BLOB_SIZE as usize;
+
 pub(super) fn write(id: &str, data: &[u8]) -> Result<()> {
-    if data.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
+    if data.len() > RECORD_LIMIT {
         return Err(Error::usage(
             "the context record exceeds Windows Credential Manager's size limit",
         )
