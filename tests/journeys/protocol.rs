@@ -7,6 +7,26 @@ use serde_json::json;
 use std::time::Duration;
 
 #[test]
+#[ignore = "requires a loopback socket for a large response"]
+fn a_response_over_the_value_limit_offers_a_smaller_response() {
+    let j = Journey::new("read a response that exceeds the JSON value bound", 1);
+    let host = &j.servers[0];
+    add(&j, &api("3.1.2", &host.url, json!({"/read":{"get":output("read",JSON,json!({}))}})));
+    let body = format!("[{}0]", "0,".repeat(999_999));
+    for flags in [&[][..], &["-Fjson"][..]] {
+        host.expect(Wire::new("GET", "/read", JSON), Reply::new(200, &body).field("Content-Type", JSON));
+        let failure = call(&j, "read", flags, 1);
+        failure.says(&["ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."]);
+        assert!(!failure.err.contains("limit: limits.nodes"));
+        if !flags.is_empty() {
+            let report: serde_json::Value = serde_json::from_str(failure.err.lines().last().unwrap()).unwrap();
+            assert_eq!(report["diagnostic"]["limit"], "limits.nodes");
+        }
+    }
+    j.finish();
+}
+
+#[test]
 fn selection_explains_why_no_binding_can_be_called() {
     let j = Journey::new("inspect the bindings that cannot be called", 0);
     let spec = api(

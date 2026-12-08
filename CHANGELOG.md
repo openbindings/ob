@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Invoke keeps the limit identifier in diagnostic.limit and drops its separate detail line. For the response value bound it suggests asking for a smaller response.
+
 - Credential challenges name stored schemes the operation does not declare. Their JSON lists them in diagnostic.credentialSchemes.undeclared.
 
 - At equal depth, a failing union alternative whose fixed member matches the value ranks ahead of alternatives with fewer problems.
@@ -784,6 +786,8 @@ and is not kept.
 ## 0.1.0 — 2026-04-15
 
 ### Added
+
+- Invoke keeps the limit identifier in diagnostic.limit and drops its separate detail line. For the response value bound it suggests asking for a smaller response.
 
 - Credential challenges name stored schemes the operation does not declare. Their JSON lists them in diagnostic.credentialSchemes.undeclared.
 

@@ -822,8 +822,8 @@ fn describe(
     }
     if let Some(limit) = diagnostic.limit() {
         fields.insert("limit".into(), limit.into());
-        if !words.contains(limit) {
-            explanation.details.push(format!("limit: {limit}"));
+        if limit == "limits.nodes" && diagnostic.response().is_some() {
+            explanation.hints.push("ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter.".into());
         }
     }
     let client_cause = diagnostic
