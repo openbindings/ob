@@ -1854,6 +1854,7 @@ fn gzip_descriptions_are_bounded() {
                 corrupt.err
             );
             if args.is_empty() {
+                assert!(!corrupt.err.contains("ob removes"), "{}", corrupt.err);
                 corrupt.says(&[
                     "invalid gzip response body",
                     &format!("response Content-Encoding: {coding}"),

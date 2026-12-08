@@ -476,11 +476,15 @@ fn explain_negotiation(
         let fields = explanation
             .diagnostic
             .get_or_insert_with(|| exchange_fields(exchange));
-        let mut line = super::negotiation::unremoved(&encoding.field);
-        if encoding.invalid_gzip {
-            line = format!("invalid gzip response body. {line}");
+        let line = if encoding.invalid_gzip {
             fields.insert("invalidGzip".into(), true.into());
-        }
+            format!(
+                "invalid gzip response body. response Content-Encoding: {}",
+                encoding.field
+            )
+        } else {
+            super::negotiation::unremoved(&encoding.field)
+        };
         explanation.text_details.push(line);
         fields.insert("contentEncoding".into(), encoding.field.into());
     }

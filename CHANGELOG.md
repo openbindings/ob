@@ -172,7 +172,7 @@ and is not kept.
 
 - Source pull groups omitted targets by status, code and rule. When the sentences differ, each distinct explanation gets a place under the heading before repeated targets fill the text display limit. JSON lists each omitted item with its own sentence, in source order.
 
-- A corrupt gzip response names the invalid stream on invocation. The kind diagnostic sets `invalidGzip` and reports the received coding.
+- A corrupt gzip response names the invalid stream and its Content-Encoding without listing the supported codings. The kind diagnostic sets `invalidGzip` and reports the received coding.
 
 - OpenAPI calls advertise `gzip, identity` and decode gzip and x-gzip responses. The 32 MiB limit applies to the wire body and each decoded layer.
 
