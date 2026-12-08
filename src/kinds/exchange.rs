@@ -608,7 +608,7 @@ impl Exchange {
             explanation.rejected = Some(super::Rejected {
                 said: self.status_line(format!(
                     "the server at {} rejected the credentials for {names}, answering {}",
-                    hop.origin,
+                    self.shown_origin(&hop.origin, &MessageMask::for_call(None)),
                     hop.status.expect("answered")
                 )),
                 held: hop
@@ -684,11 +684,18 @@ impl Exchange {
         CURRENT.try_with(|record| record.may_ask).unwrap_or(true)
     }
 
-    pub fn redirected_from(origin: &str) -> Option<String> {
+    /// Origins for notices about the next request. Compare the actual origins
+    /// before masking either one for display.
+    pub fn request_origins(origin: &str) -> (Option<String>, String) {
+        let mask = MessageMask::for_call(None);
         CURRENT.with(|record| {
             let exchange = record.exchange.borrow();
-            let previous = exchange.hops.last()?;
-            (previous.origin != origin).then(|| previous.origin.clone())
+            let Some(last) = exchange.hops.last() else {
+                return (None, mask.words(origin));
+            };
+            let previous =
+                (last.origin != origin).then(|| exchange.shown_origin(&last.origin, &mask));
+            (previous, mask.show(origin, None, origin.len()).text)
         })
     }
 
@@ -773,13 +780,23 @@ impl Exchange {
         })
     }
 
+    /// Only the initial request supplies its own origin. A later hop can
+    /// echo a sent value even if a redirect led back to the initial origin.
+    pub(super) fn shown_origin(&self, origin: &str, mask: &MessageMask) -> String {
+        if matches!(self.hops.as_slice(), [first] if first.origin == origin) {
+            mask.words(origin)
+        } else {
+            mask.show(origin, None, origin.len()).text
+        }
+    }
+
     fn redirect_source(&self, final_origin: &str) -> Option<String> {
         let first = &self.hops.first()?.origin;
         (first != final_origin).then(|| {
             let mask = MessageMask::for_call(None);
             format!(
                 " from {}, where a redirect from {} led",
-                mask.words(final_origin),
+                self.shown_origin(final_origin, &mask),
                 mask.words(first)
             )
         })
@@ -826,7 +843,7 @@ impl Exchange {
     pub fn said(&self) -> Option<String> {
         let last = self.hops.last()?;
         let mask = MessageMask::for_call(None);
-        let origin = mask.words(&last.origin);
+        let origin = self.shown_origin(&last.origin, &mask);
         let through = match &last.proxy {
             Some(proxy) if last.unconnected() => {
                 format!(" through the proxy {}", mask.words(proxy))
@@ -938,7 +955,9 @@ mod tests {
             Exchange::record(hop(origin, Some(307), true));
             tokio::task::yield_now().await;
             assert_eq!(
-                Exchange::redirected_from("https://elsewhere.test").as_deref(),
+                Exchange::request_origins("https://elsewhere.test")
+                    .0
+                    .as_deref(),
                 Some(origin)
             );
             assert_eq!(

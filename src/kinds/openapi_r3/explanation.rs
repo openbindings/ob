@@ -481,7 +481,7 @@ fn explain_redirected_401(explanation: &mut Explanation, exchange: &Exchange) {
             .iter()
             .any(|hop| hop.dispatched && !hop.credentials.is_empty() && hop.origin != last.origin)
     {
-        let origin = &last.origin;
+        let origin = exchange.shown_origin(&last.origin, &MessageMask::for_call(None));
         explanation.text_details.push(format!("no credential was sent to {origin}: none is sent after a redirect to another origin (OA31-115)"));
         explanation
             .diagnostic
@@ -548,7 +548,10 @@ fn exchange_fields(exchange: &Exchange) -> Map<String, serde_json::Value> {
         if let Some(status) = hop.status {
             fields.insert("status".into(), status.into());
         }
-        fields.insert("origin".into(), mask.words(&hop.origin).into());
+        fields.insert(
+            "origin".into(),
+            exchange.shown_origin(&hop.origin, &mask).into(),
+        );
         if let Some(request) = &exchange.request {
             fields.insert("request".into(), request.full.clone().into());
         }
@@ -680,7 +683,10 @@ fn describe(
             }
         }
         fields.insert("status".into(), response.status().into());
-        fields.insert("origin".into(), mask.words(response.origin()).into());
+        fields.insert(
+            "origin".into(),
+            exchange.shown_origin(response.origin(), mask).into(),
+        );
         let facts = Exchange::response_facts();
         match (
             client_cause.map(Diagnostic::code),
@@ -796,9 +802,9 @@ mod tests {
             let fields = exchange_fields(&exchange);
             assert_eq!(fields["redirectedFrom"], "https://<masked>.example.test");
             assert_eq!(fields["proxy"], "proxy.example.test:8080");
-            assert_eq!(fields["origin"], "https://next.example.test");
+            assert_eq!(fields["origin"], "https://next.<masked>");
             assert!(exchange.said().unwrap().contains("through the proxy proxy.example.test:8080: connection refused"));
-            assert_eq!(exchange.redirected_content().unwrap(), "content from https://next.example.test, where a redirect from https://<masked>.example.test led");
+            assert_eq!(exchange.redirected_content().unwrap(), "content from https://next.<masked>, where a redirect from https://<masked>.example.test led");
             first.failure = Some("connection refused at example.test".into());
             let exchange = Exchange { hops: vec![first], ..Default::default() };
             assert!(exchange.said().unwrap().ends_with("<masked> refused at <masked>"));

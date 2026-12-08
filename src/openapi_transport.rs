@@ -137,10 +137,11 @@ impl Native {
             _ => None,
         };
         let mut prompt_hints = Vec::new();
+        let (previous, shown_origin) = Exchange::request_origins(&origin);
         let refusal = if request.body().is_some()
-            && let Some(previous) = Exchange::redirected_from(&origin)
+            && let Some(previous) = previous
         {
-            confirm_redirect(&previous, &origin, &mut prompt_hints).await
+            confirm_redirect(&previous, &shown_origin, &mut prompt_hints).await
         } else {
             None
         };
@@ -152,7 +153,8 @@ impl Native {
         let method = request.method();
         let masked = masked_request(method.as_str(), path);
         if client.is_ok()
-            && let Some(line) = crate::kinds::openapi_sending_notice(method.as_str(), &origin).await
+            && let Some(line) =
+                crate::kinds::openapi_sending_notice(method.as_str(), &shown_origin).await
         {
             use std::io::Write;
             // Proceed with the call even when the diagnostic stream has closed.
@@ -162,7 +164,7 @@ impl Native {
         let (outcome, dispatched) = match client {
             Ok(client) => {
                 let dispatched = crate::kinds::dispatch_started(
-                    &origin,
+                    &shown_origin,
                     &masked,
                     crate::kinds::safe_openapi_method(method.as_str()),
                     Some(crate::kinds::openapi_repeat_hint(&request)),

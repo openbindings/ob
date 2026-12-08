@@ -295,24 +295,33 @@ fn redirected_operations() {
         );
         let bearer = |r: Wire| r.field("authorization", format!("Bearer {TOKEN}"));
         let moved = |status, target: String| Reply::new(status, "").field("Location", target);
+        // The destination echoes a value from the first request into its host.
+        let shown = other.url.replace("127.0.0.1", "<masked>");
         for (status, format) in [(401, ""), (401, "-Fjson"), (403, "-Fjson")] {
             start.expect(
-                bearer(Wire::new("GET", "/items", "*/*")),
+                bearer(Wire::new("GET", "/items", "*/*")).field("x-label", "127.0.0.1"),
                 moved(302, format!("{}/private", other.url)),
             );
             other.expect(Wire::new("GET", "/private", "*/*"), Reply::new(status, ""));
-            let args = [format];
-            let result = call(&j, "read", if format.is_empty() { &[] } else { &args }, 1);
+            let mut args = vec!["--input", r#"{"X-Label":"127.0.0.1"}"#];
+            if !format.is_empty() {
+                args.push(format);
+            }
+            let result = call(&j, "read", &args, 1);
+            assert!(!result.err.contains(&other.url), "{}", result.err);
             let line = format!(
-                "no credential was sent to {}: none is sent after a redirect to another origin (OA31-115)",
-                other.url
+                "no credential was sent to {shown}: none is sent after a redirect to another origin (OA31-115)"
             );
             if format.is_empty() {
-                result.says(&[&format!("\n  {line}\n")]);
+                result.says(&[
+                    &format!("{shown} answered with status 401"),
+                    &format!("\n  {line}\n"),
+                ]);
             } else {
                 let error: serde_json::Value =
                     serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
                 assert_eq!(error["code"], "openbindings.openapi.status");
+                assert_eq!(error["diagnostic"]["origin"], shown);
                 assert_eq!(
                     error["diagnostic"]["credentialSent"].as_bool(),
                     (status == 401).then_some(false)
