@@ -1042,13 +1042,14 @@ fn kept_context_warnings(
         );
         let mut messages = messages.into_iter().peekable();
         while let Some(message) = messages.next() {
-            let mut fields = vec![("message", Json::string(&message))];
+            notes.push(Json::Object(vec![
+                ("message", Json::string(&message)),
+                ("hint", Json::string(&hint)),
+            ]));
             let mut warning = Warning::new(message);
             if messages.peek().is_none() {
-                fields.push(("hint", Json::string(&hint)));
                 warning = warning.hints(vec![hint.clone()]);
             }
-            notes.push(Json::Object(fields));
             result.warnings.push(warning);
         }
     };

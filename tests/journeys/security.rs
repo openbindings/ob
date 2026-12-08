@@ -1487,10 +1487,14 @@ fn replacement_names_kept_credential_origins_and_only_stored_member_names() {
     let report = j.run(&[&preview[..], &["-Fjson"]].concat(), 0).json();
     let warnings = report["keptContextWarnings"].as_array().unwrap();
     assert_eq!(warnings.len(), 2);
-    assert_eq!(
-        warnings.iter().filter(|w| w.get("hint").is_some()).count(),
-        1
-    );
+    for warning in warnings {
+        assert_eq!(
+            warning["hint"],
+            format!(
+                "ob context set {DOC} kiln - replaces the stored object, which holds credentials (include the members you want to keep)"
+            )
+        );
+    }
     for flags in [&["--dry-run"][..], &[]] {
         let report = j.run(&[&replace[..], flags].concat(), 0);
         assert_eq!(
