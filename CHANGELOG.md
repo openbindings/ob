@@ -26,7 +26,7 @@ and is not kept.
 
 - After a writing pull, a shared context challenge gives the source-wide command once. A choice that can be stored per operation also gives the first operation as an example.
 
-- When a named output schema rejects null under type, invoke names the type’s location and the edit that admits null.
+- When an output schema rejects null under type, invoke gives the type’s location and the edit that admits null.
 
 - Invoke offers other callable bindings when the connection closed before a response, no output was emitted and the call could not have taken effect.
 
@@ -800,28 +800,6 @@ and is not kept.
 ## 0.1.0 — 2026-04-15
 
 ### Added
-
-- Source add suggests ob init when its destination document is missing.
-
-- Description reads offer a file or a next step for an unreachable service, a deadline and unsuccessful statuses. A 429 or 5xx shows the masked, bounded Retry-After value when present.
-
-- Without --binding, invoke selects the only callable binding and explains why the others were passed over.
-
-- When an omitted Operation Object refers to another file, pull suggests a publisher’s bundled copy once per source and gives the command to add it.
-
-- After a writing pull, a shared context challenge gives the source-wide command once. A choice that can be stored per operation also gives the first operation as an example.
-
-- When a named output schema rejects null under type, invoke names the type’s location and the edit that admits null.
-
-- Invoke offers other callable bindings when the connection closed before a response, no output was emitted and the call could not have taken effect.
-
-- Invoke keeps the limit identifier in diagnostic.limit and drops its separate detail line. For the response value bound it suggests asking for a smaller response.
-
-- Credential challenges name stored schemes the operation does not declare. Their JSON lists them in diagnostic.credentialSchemes.undeclared.
-
-- At equal depth, a failing union alternative whose fixed member matches the value ranks ahead of alternatives with fewer problems.
-
-- At a terminal, invoke warns before the first context question when exactly one other document holds the entry’s context.
 
 - `ob serve` — local HTTP server exposing ob's full capability surface with
   OAuth2 Authorization Code + PKCE authentication
