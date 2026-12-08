@@ -13,9 +13,18 @@ master, slave = pty.openpty()
 args = sys.argv[1:] if len(sys.argv) > 2 else [
     sys.argv[1], "--exact", "service_cases::service_driver", "--nocapture", "--quiet"
 ]
+
+
+def foreground_signals():
+    # The scripted terminal sends these to a foreground command, even when
+    # the test runner itself was started in the background or under nohup.
+    for sig in (signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_DFL)
+
+
 child = subprocess.Popen(
     args,
-    stdin=slave, stderr=slave, stdout=subprocess.PIPE,
+    stdin=slave, stderr=slave, stdout=subprocess.PIPE, preexec_fn=foreground_signals,
 )
 # This copy of the terminal stays open until the CLI has exited: on macOS the
 # last close of a terminal's child side discards output not yet read here.
