@@ -2233,7 +2233,7 @@ fn a_delegate_that_exits_mid_call_is_not_said_to_be_unreachable() {
             format!("nothing was sent to {to}: connection refused (ERR_EXECUTION_FAILED)")
         } else {
             format!(
-                "POST /listKinds: the request to {to} got no response: request dispatch failed (ERR_EXECUTION_FAILED)"
+                "POST /listKinds: the request to {to} got no response: connection closed before a response was received (ERR_EXECUTION_FAILED)"
             )
         };
         assert_eq!(

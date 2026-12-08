@@ -429,6 +429,8 @@ and is not kept.
 
 ### Fixed
 
+- When a connection closes before a reply, invoke reports `connection-closed` as the client cause and gives repeat advice for the operation’s method.
+
 - OAuth metadata and token responses use the same byte, nesting and node limits as other JSON input.
 
 - Failed OpenID discovery names the metadata URL and HTTP status and returns to the token prompt.

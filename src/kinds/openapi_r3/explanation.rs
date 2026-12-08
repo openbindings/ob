@@ -273,10 +273,12 @@ fn transport_hint(
     explanation: &mut Explanation,
 ) {
     let hint = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
-        Some("request dispatch failed") => Some(format!(
-            "no usable response arrived. {}",
-            Exchange::response_facts().repeat_hint
-        )),
+        Some("request dispatch failed" | "connection closed before a response was received") => {
+            Some(format!(
+                "no usable response arrived. {}",
+                Exchange::response_facts().repeat_hint
+            ))
+        }
         Some("response body delivery failed") => Some(format!(
             "the status arrived and reading the content failed. {}",
             Exchange::response_facts().repeat_hint
@@ -486,6 +488,7 @@ fn describe(
         // Other host detail can contain arbitrary text.
         let reason = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
             Some("request dispatch failed") => Some("request-dispatch-failed"),
+            Some("connection closed before a response was received") => Some("connection-closed"),
             Some("DNS resolution failed") => Some("dns-resolution"),
             Some("connection refused") => Some("connection-refused"),
             Some("TLS establishment failed") => Some("tls-establishment"),

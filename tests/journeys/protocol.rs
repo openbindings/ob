@@ -240,14 +240,28 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         error["message"]
             .as_str()
             .unwrap()
-            .contains("got no response: request dispatch failed")
+            .contains("got no response: connection closed before a response was received")
     );
+    assert_eq!(
+        error["diagnostic"]["clientCause"]["reason"],
+        "connection-closed"
+    );
+    assert_eq!(error["mayHaveTakenEffect"], false);
+    assert!(!dropped.err.contains("may have taken effect"));
+
+    // The companion also uses its generic dispatch label when it cannot parse the headers.
+    let mut excessive = Reply::new(200, "{}");
+    for _ in 0..257 {
+        excessive = excessive.field("X-Count", "1");
+    }
+    host.expect(wire(), excessive);
+    let failed = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(failed.err.lines().last().unwrap()).unwrap();
     assert_eq!(
         error["diagnostic"]["clientCause"]["reason"],
         "request-dispatch-failed"
     );
-    assert_eq!(error["mayHaveTakenEffect"], false);
-    assert!(!dropped.err.contains("may have taken effect"));
 
     host.expect(wire(), Reply::new(200, "{}").advertised_length(20));
     let cut = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
