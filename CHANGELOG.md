@@ -453,6 +453,9 @@ and is not kept.
 
 ### Fixed
 
+- Replacement from a file names relative schema resources and their reference sites when the schema has only a private base.
+- An incomplete JSON description reports that its value ends early, with the position and file correction hint.
+
 - For an unsupported OpenAPI operation declaration, pull and prune print its JSON Pointer when the adapter identifies it.
 
 - After a late prefix leaves private operations using another source’s shared schema, pull offers a named proposal to use the prefixed schema for those operations.

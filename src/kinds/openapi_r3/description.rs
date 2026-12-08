@@ -671,7 +671,15 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
             _ => "it uses YAML that has no JSON value".into(),
         },
         (Code::InvalidUtf8, _) => "the text is not UTF-8".into(),
-        (Code::InvalidJson, _) => "the text is not valid JSON".into(),
+        (Code::InvalidJson, _) => {
+            if serde_json::from_slice::<&serde_json::value::RawValue>(read)
+                .is_err_and(|e| e.is_eof())
+            {
+                "the JSON text ends before its value is complete".into()
+            } else {
+                "the text is not valid JSON".into()
+            }
+        }
         (Code::InvalidYaml, Some(DiagnosticReason::Yaml(Y::TabIndentation))) => {
             "a line is indented with a tab, which YAML forbids".into()
         }
@@ -967,7 +975,7 @@ impl References {
                 .or_else(|| description.root().pointer(&issue.location()?.pointer).ok());
             if let Some(reference) = reference
                 && let Some(raw) = reference.as_str()
-                && found.record(raw, &issue)
+                && found.record(raw, &issue, false)
             {
                 found.relative |= relative_reference(raw);
             }
@@ -1006,7 +1014,7 @@ impl References {
                     self.relative |= schema.effective_base() == resource.description_base()
                         && relative_reference(raw);
                     if let Err(issue) = edge.resolve_static()
-                        && self.record(raw, &issue)
+                        && self.record(raw, &issue, schema.effective_base().is_none())
                     {
                         self.other_sites.insert(authored.location().pointer);
                     }
@@ -1035,7 +1043,7 @@ impl References {
             {
                 self.relative |= relative_reference(raw);
                 if let Err(issue) = doc.resolve_protocol(&site)
-                    && self.record(raw, &issue)
+                    && self.record(raw, &issue, false)
                     && site.kind() != PathItem
                 {
                     self.other_sites.insert(reference.location().pointer);
@@ -1044,11 +1052,18 @@ impl References {
         }
     }
 
-    fn record(&mut self, raw: &str, issue: &Diagnostic) -> bool {
+    fn record(&mut self, raw: &str, issue: &Diagnostic, private_base: bool) -> bool {
         use dynamic_openapi_client::graph::ResourceNeedKind;
         let uri = match issue.resource_need() {
             Some(need) if need.kind() == ResourceNeedKind::Bytes => {
                 need.requested_uri().unwrap_or(raw)
+            }
+            None if private_base
+                && issue.code() == Code::MissingReference
+                && fluent_uri::UriRef::parse(raw)
+                    .is_ok_and(|uri| uri.scheme().is_none() && !uri.path().as_str().is_empty()) =>
+            {
+                raw.split('#').next().unwrap_or(raw)
             }
             None if issue.code() == Code::MissingResourceBase => raw,
             _ => return false,

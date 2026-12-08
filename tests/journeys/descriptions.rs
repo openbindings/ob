@@ -444,6 +444,27 @@ fn unreadable_descriptions_name_the_yaml_cause() {
 }
 
 #[test]
+fn truncated_json_keeps_its_position_and_file_repair_hint() {
+    let j = Journey::new("correct a truncated JSON description", 0);
+    for (input, why) in [
+        (
+            r#"{"paths":{"#,
+            "the JSON text ends before its value is complete",
+        ),
+        (r#"{"paths":]}"#, "the text is not valid JSON"),
+    ] {
+        j.file("service.json", input);
+        j.run(&["source", "add", DOC, "kiln", "--from", "service.json"], 2)
+            .says(&[
+                "at line 1, column",
+                why,
+                "correct the description file and add it again",
+            ]);
+    }
+    j.finish();
+}
+
+#[test]
 fn prune_caps_its_missing_files_and_omissions_separately() {
     let j = Journey::new("prune a source with many unread Path Items", 0);
     let mut paths = json!({});
@@ -1064,6 +1085,7 @@ fn replacement_lists_each_missing_reference_even_when_the_file_is_shared() {
     let location = "https://example.org/service.json";
     let data = json!({"document":spec, "location":location}).to_string();
     for input in [
+        vec!["--from", "service.json"],
         vec!["--from", "service.json", "--location", location],
         vec!["--kind", KIND31, "--data", &data],
     ] {
