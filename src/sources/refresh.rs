@@ -321,7 +321,11 @@ impl Supply {
     fn add(&mut self, schema: openbindings::JsonObject, choice: bool, command: &str) {
         if self.commands.is_empty() {
             self.shared = Some((schema, choice.then(|| command.to_owned())));
-        } else if self.shared.as_ref().is_some_and(|(first, _)| first.value().semantic_eq(schema.value()) != Some(true)) {
+        } else if self
+            .shared
+            .as_ref()
+            .is_some_and(|(first, _)| first.value().semantic_eq(schema.value()) != Some(true))
+        {
             self.shared = None;
         }
         self.commands.insert(command.to_owned());
@@ -336,18 +340,18 @@ impl Supply {
             return Ok(());
         }
         let commands: Vec<_> = self.commands.into_iter().collect();
-    match commands.as_slice() {
-        [] => writeln!(err, "-F json lists each binding and its command")?,
-        [command] => writeln!(err, "Supply it with {command}")?,
-        _ => {
-            writeln!(err, "Supply it with these commands:")?;
-            for line in
-                crate::output::capped(&commands, |n| format!("and {n} more commands")).iter()
-            {
-                writeln!(err, "    {line}")?;
+        match commands.as_slice() {
+            [] => writeln!(err, "-F json lists each binding and its command")?,
+            [command] => writeln!(err, "Supply it with {command}")?,
+            _ => {
+                writeln!(err, "Supply it with these commands:")?;
+                for line in
+                    crate::output::capped(&commands, |n| format!("and {n} more commands")).iter()
+                {
+                    writeln!(err, "    {line}")?;
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
-}
 }

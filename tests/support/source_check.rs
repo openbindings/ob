@@ -203,11 +203,12 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
             .contains("3 bindings of source api newly need context")
     );
     assert!(!report.stderr.contains("-F json lists each binding"));
-    for change in changes {
-        assert!(
-            report.stderr.contains(change["command"].as_str().unwrap()),
-            "{}",
-            report.stderr
+    assert!(report.stderr.contains("Supply it with ob context set doc api -\n    or per operation, such as: ob context set doc api --operation choose -"));
+    assert_eq!(report.stderr.matches("--operation").count(), 1);
+    for (change, op) in changes.iter().zip(["choose", "moved", "read"]) {
+        assert_eq!(
+            change["command"],
+            format!("ob context set doc api --operation {op} -")
         );
     }
 }
