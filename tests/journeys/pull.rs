@@ -755,7 +755,12 @@ fn a_contested_schema_names_the_source_that_can_apply_it() {
     assert!(!check.err.contains("--prefix"), "{}", check.err);
     assert!(!check.err.contains("--apply=schemas/Zone"), "{}", check.err);
 
-    let mut doc = j.obi();
+    let before = j.obi();
+    j.run(&[&pull[..], &["--apply=schemas/Zone"]].concat(), 0)
+        .says(&["schemas/Zone was left as it is because the proposal from nws is outside what the document binds"]);
+    assert_eq!(j.obi(), before);
+
+    let mut doc = before;
     doc["sources"]["carrier"]["data"]["document"]["components"]["schemas"]["Zone"] =
         json!({"type":"boolean"});
     let mut outside = doc.clone();

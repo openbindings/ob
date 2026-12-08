@@ -5673,6 +5673,10 @@ fn the_contested_hint_names_the_operations_to_split() {
         !stderr.contains("is contested") && !stderr.contains("to settle"),
         "{stderr}"
     );
+    assert!(
+        stderr.contains("ob source pull doc a --apply=schemas/Order"),
+        "{stderr}"
+    );
     // More than two sources, and more than one schema, in one hint.
     doc["sources"]["c"] = source(&["Order", "Item"], "null", &["ic"], &[]);
     doc["sources"]["a"]["data"]["result"]["report"]["existing"]

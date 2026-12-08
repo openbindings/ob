@@ -131,9 +131,15 @@ pub(super) fn render(
                 Some((&r.key, proposal.outside_conflict))
             })
             .collect();
-        if writers.len() > 1 && writers.iter().all(|(_, outside)| *outside) {
+        if !writers.is_empty() && writers.iter().all(|(_, outside)| *outside) {
             let names: Vec<_> = writers.into_iter().map(|(key, _)| key).collect();
-            notes.warn(format!("{label} was left as it is because the proposals from {} are outside what the document binds", text::series(&names, "and")));
+            let why = match names.as_slice() {
+                [source] => format!("the proposal from {source} is"),
+                _ => format!("the proposals from {} are", text::series(&names, "and")),
+            };
+            notes.warn(format!(
+                "{label} was left as it is because {why} outside what the document binds"
+            ));
         }
     }
     let mut contests = contests(rows);
