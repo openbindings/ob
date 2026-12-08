@@ -856,10 +856,15 @@ fn move_and_refresh_context() {
     for flags in [&[][..], &["--preflight", "-Fjson"][..]] {
         let args = [&["invoke", "copy.obi", "seal", "--no-input"][..], flags].concat();
         let missing = j.run(&args, 3);
-        let warning = format!("warning: context for this entry is stored for {DOC}; ob uses only this document's context");
-        assert!(missing.err.find(&warning).unwrap() < missing.err.find("CONTEXT_REQUIRED").unwrap());
+        let warning = format!(
+            "warning: context for this entry is stored for {DOC}; ob uses only this document's context"
+        );
+        assert!(
+            missing.err.find(&warning).unwrap() < missing.err.find("CONTEXT_REQUIRED").unwrap()
+        );
         if !flags.is_empty() {
-            let report: serde_json::Value = serde_json::from_str(missing.err.lines().last().unwrap()).unwrap();
+            let report: serde_json::Value =
+                serde_json::from_str(missing.err.lines().last().unwrap()).unwrap();
             assert!(!report.to_string().contains(DOC));
         }
     }
@@ -920,14 +925,17 @@ fn move_and_refresh_context() {
     let preview = j.merged(&dry, 0);
     let warning = preview.find("would be removed").unwrap();
     let hint = preview.find("hint: --keep-context").unwrap();
-    let count = preview.find("1 binding of source kiln would newly need context").unwrap();
+    let count = preview
+        .find("1 binding of source kiln would newly need context")
+        .unwrap();
     assert!(preview.starts_with("would replace source kiln") && warning < hint && hint < count);
     #[cfg(unix)]
     j.terminal(
         &replace[..replace.len() - 1],
         &[("for the new entry? [y/N]", "<Ctrl-D>")],
         3,
-    ).says(&["terminal input ended", "hint: give --keep-context"]);
+    )
+    .says(&["terminal input ended", "hint: give --keep-context"]);
     j.run(&replace, 0);
     let record = &j.run(&["context", "list", DOC, "-F", "json"], 0).json()["contexts"][0];
     assert_eq!(record["stale"], false);

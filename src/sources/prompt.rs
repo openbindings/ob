@@ -17,12 +17,17 @@ fn ask<T>(
         ..e.into()
     })
 }
-const SOURCE_HINT: &str = "answer at a terminal, or give the options that answer the question (see --help)";
+const SOURCE_HINT: &str =
+    "answer at a terminal, or give the options that answer the question (see --help)";
 fn line(label: &str, hidden: bool, eof_hint: &str) -> Result<String> {
     if !terminal() {
         return Err(Error::refuse("a terminal is required for this answer"));
     }
-    ask(answers::line(&format!("{} ", text::visible(label)), hidden, eof_hint))
+    ask(answers::line(
+        &format!("{} ", text::visible(label)),
+        hidden,
+        eof_hint,
+    ))
 }
 /// Say why an answer is not one ob can use; the prompt asks for it again.
 fn again(why: impl std::fmt::Display) {

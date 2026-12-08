@@ -1614,7 +1614,18 @@ fn a_source_clash_hints_the_route_that_takes_from_s_source() {
         "{}",
         stderr(&piped)
     );
-    f.run(&["source", "add", "a", "api", "--from", "the b#/sources/api", "--replace"], 0);
+    f.run(
+        &[
+            "source",
+            "add",
+            "a",
+            "api",
+            "--from",
+            "the b#/sources/api",
+            "--replace",
+        ],
+        0,
+    );
     let out = f.run(&["merge", "a", "the b"], 0);
     assert_eq!(
         stderr(&out),

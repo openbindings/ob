@@ -213,8 +213,12 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             130,
         );
         host.expect(wire(), expired());
-        j.terminal(&["invoke", DOC, "read"], &[("key (not echoed):", "<Ctrl-D>")], 3)
-            .says(&["terminal input ended", "--context @FILE", "ob context set"]);
+        j.terminal(
+            &["invoke", DOC, "read"],
+            &[("key (not echoed):", "<Ctrl-D>")],
+            3,
+        )
+        .says(&["terminal input ended", "--context @FILE", "ob context set"]);
         cancelled.says(&["answering 401", "WWW-Authenticate", "expired <masked>"]);
         let report: serde_json::Value =
             serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
@@ -537,7 +541,15 @@ fn respond_to_a_call() {
     let timed = call(
         &j,
         "read",
-        &["--binding", "read.kiln", "--timeout", "1s", "--input", &input, "-Fjson"],
+        &[
+            "--binding",
+            "read.kiln",
+            "--timeout",
+            "1s",
+            "--input",
+            &input,
+            "-Fjson",
+        ],
         1,
     );
     timed.says(&["deadline", "GET /kiln?label=<masked>"]);
@@ -587,10 +599,14 @@ fn repeat_advice_follows_the_request_method() {
         }
     }
     let help = j.run(&["help", "invoking"], 0);
-    assert!(help.out.contains("mayHaveTakenEffect stays true while any attempt could have made a change"));
+    assert!(
+        help.out
+            .contains("mayHaveTakenEffect stays true while any attempt could have made a change")
+    );
     host.expect(Wire::new("POST", "/post", "*/*"), Reply::new(403, ""));
     let refused = call(&j, "post", &["-Fjson"], 1);
-    let report: serde_json::Value = serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["mayHaveTakenEffect"], true);
     for (reply, args) in [
         (Reply::new(200, "x").advertised_length(12), vec!["-Fjson"]),

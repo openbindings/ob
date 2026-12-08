@@ -796,7 +796,9 @@ async fn execute(
         let sent = input::Sent::new();
         let observed = invocation.control();
         if opts.timeout.is_some() && !call.deadline.emitted.get() {
-            call.deadline.alternatives.set(call.other_bindings(op, registry));
+            call.deadline
+                .alternatives
+                .set(call.other_bindings(op, registry));
         }
         let (outcome, explanation) = kinds::observe_call(
             opts.may_ask(),
@@ -1245,7 +1247,11 @@ async fn records_elsewhere(key: store::Key) -> Result<OtherRecords> {
 async fn stored_for_other_document(key: Option<store::Key>) -> Option<String> {
     // The sending notice is advisory even when a record cannot be checked.
     let records = records_elsewhere(key?).await.ok()?;
-    let record = unique(if records.current.is_empty() { records.moved } else { records.current })?;
+    let record = unique(if records.current.is_empty() {
+        records.moved
+    } else {
+        records.current
+    })?;
     Some(context::as_typed(&record.document).into_owned())
 }
 
@@ -1459,11 +1465,16 @@ impl Call<'_> {
         ordered_bindings(op)
             .iter()
             .filter(|b| b.key() != self.binding.key() && registry.can_act_on(b.source().kind()))
-            .map(|b| (b.key().to_owned(), format!(
-                "{} calls it through source {}",
-                self.opts.retry_after(b, std::iter::once(used)),
-                text::visible(b.source_key())
-            )))
+            .map(|b| {
+                (
+                    b.key().to_owned(),
+                    format!(
+                        "{} calls it through source {}",
+                        self.opts.retry_after(b, std::iter::once(used)),
+                        text::visible(b.source_key())
+                    ),
+                )
+            })
             .collect()
     }
     /// How the caller can supply the kind's destination setting.
@@ -1574,7 +1585,8 @@ impl Call<'_> {
             return Ok(None);
         };
         let records = records_elsewhere(key.clone()).await?;
-        self.copy_of.set(unique(records.current).map(|record| record.document));
+        self.copy_of
+            .set(unique(records.current).map(|record| record.document));
         let Some(from) = unique(records.moved) else {
             return Ok(None);
         };

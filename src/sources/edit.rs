@@ -195,7 +195,6 @@ pub(super) fn finish(
                 }
                 result.summary.push_str("removed stored context");
                 result.fields.push(("contextRemoved", Json::Bool(true)));
-
             }
         }
     }

@@ -869,18 +869,25 @@ fn suggestion(document: &ConformantDocument, name: &str) -> Option<(String, Opti
     let close = crate::names::operation_meant(name)
         .and_then(|meant| ids().find(|id| *id == meant))
         .or_else(|| crate::names::closest(name, ids()));
-    let matches: Vec<_> = identifiers.iter().filter(|(id, _)| match close {
-        Some(close) => *id == close,
-        None => !name.is_empty() && id.starts_with(name),
-    }).take(crate::names::LISTED + 1).collect();
+    let matches: Vec<_> = identifiers
+        .iter()
+        .filter(|(id, _)| match close {
+            Some(close) => *id == close,
+            None => !name.is_empty() && id.starts_with(name),
+        })
+        .take(crate::names::LISTED + 1)
+        .collect();
     if matches.is_empty() || matches.len() > crate::names::LISTED {
         return None;
     }
     let single = (matches.len() == 1).then(|| matches[0].0.to_owned());
-    let words: Vec<_> = matches.iter().map(|(id, of)| match of {
-        None => text::visible(id).into_owned(),
-        Some(key) => format!("{}, an alias of {}", text::visible(id), text::visible(key)),
-    }).collect();
+    let words: Vec<_> = matches
+        .iter()
+        .map(|(id, of)| match of {
+            None => text::visible(id).into_owned(),
+            Some(key) => format!("{}, an alias of {}", text::visible(id), text::visible(key)),
+        })
+        .collect();
     Some((text::series(&words, "or"), single))
 }
 

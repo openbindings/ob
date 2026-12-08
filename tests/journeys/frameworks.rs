@@ -71,7 +71,11 @@ fn generated_shapes() {
             let missing = j.run(&["invoke", DOC, "save_reading", "-Fjson"], 2);
             missing.says(&["did you mean save_reading_readings_post or save_reading_alias, an alias of save_reading_readings_post?"]);
             assert!(missing.out.is_empty());
-            doc["operations"][&case.operation]["aliases"] = json!((0..20).map(|i| format!("save_reading_alias_{i}")).collect::<Vec<_>>());
+            doc["operations"][&case.operation]["aliases"] = json!(
+                (0..20)
+                    .map(|i| format!("save_reading_alias_{i}"))
+                    .collect::<Vec<_>>()
+            );
             j.file(DOC, doc.to_string());
             let many = j.run(&["invoke", DOC, "save_reading"], 2);
             assert!(!many.err.contains("did you mean"));

@@ -928,13 +928,27 @@ pub(super) fn completeness(report: &PullReport, through: &str, sentence: Option<
 fn prefix_counts(p: &Pulled) -> String {
     let additions = p.after.as_ref().map_or(&p.additions, |a| &a.additions);
     let mut labels: BTreeSet<String> = additions.labels().map(str::to_owned).collect();
-    for loss in latest(p).omitted().into_iter().flatten().filter(|loss| loss.status() == OmittedStatus::Conflict) {
+    for loss in latest(p)
+        .omitted()
+        .into_iter()
+        .flatten()
+        .filter(|loss| loss.status() == OmittedStatus::Conflict)
+    {
         labels.extend(loss.item().map(word));
-        labels.extend(loss.existing().map(word).filter(|label| label.starts_with("schemas/")));
+        labels.extend(
+            loss.existing()
+                .map(word)
+                .filter(|label| label.starts_with("schemas/")),
+        );
     }
-    let counts = ["operations/", "schemas/"].map(|map| labels.iter().filter(|l| l.starts_with(map)).count());
+    let counts =
+        ["operations/", "schemas/"].map(|map| labels.iter().filter(|l| l.starts_with(map)).count());
     let names = counts_text([counts[0], counts[1], 0]);
-    if names.is_empty() { "no new operation or schema keys".into() } else { series(&names) }
+    if names.is_empty() {
+        "no new operation or schema keys".into()
+    } else {
+        series(&names)
+    }
 }
 
 /// The additions of the pull and of a pull run again after applying.

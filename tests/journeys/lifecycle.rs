@@ -681,34 +681,60 @@ fn show_aligns_descriptions_at_the_requested_width() {
 #[test]
 #[ignore = "replays copying an embedded source with its original location"]
 fn copy_a_source_from_another_document() {
-    let j = Journey::new("replace the rates service from the platform's embedded copy", 1);
+    let j = Journey::new(
+        "replace the rates service from the platform's embedded copy",
+        1,
+    );
     let origin = &j.servers[0].url;
     let mut api = api("3.1.0", origin, json!({"/rates":{"get":empty("rates")}}));
-    api["components"] = json!({"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}});
+    api["components"] =
+        json!({"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}});
     api["security"] = json!([{"key":[]}]);
     j.file("rates.json", api.to_string());
-    j.run(&["source", "add", DOC, "rates", "--from", "rates.json", "--location", origin], 0);
-    j.input(&["context","set",DOC,"rates","-"], Some(&json!({"credentials":{(origin):{"key":"only-in-original"}}}).to_string()), 0);
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "rates",
+            "--from",
+            "rates.json",
+            "--location",
+            origin,
+        ],
+        0,
+    );
+    j.input(
+        &["context", "set", DOC, "rates", "-"],
+        Some(&json!({"credentials":{(origin):{"key":"only-in-original"}}}).to_string()),
+        0,
+    );
     let copy = "new.obi";
     j.run(&["init", copy], 0);
-    let args = ["source","add",copy,"provider","--from"];
-    j.run(&[args.as_slice(), &[DOC]].concat(), 2).says(&["--from FILE#/sources/KEY"]);
+    let args = ["source", "add", copy, "provider", "--from"];
+    j.run(&[args.as_slice(), &[DOC]].concat(), 2)
+        .says(&["--from FILE#/sources/KEY"]);
     let selector = format!("{DOC}#/sources/%72ates");
     j.run(&[args.as_slice(), &[&selector, "--pull"]].concat(), 0);
     let doc: Value = serde_json::from_slice(&std::fs::read(j.path(copy)).unwrap()).unwrap();
-    assert_eq!(doc["sources"]["provider"]["data"], j.obi()["sources"]["rates"]["data"]);
-    j.run(&["invoke",copy,"rates","--preflight","--no-input"], 3).says(&["CONTEXT_REQUIRED"]);
+    assert_eq!(
+        doc["sources"]["provider"]["data"],
+        j.obi()["sources"]["rates"]["data"]
+    );
+    j.run(&["invoke", copy, "rates", "--preflight", "--no-input"], 3)
+        .says(&["CONTEXT_REQUIRED"]);
     let mut donor = j.obi();
     donor["sources"]["rates"]["data"]["document"]["info"]["version"] = json!("2");
     j.file(DOC, donor.to_string());
-    j.run(&[args.as_slice(), &[&selector]].concat(), 3).says(&["--replace"]);
-    j.run(&[args.as_slice(), &[&selector,"--replace"]].concat(), 0);
+    j.run(&[args.as_slice(), &[&selector]].concat(), 3)
+        .says(&["--replace"]);
+    j.run(&[args.as_slice(), &[&selector, "--replace"]].concat(), 0);
     donor["sources"]["rates"]["data"] = json!({"invalid":true});
     j.file(DOC, donor.to_string());
-    j.run(&[args.as_slice(), &[&selector,"--replace"]].concat(), 2);
+    j.run(&[args.as_slice(), &[&selector, "--replace"]].concat(), 2);
     let literal = "literal#/sources/rates";
     j.file(literal, api.to_string());
-    j.run(&["source","add",copy,"literal","--from",literal], 0);
+    j.run(&["source", "add", copy, "literal", "--from", literal], 0);
     j.finish();
 }
 
@@ -719,19 +745,42 @@ fn preview_then_select_prefixed_additions() {
     let mut doc = j.obi();
     doc["schemas"] = json!({"Rate":{"type":"integer"}});
     j.file(DOC, doc.to_string());
-    let mut spec = api("3.1.0", "https://rates.example", json!({
-        "/rate": {"get":output("rate", JSON, json!({"$ref":"#/components/schemas/Rate"}))},
-        "/alive": {"get":empty("alive")}
-    }));
+    let mut spec = api(
+        "3.1.0",
+        "https://rates.example",
+        json!({
+            "/rate": {"get":output("rate", JSON, json!({"$ref":"#/components/schemas/Rate"}))},
+            "/alive": {"get":empty("alive")}
+        }),
+    );
     spec["components"] = json!({"schemas":{"Rate":{"type":"string"}}});
     j.file("rates.json", spec.to_string());
-    j.run(&["source","add",DOC,"rates","--from","rates.json"], 0);
-    let pull = ["source","pull",DOC,"rates"];
+    j.run(&["source", "add", DOC, "rates", "--from", "rates.json"], 0);
+    let pull = ["source", "pull", DOC, "rates"];
     let check = j.run(&[pull.as_slice(), &["--check"]].concat(), 0);
-    check.says(&["2 operations and 1 schema", "writes every addition:", "--prefix P --dry-run", "--add KEY"]);
-    assert!(check.err.find("writes every addition").unwrap() < check.err.find("--prefix '<prefix>'").unwrap());
-    j.run(&[pull.as_slice(), &["--prefix","r.","--dry-run"]].concat(), 0).says(&["r.rate.rates","r.alive.rates"]);
-    j.run(&[pull.as_slice(), &["--prefix","r.","--add","r.rate.rates"]].concat(), 0);
+    check.says(&[
+        "2 operations and 1 schema",
+        "writes every addition:",
+        "--prefix P --dry-run",
+        "--add KEY",
+    ]);
+    assert!(
+        check.err.find("writes every addition").unwrap()
+            < check.err.find("--prefix '<prefix>'").unwrap()
+    );
+    j.run(
+        &[pull.as_slice(), &["--prefix", "r.", "--dry-run"]].concat(),
+        0,
+    )
+    .says(&["r.rate.rates", "r.alive.rates"]);
+    j.run(
+        &[
+            pull.as_slice(),
+            &["--prefix", "r.", "--add", "r.rate.rates"],
+        ]
+        .concat(),
+        0,
+    );
     assert!(j.obi()["bindings"].get("r.alive.rates").is_none());
     assert_eq!(j.obi()["sources"]["rates"]["x-ob-pull"]["prefix"], "r.");
     j.finish();

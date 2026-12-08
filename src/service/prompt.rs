@@ -106,7 +106,8 @@ impl Drop for OpenPrompt {
     }
 }
 
-pub(crate) const CONTEXT_HINT: &str = "supply context with --context @FILE or store it with ob context set";
+pub(crate) const CONTEXT_HINT: &str =
+    "supply context with --context @FILE or store it with ob context set";
 pub(crate) const CONFIRM_HINT: &str = "give --yes to confirm execution";
 pub(super) const TERMINAL_HINT: &str = "answer at a terminal, or use --no-input with the options that answer the question (see --help)";
 
@@ -1134,7 +1135,8 @@ async fn property(
             };
             if confirm(
                 &format!("Sign in through your browser{at} for {shown}? [y/N] "),
-                false, CONTEXT_HINT,
+                false,
+                CONTEXT_HINT,
             )
             .await?
                 && let Some(token) = oauth::acquire(annotation).await?
