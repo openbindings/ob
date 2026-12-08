@@ -264,12 +264,17 @@ async fn cancellation_signal() -> io::Result<u8> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let mut term = signal(SignalKind::terminate())?;
-        let mut hup = signal(SignalKind::hangup())?;
+        async fn caught(kind: SignalKind, status: u8) -> io::Result<u8> {
+            if crate::signals::default_action(kind.as_raw_value()).is_none() {
+                return std::future::pending().await;
+            }
+            signal(kind)?.recv().await;
+            Ok(status)
+        }
         tokio::select! {
-            signal = tokio::signal::ctrl_c() => signal.map(|()| 130),
-            _ = term.recv() => Ok(143),
-            _ = hup.recv() => Ok(129),
+            status = caught(SignalKind::interrupt(), 130) => status,
+            status = caught(SignalKind::terminate(), 143) => status,
+            status = caught(SignalKind::hangup(), 129) => status,
         }
     }
     #[cfg(not(unix))]

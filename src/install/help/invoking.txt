@@ -85,8 +85,9 @@ A deadline or binding that cancels the call before dispatch exits 2
 and says nothing was sent. After dispatch a deadline gives ERR_CANCELLED
 and exits 1. A deadline awaiting a preflight answer exits 4.
 
-Ctrl-C (exit 130) and, on Unix, SIGTERM (exit 143) end an invocation
-with ERR_CANCELLED. ob says whether the call may have taken effect.
+Ctrl-C (exit 130) ends an invocation with ERR_CANCELLED. On Unix,
+SIGHUP (exit 129) and SIGTERM (exit 143) do the same. A signal ignored when
+ob started stays ignored. ob says whether the call may have taken effect.
 
 Without --timeout, ob sets no deadline for the whole call. Reading a
 document by URL has a 30-second limit. The call's deadline can shorten

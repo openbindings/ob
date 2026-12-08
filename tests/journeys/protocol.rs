@@ -1797,7 +1797,7 @@ fn a_signal_reports_the_in_flight_request_and_its_origin() {
         Reply::new(204, "").delayed(Duration::from_secs(2)),
     );
     let input = json!({"label":token}).to_string();
-    let result = j.terminate_after(
+    let result = j.signal_after(
         &[
             "invoke",
             DOC,
@@ -1807,6 +1807,8 @@ fn a_signal_reports_the_in_flight_request_and_its_origin() {
             &input,
             "-Fjson",
         ],
+        rustix::process::Signal::TERM,
+        false,
         || host.has_received(),
     );
     result.says(&[&format!("POST /items?label=<masked> to {}", host.url)]);
@@ -1819,6 +1821,40 @@ fn a_signal_reports_the_in_flight_request_and_its_origin() {
     assert_eq!(error["diagnostic"]["request"], "POST /items?label=<masked>");
     assert_eq!(error["diagnostic"]["method"], "POST");
     j.finish();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "sends SIGHUP during a loopback call"]
+fn invoke_preserves_an_inherited_ignored_hangup() {
+    for ignored in [true, false] {
+        let j = Journey::new("send a hangup during a read", 1);
+        let host = &j.servers[0];
+        add(
+            &j,
+            &api(
+                "3.1.1",
+                &host.url,
+                json!({"/read":{"get":output("read", JSON, json!({}))}}),
+            ),
+        );
+        host.expect(
+            Wire::new("GET", "/read", JSON),
+            json_reply(&json!({"done":true})).delayed(Duration::from_millis(500)),
+        );
+        let result = j.signal_after(
+            &["invoke", DOC, "read", "--no-input"],
+            rustix::process::Signal::HUP,
+            ignored,
+            || host.has_received(),
+        );
+        if ignored {
+            assert_eq!(result.json(), json!({"done":true}));
+        } else {
+            result.says(&["ERR_CANCELLED", "nothing took effect"]);
+        }
+        j.finish();
+    }
 }
 
 #[test]
