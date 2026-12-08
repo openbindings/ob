@@ -22,11 +22,15 @@ def certificates():
     def openssl(*args):
         subprocess.run(["openssl", *args], check=True, capture_output=True)
 
+    # The key identifiers are explicit: LibreSSL's openssl adds none by default, and
+    # Python's strict verification rejects a chain without them.
     Path("extensions").write_text(
         "[ca]\nbasicConstraints=critical,CA:true\nkeyUsage=critical,keyCertSign\n"
+        "subjectKeyIdentifier=hash\n"
         "[req]\ndistinguished_name=dn\n[dn]\n"
         "[server]\nbasicConstraints=critical,CA:false\nsubjectAltName=IP:127.0.0.1\n"
         "extendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n"
+        "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n"
     )
     openssl("req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
             "-days", "2", "-subj", "/CN=ob fixture CA", "-config", "extensions",
