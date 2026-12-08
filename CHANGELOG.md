@@ -158,6 +158,8 @@ and is not kept.
 
 ### Changed
 
+- Invoke masks sent parameter values inside the adapter’s marked values and throughout unstructured client diagnostics. A credential still masks a matching word anywhere in the explanation.
+
 - Source pull groups omitted targets by status, code and rule. When the sentences differ, each listed target carries its own explanation.
 
 - OpenAPI calls advertise `gzip, identity` and decode gzip and x-gzip responses. The 32 MiB limit applies to the wire body and each decoded layer.

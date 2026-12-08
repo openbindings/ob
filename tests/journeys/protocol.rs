@@ -396,6 +396,97 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
 }
 
 #[test]
+#[ignore = "requires a loopback socket for adapter and native diagnostics"]
+fn mask_sent_values_where_diagnostics_can_echo_them() {
+    let j = Journey::new("keep fixed redirect wording and mask echoes", 1);
+    let host = &j.servers[0];
+    let mut read = empty("read");
+    read["parameters"] = json!([{"in":"query","name":"to","schema":{"type":"string"}}]);
+    let mut spec = api("3.1.2", &host.url, json!({"/r":{"get":read}}));
+    spec["components"] =
+        json!({"securitySchemes":{"k":{"type":"apiKey","in":"header","name":"X-Key"}}});
+    spec["security"] = json!([{"k":[]}]);
+    add(&j, &spec);
+    for (value, location, key, expected) in [
+        (
+            "userinfo",
+            "http://name@example.test",
+            "fixture-key",
+            "Location contains userinfo",
+        ),
+        (
+            "backslash",
+            r"http://example.test/a\b",
+            "fixture-key",
+            "Location contains a backslash",
+        ),
+        (
+            "echoscheme",
+            "echoscheme://example.test",
+            "fixture-key",
+            "Location uses the <masked> scheme",
+        ),
+        (
+            "userinfo",
+            "http://name@example.test",
+            "userinfo",
+            "Location contains <masked>",
+        ),
+        (
+            "ordinary",
+            "http://name@example.test",
+            "answered",
+            "<masked> with status 302",
+        ),
+    ] {
+        j.file(
+            "ctx",
+            json!({"credentials":{(&host.url):{"k":key}}}).to_string(),
+        );
+        host.expect(
+            Wire::new("GET", format!("/r?to={value}"), "*/*").field("x-key", key),
+            Reply::new(302, value).field("Location", location),
+        );
+        let report = call(
+            &j,
+            "read",
+            &[
+                "--context",
+                "@ctx",
+                "--input",
+                &json!({"to":value}).to_string(),
+                "-Fjson",
+            ],
+            1,
+        );
+        report.says(&[expected, "GET /r?to=<masked>"]);
+        assert!(!report.err.contains(key), "{}", report.err);
+        assert!(!report.err.contains("echoscheme"), "{}", report.err);
+        let error: serde_json::Value =
+            serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+        assert_eq!(error["diagnostic"]["content"], "<masked>");
+    }
+    let value = "connection";
+    host.expect(
+        Wire::new("GET", "/r?to=connection", "*/*").field("x-key", "answered"),
+        Reply::disconnect(),
+    );
+    call(
+        &j,
+        "read",
+        &[
+            "--context",
+            "@ctx",
+            "--input",
+            &json!({"to":value}).to_string(),
+        ],
+        1,
+    )
+    .says(&["<masked> closed before a response was received"]);
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for a relative server URL"]
 fn a_failure_shows_the_resolved_request_path_and_masks_sent_values() {
     let mut j = Journey::new("read the doubled path of a scheme-less server URL", 1);

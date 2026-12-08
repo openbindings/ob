@@ -1,10 +1,11 @@
 use super::{qualified, response::RedirectLocation};
+use crate::kinds::{CONTENT_SHOWN, exchange::MessageMask};
 use crate::kinds::{CallEnd, CallHints, Content, Exchange, Explanation, Response};
 use openbindings_openapi::{
     Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, Transport, diagnostics::Code,
 };
 use serde_json::{Map, json};
-use std::error::Error;
+use std::{error::Error, ops::Range};
 
 pub(super) fn binding_diagnostic(
     data: openbindings::JsonRef<'_>,
@@ -23,7 +24,12 @@ pub(super) fn explain<T: Transport>(
     end: CallEnd<'_>,
     hints: Option<&dyn CallHints>,
 ) -> Explanation {
-    match end {
+    let mask = MessageMask::for_call(
+        hints
+            .and_then(CallHints::context)
+            .and_then(|ctx| ctx.get("credentials")),
+    );
+    let mut explained = match end {
         CallEnd::Invocation {
             error,
             control,
@@ -43,7 +49,7 @@ pub(super) fn explain<T: Transport>(
                 exchange.diagnosed = Exchange::masked_response(Response {
                     origin: response.origin(),
                     status: response.status(),
-                    reason: diagnostic.map(ToString::to_string).as_deref(),
+                    reason: diagnostic.map(|d| masked_reason(d, &mask, CONTENT_SHOWN)),
                     retry_after: response.retry_after(),
                     content: response.content(),
                     proxy,
@@ -58,7 +64,7 @@ pub(super) fn explain<T: Transport>(
                 if let Some(note) = facts.empty_note {
                     let sentence = exchange.status_line(note.sentence);
                     let mut fields = Map::from_iter([
-                        ("note".into(), sentence.clone().into()),
+                        ("note".into(), mask.words(&sentence).into()),
                         ("status".into(), note.status.into()),
                         ("statusDeclared".into(), note.declared.into()),
                         ("mediaType".into(), facts.media_type.into()),
@@ -77,7 +83,7 @@ pub(super) fn explain<T: Transport>(
                 transport_hint(&exchange, hints, &mut explanation);
             }
             if let Some(d) = diagnostic {
-                describe(d, &exchange, hints, &mut explanation);
+                describe(d, &exchange, hints, &mask, &mut explanation);
             } else if explanation.rejected.is_some() {
                 explanation.diagnostic = Some(exchange_fields(&exchange));
             }
@@ -149,12 +155,55 @@ pub(super) fn explain<T: Transport>(
                     &reason.into(),
                     &Exchange::default(),
                     hints,
+                    &mask,
                     &mut explanation,
                 );
             }
             explanation
         }
+    };
+    // The host's own sentences can also contain a credential.
+    for line in explained
+        .words
+        .iter_mut()
+        .chain(&mut explained.outcome)
+        .chain(&mut explained.note)
+        .chain(&mut explained.details)
+        .chain(&mut explained.hints)
+        .chain(explained.rejected.as_mut().map(|r| &mut r.said))
+    {
+        *line = mask.words(line);
     }
+    explained
+}
+
+fn masked_reason(
+    diagnostic: &OpenApiDiagnostic,
+    mask: &MessageMask,
+    limit: usize,
+) -> crate::kinds::Shown {
+    use openbindings_openapi::MessageSpan;
+    let text = diagnostic.to_string();
+    let ranges = diagnostic.message_spans().and_then(|spans| {
+        let mut ranges = Vec::<Range<usize>>::new();
+        let mut at = 0;
+        for span in spans {
+            match *span {
+                MessageSpan::Fixed(words) if text.get(at..)?.starts_with(words) => {
+                    at += words.len()
+                }
+                MessageSpan::Value { start, end }
+                    if start == at && text.get(start..end).is_some() =>
+                {
+                    ranges.push(start..end);
+                    at = end;
+                }
+                _ => return None,
+            }
+        }
+        (at == text.len()).then_some(ranges)
+    });
+    mask.show(&text, ranges.as_deref(), limit)
 }
 
 fn set_challenge_reason(explanation: &mut Explanation, reason: &'static str) {
@@ -384,19 +433,20 @@ fn explain_scope(explanation: &mut Explanation, exchange: &Exchange, success: bo
 
 fn exchange_fields(exchange: &Exchange) -> Map<String, serde_json::Value> {
     let mut fields = Map::new();
+    let url = Exchange::field_display_with_limit(usize::MAX);
     if let Some(hop) = exchange.hops.last() {
         if let Some(status) = hop.status {
             fields.insert("status".into(), status.into());
         }
-        fields.insert("origin".into(), hop.origin.clone().into());
+        fields.insert("origin".into(), url(&hop.origin).into());
         if let Some(request) = &exchange.request {
             fields.insert("request".into(), request.full.clone().into());
         }
         if let Some(proxy) = &hop.proxy {
-            fields.insert("proxy".into(), proxy.clone().into());
+            fields.insert("proxy".into(), url(proxy).into());
         }
         if let Some(first) = exchange.hops.first().filter(|h| h.origin != hop.origin) {
-            fields.insert("redirectedFrom".into(), first.origin.clone().into());
+            fields.insert("redirectedFrom".into(), url(&first.origin).into());
         }
         if let Some(bound) = hop.bound {
             if let crate::kinds::Bound::Request(deadline) = bound {
@@ -413,10 +463,11 @@ fn describe(
     diagnostic: &OpenApiDiagnostic,
     exchange: &Exchange,
     hints: Option<&dyn CallHints>,
+    mask: &MessageMask,
     explanation: &mut Explanation,
 ) {
     let mut fields = exchange_fields(exchange);
-    let message = diagnostic.to_string();
+    let message = masked_reason(diagnostic, mask, usize::MAX).text;
     let mut words = message.clone();
     if let Some(refusal) = diagnostic.refusal() {
         let code = refusal.code();
@@ -486,6 +537,7 @@ fn describe(
         let cause = diagnostic
             .client_message()
             .unwrap_or_else(|| cause.to_string());
+        let cause = mask.show(&cause, None, usize::MAX).text;
         let mut client = json!({"code": code, "message": cause});
         // The native client supplies these fixed categories beside its error.
         // Other host detail can contain arbitrary text.
@@ -517,7 +569,8 @@ fn describe(
             }
         }
         fields.insert("status".into(), response.status().into());
-        fields.insert("origin".into(), response.origin().into());
+        let url = Exchange::field_display_with_limit(usize::MAX);
+        fields.insert("origin".into(), url(response.origin()).into());
         let facts = Exchange::response_facts();
         match (
             client_cause.map(Diagnostic::code),
@@ -538,7 +591,8 @@ fn describe(
             _ => {}
         }
         if let Some(origin) = response.redirect_origin() {
-            fields.insert("redirectOrigin".into(), origin.into());
+            let origin = url(origin);
+            fields.insert("redirectOrigin".into(), origin.clone().into());
             explanation
                 .details
                 .push(format!("redirect destination: {origin}"));
