@@ -315,11 +315,11 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
     d.store();
     let input = r#"{"title":"Plan"}"#;
     // J21: the operation's only binding this ob can invoke carries the
-    // call; createTask.mcp is passed over without a word.
+    // call, and ob explains why it passed over createTask.mcp.
     d.invoke(&["createTask", "--input", input]).exact(
         0,
         "{\"id\":\"t_2\",\"title\":\"Plan\",\"done\":false}\n",
-        "using binding createTask.http\n",
+        "using binding createTask.http; this ob cannot invoke createTask.mcp, whose kind is example.mcp@1\n",
     );
     d.invoke(&["createTask","--binding","httpApi","--input",r#"{"title":"Review the plan"}"#,"--frames"]).exact(0,"{\"kind\":\"output\",\"binding\":\"createTask.http\",\"value\":{\"id\":\"t_3\",\"title\":\"Review the plan\",\"done\":false}}\n{\"kind\":\"complete\"}\n","using binding createTask.http\n");
     d.invoke(&[

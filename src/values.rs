@@ -506,13 +506,12 @@ pub(crate) fn judged_with(
             let mut problems: Vec<Problem> = leaves
                 .iter()
                 .map(|(p, through)| {
-                    let target = through
-                        .iter()
-                        .find(|step| !step.decided)
-                        .map_or(*p, |step| step.applicator);
-                    let schema = (view == ProblemView::InvokeOutput && target.schema.retrieval_uri.is_none())
-                        .then(|| target.schema.pointer.as_str()?.strip_prefix("/schemas/"))
-                        .flatten();
+                    let undecided = through.iter().find(|step| !step.decided);
+                    let schema = if view == ProblemView::InvokeOutput {
+                        output_location(undecided.map_or(*p, |step| step.applicator))
+                    } else {
+                        None
+                    };
                     let mut worded = match value.filter(|_| view != ProblemView::InvokeOutput) {
                         Some(value) => problem(p, value, document),
                         None => Problem {
@@ -521,18 +520,19 @@ pub(crate) fn judged_with(
                             code: p.code.clone(),
                             keyword: keyword(p).to_owned(),
                             forbidden_member: None,
-                            output_schema: schema.and_then(|s| s.split('/').next())
+                            output_schema: schema
+                                .and_then(|(name, _)| name)
                                 .map(|name| name.replace("~1", "/").replace("~0", "~")),
-                            null_type_at: schema.and_then(|s| {
-                                if !std::ptr::eq(target, *p) || p.code != "type" || value?.at_pointer(&p.instance)?.kind() != JsonKind::Null {
+                            null_type_at: schema.and_then(|(_, at)| {
+                                if undecided.is_some()
+                                    || p.code != "type"
+                                    || value?.at_pointer(&p.instance)?.kind() != JsonKind::Null
+                                {
                                     return None;
                                 }
-                                let (_, at) = s.split_once('/')?;
-                                if at == "type" {
-                                    Some("/".into())
-                                } else {
-                                    Some(format!("/{}", at.strip_suffix("/type")?))
-                                }
+                                Some(
+                                    crate::text::pointer_text(at.strip_suffix("/type")?).to_owned(),
+                                )
                             }),
                             message: if view == ProblemView::InvokeOutput
                                 && value.is_some()
@@ -581,6 +581,22 @@ pub(crate) fn judged_with(
         ValueOutcome::Undefined { detail } => undefined(detail.clone()),
         ValueOutcome::NoVerdict { detail } => no_verdict(detail, document),
     }
+}
+
+/// The schema key (absent for an inline output) and the pointer within it.
+fn output_location(problem: &ValueProblem) -> Option<(Option<&str>, &str)> {
+    if problem.schema.retrieval_uri.is_some() {
+        return None;
+    }
+    let pointer = problem.schema.pointer.as_str()?;
+    if let Some(entry) = pointer.strip_prefix("/schemas/") {
+        let end = entry.find('/').unwrap_or(entry.len());
+        let (key, at) = entry.split_at(end);
+        return Some((Some(key), at));
+    }
+    let (_, output) = pointer.strip_prefix("/operations/")?.split_once('/')?;
+    let at = output.strip_prefix("output")?;
+    at.starts_with('/').then_some((None, at))
 }
 
 /// An alternative a problem was reached through: the failed `anyOf` or

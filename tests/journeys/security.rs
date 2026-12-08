@@ -1074,7 +1074,9 @@ fn move_and_refresh_context() {
     }
     #[cfg(unix)]
     {
-        let warning = format!("warning: context for this entry is stored for {DOC}; ob uses only this document's context");
+        let warning = format!(
+            "warning: context for this entry is stored for {DOC}; ob uses only this document's context"
+        );
         for (steps, code) in [
             (vec![("not echoed):", "<Ctrl-D>")], 3),
             (vec![("not echoed):", TOKEN), ("[Y/n] ", "n")], 0),

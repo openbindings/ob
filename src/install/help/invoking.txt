@@ -32,9 +32,10 @@ that embeds them, through ob show for a document read from a URL.
 When no alternative of an anyOf or oneOf accepts a value, ob uses the
 detail the schema evaluator gives to report failures from the alternative
 that reached deepest into the value. ob says when that detail is
-incomplete. If alternatives tie on depth, ob takes the one with fewer
-reported problems, then the first. With several matching oneOf alternatives,
-ob reports that more than one matched.
+incomplete. At equal depth, ob favors a branch whose const or single-value
+enum matches a member of the value. With complete evidence, fewer problems
+break the next tie. Declaration order breaks any remaining tie. When more
+than one oneOf alternative matches, ob reports that as well.
 
 Choosing a binding: --binding names one, by its key or by its source's
 key, which names the operation's binding through that source (when there

@@ -350,8 +350,14 @@ async fn call(
             }
         }
         if (!opts.preflight || !call.passed_over.is_empty())
-            && announced.as_deref() != Some(call.binding.key()) {
-            writeln!(crate::output::stderr(), "using binding {}{}", text::visible(call.binding.key()), call.passed_over)?;
+            && announced.as_deref() != Some(call.binding.key())
+        {
+            writeln!(
+                crate::output::stderr(),
+                "using binding {}{}",
+                text::visible(call.binding.key()),
+                call.passed_over
+            )?;
             announced = Some(call.binding.key().to_owned());
         }
         if !opts.preflight {
@@ -704,31 +710,42 @@ fn select<'a>(
 ) -> Result<Call<'a>> {
     let named = named_bindings(registry, op, opts)?;
     let mut passed_over = String::new();
-    let binding = if named.is_empty() && bindings.len() > 1 {
+    let binding = if named.is_empty()
+        && bindings.len() > 1
+        && bindings
+            .iter()
+            .any(|b| registry.can_act_on(b.source().kind()))
+    {
         let mut candidates = Candidates::of(registry, bindings);
         if candidates.callable.len() != 1 {
             return Err(candidates.selection(registry, op, opts, None));
         }
-        for reason in candidates.unavailable.into_iter().map(|r| r.describe(true)).chain(candidates.unsupported) {
+        for reason in candidates
+            .unavailable
+            .into_iter()
+            .map(|r| r.describe(true))
+            .chain(candidates.unsupported)
+        {
             passed_over.push_str("; ");
             passed_over.push_str(&reason);
         }
         candidates.callable.pop().expect("one callable binding")
     } else {
-        invoker.select(
-            op.document(),
-            &OperationAddress::Operation {
-                name: op.key().into(),
-                selection: (!named.is_empty()).then(|| named.clone()),
-            },
-        )
-        .map_err(|e| {
-            let mut error = selection_error(registry, op, opts, &named, e.code());
-            if opts.frames && e.code() != "ERR_BINDING_SELECTION_REQUIRED" {
-                error.frame.data = e.data().cloned();
-            }
-            error
-        })?
+        invoker
+            .select(
+                op.document(),
+                &OperationAddress::Operation {
+                    name: op.key().into(),
+                    selection: (!named.is_empty()).then(|| named.clone()),
+                },
+            )
+            .map_err(|e| {
+                let mut error = selection_error(registry, op, opts, &named, e.code());
+                if opts.frames && e.code() != "ERR_BINDING_SELECTION_REQUIRED" {
+                    error.frame.data = e.data().cloned();
+                }
+                error
+            })?
     };
     let provider = registry.for_invoke(binding.source().kind());
     opts.selected_binding.set(Some(SelectedBinding {
@@ -964,7 +981,8 @@ async fn execute(
                         err.hints.extend(input_hint(opts, op));
                     }
                     if explanation.unreached
-                        || (explanation.attempt_timed_out || explanation.connection_lost_before_response)
+                        || (explanation.attempt_timed_out
+                            || explanation.connection_lost_before_response)
                             && !call.deadline.emitted.get()
                             && err.report.may_have_taken_effect == Some(false)
                     {
@@ -1187,7 +1205,9 @@ enum Unavailable {
 impl Unavailable {
     fn describe(self, selecting: bool) -> String {
         match self {
-            Self::Uncallable(key, why) if selecting => format!("this ob cannot call {key} ({})", why.reason),
+            Self::Uncallable(key, why) if selecting => {
+                format!("this ob cannot call {key} ({})", why.reason)
+            }
             Self::Uncallable(key, why) => why.sentence(&format!("binding {key}'s data")),
             Self::Problem(message) => message,
         }
@@ -1214,10 +1234,12 @@ impl Candidates {
                 kinds::BindingCheck::Uncallable(why) => result
                     .unavailable
                     .push(Unavailable::Uncallable(key.into_owned(), why)),
-                kinds::BindingCheck::Problem(problem) => result.unavailable.push(Unavailable::Problem(format!(
-                    "this ob cannot invoke {key}: {}",
-                    text::visible(&problem.message)
-                ))),
+                kinds::BindingCheck::Problem(problem) => {
+                    result.unavailable.push(Unavailable::Problem(format!(
+                        "this ob cannot invoke {key}: {}",
+                        text::visible(&problem.message)
+                    )))
+                }
                 _ => result.callable.push(binding),
             }
         }
@@ -1241,7 +1263,11 @@ impl Candidates {
                 "ERR_BINDING_NOT_FOUND",
                 format!("{key} has no binding this ob can invoke{through}"),
             );
-            err.details = self.unavailable.into_iter().map(|r| r.describe(false)).collect();
+            err.details = self
+                .unavailable
+                .into_iter()
+                .map(|r| r.describe(false))
+                .collect();
             err.details.extend(self.unsupported);
             if let Some(source) = source {
                 let others = ordered_bindings(op)
@@ -1277,13 +1303,15 @@ impl Candidates {
             }
         }
         err.details = binding_rows(registry, &self.callable);
-        err.details.extend(self.unavailable.into_iter().map(|r| r.describe(false)));
+        err.details
+            .extend(self.unavailable.into_iter().map(|r| r.describe(false)));
         err.hints = self.callable.iter().map(|b| opts.retry(b)).collect();
         err
     }
 
     fn offer(self, err: &mut Error, opts: &Options<'_>, named: &[Binding]) {
-        err.details.extend(self.unavailable.into_iter().map(|r| r.describe(false)));
+        err.details
+            .extend(self.unavailable.into_iter().map(|r| r.describe(false)));
         for b in self.callable {
             err.report.candidates.push(b.key().to_owned());
             err.hints
@@ -1585,7 +1613,12 @@ fn other_bindings(err: &mut Error, opts: &Options<'_>, used: &Binding, registry:
         .into_iter()
         .filter(|b| b.key() != used.key());
     let candidates = Candidates::of(registry, others);
-    err.details.extend(candidates.unavailable);
+    err.details.extend(
+        candidates
+            .unavailable
+            .into_iter()
+            .map(|r| r.describe(false)),
+    );
     for b in candidates.callable {
         err.report.candidates.push(b.key().to_owned());
         err.hints.push(format!(
@@ -2696,12 +2729,18 @@ impl Advice<'_> {
             let mut targets = Vec::new();
             let mut edits = Vec::new();
             for (key, paths) in schemas {
-                let target = key.as_ref().map_or_else(|| "the operation's output".into(), |k| format!("schema {}", text::visible(k)));
+                let target = key.as_ref().map_or_else(
+                    || "the operation's output".into(),
+                    |k| format!("schema {}", text::visible(k)),
+                );
                 if paths.is_empty() {
                     targets.push(target);
                 } else {
                     for path in paths {
-                        edits.push(format!("add \"null\" to the type at {} in {target}", text::visible(path)));
+                        edits.push(format!(
+                            "add \"null\" to the type at {} in {target}",
+                            text::visible(path)
+                        ));
                     }
                 }
             }
@@ -3209,7 +3248,9 @@ fn invalid_value(
         && let crate::values::Outcome::Fails { problems, .. } = &outcome
     {
         for problem in problems.iter().filter(|p| !p.secondary) {
-            let paths = schemas.entry(problem.output_schema.clone()).or_insert_with(std::collections::BTreeSet::new);
+            let paths = schemas
+                .entry(problem.output_schema.clone())
+                .or_insert_with(std::collections::BTreeSet::new);
             paths.extend(problem.null_type_at.iter().cloned());
         }
     }

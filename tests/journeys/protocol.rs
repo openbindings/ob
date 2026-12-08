@@ -11,15 +11,26 @@ use std::time::Duration;
 fn a_response_over_the_value_limit_offers_a_smaller_response() {
     let j = Journey::new("read a response that exceeds the JSON value bound", 1);
     let host = &j.servers[0];
-    add(&j, &api("3.1.2", &host.url, json!({"/read":{"get":output("read",JSON,json!({}))}})));
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            &host.url,
+            json!({"/read":{"get":output("read",JSON,json!({}))}}),
+        ),
+    );
     let body = format!("[{}0]", "0,".repeat(999_999));
     for flags in [&[][..], &["-Fjson"][..]] {
-        host.expect(Wire::new("GET", "/read", JSON), Reply::new(200, body.as_bytes()).field("Content-Type", JSON));
+        host.expect(
+            Wire::new("GET", "/read", JSON),
+            Reply::new(200, body.as_bytes()).field("Content-Type", JSON),
+        );
         let failure = call(&j, "read", flags, 1);
         failure.says(&["ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."]);
         assert!(!failure.err.contains("limit: limits.nodes"));
         if !flags.is_empty() {
-            let report: serde_json::Value = serde_json::from_str(failure.err.lines().last().unwrap()).unwrap();
+            let report: serde_json::Value =
+                serde_json::from_str(failure.err.lines().last().unwrap()).unwrap();
             assert_eq!(report["diagnostic"]["limit"], "limits.nodes");
         }
     }
@@ -153,7 +164,11 @@ fn undeclared_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
             })
         );
         assert!(report.get("credentialSchemes").is_none());
-        assert!(!machine.err.contains("stored credential scheme names for this origin"));
+        assert!(
+            !machine
+                .err
+                .contains("stored credential scheme names for this origin")
+        );
     }
     for name in [r#""old\u202eKey""#, r#""parkedKey""#, r#""elsewhereOnly""#] {
         assert!(
@@ -1118,7 +1133,8 @@ fn respond_to_a_call() {
     doc["bindings"]["unsupported"] = doc["bindings"]["read.kiln"].clone();
     doc["bindings"]["unsupported"]["data"]["input"] = json!("$");
     j.file(DOC, doc.to_string());
-    let selection = "using binding read.kiln; this ob cannot call unsupported (adaptation-unimplemented)";
+    let selection =
+        "using binding read.kiln; this ob cannot call unsupported (adaptation-unimplemented)";
     let preflight = call(&j, "read", &["--preflight"], 0);
     preflight.says(&[selection]);
     service.expect(get(), json_reply(&json!({"level":1})));
@@ -1188,14 +1204,21 @@ fn respond_to_a_call() {
 fn a_dropped_safe_request_offers_the_other_binding() {
     let j = Journey::new("choose another binding after a dropped request", 1);
     let host = &j.servers[0];
-    add(&j, &api("3.1.1", &host.url, json!({"/read":{"get":empty("read")}})));
+    add(
+        &j,
+        &api("3.1.1", &host.url, json!({"/read":{"get":empty("read")}})),
+    );
     let mut doc = j.obi();
     doc["bindings"]["fallback"] = doc["bindings"]["read.kiln"].clone();
     j.file(DOC, doc.to_string());
-    for (reply, candidates) in [(Reply::disconnect(), json!(["fallback"])), (Reply::new(503, ""), json!(null))] {
+    for (reply, candidates) in [
+        (Reply::disconnect(), json!(["fallback"])),
+        (Reply::new(503, ""), json!(null)),
+    ] {
         host.expect(Wire::new("GET", "/read", "*/*"), reply);
-        let result = call(&j, "read", &["--binding","read.kiln","-Fjson"], 1);
-        let report: serde_json::Value = serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        let result = call(&j, "read", &["--binding", "read.kiln", "-Fjson"], 1);
+        let report: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
         assert_eq!(report["mayHaveTakenEffect"], false);
         assert_eq!(report["candidates"], candidates);
         if !candidates.is_null() {
@@ -1305,6 +1328,12 @@ fn repeat_advice_follows_the_request_method() {
 #[test]
 fn a_matching_fixed_member_outranks_problem_count_in_either_union() {
     let j = Journey::new("compare tagged union alternatives before dispatch", 0);
+    j.run(&["help", "invoking"], 0).says(&[
+        "At equal depth",
+        "single-value",
+        "With complete evidence, fewer problems",
+    ]);
+
     add(
         &j,
         &api(
@@ -1315,7 +1344,11 @@ fn a_matching_fixed_member_outranks_problem_count_in_either_union() {
     );
     let mut doc = j.obi();
     for keyword in ["oneOf", "anyOf"] {
-        let fixed = if keyword == "oneOf" { json!({"const":"b"}) } else { json!({"enum":["b"]}) };
+        let fixed = if keyword == "oneOf" {
+            json!({"const":"b"})
+        } else {
+            json!({"enum":["b"]})
+        };
         doc["operations"]["read"]["input"] = json!({(keyword):[
             {"properties":{"kind":{"const":"a"}}},
             {"properties":{"kind":fixed, "n":{"type":"integer"}}, "required":["label"]}
@@ -1684,10 +1717,22 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     let named = call(&j, "read", &[], 1);
     named.says(&["at /count", "edit schema Reading", "--keep=schemas/Reading"]);
     assert!(!named.err.contains("--keep=bindings/"));
-    start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!({"count":null})));
+    start.expect(
+        Wire::new("GET", "/read", JSON),
+        json_reply(&json!({"count":null})),
+    );
     let nullable = call(&j, "read", &[], 1);
-    nullable.says(&[r#"so add "null" to the type at /properties/count in schema Reading and keep the change:"#,
-        "--keep=schemas/Reading"]);
+    nullable.says(&[
+        r#"so add "null" to the type at /properties/count in schema Reading and keep the change:"#,
+        "--keep=schemas/Reading",
+    ]);
+    doc["operations"]["read"]["output"] = json!({"type":"integer"});
+    j.file(DOC, doc.to_string());
+    start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(null)));
+    call(&j, "read", &[], 1).says(&[
+        r#"so add "null" to the type at / in the operation's output and keep the change:"#,
+        "--keep=bindings/read.kiln",
+    ]);
     j.file(DOC, original.to_string());
     let offline = report
         .err
