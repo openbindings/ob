@@ -857,8 +857,10 @@ async fn execute(
                     let mut stderr = crate::output::stderr();
                     call.warnings.print(&mut stderr)?;
                     writeln!(stderr, "{line}")?;
-                } else if let Some(line) = explanation.note {
-                    writeln!(crate::output::stderr(), "{}", text::visible(&line))?;
+                } else {
+                    for line in explanation.notes {
+                        writeln!(crate::output::stderr(), "{}", text::visible(&line))?;
+                    }
                 }
                 return Ok(0);
             }
@@ -2940,7 +2942,7 @@ fn invalid_value(
             error.details = details;
             error.report.text_details = why.text_details;
             error.details.extend(why.details);
-            error.details.extend(why.note);
+            error.details.extend(why.notes);
             error.hints = why.hints;
             if error.hints.is_empty() {
                 error.hints.push("if the service no longer matches its description, compare its current description with the one used for this binding".into());

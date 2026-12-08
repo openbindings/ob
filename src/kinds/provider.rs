@@ -137,7 +137,8 @@ pub struct Explanation {
     pub rejected: Option<Rejected>,
     /// The kind asked for a replacement for a value the context supplied.
     pub context_refused: bool,
-    pub note: Option<String>,
+    /// Lines the kind reports alongside a result. Each is escaped for display.
+    pub notes: Vec<String>,
     /// A successful outcome worth reporting with the kind's facts.
     pub success_note: Option<serde_json::Map<String, serde_json::Value>>,
     /// Kind-specific facts. The provider labels these with its kind.

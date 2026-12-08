@@ -589,7 +589,7 @@ impl Exchange {
         hints: Option<&dyn super::CallHints>,
     ) -> super::Explanation {
         let mut explanation = super::Explanation {
-            note: self.redirected_content(),
+            notes: self.redirected_content().into_iter().collect(),
             service_answered: self.answered(),
             ..Default::default()
         };

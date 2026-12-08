@@ -86,12 +86,12 @@ pub(super) fn explain<T: Transport>(
                 ]);
                 let headers =
                     authentication_details(std::mem::take(&mut facts.authenticate), &mut fields);
-                explanation.note = Some(
+                explanation.notes = vec![
                     std::iter::once(sentence)
                         .chain(headers)
                         .collect::<Vec<_>>()
                         .join(", "),
-                );
+                ];
                 explanation.success_note = Some(fields);
             }
             if error.is_some() {
@@ -132,7 +132,7 @@ pub(super) fn explain<T: Transport>(
                         hop.credentials.iter().map(|c| c.scheme.as_str()).collect(),
                     );
                 }
-                explanation.details.extend(explanation.note.clone());
+                explanation.details.extend_from_slice(&explanation.notes);
             }
             explain_scope(&mut explanation, &exchange, error.is_none());
             explain_negotiation(&mut explanation, &exchange, facts, error.is_none());
@@ -149,7 +149,7 @@ pub(super) fn explain<T: Transport>(
             let exchange = Exchange::current().unwrap_or_default();
             let mut explanation = Explanation {
                 details: exchange.said().into_iter().collect(),
-                note: exchange.redirected_content(),
+                notes: exchange.redirected_content().into_iter().collect(),
                 diagnostic: exchange.hops.last().map(|_| exchange_fields(&exchange)),
                 ..Default::default()
             };
@@ -192,7 +192,7 @@ pub(super) fn explain<T: Transport>(
         .words
         .iter_mut()
         .chain(&mut explained.outcome)
-        .chain(&mut explained.note)
+        .chain(&mut explained.notes)
         .chain(&mut explained.text_details)
         .chain(&mut explained.details)
         .chain(&mut explained.hints)
@@ -444,10 +444,7 @@ fn explain_negotiation(
         let line = super::negotiation::sent_accept(Some(&accept), Some(&encoding));
         let fields = if success {
             // A binding can map a 406 through its failure member.
-            explanation.note = Some(match explanation.note.take() {
-                Some(note) => format!("{note}\n{line}"),
-                None => line,
-            });
+            explanation.notes.push(line);
             &mut explanation.success_note
         } else {
             explanation.text_details.push(line);
@@ -527,10 +524,10 @@ fn explain_scope(explanation: &mut Explanation, exchange: &Exchange, success: bo
         line.push_str(&format!(" (declared scopes: {})", names.join(", ")));
     }
     if success {
-        explanation.note = Some(match explanation.note.take() {
-            Some(note) => format!("{line} ({note})"),
-            None => line,
-        });
+        match explanation.notes.first_mut() {
+            Some(note) => *note = format!("{line} ({note})"),
+            None => explanation.notes.push(line),
+        }
     } else {
         explanation.details.push(line);
         let fields = explanation

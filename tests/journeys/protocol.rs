@@ -628,7 +628,7 @@ fn a_406_keeps_negotiation_defaults_that_match_a_query_value() {
 #[test]
 #[ignore = "requires a loopback socket for a mapped 406"]
 fn a_mapped_406_reports_the_negotiation_fields_on_success() {
-    let j = Journey::new("read a 406 mapped by the binding", 1);
+    let j = Journey::new("read a 406 mapped by the binding", 2);
     let host = &j.servers[0];
     add(
         &j,
@@ -641,21 +641,44 @@ fn a_mapped_406_reports_the_negotiation_fields_on_success() {
     let mut doc = j.obi();
     doc["bindings"]["read.kiln"]["data"]["failure"] = json!(["406"]);
     j.file(DOC, doc.to_string());
-    for args in [&[][..], &["-Fjson"][..]] {
-        host.expect(
-            Wire::new("GET", "/r", JSON).field("accept-encoding", "gzip, identity"),
-            Reply::new(406, ""),
-        );
-        let result = call(&j, "read", args, 0);
-        assert!(result.out.is_empty());
-        if args.is_empty() {
-            result
-                .says(&["request sent Accept: application/json, Accept-Encoding: gzip, identity"]);
-        } else {
-            let note: serde_json::Value =
-                serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
-            assert_eq!(note["diagnostic"]["sentAccept"], JSON);
-            assert_eq!(note["diagnostic"]["sentAcceptEncoding"], "gzip, identity");
+    let other = &j.servers[1];
+    for redirected in [false, true] {
+        for args in [&[][..], &["-Fjson"][..]] {
+            let (server, path) = if redirected {
+                host.expect(
+                    Wire::new("GET", "/r", JSON),
+                    Reply::new(302, "").field("Location", format!("{}/final", other.url)),
+                );
+                (other, "/final")
+            } else {
+                (host, "/r")
+            };
+            server.expect(
+                Wire::new("GET", path, JSON).field("accept-encoding", "gzip, identity"),
+                Reply::new(406, ""),
+            );
+            let result = call(&j, "read", args, 0);
+            assert!(result.out.is_empty());
+            if args.is_empty() {
+                let negotiation =
+                    "request sent Accept: application/json, Accept-Encoding: gzip, identity";
+                let mut lines = result.err.lines().rev();
+                assert_eq!(lines.next(), Some(negotiation), "{}", result.err);
+                if redirected {
+                    assert_eq!(
+                        lines.next().unwrap(),
+                        format!(
+                            "content from {}, where a redirect from {} led",
+                            other.url, host.url
+                        )
+                    );
+                }
+            } else {
+                let note: serde_json::Value =
+                    serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+                assert_eq!(note["diagnostic"]["sentAccept"], JSON);
+                assert_eq!(note["diagnostic"]["sentAcceptEncoding"], "gzip, identity");
+            }
         }
     }
     j.finish();
