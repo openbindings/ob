@@ -2755,7 +2755,7 @@ fn shared_schema_records_belong_to_each_source_and_preserve_binding_records() {
     assert_ne!(a["keptSchemas"], b["keptSchemas"]);
 }
 
-const PREFIX_HINT: &str = "hint: use --prefix to give source s's new operations and schemas their own keys:\n    ob source pull doc s --prefix '<prefix>'\n";
+const PREFIX_HINT: &str = "\n    ob source pull doc s --prefix '<prefix>'\n  with --dry-run it lists the prefixed keys. With --add '<binding>' it takes only the additions you name\n";
 
 #[test]
 fn replacement_check_uses_the_sources_checked_data() {
@@ -2943,7 +2943,7 @@ fn report_lines_name_entries_and_say_what_is_left() {
         // remedies are the editor's, never a binding written by hand
         // (item 27).
         format!(
-            "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nno change; 1 unmatched binding left; 1 conflict left out\n{PREFIX_HINT}{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
+            "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nno change; 1 unmatched binding left; 1 conflict left out\nhint: a pull with --prefix writes every remaining addition of source s under prefixed keys (1 operation and the schemas it needs):{PREFIX_HINT}{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
         )
     );
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
@@ -2952,7 +2952,7 @@ fn report_lines_name_entries_and_say_what_is_left() {
         (
             "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nfound 1 unmatched binding and 1 conflict\n",
             format!(
-                "{PREFIX_HINT}{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
+                "hint: a pull with --prefix writes every remaining addition of source s under prefixed keys (1 operation and the schemas it needs):{PREFIX_HINT}{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
             )
         )
     );
@@ -5143,7 +5143,7 @@ fn one_command_is_hinted_once_whatever_asks_for_it() {
     assert_eq!(
         r.stderr,
         format!(
-            "hint: if you adapted the schema by hand, ob source pull doc s --keep=schemas/<key> keeps it as it is\n{PREFIX_HINT}hint: ob source pull doc s --apply=schemas/Held applies this dangerous change to op, which operations/v, operations/w, operations/x and 2 more need; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)\n\
+            "hint: if you adapted the schema by hand, ob source pull doc s --keep=schemas/<key> keeps it as it is\nhint: a pull with --prefix writes every remaining addition of source s under prefixed keys (9 operations and the schemas they need):{PREFIX_HINT}hint: ob source pull doc s --apply=schemas/Held applies this dangerous change to op, which operations/v, operations/w, operations/x and 2 more need; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)\n\
          hint: ob source pull doc s --apply=schemas/Free applies the proposal operations/p and operations/q need; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)\n\
          hint: ob source pull doc s --check -F json shows the schemas the source offers, as offered\n\
          hint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"

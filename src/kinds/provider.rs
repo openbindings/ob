@@ -38,10 +38,7 @@ pub enum CallEnd<'a> {
         error: Option<&'a InvocationError>,
         control: &'a openbindings_invocation::InvocationControl,
     },
-    WithheldOutput {
-        keep_context: bool,
-        schemas: &'a BTreeSet<Option<String>>,
-    },
+    WithheldOutput,
     Challenge(&'a ContextChallenge),
     Preflight(&'a BindingRequest, &'a CancellationToken),
 }
@@ -53,8 +50,6 @@ pub trait CallHints {
     }
     fn destination(&self) -> Option<String>;
     fn supplied_destination(&self) -> Option<String>;
-    fn compare_source(&self, options: &str, keep_context: bool) -> (String, &'static str);
-    fn keep_entry(&self, schema: Option<&str>) -> String;
     fn check_source(&self) -> String;
     fn add_source(&self) -> Option<String>;
     fn source_location(&self, member: &str) -> Option<String>;
@@ -129,7 +124,11 @@ pub struct Explanation {
     pub outcome: Option<String>,
     pub details: Vec<String>,
     pub hints: Vec<String>,
+    /// How to read a fresh description for the withheld-output comparison.
+    pub compare_source_options: Option<String>,
     pub unreached: bool,
+    /// The binding attempt reached its own time limit.
+    pub attempt_timed_out: bool,
     pub service_answered: bool,
     /// The kind established that the request was rejected before this challenge.
     pub request_rejected: bool,

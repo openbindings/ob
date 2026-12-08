@@ -340,8 +340,13 @@ pub(super) fn render(
             }
             if key_collision {
                 let command = hints.pull(" --prefix '<prefix>'");
+                let scope = match remaining_operations(p, mode, doc) {
+                    Some(1) => " (1 operation and the schemas it needs)".into(),
+                    Some(n) => format!(" ({n} operations and the schemas they need)"),
+                    None => String::new(),
+                };
                 notes.hint(format!(
-                    "use --prefix to give source {key}'s new operations and schemas their own keys:\n    {command}"
+                    "a pull with --prefix writes every remaining addition of source {key} under prefixed keys{scope}:\n    {command}\n  with --dry-run it lists the prefixed keys. With --add '<binding>' it takes only the additions you name"
                 ));
             }
             let shared: BTreeSet<_> = p
@@ -922,6 +927,39 @@ pub(super) fn completeness(report: &PullReport, through: &str, sentence: Option<
     let why = text::visible(sentence.unwrap_or(&message));
     format!("read in part{through}: {why}")
 }
+/// A prefixed pull still offers targets whose bindings were left out. A
+/// preview leaves every target available, including any its plan selected.
+fn remaining_operations(p: &Pulled, mode: Mode, doc: &Document) -> Option<usize> {
+    let report = if mode.written() { latest(p) } else { &p.report };
+    let bindings = doc.value().get("bindings");
+    let mut operations = BTreeSet::new();
+    for entry in report.added() {
+        if mode.written()
+            && bindings
+                .and_then(|b| b.get(&word(entry.binding())))
+                .is_some()
+        {
+            continue;
+        }
+        // A reused operation may have been found by an alias. Its stored
+        // key does not tell us the key the source would give the new target.
+        if entry.reused() {
+            return None;
+        }
+        operations.insert(word(entry.operation()));
+    }
+    for loss in report.omitted().into_iter().flatten() {
+        // Only named operation conflicts tell us exactly what a fresh
+        // prefix releases. Other omissions can depend on the chosen keys.
+        if loss.status() != OmittedStatus::Conflict {
+            return None;
+        }
+        let item = word(loss.item()?);
+        operations.insert(item.strip_prefix("operations/")?.to_owned());
+    }
+    report.exhaustive().then_some(operations.len())
+}
+
 /// The additions of the pull and of a pull run again after applying.
 fn additions(p: &Pulled) -> impl Iterator<Item = &Additions> {
     std::iter::once(&p.additions).chain(p.after.iter().map(|a| &a.additions))

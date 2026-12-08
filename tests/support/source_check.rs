@@ -140,6 +140,23 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
         &json!({"server":first}).to_string(),
     )
     .code(0);
+    // One binding still accepts the stored server, but its choices changed.
+    // Keep its own line after the two that only lost the record.
+    let mut mixed = api.clone();
+    mixed["paths"]["/choose"]["get"]["servers"] =
+        json!([first, second, {"url":"https://three.example.test"}]);
+    s.put_json("api.json", &mixed);
+    let mixed = add(&["--replace", "--dry-run"]);
+    let count = mixed
+        .stderr
+        .find("2 bindings of source api would newly need context")
+        .unwrap();
+    let detail = mixed
+        .stderr
+        .find("choose through choose.api would newly need context")
+        .unwrap();
+    assert!(count < detail, "{}", mixed.stderr);
+    assert_eq!(mixed.stderr.matches("Supply it with").count(), 1);
     api["info"]["version"] = json!("2");
     s.put_json("api.json", &api);
     for flags in [
@@ -161,10 +178,38 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
                 })
                 .collect();
             assert_eq!(operations, ["choose", "moved", "read"]);
+            let summary = report.stderr.find("would replace source").unwrap();
+            let warning = report.stderr.find("would be removed").unwrap();
+            let keep = report.stderr.find("hint: --keep-context").unwrap();
+            let count = report
+                .stderr
+                .find("3 bindings of source api would newly need context")
+                .unwrap();
+            assert!(summary < warning && warning < keep && keep < count);
+            assert!(!report.stderr.contains("Supply it with"));
         }
     }
     s.ob(&["invoke", "doc", "read", "--preflight"]).code(0);
     s.ob(&["invoke", "doc", "choose", "--preflight"]).code(0);
+    api["info"]["version"] = json!("3");
+    s.put_json("api.json", &api);
+    let report = add(&["--replace"]);
+    let data: Value = serde_json::from_str(&report.stdout).unwrap();
+    let changes = data["contextChanges"].as_array().unwrap();
+    assert_eq!(changes.len(), 3);
+    assert!(
+        report
+            .stderr
+            .contains("3 bindings of source api newly need context")
+    );
+    assert!(!report.stderr.contains("-F json lists each binding"));
+    for change in changes {
+        assert!(
+            report.stderr.contains(change["command"].as_str().unwrap()),
+            "{}",
+            report.stderr
+        );
+    }
 }
 
 #[test]

@@ -106,7 +106,12 @@ impl Drop for OpenPrompt {
     }
 }
 
-pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
+pub(crate) const CONTEXT_HINT: &str =
+    "supply context with --context @FILE or store it with ob context set";
+pub(crate) const CONFIRM_HINT: &str = "give --yes to confirm execution";
+pub(super) const TERMINAL_HINT: &str = "answer at a terminal, or use --no-input with the options that answer the question (see --help)";
+
+pub(crate) async fn line(question: &str, hide: bool, eof_hint: &str) -> Result<String> {
     // Concurrent calls, such as a delegate's queries, may each ask. Holding
     // the terminal from the question to its answer keeps every answer with
     // the question it follows, and echo hidden only for its own question.
@@ -144,7 +149,7 @@ pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
     loop {
         let mut chunk = reader.next().await?;
         if chunk.is_empty() && line.is_empty() {
-            return Err(Error::new(3, "ERR_REFUSED", "terminal input ended"));
+            return Err(Error::new(3, "ERR_REFUSED", "terminal input ended").hint(eof_hint));
         }
         let complete = chunk.is_empty() || chunk.contains(&b'\n');
         if let Some(n) = chunk.iter().position(|b| *b == b'\n') {
@@ -171,11 +176,11 @@ pub(crate) fn reading(what: &str, how: &str) -> Result<()> {
     )?;
     Ok(())
 }
-pub(super) async fn confirm(question: &str, default: bool) -> Result<bool> {
+pub(super) async fn confirm(question: &str, default: bool, eof_hint: &str) -> Result<bool> {
     if !interactive() {
         return Ok(false);
     }
-    let answer = line(question, false).await?;
+    let answer = line(question, false, eof_hint).await?;
     Ok(if answer.trim().is_empty() {
         default
     } else {
@@ -435,7 +440,7 @@ impl<'a> Walk<'a> {
         }
         let mut again = false;
         loop {
-            let answer = line("  context (JSON object; not echoed):", true).await?;
+            let answer = line("  context (JSON object; not echoed):", true, CONTEXT_HINT).await?;
             if answer.is_empty() {
                 empty("the context", &mut again)?;
                 continue;
@@ -827,7 +832,7 @@ async fn choose(member: Option<&str>, items: &[String]) -> Result<usize> {
     let mut again = false;
     let shown = text::visible(member.unwrap_or("the choice"));
     loop {
-        let answer = line("> ", false).await?;
+        let answer = line("> ", false, CONTEXT_HINT).await?;
         if answer.trim().is_empty() {
             empty(&shown, &mut again)?;
             continue;
@@ -1131,6 +1136,7 @@ async fn property(
             if confirm(
                 &format!("Sign in through your browser{at} for {shown}? [y/N] "),
                 false,
+                CONTEXT_HINT,
             )
             .await?
                 && let Some(token) = oauth::acquire(annotation).await?
@@ -1172,7 +1178,7 @@ async fn property(
     };
     let mut again = false;
     loop {
-        let answer = line(&format!("  {shown}{note}:{space}"), secret).await?;
+        let answer = line(&format!("  {shown}{note}:{space}"), secret, CONTEXT_HINT).await?;
         if answer.is_empty() && !required {
             return Ok(None);
         }

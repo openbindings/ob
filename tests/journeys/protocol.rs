@@ -212,6 +212,13 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             &[("key (not echoed):", "<Ctrl-C>")],
             130,
         );
+        host.expect(wire(), expired());
+        j.terminal(
+            &["invoke", DOC, "read"],
+            &[("key (not echoed):", "<Ctrl-D>")],
+            3,
+        )
+        .says(&["terminal input ended", "--context @FILE", "ob context set"]);
         cancelled.says(&["answering 401", "WWW-Authenticate", "expired <masked>"]);
         let report: serde_json::Value =
             serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
@@ -528,10 +535,21 @@ fn respond_to_a_call() {
         json_reply(&json!(null)).delayed(Duration::from_secs(2)),
     );
     let input = json!({"label":MARK}).to_string();
+    let mut doc = j.obi();
+    doc["bindings"]["fallback"] = doc["bindings"]["read.kiln"].clone();
+    j.file(DOC, doc.to_string());
     let timed = call(
         &j,
         "read",
-        &["--timeout", "1s", "--input", &input, "-Fjson"],
+        &[
+            "--binding",
+            "read.kiln",
+            "--timeout",
+            "1s",
+            "--input",
+            &input,
+            "-Fjson",
+        ],
         1,
     );
     timed.says(&["deadline", "GET /kiln?label=<masked>"]);
@@ -541,11 +559,38 @@ fn respond_to_a_call() {
     assert_eq!(error["diagnostic"]["request"], "GET /kiln?label=<masked>");
     assert_eq!(error["mayHaveTakenEffect"], false);
     assert!(!timed.err.contains("may have taken effect"));
+    assert_eq!(error["candidates"], json!(["fallback"]));
+    timed.says(&["--binding fallback"]);
     timed.says(&[
         "nothing took effect",
         "a longer --timeout",
         "The request asked for no change and can be sent again.",
     ]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "waits for the binding's own request limit on loopback"]
+fn a_binding_timeout_offers_another_binding_without_a_call_deadline() {
+    let j = Journey::new("choose another binding after the request limit", 1);
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api("3.1.1", &host.url, json!({"/read":{"get":empty("read")}})),
+    );
+    let mut doc = j.obi();
+    doc["bindings"]["fallback"] = doc["bindings"]["read.kiln"].clone();
+    j.file(DOC, doc.to_string());
+    host.expect(
+        Wire::new("GET", "/read", "*/*"),
+        Reply::new(204, "").delayed(Duration::from_secs(32)),
+    );
+    let timed = call(&j, "read", &["--binding", "read.kiln", "-Fjson"], 1);
+    let report: serde_json::Value =
+        serde_json::from_str(timed.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["mayHaveTakenEffect"], false);
+    assert_eq!(report["candidates"], json!(["fallback"]));
+    timed.says(&["ob's limit on a request", "--binding fallback"]);
     j.finish();
 }
 
@@ -578,6 +623,19 @@ fn repeat_advice_follows_the_request_method() {
             }
         }
     }
+    let help = j.run(&["help", "invoking"], 0);
+    assert!(
+        help.out
+            .contains("mayHaveTakenEffect stays true while any attempt could have made a change")
+    );
+    host.expect(Wire::new("POST", "/post", "*/*"), Reply::new(403, ""));
+    let refused = call(&j, "post", &["-Fjson"], 1);
+    let report: serde_json::Value =
+        serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["mayHaveTakenEffect"], true);
+    let mut doc = j.obi();
+    doc["bindings"]["fallback"] = doc["bindings"]["post.kiln"].clone();
+    j.file(DOC, doc.to_string());
     for (reply, args) in [
         (Reply::new(200, "x").advertised_length(12), vec!["-Fjson"]),
         (
@@ -590,13 +648,20 @@ fn repeat_advice_follows_the_request_method() {
             Reply::new(303, "").field("Location", "/done"),
         );
         host.expect(Wire::new("GET", "/done", "*/*"), reply);
-        let result = call(&j, "post", &args, 1);
+        let result = call(
+            &j,
+            "post",
+            &[&["--binding", "post.kiln"], args.as_slice()].concat(),
+            1,
+        );
         let report: serde_json::Value =
             serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
         assert_eq!(report["diagnostic"]["request"], "GET /done");
         assert_eq!(report["mayHaveTakenEffect"], true);
         result.says(&["Check the service's state before sending it again"]);
         assert!(!result.err.contains("asked for no change"));
+        assert!(!result.err.contains("--binding fallback"));
+        assert!(report.get("candidates").is_none());
     }
     j.finish();
 }
@@ -873,22 +938,41 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         json_reply(&json!({"count":"bad"})),
     );
     let named = call(&j, "read", &[], 1);
-    named.says(&["at /count", "Edit schema Reading", "--keep=schemas/Reading"]);
+    named.says(&["at /count", "edit schema Reading", "--keep=schemas/Reading"]);
     assert!(!named.err.contains("--keep=bindings/"));
     j.file(DOC, original.to_string());
     let offline = report
         .err
-        .find("differs from its embedded description")
+        .find("compare the operation with the embedded description")
         .unwrap();
     let live = report
         .err
-        .find("the description at the location may have changed")
+        .find("compare a fresh description with the embedded copy")
         .unwrap();
-    let publisher = report
-        .err
-        .find("the publisher's description may be wrong")
-        .unwrap();
+    let publisher = report.err.find("If neither changed").unwrap();
     assert!(offline < live && live < publisher);
+    assert_eq!(
+        report
+            .err
+            .lines()
+            .filter(|line| line.starts_with("hint:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        report
+            .err
+            .lines()
+            .filter(|line| line.starts_with("    ob source "))
+            .collect::<Vec<_>>(),
+        [
+            format!("    ob source pull {DOC} kiln --check"),
+            format!(
+                "    ob source add {DOC} kiln --from {location} --location {location} --replace --dry-run"
+            ),
+            format!("    ob source pull {DOC} kiln --keep=bindings/read.kiln"),
+        ]
+    );
     let error: serde_json::Value =
         serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
     let d = &error["diagnostic"];
@@ -926,7 +1010,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
         call(&j, "read", options, 1).says(&[
             "--from '<url>' --location '<url>' --replace --dry-run --keep-context",
-            "--keep-context carries the stored context to the new source entry",
+            "keeping stored context",
         ]);
     }
     j.finish();

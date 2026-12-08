@@ -1177,16 +1177,19 @@ impl Merge<'_> {
     /// long for the hint's line, goes on the next (STYLE S6); each argument
     /// is quoted for the shell, and a document read from standard input,
     /// which cannot be read again, is its placeholder.
-    fn take_source(&self, key: &str, kind: &str) -> String {
+    fn take_source(&self, key: &str) -> String {
+        let (file, save) = if self.from.argument == "-" || obi::is_url(&self.from.argument) {
+            ("<file>", "save the donor to a file, ")
+        } else {
+            (self.from.argument.as_str(), "")
+        };
+        let selector = text::document_argument(&format!("{file}#/sources/{key}")).into_owned();
         format!(
-            "to take {}'s source {}, replace yours with it, then merge again:\n    ob show {} {} -F json | jq .data | ob source add {} {} --kind {} --replace --data -",
+            "to take {}'s source {}, {save}replace yours with it, then merge again:\n    ob source add {} {} --from {selector} --replace",
             text::visible(&self.from.name),
             text::visible(key),
-            validate::operand(&self.from.argument, self.from.placeholder),
-            text::shell(&format!("sources/{key}")),
             validate::operand(&self.ours.argument, self.ours.placeholder),
-            text::shell(key),
-            text::shell(kind)
+            text::shell(key)
         )
     }
     /// A binding or source the two documents hold differently.
@@ -1332,7 +1335,7 @@ impl Merge<'_> {
                             .into(),
                     ));
                 if old.kind() == source.kind() && source.data().is_some() {
-                    conflict = conflict.hint(Hint::Fixed(self.take_source(key, source.kind())));
+                    conflict = conflict.hint(Hint::Fixed(self.take_source(key)));
                 }
                 e.conflict(conflict);
                 return Ok(());

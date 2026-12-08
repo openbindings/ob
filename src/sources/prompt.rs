@@ -17,20 +17,26 @@ fn ask<T>(
         ..e.into()
     })
 }
-fn line(label: &str, hidden: bool) -> Result<String> {
+const SOURCE_HINT: &str =
+    "answer at a terminal, or give the options that answer the question (see --help)";
+fn line(label: &str, hidden: bool, eof_hint: &str) -> Result<String> {
     if !terminal() {
         return Err(Error::refuse("a terminal is required for this answer"));
     }
-    ask(answers::line(&format!("{} ", text::visible(label)), hidden))
+    ask(answers::line(
+        &format!("{} ", text::visible(label)),
+        hidden,
+        eof_hint,
+    ))
 }
 /// Say why an answer is not one ob can use; the prompt asks for it again.
 fn again(why: impl std::fmt::Display) {
     let _ = writeln!(crate::output::stderr(), "  {why}; enter it again");
 }
-pub(super) fn yes(label: &str) -> Result<bool> {
+pub(super) fn yes(label: &str, eof_hint: &str) -> Result<bool> {
     Ok(terminal()
         && matches!(
-            line(&format!("{label} [y/N]"), false)?
+            line(&format!("{label} [y/N]"), false, eof_hint)?
                 .to_ascii_lowercase()
                 .as_str(),
             "y" | "yes"
@@ -64,7 +70,7 @@ pub(super) fn confirmed(execution: &Execution<'_>, m: &ArgMatches) -> Result<boo
             )
         );
     }
-    Ok(confirmed || yes("Run it?")?)
+    Ok(confirmed || yes("Run it?", answers::CONFIRM_HINT)?)
 }
 /// The refusal of an execution not confirmed (STYLE S4).
 pub(super) fn unconfirmed() -> Error {
@@ -108,7 +114,7 @@ fn choose_described(options: &[(&str, Option<&str>)], label: &str) -> Result<usi
         label.to_owned()
     };
     loop {
-        let answer = line(&label, false)?;
+        let answer = line(&label, false, SOURCE_HINT)?;
         if only && answer.trim().is_empty() {
             return Ok(0);
         }
@@ -196,7 +202,7 @@ impl<'a> Form<'a> {
                         .get("required")
                         .and_then(JsonRef::elements)
                         .is_some_and(|mut a| a.any(|x| x.as_str() == Some(name)));
-                    if !required && !yes(&format!("Supply {name}?"))? {
+                    if !required && !yes(&format!("Supply {name}?"), SOURCE_HINT)? {
                         continue;
                     }
                     let title = p
@@ -233,7 +239,7 @@ impl<'a> Form<'a> {
         };
         let prepared = crate::kind_data::prepare_at(root, &self.at).ok();
         loop {
-            let answer = line(&question, self.private)?;
+            let answer = line(&question, self.private, SOURCE_HINT)?;
             let value = if text {
                 string(&answer)?
             } else if file && answer.len() > 1 && answer.starts_with('@') {

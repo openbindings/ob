@@ -16,6 +16,26 @@ and is not kept.
 
 ### Added
 
+- Withheld output gives the embedded check, fresh comparison and edit-and-keep route as three commands under one hint.
+
+- When a source description cannot be parsed, source add suggests correcting the file or a local copy. An empty response points back to the URL.
+
+- A pull key-conflict hint counts remaining operations when the report identifies them and explains how to preview and select prefixed additions.
+
+- When a replacement removes stored context, the removal and keep hint precede a count of the affected bindings. JSON lists each binding and its command. After a run that wrote, that count and the count of new bindings needing context end with the commands that supply it, since running again reports no change.
+
+- Source add takes a stored source's kind and data from `--from FILE#/sources/KEY`. Merge help and source-conflict hints give this command.
+
+- When terminal input ends at a question, ob names the options that supply its answer.
+
+- When a binding times out before emitting a value and no attempt could have made a change, invoke offers the other available bindings.
+
+- Before a context challenge on a copy, a warning names the other document when it alone holds stored context for the entry.
+
+- An unknown operation name can suggest keys and aliases that start with it when no near spelling matches.
+
+- Invocation help explains when a failed call may have taken effect.
+
 - `ob source pull --keep=schemas/<key>` keeps an adapted named schema against a specific source's proposal.
 - `ob source add --replace --check` exits 1 when the source would change. Use `-q` for the exit status alone.
 

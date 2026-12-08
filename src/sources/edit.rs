@@ -161,6 +161,8 @@ pub(super) fn finish(
     if flag(m, "quiet") {
         return Ok(());
     }
+    let mut removed = false;
+    let mut removal = Output::default();
     if dry && path != "-" {
         // A dry run removes nothing, but says what the edit would remove.
         let old = loaded
@@ -168,11 +170,14 @@ pub(super) fn finish(
             .document()
             .ok_or_else(|| Error::usage("missing input document"))?;
         let would = context::would_remove(path, old, &result.forgotten)?;
-        if !would.is_empty() {
+        removed = !would.is_empty();
+        if removed {
             result.fields.push(("contextRemoved", Json::Bool(true)));
         }
         let keeps: Vec<String> = result.keeps.iter().cloned().collect();
-        found.extend(would.into_iter().map(|w| w.hints(keeps.clone())));
+        for warning in would {
+            warnings.show_first(warning.hints(keeps.clone()), &mut removal.warnings())?;
+        }
     }
     found.append(&mut result.warnings);
     if !dry {
@@ -187,12 +192,12 @@ pub(super) fn finish(
             let files = changed.then(|| text::name(path));
             io.done = crate::output::written(files.as_slice());
             if forgot {
+                removed = true;
                 if !result.summary.is_empty() {
                     result.summary.push_str("; ");
                 }
                 result.summary.push_str("removed stored context");
                 result.fields.push(("contextRemoved", Json::Bool(true)));
-                result.hints.extend(result.keeps.take());
             }
         }
     }
@@ -210,13 +215,22 @@ pub(super) fn finish(
         );
         json::report(&mut io.out(), report, warnings)?;
     }
-    io.append(advisory);
+    if !removed {
+        io.append(std::mem::take(&mut advisory));
+    }
     let mut summary = if check && !json { io.out() } else { io.err() };
     if !result.summary.is_empty() {
         crate::output::summary(&mut summary, result.summary)?;
     }
     for detail in result.summary_details {
         crate::output::summary(&mut summary, detail)?;
+    }
+    if removed {
+        io.append(removal);
+        if !dry && let Some(keep) = result.keeps {
+            crate::output::diagnostic(&mut io.err(), "hint", keep)?;
+        }
+        io.append(advisory);
     }
     if !json && changed && flag(m, "dry-run") {
         let before = loaded.validation.document().expect("a readable document");

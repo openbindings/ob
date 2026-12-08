@@ -1583,8 +1583,8 @@ hint: keep what a has with --ours, or take what b has with --theirs
 }
 /// A source both documents hold with the same kind and different data is
 /// refused either way, with the route that takes <from>'s: replace it through
-/// source add with the data ob show prints, then merge again, which brings
-/// the rest (choice 79). Followed here without jq, the route works; a source
+/// source add with a source selector, then merge again, which brings
+/// the rest (choice 79). A source
 /// of another kind gets no such hint.
 #[test]
 fn a_source_clash_hints_the_route_that_takes_from_s_source() {
@@ -1603,32 +1603,28 @@ fn a_source_clash_hints_the_route_that_takes_from_s_source() {
         "track.api":{"operation":"track","source":"api"}});
     f.json("a", a.clone());
     f.json("the b", b.clone());
-    const ROUTE: &str = "hint: to take the b's source api, replace yours with it, then merge again:\n    ob show 'the b' sources/api -F json | jq .data | ob source add a api --kind local.openapi-3.1.r3 --replace --data -\n";
+    const ROUTE: &str = "hint: to take the b's source api, replace yours with it, then merge again:\n    ob source add a api --from 'the b#/sources/api' --replace\n";
     for extra in [&[][..], &["--theirs"]] {
         let out = f.run(&[&["merge", "a", "the b"][..], extra].concat(), 3);
         assert!(stderr(&out).ends_with(ROUTE), "{}", stderr(&out));
     }
     let piped = f.stdin(&["merge", "a", "-"], &b.to_string(), 3);
     assert!(
-        stderr(&piped).contains("ob show '<from>' sources/api -F json"),
+        stderr(&piped).contains("save the donor to a file")
+            && stderr(&piped).contains("--from '<file>#/sources/api'"),
         "{}",
         stderr(&piped)
     );
-    // The route, with serde_json in jq's place.
-    let shown = report(&f.run(&["show", "the b", "sources/api", "-F", "json"], 0));
-    f.stdin(
+    f.run(
         &[
             "source",
             "add",
             "a",
             "api",
-            "--kind",
-            "local.openapi-3.1.r3",
+            "--from",
+            "the b#/sources/api",
             "--replace",
-            "--data",
-            "-",
         ],
-        &shown["data"].to_string(),
         0,
     );
     let out = f.run(&["merge", "a", "the b"], 0);

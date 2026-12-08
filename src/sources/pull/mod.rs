@@ -1796,11 +1796,14 @@ fn apply(
                 .value()
                 .get("sources")
                 .and_then(|s| s.get(&row.key))
-            && prompt::yes(&format!(
-                "Store this for {} in {}?",
-                text::visible(&row.key),
-                context::destination(one(m, "obi"), &row.key, source)?
-            ))?
+            && prompt::yes(
+                &format!(
+                    "Store this for {} in {}?",
+                    text::visible(&row.key),
+                    context::destination(one(m, "obi"), &row.key, source)?
+                ),
+                crate::service::prompt::CONTEXT_HINT,
+            )?
         {
             p.keep_context = p.re_add && row.provider.is_some_and(Provider::credentials_stay_bound);
             result.stored.push((row.key.clone(), ctx));

@@ -27,7 +27,10 @@ pub(super) fn run(
     let from = arg(m, "from")
         .map(|from| from::ingest(m, from, warnings, &crate::installed_kinds::builtins()))
         .transpose()?;
-    let named = from.as_ref().map(|from| from.kind).or(arg(m, "kind"));
+    let named = from
+        .as_ref()
+        .map(|from| from.kind.as_str())
+        .or(arg(m, "kind"));
     let registry = &installed(named.map(|kind| vec![kind.to_owned()]).as_deref())?;
     let rt = runtime()?;
     let provider = select(m, named, registry, &rt)?;
@@ -48,12 +51,16 @@ pub(super) fn run(
     let (data, noted) = match from {
         Some(from) => {
             let schema = desc.source_data();
-            if let Some(schema) = &schema {
-                let prepared = prompt::prepare(provider, schema)?;
-                prompt::validate(provider, &prepared, &from.data, None)?;
+            match (&schema, &from.data) {
+                (Some(schema), Some(data)) => {
+                    let prepared = prompt::prepare(provider, schema)?;
+                    prompt::validate(provider, &prepared, data, None)?;
+                }
+                (None, Some(_)) => return Err(Error::usage("this kind's sources carry no data")),
+                _ => {}
             }
             (
-                Some(from.data),
+                from.data,
                 from.warnings
                     .into_iter()
                     .map(|note| Warning::from(note).capped())
@@ -613,7 +620,10 @@ fn write_checked(
     if !identical
         && old.is_some()
         && !flag(m, "replace")
-        && !prompt::yes(&format!("Replace source {}?", text::visible(key)))?
+        && !prompt::yes(
+            &format!("Replace source {}?", text::visible(key)),
+            "give --replace to replace this source",
+        )?
     {
         return Err(taken(key));
     }
@@ -839,11 +849,14 @@ fn write_checked(
     if acquired.is_some()
         && path != "-"
         && !preview(m)
-        && prompt::yes(&format!(
-            "Store this for {} in {}?",
-            text::visible(key),
-            context::destination(path, key, source.value().view())?
-        ))?
+        && prompt::yes(
+            &format!(
+                "Store this for {} in {}?",
+                text::visible(key),
+                context::destination(path, key, source.value().view())?
+            ),
+            crate::service::prompt::CONTEXT_HINT,
+        )?
     {
         result.stored.extend(acquired.map(|c| (key.into(), c)));
     }
@@ -1064,10 +1077,13 @@ fn kept(
         Err(_) => return Ok(None),
     };
     let keep = flagged
-        || prompt::yes(&format!(
-            "Keep the context stored for source {} for the new entry?",
-            text::visible(key)
-        ))?;
+        || prompt::yes(
+            &format!(
+                "Keep the context stored for source {} for the new entry?",
+                text::visible(key)
+            ),
+            "give --keep-context to keep the stored context for the new entry",
+        )?;
     Ok(keep.then_some(context))
 }
 /// What the add wrote, in one line: the entry's kind, description and size,

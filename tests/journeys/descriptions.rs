@@ -1137,3 +1137,58 @@ fn source_add_caps_missing_files_only_in_text() {
     );
     j.finish();
 }
+
+#[test]
+#[ignore = "requires a loopback origin for unreadable source descriptions"]
+fn recover_a_description_from_its_location() {
+    let j = Journey::new("correct a published description in a local copy", 1);
+    let host = &j.servers[0];
+    let location = format!("{}/description", host.url);
+    let entry = format!("{}/entry", host.url);
+    let malformed = "name: first\nname: second\n";
+    for (body, hint) in [
+        (
+            "",
+            format!("check that {location} serves the source description"),
+        ),
+        (
+            malformed,
+            format!(
+                "correct a copy of the description and add it with --from FILE --location {location}"
+            ),
+        ),
+    ] {
+        host.expect(
+            description_request("/entry"),
+            Reply::new(302, "").field("Location", &location),
+        );
+        host.expect(description_request("/description"), Reply::new(200, body));
+        j.run(&["source", "add", DOC, "api", "--from", &entry], 2)
+            .says(&[&hint]);
+    }
+    j.input(
+        &["source", "add", DOC, "api", "--from", "-"],
+        Some(malformed),
+        2,
+    )
+    .says(&[
+        "correct the text, or save a corrected copy and add it with --from FILE --location URL",
+    ]);
+    let fixed = api("3.1.1", &host.url, json!({"/ping":{"get":empty("ping")}}));
+    j.file("fixed.json", fixed.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "api",
+            "--from",
+            "fixed.json",
+            "--location",
+            &location,
+        ],
+        0,
+    );
+    assert_eq!(j.obi()["sources"]["api"]["data"]["location"], location);
+    j.finish();
+}

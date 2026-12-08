@@ -3,7 +3,7 @@ use super::*;
 use crate::service::store::{Found, Store};
 use crate::service::{ContextNeed, refresh_preflight};
 use openbindings::ConformantDocument;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 struct Snapshot<'a> {
     doc: &'a ConformantDocument,
@@ -64,6 +64,7 @@ impl<'a> Snapshot<'a> {
         key: &str,
         source: &str,
         operation: &str,
+        record: Option<&Found>,
     ) -> Option<ContextNeed> {
         let binding = self.doc.binding(key)?;
         if binding.source_key() != source || binding.operation_key() != operation {
@@ -72,7 +73,7 @@ impl<'a> Snapshot<'a> {
         let provider = registry
             .for_invoke(binding.source().kind())
             .filter(|p| p.preflight_sends_nothing())?;
-        rt.block_on(refresh_preflight(provider, &binding, self.stored.as_ref()))
+        rt.block_on(refresh_preflight(provider, &binding, record))
     }
 }
 
@@ -144,12 +145,27 @@ pub(super) fn report(
             .flatten();
         // Process one version at a time so the adapter can reuse its analysis
         // of the source across every binding.
+        let removed = pair.as_ref().and_then(|(old, new)| {
+            (result.forgotten.iter().any(|key| key == source)
+                && new.stored.is_none()
+                && provider.is_some_and(Provider::credentials_stay_bound)
+                && old.doc.source(source)?.kind() == new.doc.source(source)?.kind())
+            .then_some(old.stored.as_ref())
+            .flatten()
+        });
         let prior: Vec<_> = bindings
             .iter()
-            .map(|(key, op, _)| {
-                pair.as_ref()?
-                    .0
-                    .prediction(registry, rt.as_ref()?, key, source, op)
+            .map(|(key, op, added)| {
+                let (old, _) = pair.as_ref()?;
+                let rt = rt.as_ref()?;
+                let was = old.prediction(registry, rt, key, source, op, old.stored.as_ref())?;
+                let without =
+                    if !added && removed.is_some() && matches!(was, ContextNeed::NoChallenge) {
+                        old.prediction(registry, rt, key, source, op, None)
+                    } else {
+                        None
+                    };
+                Some((was, without))
             })
             .collect();
         let command = format!(
@@ -158,10 +174,22 @@ pub(super) fn report(
             text::shell(source)
         );
         let mut new_needs = 0;
+        let mut lost = 0;
+        let mut commands = BTreeSet::new();
+        let mut new_commands = BTreeSet::new();
+        let mut details = Output::default();
         for ((binding, op, added), was) in bindings.into_iter().zip(prior) {
-            let now = pair
-                .as_ref()
-                .and_then(|(_, new)| new.prediction(registry, rt.as_ref()?, binding, source, op));
+            let (was, without) = was.unzip();
+            let now = pair.as_ref().and_then(|(_, new)| {
+                new.prediction(
+                    registry,
+                    rt.as_ref()?,
+                    binding,
+                    source,
+                    op,
+                    new.stored.as_ref(),
+                )
+            });
             let mut fields = vec![
                 ("source", Json::string(source)),
                 ("binding", Json::string(binding)),
@@ -170,9 +198,12 @@ pub(super) fn report(
             match (was, now) {
                 (
                     prior @ (None | Some(ContextNeed::NoChallenge)),
-                    Some(need @ (ContextNeed::OperationChoice | ContextNeed::Source)),
+                    Some(ContextNeed::Required {
+                        operation_choice,
+                        schema,
+                    }),
                 ) if added || prior.is_some() => {
-                    let command = if need == ContextNeed::OperationChoice {
+                    let command = if operation_choice {
                         format!("{command} --operation {} -", text::shell(op))
                     } else {
                         format!("{command} -")
@@ -184,9 +215,27 @@ pub(super) fn report(
                     };
                     if added {
                         new_needs += 1;
+                        if !preview(m) {
+                            new_commands.insert(command.clone());
+                        }
+                    } else if let Some(ContextNeed::Required {
+                        schema: old_schema, ..
+                    }) = without.flatten()
+                        && old_schema.value().semantic_eq(schema.value()) == Some(true)
+                        && matches!(
+                            pair.as_ref().and_then(|(_, new)| {
+                                new.prediction(registry, rt.as_ref()?, binding, source, op, removed)
+                            }),
+                            Some(ContextNeed::NoChallenge)
+                        )
+                    {
+                        lost += 1;
+                        if !preview(m) {
+                            commands.insert(command.clone());
+                        }
                     } else {
                         writeln!(
-                            io.err(),
+                            details.err(),
                             "{} through {} {verb} context according to preflight. Supply it with {command}",
                             text::visible(op),
                             text::visible(binding)
@@ -202,7 +251,7 @@ pub(super) fn report(
                 (None, _) | (_, None) => {
                     if !added && *report_unknown {
                         writeln!(
-                            io.err(),
+                            details.err(),
                             "preflight for {} through {}: unknown whether context is newly required",
                             text::visible(op),
                             text::visible(binding)
@@ -214,6 +263,23 @@ pub(super) fn report(
             }
             changes.push(Json::Object(fields));
         }
+        if lost > 0 {
+            let noun = crate::documents::count(lost, "binding");
+            let verb = if preview(m) {
+                "would newly need"
+            } else if lost == 1 {
+                "newly needs"
+            } else {
+                "newly need"
+            };
+            write!(
+                io.err(),
+                "{noun} of source {} {verb} context according to preflight. ",
+                text::visible(source)
+            )?;
+            supply(&mut io.err(), commands)?;
+        }
+        io.append(details);
         if new_needs > 0 {
             let noun = if new_needs == 1 {
                 "binding"
@@ -227,15 +293,36 @@ pub(super) fn report(
             } else {
                 "need"
             };
-            writeln!(
+            write!(
                 io.err(),
-                "{new_needs} new {noun} of source {} {verb} context according to preflight. -F json lists each binding and its command",
+                "{new_needs} new {noun} of source {} {verb} context according to preflight. ",
                 text::visible(source)
             )?;
+            supply(&mut io.err(), new_commands)?;
         }
     }
     if !changes.is_empty() {
         result.fields.push(("contextChanges", Json::Array(changes)));
+    }
+    Ok(())
+}
+
+/// Ends a counted context line. A run that wrote names the commands that
+/// supply the context, since running it again reports no change; a preview
+/// collects none and points to its own JSON report.
+fn supply(err: &mut impl Write, commands: BTreeSet<String>) -> Result<()> {
+    let commands: Vec<_> = commands.into_iter().collect();
+    match commands.as_slice() {
+        [] => writeln!(err, "-F json lists each binding and its command")?,
+        [command] => writeln!(err, "Supply it with {command}")?,
+        _ => {
+            writeln!(err, "Supply it with these commands:")?;
+            for line in
+                crate::output::capped(&commands, |n| format!("and {n} more commands")).iter()
+            {
+                writeln!(err, "    {line}")?;
+            }
+        }
     }
     Ok(())
 }

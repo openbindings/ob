@@ -62,6 +62,8 @@ try:
             raise RuntimeError("terminal echo was not disabled")
         if answer == "<Ctrl-C>":
             child.send_signal(signal.SIGINT)
+        elif answer == "<Ctrl-D>":
+            os.write(master, b"\x04")
         else:
             os.write(master, answer.encode() + (b"\n\x04" if paste else b"\n"))
     while True:

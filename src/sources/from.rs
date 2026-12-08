@@ -29,12 +29,112 @@ struct Bytes {
     redirected: Option<String>,
 }
 
+impl Bytes {
+    fn parse_hint(&self, from: &str) -> String {
+        if let Some(url) = self.served.as_deref() {
+            let body = self
+                .bytes
+                .strip_prefix(b"\xef\xbb\xbf")
+                .unwrap_or(&self.bytes);
+            if body.trim_ascii().is_empty() {
+                return format!(
+                    "check that {} serves the source description",
+                    text::public_url(url)
+                );
+            }
+            return format!(
+                "correct a copy of the description and add it with --from FILE --location {}",
+                text::hint_url(url)
+            );
+        }
+        if from == "-" {
+            "correct the text, or save a corrected copy and add it with --from FILE --location URL"
+                .into()
+        } else {
+            "correct the description file and add it again".into()
+        }
+    }
+}
+
+pub(super) struct Source {
+    pub kind: String,
+    pub data: Option<JsonValue>,
+    pub warnings: Vec<crate::kinds::SourceNote>,
+}
+
+fn copied(m: &ArgMatches, from: &str) -> Result<Option<Source>> {
+    let Some((path, fragment)) = from.rsplit_once('#') else {
+        return Ok(None);
+    };
+    if obi::is_url(from) || path.is_empty() || path == "-" || std::path::Path::new(from).is_file() {
+        return Ok(None);
+    }
+    let invalid = || Error::usage("--from takes a source selector of the form FILE#/sources/KEY");
+    let decoded = percent_encoding::percent_decode_str(fragment)
+        .decode_utf8()
+        .unwrap_or_default();
+    let Some(pointer) = decoded.strip_prefix("/sources/") else {
+        return if std::path::Path::new(path).is_file() {
+            Err(invalid())
+        } else {
+            Ok(None)
+        };
+    };
+    if pointer.is_empty()
+        || pointer.contains('/')
+        || fluent_uri::UriRef::parse(format!("#{fragment}")).is_err()
+        || decoded.parse::<openbindings::Pointer>().is_err()
+    {
+        return Err(invalid());
+    }
+    if arg(m, "location").is_some() {
+        return Err(Error::usage(
+            "--location applies to a description; a copied source keeps its stored data",
+        ));
+    }
+    let key = pointer.replace("~1", "/").replace("~0", "~");
+    let loaded = document::read(path)?;
+    let doc = readable(&loaded, path)?;
+    let entry = doc
+        .value()
+        .get("sources")
+        .and_then(|s| s.get(&key))
+        .ok_or_else(|| {
+            Error::usage(format!(
+                "no source named {} in {}",
+                json::quoted(&key),
+                text::name(path)
+            ))
+        })?;
+    let kind = entry.get("kind").and_then(JsonRef::as_str).ok_or_else(|| {
+        Error::usage(format!(
+            "source {} in {} lacks a kind name",
+            json::quoted(&key),
+            text::name(path)
+        ))
+    })?;
+    if arg(m, "kind").is_some_and(|named| named != kind) {
+        return Err(Error::usage(format!(
+            "the selected source has kind {}; omit --kind to use it",
+            text::visible(kind)
+        )));
+    }
+    Ok(Some(Source {
+        kind: kind.to_owned(),
+        data: entry.get("data").map(|v| v.to_owned()),
+        warnings: vec![],
+    }))
+}
+
 pub(super) fn ingest(
     m: &ArgMatches,
     from: &str,
     warnings: &Warnings,
     builtins: &Registry,
-) -> Result<Ingested> {
+) -> Result<Source> {
+    if let Some(source) = copied(m, from)? {
+        return Ok(source);
+    }
     let named = arg(m, "kind");
     let readers = builtins.description_readers(named);
     let shown = shown(from);
@@ -126,10 +226,44 @@ pub(super) fn ingest(
             hints: &hints,
         };
         match reader.ingest(&input) {
-            Ok(Some(ingested)) => return Ok(ingested),
-            Ok(None) => {}
+            Ok(Some(Ingested {
+                kind,
+                data,
+                warnings,
+            })) => {
+                return Ok(Source {
+                    kind: kind.to_owned(),
+                    data: Some(data),
+                    warnings,
+                });
+            }
+            Ok(None) => {
+                #[derive(serde::Deserialize)]
+                struct Obi {
+                    openbindings: String,
+                }
+                if serde_json::from_slice::<Obi>(&bytes.bytes)
+                    .is_ok_and(|doc| !doc.openbindings.is_empty())
+                {
+                    return Err(unrecognised()
+                        .hint("to copy a source from an OBI file, use --from FILE#/sources/KEY"));
+                }
+            }
             Err(error) => {
-                first_error.get_or_insert_with(|| error.into());
+                first_error.get_or_insert_with(|| {
+                    let mut error = Error::from(error);
+                    // Keep the reader's more specific remedies, such as reducing a
+                    // description that exceeded its limits. Read and fetch failures
+                    // before ingestion already have their own recovery paths.
+                    if error.status == Status::Trouble
+                        && error.code.is_empty()
+                        && error.hints.is_empty()
+                        && error.message.starts_with(&format!("cannot read {shown}: "))
+                    {
+                        error.hints.push(bytes.parse_hint(from));
+                    }
+                    error
+                });
             }
         }
     }

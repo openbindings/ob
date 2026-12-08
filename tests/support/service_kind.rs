@@ -48,6 +48,15 @@ pub(super) fn registry() -> Registry {
         if origin == "built-in" {
             provider = provider
                 .with_explanation(std::rc::Rc::new(move |end, hints| {
+                    if let CallEnd::WithheldOutput = end
+                        && kind == "fixture.located"
+                    {
+                        return Explanation {
+                            compare_source_options: Some(" --from '<file>'".into()),
+                            hints: vec!["check the fixture's recorded value".into()],
+                            ..Default::default()
+                        };
+                    }
                     let CallEnd::Invocation { error, control, .. } = end else {
                         return Explanation::default();
                     };
@@ -391,6 +400,16 @@ impl BindingInvoker for Fixture {
                 "unsent" => {
                     self.record(vec![hop("https://api.test", None, &[])]);
                     return Err(InvocationError::execution_failed());
+                }
+                "attempt-timeout" => {
+                    let mut attempt = hop("https://api.test", None, &[]);
+                    attempt.dispatched = true;
+                    attempt.failure = None;
+                    attempt.bound = Some(crate::kinds::Bound::Request(
+                        std::time::Duration::from_secs(1),
+                    ));
+                    self.record(vec![attempt]);
+                    return Err(InvocationError::cancelled());
                 }
                 "answered" => {
                     self.record(vec![hop("https://api.test", Some(404), &[])]);

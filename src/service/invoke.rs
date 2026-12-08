@@ -1,7 +1,7 @@
 use super::evaluator::Evaluator;
 use super::*;
 use crate::{
-    kinds::{self, Provider, Registry, Rejected},
+    kinds::{self, CallHints, Provider, Registry, Rejected},
     output::{Warning, display},
     validate,
 };
@@ -377,7 +377,17 @@ async fn call(
             store::Lookup::Absent
         };
         let context = call.context(stored).await?;
-        return execute(&call, &op, &registry, &invoker, inputs, context, control).await;
+        let result = execute(&call, &op, &registry, &invoker, inputs, context, control).await;
+        if result.as_ref().is_err_and(|e| e.code == "CONTEXT_REQUIRED")
+            && call.stored.get().is_none()
+            && let Some(original) = call.copy_of.take()
+        {
+            warnings.warn(format!(
+                "context for this entry is stored for {}; ob uses only this document's context",
+                text::visible(&context::as_typed(&original))
+            ));
+        }
+        return result;
     }
 }
 
@@ -552,7 +562,7 @@ tokio::task_local! {
 pub(crate) async fn confirm_call(question: &str) -> Result<bool> {
     let deadline = INVOKE_DEADLINE.try_with(Rc::clone).ok();
     let _hold = deadline.as_deref().map(Deadline::hold);
-    prompt::confirm(question, false).await
+    prompt::confirm(question, false, prompt::TERMINAL_HINT).await
 }
 
 /// A synchronous store operation inside invoke shares the call's clock.
@@ -589,6 +599,9 @@ struct Deadline {
     waiting_for_lock: Cell<bool>,
     kind: RefCell<Option<String>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
+    // Available to the outer timeout only while an attempt has emitted no value.
+    alternatives: Cell<Vec<(String, String)>>,
+    emitted: Cell<bool>,
     /// Requests the operation dispatched or whose transport is still running.
     dispatches: kinds::Dispatches,
 }
@@ -613,6 +626,12 @@ impl Deadline {
                 .hints
                 .push("a longer --timeout gives the service more time".into());
             error.hints.extend(flight.repeat_hint.map(str::to_owned));
+            if !self.emitted.get() && !self.dispatches.may_have_taken_effect() {
+                for (key, hint) in self.alternatives.take() {
+                    error.report.candidates.push(key);
+                    error.hints.push(hint);
+                }
+            }
         }
     }
 
@@ -626,6 +645,8 @@ impl Deadline {
             waiting_for_lock: Cell::new(false),
             kind: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
+            alternatives: Cell::default(),
+            emitted: Cell::new(false),
             dispatches: Default::default(),
         }
     }
@@ -731,6 +752,7 @@ fn select<'a>(
         narrowed: Default::default(),
         asked: Default::default(),
         looked_elsewhere: Default::default(),
+        copy_of: Default::default(),
     })
 }
 
@@ -773,6 +795,11 @@ async fn execute(
         .map_err(|e| Error::usage(e.to_string()))?;
         let sent = input::Sent::new();
         let observed = invocation.control();
+        if opts.timeout.is_some() && !call.deadline.emitted.get() {
+            call.deadline
+                .alternatives
+                .set(call.other_bindings(op, registry));
+        }
         let (outcome, explanation) = kinds::observe_call(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
@@ -867,7 +894,6 @@ async fn execute(
                         e
                     })?);
                 } else {
-                    let unsent = explanation.unreached;
                     let mut err = terminal(
                         &error,
                         false,
@@ -888,8 +914,15 @@ async fn execute(
                     {
                         err.hints.extend(input_hint(opts, op));
                     }
-                    if unsent {
-                        call.other_bindings(op, registry, &mut err);
+                    if explanation.unreached
+                        || explanation.attempt_timed_out
+                            && !call.deadline.emitted.get()
+                            && err.report.may_have_taken_effect == Some(false)
+                    {
+                        for (key, hint) in call.other_bindings(op, registry) {
+                            err.report.candidates.push(key);
+                            err.hints.push(hint);
+                        }
                     }
                     return Err(err);
                 }
@@ -1187,7 +1220,16 @@ fn binding_rows(registry: &Registry, bindings: &[Binding]) -> Vec<String> {
 }
 
 /// As with the move offer, name a document only when exactly one qualifies.
-async fn unique_record_elsewhere(key: store::Key, moved_only: bool) -> Result<Option<store::Key>> {
+struct OtherRecords {
+    current: Vec<store::Key>,
+    moved: Vec<store::Key>,
+}
+
+fn unique(mut records: Vec<store::Key>) -> Option<store::Key> {
+    (records.len() == 1).then(|| records.pop().unwrap())
+}
+
+async fn records_elsewhere(key: store::Key) -> Result<OtherRecords> {
     read_on_worker(move || {
         let mut documents = std::collections::HashMap::new();
         let found = store::Store::configured()?.elsewhere(&key)?;
@@ -1195,28 +1237,24 @@ async fn unique_record_elsewhere(key: store::Key, moved_only: bool) -> Result<Op
         let mut moved = Vec::new();
         for record in found {
             match context::freshness(&record, &mut documents) {
-                context::Freshness::Current { .. } if !moved_only => current.push(record),
+                context::Freshness::Current { .. } => current.push(record),
                 context::Freshness::Stale => moved.push(record),
                 _ => {}
             }
         }
-        let records = if current.is_empty() {
-            &mut moved
-        } else {
-            &mut current
-        };
-        Ok(if records.len() == 1 {
-            records.pop()
-        } else {
-            None
-        })
+        Ok(OtherRecords { current, moved })
     })
     .await
 }
 
 async fn stored_for_other_document(key: Option<store::Key>) -> Option<String> {
     // The sending notice is advisory even when a record cannot be checked.
-    let record = unique_record_elsewhere(key?, false).await.ok()??;
+    let records = records_elsewhere(key?).await.ok()?;
+    let record = unique(if records.current.is_empty() {
+        records.moved
+    } else {
+        records.current
+    })?;
     Some(context::as_typed(&record.document).into_owned())
 }
 
@@ -1248,6 +1286,7 @@ struct Call<'a> {
     /// ob has looked for context stored for this source's entry under
     /// another document ([Call::moved]).
     looked_elsewhere: Cell<bool>,
+    copy_of: Cell<Option<String>>,
 }
 /// The most times ob asks a person for context in one call. A service that
 /// rejects every answer would otherwise be asked, and sent a request,
@@ -1419,24 +1458,24 @@ impl Call<'_> {
             }
         }
     }
-    /// A binding that could not reach its service, as what its kind
-    /// reported when the call ended, sent nothing,
-    /// so the same command through each of the operation's other bindings
-    /// ob can invoke is a safe next try (the invoke page's Errors), once it
-    /// leaves out what was given for this source: a hint for each.
-    fn other_bindings(&self, op: &Operation, registry: &Registry, error: &mut Error) {
+    /// The commands a caller can choose after a failed attempt. A command
+    /// through another source leaves out the context supplied for this one.
+    fn other_bindings(&self, op: &Operation, registry: &Registry) -> Vec<(String, String)> {
         let used = self.binding.source_key();
-        for b in ordered_bindings(op)
+        ordered_bindings(op)
             .iter()
             .filter(|b| b.key() != self.binding.key() && registry.can_act_on(b.source().kind()))
-        {
-            error.report.candidates.push(b.key().to_owned());
-            error.hints.push(format!(
-                "{} calls it through source {}",
-                self.opts.retry_after(b, std::iter::once(used)),
-                text::visible(b.source_key())
-            ));
-        }
+            .map(|b| {
+                (
+                    b.key().to_owned(),
+                    format!(
+                        "{} calls it through source {}",
+                        self.opts.retry_after(b, std::iter::once(used)),
+                        text::visible(b.source_key())
+                    ),
+                )
+            })
+            .collect()
     }
     /// How the caller can supply the kind's destination setting.
     fn elsewhere(&self, context: Option<&Context>) -> Option<String> {
@@ -1545,7 +1584,10 @@ impl Call<'_> {
         let Some(key) = &self.lookup_key else {
             return Ok(None);
         };
-        let Some(from) = unique_record_elsewhere(key.clone(), true).await? else {
+        let records = records_elsewhere(key.clone()).await?;
+        self.copy_of
+            .set(unique(records.current).map(|record| record.document));
+        let Some(from) = unique(records.moved) else {
             return Ok(None);
         };
         let source = text::visible(&key.source);
@@ -1564,7 +1606,11 @@ impl Call<'_> {
         );
         let moved = {
             let _asking = self.deadline.hold();
-            prompt::confirm(&question, false).await?
+            prompt::confirm(
+                &question,
+                false,
+                "answer at a terminal to move it, or supply context with --context @FILE or ob context set",
+            ).await?
         };
         if !moved {
             return Ok(None);
@@ -1700,7 +1746,7 @@ impl Call<'_> {
                 false
             } else {
                 let _asking = self.deadline.hold();
-                prompt::confirm("Run it? [y/N] ", false).await?
+                prompt::confirm("Run it? [y/N] ", false, prompt::CONFIRM_HINT).await?
             };
             if !answer {
                 return Err(Error::new(
@@ -2168,7 +2214,7 @@ impl Call<'_> {
             );
             let store_answer = {
                 let _asking = self.deadline.hold();
-                prompt::confirm(&question, true).await?
+                prompt::confirm(&question, true, prompt::CONTEXT_HINT).await?
             };
             if store_answer {
                 // What the person chose among the operation's alternatives
@@ -2229,11 +2275,12 @@ impl Call<'_> {
     }
 }
 /// The unresolved challenge after using every answer a call can give unasked.
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ContextNeed {
     NoChallenge,
-    OperationChoice,
-    Source,
+    Required {
+        operation_choice: bool,
+        schema: openbindings::JsonObject,
+    },
 }
 
 /// Used only when the invoker declares that preflight sends nothing.
@@ -2285,10 +2332,9 @@ pub(crate) async fn refresh_preflight(
                     binding.document(),
                     provider.choices(),
                 );
-                return Some(if choice {
-                    ContextNeed::OperationChoice
-                } else {
-                    ContextNeed::Source
+                return Some(ContextNeed::Required {
+                    operation_choice: choice,
+                    schema: challenge.schema(),
                 });
             }
         }
@@ -2302,6 +2348,74 @@ struct Advice<'a> {
 }
 
 impl Advice<'_> {
+    fn pull_command(&self) -> String {
+        let doc = self.call.opts.doc;
+        let doc = if doc == "-" || obi::is_url(doc) {
+            "'<file>'".into()
+        } else {
+            text::hint_document(doc)
+        };
+        format!(
+            "ob source pull {doc} {}",
+            text::shell(self.call.binding.source_key())
+        )
+    }
+
+    fn keep_option(&self, schema: Option<&str>) -> String {
+        let entry = match schema {
+            Some(key) => format!("schemas/{key}"),
+            None => format!("bindings/{}", self.call.binding.key()),
+        };
+        text::shell(&format!("--keep={entry}")).into_owned()
+    }
+
+    fn compare_source(&self, options: &str, keep: bool) -> String {
+        let add = self.add_source().unwrap_or_else(|| {
+            format!(
+                "ob source add '<file>' {}",
+                text::shell(self.call.binding.source_key())
+            )
+        });
+        crate::sources::readd_command(&add, &format!("{options} --replace --dry-run"), keep)
+    }
+
+    fn withheld_output(
+        &self,
+        schemas: &std::collections::BTreeSet<Option<String>>,
+        keep_context: bool,
+    ) -> kinds::Explanation {
+        let mut why = self
+            .call
+            .provider
+            .explain(kinds::CallEnd::WithheldOutput, Some(self));
+        if let Some(options) = why.compare_source_options.take() {
+            let compare = self.compare_source(&options, keep_context);
+            let pull = self.pull_command();
+            let options: Vec<_> = schemas
+                .iter()
+                .map(|s| self.keep_option(s.as_deref()))
+                .collect();
+            let edits: Vec<_> = schemas
+                .iter()
+                .map(|s| match s {
+                    Some(key) => format!("schema {}", text::visible(key)),
+                    None => "the operation's output".into(),
+                })
+                .collect();
+            let keep = if keep_context {
+                ", keeping stored context"
+            } else {
+                ""
+            };
+            let target = text::series(&edits, "and");
+            why.hints.push(format!(
+                "check the withheld output in order: compare the operation with the embedded description, then compare a fresh description with the embedded copy{keep}. If neither changed, the publisher's description may be wrong, so edit {target} and keep the change:\n    {pull} --check\n    {compare}\n    {pull} {}",
+                options.join(" ")
+            ));
+        }
+        why
+    }
+
     async fn stored_for_readd(&self) -> bool {
         if !self.call.provider.credentials_stay_bound() {
             return false;
@@ -2349,34 +2463,6 @@ impl kinds::CallHints for Advice<'_> {
         Some(format!(
             "the refused destination came from context member {at} in {from}"
         ))
-    }
-    fn compare_source(&self, options: &str, keep: bool) -> (String, &'static str) {
-        let add = self.add_source().unwrap_or_else(|| {
-            format!(
-                "ob source add '<file>' {}",
-                text::shell(self.call.binding.source_key())
-            )
-        });
-        (
-            crate::sources::readd_command(&add, &format!("{options} --replace --dry-run"), keep),
-            crate::sources::readd_note(keep),
-        )
-    }
-    fn keep_entry(&self, schema: Option<&str>) -> String {
-        let doc = self.call.opts.doc;
-        let doc = if doc == "-" || obi::is_url(doc) {
-            "'<file>'".into()
-        } else {
-            text::hint_document(doc)
-        };
-        format!(
-            "ob source pull {doc} {} {}",
-            text::shell(self.call.binding.source_key()),
-            text::shell(&schema.map_or_else(
-                || format!("--keep=bindings/{}", self.call.binding.key()),
-                |key| format!("--keep=schemas/{key}")
-            ))
-        )
     }
     fn check_source(&self) -> String {
         crate::sources::check_source_hint(self.call.opts.doc, self.call.binding.source_key())
@@ -2648,6 +2734,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         match event {
             Some(OutputEvent::Output(v)) => {
                 outputs += 1;
+                advice.call.deadline.emitted.set(true);
                 let value = text::compact(v.text());
                 let line = if frames {
                     format!("{{\"kind\":\"output\"{},\"value\":{value}}}\n", binding())
@@ -2829,13 +2916,7 @@ fn invalid_value(
                 };
                 details.push(message.into());
             }
-            let why = advice.call.provider.explain(
-                kinds::CallEnd::WithheldOutput {
-                    keep_context,
-                    schemas: &schemas,
-                },
-                Some(advice),
-            );
+            let why = advice.withheld_output(&schemas, keep_context);
             error.report.diagnostic = why.diagnostic;
             error.details = details;
             error.details.extend(why.details);

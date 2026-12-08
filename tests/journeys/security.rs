@@ -853,8 +853,21 @@ fn move_and_refresh_context() {
     let wire =
         || Wire::new("GET", "/seal", "*/*").field("authorization", format!("Bearer {TOKEN}"));
     std::fs::copy(j.path(DOC), j.path("copy.obi")).unwrap();
-    j.run(&["invoke", "copy.obi", "seal", "--no-input"], 3)
-        .says(&["CONTEXT_REQUIRED"]);
+    for flags in [&[][..], &["--preflight", "-Fjson"][..]] {
+        let args = [&["invoke", "copy.obi", "seal", "--no-input"][..], flags].concat();
+        let missing = j.run(&args, 3);
+        let warning = format!(
+            "warning: context for this entry is stored for {DOC}; ob uses only this document's context"
+        );
+        assert!(
+            missing.err.find(&warning).unwrap() < missing.err.find("CONTEXT_REQUIRED").unwrap()
+        );
+        if !flags.is_empty() {
+            let report: serde_json::Value =
+                serde_json::from_str(missing.err.lines().last().unwrap()).unwrap();
+            assert!(!report.to_string().contains(DOC));
+        }
+    }
     host.expect(wire(), Reply::new(204, ""));
     call(&j, "seal", &[], 0);
     #[cfg(unix)]
@@ -882,6 +895,12 @@ fn move_and_refresh_context() {
         assert_eq!(stale["contexts"][0]["stale"], true);
         j.run(&["invoke", "moved.obi", "seal", "--no-input"], 3)
             .says(&["CONTEXT_REQUIRED"]);
+        j.terminal(
+            &["invoke", "moved.obi", "seal"],
+            &[("Move it to moved.obi? [y/N] ", "<Ctrl-D>")],
+            3,
+        )
+        .says(&["terminal input ended", "answer at a terminal to move it, or supply context with --context @FILE or ob context set"]);
         host.expect(wire(), Reply::new(204, ""));
         j.terminal(
             &["invoke", "moved.obi", "seal"],
@@ -908,6 +927,21 @@ fn move_and_refresh_context() {
         "--replace",
         "--keep-context",
     ];
+    let dry = [&replace[..replace.len() - 1], &["--dry-run"]].concat();
+    let preview = j.merged(&dry, 0);
+    let warning = preview.find("would be removed").unwrap();
+    let hint = preview.find("hint: --keep-context").unwrap();
+    let count = preview
+        .find("1 binding of source kiln would newly need context")
+        .unwrap();
+    assert!(preview.starts_with("would replace source kiln") && warning < hint && hint < count);
+    #[cfg(unix)]
+    j.terminal(
+        &replace[..replace.len() - 1],
+        &[("for the new entry? [y/N]", "<Ctrl-D>")],
+        3,
+    )
+    .says(&["terminal input ended", "hint: give --keep-context"]);
     j.run(&replace, 0);
     let record = &j.run(&["context", "list", DOC, "-F", "json"], 0).json()["contexts"][0];
     assert_eq!(record["stale"], false);
@@ -938,6 +972,58 @@ fn move_and_refresh_context() {
     );
     host.expect(wire(), Reply::new(204, ""));
     call(&j, "seal", &[], 0);
+    j.finish();
+}
+
+#[test]
+fn replacing_context_gives_the_shared_command_and_keeps_other_warnings_after_the_diff() {
+    let j = Journey::new("restore one answer for two bindings after a replacement", 0);
+    let origin = "https://kiln.example";
+    let mut spec = api(
+        "3.1.0",
+        origin,
+        json!({
+            "/read":{"get":empty("read")}, "/list":{"get":empty("list")}
+        }),
+    );
+    spec["components"] =
+        json!({"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}});
+    spec["security"] = json!([{"key":[]}]);
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"credentials":{(origin):{"key":"test-key"}}}).to_string()),
+        0,
+    );
+    spec["paths"]["/extra"] = json!({"$ref":"extra.json"});
+    j.file("service.json", spec.to_string());
+    let replace = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "service.json",
+        "--replace",
+    ];
+    let preview = j.merged(&[&replace[..], &["--dry-run"]].concat(), 0);
+    let lines = [
+        "would replace source", "warning: the context stored", "hint: --keep-context",
+        "2 bindings of source kiln would newly need context according to preflight. -F json lists each binding and its command",
+        "@@", "warning: the description refers to a resource it does not hold"
+    ].map(|line| preview.find(line).unwrap_or_else(|| panic!("{line}: {preview}")));
+    assert!(lines.windows(2).all(|p| p[0] < p[1]), "{preview}");
+    let applied = j.run(&[&replace[..], &["-Fjson"]].concat(), 0);
+    let command = format!("ob context set {DOC} kiln -");
+    applied.says(&[&format!("2 bindings of source kiln newly need context according to preflight. Supply it with {command}")]);
+    assert!(!applied.err.contains("-F json lists each binding"));
+    assert_eq!(applied.err.matches(&command).count(), 1);
+    let report = applied.json();
+    let changes = report["contextChanges"].as_array().unwrap();
+    assert_eq!(changes.len(), 2);
+    for change in changes {
+        assert_eq!(change["command"], command);
+    }
     j.finish();
 }
 

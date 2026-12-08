@@ -87,9 +87,9 @@ const PAGE_SOURCE_ADD: &str = r####"Add a source, as its kind describes it
 
 Usage: ob source add [options] <obi> <key>
 
-Add a source under <key>. Give a description with --from, supply
-the kind's source data with --data, or answer the prompts at a terminal.
-ob has the kind check the entry and writes the entry the kind returns.
+Add a source under <key>. The kind checks the entry before ob writes it.
+Use --from FILE#/sources/KEY to copy another OBI's source.
+Its stored context stays with that OBI.
 ob source pull then brings in what the source offers.
 
 Use --from when a built-in kind can read the description. For example,
@@ -115,8 +115,8 @@ Options:
                                omitted
       --data <value>           The source's data, as the kind's schema
                                describes it: JSON, @FILE, or -
-      --from <URL|FILE|->      A description a built-in kind can read
-                               in place of --data
+      --from <URL|FILE|->      A description, or FILE#/sources/KEY to copy
+                               a stored source, in place of --data
       --location <URI>         The location to give the kind for a
                                description read by --from
       --replace                Replace a source already under <key>
@@ -231,7 +231,9 @@ Arguments:
   <key>    A source to pull (repeatable); with none, every source
 
 Options:
-      --prefix <prefix>        Store the key prefix for this and later pulls
+      --prefix <prefix>        Store the prefix for this and later pulls. A
+                               plain pull writes every addition. With --add it
+                               takes only the ones you name and what they need
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)
