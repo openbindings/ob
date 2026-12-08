@@ -570,6 +570,31 @@ fn respond_to_a_call() {
 }
 
 #[test]
+#[ignore = "waits for the binding's own request limit on loopback"]
+fn a_binding_timeout_offers_another_binding_without_a_call_deadline() {
+    let j = Journey::new("choose another binding after the request limit", 1);
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api("3.1.1", &host.url, json!({"/read":{"get":empty("read")}})),
+    );
+    let mut doc = j.obi();
+    doc["bindings"]["fallback"] = doc["bindings"]["read.kiln"].clone();
+    j.file(DOC, doc.to_string());
+    host.expect(
+        Wire::new("GET", "/read", "*/*"),
+        Reply::new(204, "").delayed(Duration::from_secs(32)),
+    );
+    let timed = call(&j, "read", &["--binding", "read.kiln", "-Fjson"], 1);
+    let report: serde_json::Value =
+        serde_json::from_str(timed.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["mayHaveTakenEffect"], false);
+    assert_eq!(report["candidates"], json!(["fallback"]));
+    timed.says(&["ob's limit on a request", "--binding fallback"]);
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for uncertain requests"]
 fn repeat_advice_follows_the_request_method() {
     let j = Journey::new("explain repeating an uncertain call", 1);
@@ -608,6 +633,9 @@ fn repeat_advice_follows_the_request_method() {
     let report: serde_json::Value =
         serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["mayHaveTakenEffect"], true);
+    let mut doc = j.obi();
+    doc["bindings"]["fallback"] = doc["bindings"]["post.kiln"].clone();
+    j.file(DOC, doc.to_string());
     for (reply, args) in [
         (Reply::new(200, "x").advertised_length(12), vec!["-Fjson"]),
         (
@@ -620,13 +648,20 @@ fn repeat_advice_follows_the_request_method() {
             Reply::new(303, "").field("Location", "/done"),
         );
         host.expect(Wire::new("GET", "/done", "*/*"), reply);
-        let result = call(&j, "post", &args, 1);
+        let result = call(
+            &j,
+            "post",
+            &[&["--binding", "post.kiln"], args.as_slice()].concat(),
+            1,
+        );
         let report: serde_json::Value =
             serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
         assert_eq!(report["diagnostic"]["request"], "GET /done");
         assert_eq!(report["mayHaveTakenEffect"], true);
         result.says(&["Check the service's state before sending it again"]);
         assert!(!result.err.contains("asked for no change"));
+        assert!(!result.err.contains("--binding fallback"));
+        assert!(report.get("candidates").is_none());
     }
     j.finish();
 }

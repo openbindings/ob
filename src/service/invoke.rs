@@ -800,7 +800,7 @@ async fn execute(
                 .alternatives
                 .set(call.other_bindings(op, registry));
         }
-        let (outcome, explanation) = kinds::observe_call(
+        let (outcome, explanation, request_timed_out) = kinds::observe_call(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
             async {
@@ -841,7 +841,13 @@ async fn execute(
                     control: &observed,
                 };
                 let explanation = call.provider.explain(end, Some(&advice));
-                Ok::<_, Error>((outcome, explanation))
+                let request_timed_out = outcome.is_some()
+                    && !call.deadline.emitted.get()
+                    && matches!(
+                        kinds::Exchange::current().and_then(|exchange| exchange.bound()),
+                        Some(kinds::Bound::Request(_))
+                    );
+                Ok::<_, Error>((outcome, explanation, request_timed_out))
             },
         )
         .await?;
@@ -916,7 +922,9 @@ async fn execute(
                     {
                         err.hints.extend(input_hint(opts, op));
                     }
-                    if unsent {
+                    if unsent
+                        || request_timed_out && err.report.may_have_taken_effect == Some(false)
+                    {
                         for (key, hint) in call.other_bindings(op, registry) {
                             err.report.candidates.push(key);
                             err.hints.push(hint);
@@ -1456,11 +1464,8 @@ impl Call<'_> {
             }
         }
     }
-    /// A binding that could not reach its service, as what its kind
-    /// reported when the call ended, sent nothing,
-    /// so the same command through each of the operation's other bindings
-    /// ob can invoke is a safe next try (the invoke page's Errors), once it
-    /// leaves out what was given for this source: a hint for each.
+    /// The commands a caller can choose after a failed attempt. A command
+    /// through another source leaves out the context supplied for this one.
     fn other_bindings(&self, op: &Operation, registry: &Registry) -> Vec<(String, String)> {
         let used = self.binding.source_key();
         ordered_bindings(op)
