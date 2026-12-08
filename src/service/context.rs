@@ -50,21 +50,6 @@ pub(crate) async fn supplied(arg: &str, option: &'static str) -> Result<Context>
     })
     .await
 }
-/// The entry stored context belongs to. A source the document does not
-/// have gets its likely correction, or else the list of the sources it has,
-/// as an unknown operation gets the list of operations.
-fn key(doc: &str, source: &str, warnings: &Warnings) -> Result<(Key, String)> {
-    let loaded = read(doc, warnings)?;
-    let entry = entry(doc, &loaded, source)?;
-    let kind = entry
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
-    Ok((
-        Key::new(doc, source, kind, entry.get("data"))?,
-        kind.to_owned(),
-    ))
-}
 /// The document `doc`, read as every context command reads one, each
 /// failure keeping its own status and code, as every other command's read
 /// does (R1, R8): a document ob cannot read is exit 2, an origin that
@@ -208,7 +193,7 @@ fn changes(stored: &Stored) -> Vec<String> {
 /// A removed member may be named by a JSON Pointer with a URL as one
 /// of its tokens. Strip URL credentials before repeating that token.
 fn shown_path(name: &str) -> String {
-    if let Some(public) = member_without_userinfo(name) {
+    if let Some(public) = text::member_without_userinfo(name) {
         return text::visible(&public).into_owned();
     }
     if !name.starts_with('/') {
@@ -218,7 +203,7 @@ fn shown_path(name: &str) -> String {
     for token in name.split('/').skip(1) {
         shown.push('/');
         let decoded = token.replace("~1", "/").replace("~0", "~");
-        if let Some(public) = member_without_userinfo(&decoded) {
+        if let Some(public) = text::member_without_userinfo(&decoded) {
             shown.push_str(&super::challenge::token(&public));
         } else {
             shown.push_str(token);
@@ -380,7 +365,7 @@ pub(super) fn run(
     let doc = arg(m, "obi");
     let source = arg(m, "source");
     // ob context set and remove take --operation; list does not.
-    let operation = || m.get_one::<String>("operation").map(String::as_str);
+    let operation_arg = || m.get_one::<String>("operation").map(String::as_str);
     match id {
         CommandId::ContextList => {
             // Given a document, its records; given a source too, that one
@@ -402,16 +387,28 @@ pub(super) fn run(
         }
         CommandId::ContextSet => {
             let registry = registry();
-            let (key, chosen, kind) = match operation() {
-                Some(name) => {
-                    let (key, operation, choices) =
-                        for_operation(doc, source, name, &registry, warnings)?;
-                    (key, Some((operation, choices)), None)
+            let loaded = read(doc, warnings)?;
+            let entry = entry(doc, &loaded, source)?;
+            let kind = entry
+                .get("kind")
+                .and_then(JsonRef::as_str)
+                .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
+            let data = entry.get("data");
+            let key = Key::new(doc, source, kind, data)?;
+            let provider = registry.get(kind);
+            let chosen = if let Some(name) = operation_arg() {
+                let operation = operation(doc, &loaded, name, source)?;
+                let choices = provider.map(Provider::choices).unwrap_or_default();
+                if choices.is_empty() {
+                    return Err(Error::usage(format!(
+                        "kind {} of source {} names no choice ob stores for an operation, so --operation stores nothing for it",
+                        text::visible(kind),
+                        text::visible(source)
+                    )));
                 }
-                None => {
-                    let (key, kind) = key(doc, source, warnings)?;
-                    (key, None, Some(kind))
-                }
+                Some((operation, choices))
+            } else {
+                None
             };
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
@@ -425,18 +422,19 @@ pub(super) fn run(
                     only_choices(&value, choices, &operation, doc, source)?;
                     store.set_choice(&key, &operation, &value, dry_run)?
                 }
-                None => store.set(&key, &value, dry_run)?,
-            };
-            if let Some(kind) = kind
-                && let Some(provider) = registry.get(&kind)
-            {
-                for message in provider.context_warnings(value.value().value()) {
-                    warnings.warn(message);
+                None => {
+                    let stored = store.set(&key, &value, dry_run)?;
+                    if let Some(provider) = provider {
+                        for message in provider.context_warnings(data, value.value().value()) {
+                            warnings.warn(message);
+                        }
+                    }
+                    stored
                 }
-            }
+            };
             stored_message(&stored, doc, source, dry_run)?;
         }
-        CommandId::ContextRemove if let Some(name) = operation() => {
+        CommandId::ContextRemove if let Some(name) = operation_arg() => {
             remove_choice(&store, doc, source, name, warnings)?;
         }
         CommandId::ContextRemove => {
@@ -459,40 +457,6 @@ pub(super) fn run(
         _ => unreachable!("context dispatch"),
     }
     Ok(0)
-}
-/// What ob context set --operation stores against (Decision panel
-/// 2026-12-02, round 2, row 79): the source's entry, the key of the
-/// operation `name` identifies, and the members the source's kind elects
-/// per operation, such as the built-in OpenAPI kinds' security and server
-/// ([crate::kinds::Provider::choices]). A kind that names none, as a kind
-/// ob reaches through a delegate names none, gets no choice stored.
-fn for_operation(
-    doc: &str,
-    source: &str,
-    name: &str,
-    registry: &Registry,
-    warnings: &Warnings,
-) -> Result<(Key, String, &'static [&'static str])> {
-    let loaded = read(doc, warnings)?;
-    let entry = entry(doc, &loaded, source)?;
-    let kind = entry
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
-    let key = Key::new(doc, source, kind, entry.get("data"))?;
-    let operation = operation(doc, &loaded, name, source)?;
-    let choices = registry
-        .get(kind)
-        .map(crate::kinds::Provider::choices)
-        .unwrap_or_default();
-    if choices.is_empty() {
-        return Err(Error::usage(format!(
-            "kind {} of source {} names no choice ob stores for an operation, so --operation stores nothing for it",
-            text::visible(kind),
-            text::visible(source)
-        )));
-    }
-    Ok((key, operation, choices))
 }
 /// Refuse an object ob context set --operation would store that has a
 /// member that is no choice its kind makes per operation, `choices`, since
@@ -666,49 +630,6 @@ pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'
     fields.sort_by(|a, b| a.0.cmp(&b.0));
     fields
 }
-fn member_without_userinfo(name: &str) -> Option<String> {
-    if !name.contains('@') {
-        return None;
-    }
-    let name = name.trim();
-    let relative = name.starts_with("//");
-    let url = if relative {
-        url::Url::parse(&format!("https:{name}"))
-    } else {
-        url::Url::parse(name)
-    };
-    if let Ok(url) = url
-        && (!url.username().is_empty() || url.password().is_some())
-    {
-        let origin = url.origin();
-        return Some(if relative {
-            format!(
-                "//{}",
-                &url[url::Position::BeforeHost..url::Position::AfterPort]
-            )
-        } else if origin.is_tuple() {
-            origin.ascii_serialization()
-        } else {
-            format!(
-                "{}://{}",
-                url.scheme(),
-                &url[url::Position::BeforeHost..url::Position::AfterPort]
-            )
-        });
-    }
-    // A name can contain a URL with userinfo even when it is not itself a URL.
-    let authority_has_userinfo = |rest: &str| {
-        rest.split(['/', '?', '#'])
-            .next()
-            .is_some_and(|authority| authority.contains('@'))
-    };
-    (name.strip_prefix("//").is_some_and(authority_has_userinfo)
-        || name
-            .match_indices("://")
-            .any(|(at, separator)| authority_has_userinfo(&name[at + separator.len()..])))
-    .then(|| "<URL>".into())
-}
-
 /// Reserve original names before labeling redacted ones so a report can
 /// identify every member even when several URL names share one origin.
 fn listed_members(object: JsonRef<'_>) -> impl Iterator<Item = (JsonMember<'_>, Option<String>)> {
@@ -728,7 +649,7 @@ fn listed_members(object: JsonRef<'_>) -> impl Iterator<Item = (JsonMember<'_>, 
                 .collect();
             Cow::Owned(String::from_utf16_lossy(&units))
         });
-        let shown = member_without_userinfo(&decoded).map(|public| {
+        let shown = text::member_without_userinfo(&decoded).map(|public| {
             let mut name = format!("{public} [userinfo removed]");
             while used.contains(name.as_str()) {
                 name = format!("{public} [userinfo removed {suffix}]");
@@ -906,6 +827,78 @@ pub(super) fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
     });
     relative.map_or(document.into(), Into::into)
 }
+/// Wrap at a space when possible. A name longer than the column still
+/// appears in full, split between characters. Widths count characters, as
+/// ob's other tables do.
+fn wrapped_cell(mut cell: &str, width: usize) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let mut used = 0;
+        let mut space = None;
+        for (at, character) in cell.char_indices() {
+            if character == ' ' && at > 0 {
+                space = Some(at);
+            }
+            used += 1;
+            if used > width && at > 0 {
+                let (line, rest) = cell.split_at(space.unwrap_or(at));
+                cell = rest.strip_prefix(' ').unwrap_or(rest);
+                return Some(line);
+            }
+        }
+        (!cell.is_empty()).then(|| std::mem::take(&mut cell))
+    })
+}
+
+fn write_context_table(out: &mut impl Write, table: &[[String; 4]]) -> io::Result<()> {
+    let columns = crate::output::columns();
+    if columns < 8 {
+        for cell in table.iter().flatten() {
+            for line in wrapped_cell(cell, columns) {
+                writeln!(out, "{line}")?;
+            }
+        }
+        return Ok(());
+    }
+    let gap = 3.min((columns - 8) / 3);
+    let available = columns - 3 * gap;
+    // Keep short columns at their natural widths. When a document path or
+    // a stale choice is long, leave room for members and wrap both cells.
+    let mut widths = [0, 1, 2, 3].map(|i| {
+        table
+            .iter()
+            .map(|row| row[i].chars().count())
+            .max()
+            .unwrap_or(0)
+    });
+    let mut remaining = available - (available / 4).clamp(2, 20).min(widths[3]);
+    let mut leading = [0, 1, 2];
+    leading.sort_by_key(|&i| widths[i]);
+    for (index, i) in leading.into_iter().enumerate() {
+        widths[i] = widths[i].min(remaining / (3 - index));
+        remaining -= widths[i];
+    }
+    widths[3] = available - widths[..3].iter().sum::<usize>();
+    for row in table {
+        let mut cells = [0, 1, 2, 3].map(|i| wrapped_cell(&row[i], widths[i]));
+        loop {
+            let parts = cells.each_mut().map(Iterator::next);
+            let Some(last) = parts.iter().rposition(Option::is_some) else {
+                break;
+            };
+            for (i, part) in parts[..=last].iter().enumerate() {
+                let part = part.unwrap_or("");
+                if i == last {
+                    writeln!(out, "{part}")?;
+                } else {
+                    let pad = widths[i].saturating_sub(part.chars().count()) + gap;
+                    write!(out, "{part}{:pad$}", "")?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The stored records, with credentials masked: all of them, or one document's,
 /// or one record, `only` giving the document as typed, its store key and
 /// the source. When nothing is stored for them, the document and source
@@ -1065,16 +1058,7 @@ fn list(
                 },
             ]);
         }
-        let widths = [0, 1, 2].map(|i| {
-            table
-                .iter()
-                .map(|row| row[i].chars().count())
-                .max()
-                .unwrap_or_default()
-        });
-        for row in table {
-            writeln!(out, "{}", crate::output::row(&row, &widths)).map_err(Error::output)?;
-        }
+        write_context_table(&mut out, &table).map_err(Error::output)?;
     }
     warnings.print(&mut crate::output::stderr())?;
     // A record is addressed by its document and source, even when the

@@ -121,6 +121,7 @@ pub(super) fn explain<T: Transport>(
                         &mut explanation,
                     )
                 };
+                unused_credential_schemes(&challenge, hints, &mask, &mut explanation);
                 set_challenge_reason(&mut explanation, reason);
             }
             if explanation.rejected.is_some() {
@@ -170,6 +171,7 @@ pub(super) fn explain<T: Transport>(
                 &mask,
                 &mut explanation,
             );
+            unused_credential_schemes(challenge, hints, &mask, &mut explanation);
             set_challenge_reason(&mut explanation, reason);
             explanation
         }
@@ -244,6 +246,94 @@ fn set_challenge_reason(explanation: &mut Explanation, reason: &'static str) {
         .insert("reason".into(), qualified(reason).into());
 }
 
+/// A single security alternative is the whole challenge schema.
+fn branches(root: openbindings::JsonRef<'_>) -> impl Iterator<Item = openbindings::JsonRef<'_>> {
+    let one_of = root.get("oneOf");
+    one_of
+        .and_then(openbindings::JsonRef::elements)
+        .into_iter()
+        .flatten()
+        .chain(one_of.is_none().then_some(root))
+}
+
+fn offered_schemes(security: openbindings::JsonRef<'_>) -> impl Iterator<Item = &str> {
+    use openbindings::JsonRef;
+    security
+        .at("/items/enum")
+        .and_then(JsonRef::elements)
+        .into_iter()
+        .flatten()
+        .filter_map(JsonRef::as_str)
+}
+
+fn unused_credential_schemes(
+    challenge: &openbindings_context::ContextChallenge,
+    hints: Option<&dyn CallHints>,
+    mask: &MessageMask,
+    explanation: &mut Explanation,
+) {
+    use std::collections::BTreeSet;
+    let Some(hints) = hints else { return };
+    let Some(credentials) = hints.context().and_then(|c| c.get("credentials")) else {
+        return;
+    };
+    let schema = challenge.schema();
+    let Some(entry) = branches(schema.value().view())
+        .find_map(|b| b.at("/properties/credentials/required/0")?.as_str())
+        .and_then(|origin| credentials.get(origin)?.members())
+    else {
+        return;
+    };
+    let stored: BTreeSet<_> = entry.filter_map(|member| member.name.as_str()).collect();
+    // The challenge offers a subset of the declared alternatives. Only
+    // look up the operation if the challenge alone cannot account for a name.
+    let offered = branches(schema.value().view())
+        .filter_map(|b| b.at("/properties/security"))
+        .flat_map(offered_schemes)
+        .collect();
+    if stored.is_subset(&offered) {
+        return;
+    }
+    let Some(operation) = hints
+        .binding()
+        .and_then(super::description::bound_operation)
+    else {
+        return;
+    };
+    let mut declared = BTreeSet::new();
+    if super::collect_scheme_names(&operation, &mut declared).is_none() {
+        return;
+    }
+    let unused: BTreeSet<_> = stored
+        .into_iter()
+        .filter(|name| !declared.contains(*name))
+        .map(|name| super::public_scheme(name, mask))
+        .collect();
+    if unused.is_empty() {
+        return;
+    }
+    let declared: BTreeSet<_> = declared
+        .iter()
+        .map(|name| super::public_scheme(name, mask))
+        .collect();
+    let quoted = |names: &BTreeSet<String>| {
+        names
+            .iter()
+            .map(|name| crate::text::quoted(name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    explanation.text_details.push(format!(
+        "unused credential scheme names for this origin: {}. This operation declares {}",
+        quoted(&unused),
+        quoted(&declared)
+    ));
+    explanation.diagnostic.get_or_insert_with(Map::new).insert(
+        "credentialSchemes".into(),
+        json!({"unused":unused,"declared":declared}),
+    );
+}
+
 /// The pinned adapter offers either a server or usable security sets. Its
 /// credential schemas key the required schemes by the elected origin.
 fn challenge_reason(
@@ -277,29 +367,17 @@ fn challenge_reason(
         .and_then(JsonRef::elements)
         .map(|names| names.filter_map(JsonRef::as_str).collect::<BTreeSet<_>>());
     let credentials = context.get("credentials");
-    let branches = root.get("oneOf").and_then(JsonRef::elements);
     let mut offered = false;
     let mut satisfied = 0;
     let mut missing_schemes = BTreeSet::new();
-    for branch in branches
-        .into_iter()
-        .flatten()
-        .chain(root.get("oneOf").is_none().then_some(root))
-    {
+    for branch in branches(root) {
         let Some(props) = branch.get("properties") else {
             continue;
         };
         let Some(security) = props.get("security") else {
             continue;
         };
-        let names: BTreeSet<_> = security
-            .get("items")
-            .and_then(|items| items.get("enum"))
-            .and_then(JsonRef::elements)
-            .into_iter()
-            .flatten()
-            .filter_map(JsonRef::as_str)
-            .collect();
+        let names: BTreeSet<_> = offered_schemes(security).collect();
         if selected.as_ref().is_some_and(|choice| choice != &names) {
             continue;
         }

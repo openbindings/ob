@@ -3,7 +3,7 @@ mod description;
 mod explanation;
 mod findings;
 mod input;
-use crate::negotiation;
+use crate::{kinds::exchange::MessageMask, negotiation};
 mod response;
 pub(super) use response::ResponseFacts;
 pub use response::{repeat_hint, safe_method};
@@ -143,13 +143,69 @@ fn invalid_credential_origins(context: &JsonValue) -> impl Iterator<Item = Strin
         })
 }
 
-fn context_warnings(context: &JsonValue) -> Vec<String> {
-    invalid_credential_origins(context)
+/// The effective alternatives include inherited requirements and schemes
+/// the operation declares even when the adapter cannot offer them.
+fn collect_scheme_names(
+    operation: &dynamic_openapi_client::Operation,
+    names: &mut BTreeSet<String>,
+) -> Option<()> {
+    if let Some(security) = operation.inspect().security {
+        for alternative in security.elements()? {
+            names.extend(alternative.members()?.map(|(name, _)| name.to_owned()));
+        }
+    }
+    Some(())
+}
+
+fn public_scheme(name: &str, mask: &MessageMask) -> String {
+    let public = crate::text::member_without_userinfo(name)
+        .map(|label| format!("{label} [userinfo removed]"));
+    mask.words(public.as_deref().unwrap_or(name))
+}
+
+fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<String> {
+    let mut warnings: Vec<_> = invalid_credential_origins(context)
         .map(|key| {
             let key = crate::text::quoted(&key);
             format!("credentials-origin-invalid: credentials key {key} is not a canonical origin (OA31-129)")
         })
-        .collect()
+        .collect();
+    let credentials = context.get("credentials");
+    let stored: BTreeSet<_> = credentials
+        .and_then(JsonRef::members)
+        .into_iter()
+        .flatten()
+        .filter_map(|origin| origin.value.members())
+        .flatten()
+        .filter_map(|member| member.name.as_str())
+        .collect();
+    if stored.is_empty() {
+        return warnings;
+    }
+    let Some(description) = source
+        .and_then(description::embedded)
+        .filter(|d| d.discovery_complete())
+    else {
+        return warnings;
+    };
+    let mut declared = BTreeSet::new();
+    if description
+        .operations()
+        .try_for_each(|op| collect_scheme_names(&op, &mut declared))
+        .is_none()
+    {
+        return warnings;
+    }
+    let mask = MessageMask::for_call(credentials);
+    for name in stored {
+        if !declared.contains(name) {
+            let name = crate::text::quoted(&public_scheme(name, &mask));
+            warnings.push(format!(
+                "no operation of this source declares credential scheme {name}"
+            ));
+        }
+    }
+    warnings
 }
 
 /// The security alternative an answer elects in place of the one the

@@ -243,11 +243,14 @@ fn context_lists_short_rows_and_names_noncanonical_credential_keys() {
         assert!(!refused.err.contains("private-"));
     }
 
+    let mut schemes = json!({});
+    for i in 0..6 {
+        schemes[format!("member-{i}-with-a-long-name")] = json!(TOKEN);
+    }
+    let long = "x".repeat(240);
+    schemes[&long] = json!(TOKEN);
     for (source, input) in [
-        (
-            "kiln",
-            json!({"credentials":{(&host.url):{("long".repeat(60)):TOKEN}}}),
-        ),
+        ("kiln", json!({"credentials":{(&host.url):schemes}})),
         ("tiny", json!({"server":{}})),
     ] {
         j.input(
@@ -256,14 +259,41 @@ fn context_lists_short_rows_and_names_noncanonical_credential_keys() {
             0,
         );
     }
-    let list = j.run(&["context", "list", DOC], 0);
-    let mut lines = list.out.lines();
-    let header = lines.next().unwrap();
-    assert!(header.find("STALE").unwrap() < header.find("MEMBERS").unwrap());
-    let long = lines.find(|line| line.contains("kiln")).unwrap();
-    let short = list.out.lines().find(|line| line.contains("tiny")).unwrap();
-    assert!(short.ends_with("server {}"));
-    assert!(short.len() + 150 < long.len());
+    let list = ["context", "list", DOC];
+    let wide = j.at_columns(&list, "1000").out;
+    let member_column = wide.lines().next().unwrap().find("MEMBERS").unwrap();
+    let members = &wide.lines().nth(1).unwrap()[member_column..];
+    assert!(members.contains(&long));
+    assert!(members.contains("member-5-with-a-long-name"));
+    let mut counts = Vec::new();
+    for (columns, width) in [("", 80), ("100", 100)] {
+        let listing = j.at_columns(&list, columns).out;
+        let lines: Vec<_> = listing.lines().collect();
+        assert!(
+            lines.iter().all(|line| line.chars().count() <= width),
+            "{listing}"
+        );
+        assert_eq!(lines[0], wide.lines().next().unwrap());
+        assert!(lines.last().unwrap().ends_with("server {}"));
+        let continuation = " ".repeat(member_column);
+        assert!(
+            lines[2..lines.len() - 1]
+                .iter()
+                .all(|s| s.starts_with(&continuation))
+        );
+        let joined: String = lines[1..lines.len() - 1]
+            .iter()
+            .map(|s| &s[member_column..])
+            .collect();
+        assert_eq!(joined.replace(' ', ""), members.replace(' ', ""));
+        counts.push(lines.len());
+    }
+    assert!(counts[0] > counts[1]);
+    let json = ["context", "list", DOC, "-Fjson"];
+    assert_eq!(
+        j.at_columns(&json, "50").out,
+        j.at_columns(&json, "1000").out
+    );
     j.finish();
 }
 

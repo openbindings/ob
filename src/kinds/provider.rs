@@ -45,6 +45,9 @@ pub enum CallEnd<'a> {
 
 /// Commands available to the caller, rendered with the current document and context.
 pub trait CallHints {
+    fn binding(&self) -> Option<&openbindings::Binding> {
+        None
+    }
     fn context(&self) -> Option<&JsonValue> {
         None
     }
@@ -75,7 +78,7 @@ type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
 type BindingDiagnostic = fn(JsonRef<'_>) -> Option<serde_json::Map<String, serde_json::Value>>;
 type PublicChoice = fn(&str, JsonRef<'_>) -> Option<JsonValue>;
 type UnacceptedChoice = fn(&ContextChallenge, &JsonValue) -> Option<&'static str>;
-type ContextWarnings = fn(&JsonValue) -> Vec<String>;
+type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<String>;
 type InputOmissions = Rc<
     dyn Fn(&openbindings::Binding, &BTreeSet<&str>, &CancellationToken) -> BTreeMap<String, String>,
 >;
@@ -841,9 +844,9 @@ impl Provider {
         self
     }
 
-    pub fn context_warnings(&self, value: &JsonValue) -> Vec<String> {
+    pub fn context_warnings(&self, source: Option<JsonRef<'_>>, value: &JsonValue) -> Vec<String> {
         self.context_warnings
-            .map_or_else(Vec::new, |warnings| warnings(value))
+            .map_or_else(Vec::new, |warnings| warnings(source, value))
     }
 
     pub(super) fn with_input_omissions(mut self, omissions: InputOmissions) -> Self {

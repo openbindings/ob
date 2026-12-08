@@ -2580,6 +2580,9 @@ impl Advice<'_> {
 }
 
 impl kinds::CallHints for Advice<'_> {
+    fn binding(&self) -> Option<&Binding> {
+        Some(&self.call.binding)
+    }
     fn context(&self) -> Option<&JsonValue> {
         self.context.map(|ctx| ctx.value().value())
     }

@@ -36,6 +36,41 @@ fn the_diagnostic_reports_only_methods_admitted_by_the_binding_kind() {
     }
 }
 
+#[test]
+fn storing_context_checks_effective_security_across_path_references() {
+    let yaml = r#"
+openapi: 3.1.2
+info: { title: Kiln, version: '1' }
+security: [{global: []}]
+paths:
+  /use:
+    $ref: '#/components/pathItems/selected'
+components:
+  pathItems:
+    selected:
+      get:
+        security: [{local: []}]
+        responses: {'204': { description: Done }}
+"#;
+    let context = JsonValue::from_serializable(&json!({"credentials":{
+        "https://kiln.test":{"global":"one", "local":"two"}
+    }}))
+    .unwrap();
+    for (reference, expected) in [
+        (
+            "#/components/pathItems/selected",
+            vec![r#"no operation of this source declares credential scheme "global""#],
+        ),
+        ("missing.yaml#/selected", vec![]),
+    ] {
+        let source = JsonValue::from_serializable(&json!({
+            "document":yaml.replace("#/components/pathItems/selected", reference)
+        }))
+        .unwrap();
+        assert_eq!(context_warnings(Some(source.view()), &context), expected);
+    }
+}
+
 fn document(server: &str) -> ConformantDocument {
     let doc = json!({
         "openbindings":"0.2.0", "operations":{"read":{}},
