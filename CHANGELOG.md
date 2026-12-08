@@ -24,9 +24,13 @@ and is not kept.
 
 - Without --binding, invoke selects the only callable binding and explains why the others were passed over.
 
+- When the only binding of a supported kind fails its kind's check and the other binding has an unsupported kind, invoke reports ERR_BINDING_NOT_FOUND (exit 2). Previously it selected the supported binding and reported ERR_REFUSED (exit 3).
+
 - When an omitted Operation Object refers to another file, pull suggests a publisher’s bundled copy once per source and gives the command to add it.
 
 - After a writing pull, a shared context challenge gives the source-wide command once. A choice that can be stored per operation also gives the first operation as an example.
+
+- For a single binding that needs a choice, a writing pull now prints the source-wide context command followed by the per-operation example. Previously it printed only the command with --operation.
 
 - When every reported problem the hint covers in an output schema is a type rejecting null, invoke gives each type's location and the edit that admits null. When the schema also needs another edit, the hint names the schema to edit.
 
@@ -517,7 +521,7 @@ and is not kept.
 
 - Pull excludes schema proposals outside their source's bindings from contests and their prefix and split hints.
 
-- OpenAPI context challenges name unused credential schemes for the requested origin and the schemes the operation declares. `ob context set` warns about a credential scheme that no operation of the source declares.
+- OpenAPI context challenges name undeclared credential schemes for the requested origin and the schemes the operation declares. `ob context set` warns about a credential scheme that no operation of the source declares.
 
 - `ob context list` wraps long member lists under MEMBERS at the terminal width.
 

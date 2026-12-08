@@ -1601,6 +1601,21 @@ fn keep_of_a_missing_target_offers_the_retargeting_proposal_first() {
 }
 
 #[test]
+fn a_single_binding_choice_offers_both_context_commands() {
+    let j = Journey::new("choose a server for a single binding", 0);
+    let mut spec = api(
+        "3.1.2",
+        "https://first.example",
+        json!({"/a":{"get":empty("alpha")}}),
+    );
+    spec["servers"] = json!([{"url":"https://first.example"},{"url":"https://second.example"}]);
+    add(&j, &spec).says(&[&format!(
+        "Supply it with ob context set {DOC} kiln -\n    or per operation, such as: ob context set {DOC} kiln --operation alpha -"
+    )]);
+    j.finish();
+}
+
+#[test]
 fn shared_choice_after_pull_gives_one_operation_example() {
     let j = Journey::new("choose a server for both new bindings or for one", 0);
     let mut spec = api(

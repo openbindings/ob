@@ -50,6 +50,18 @@ fn selection_explains_why_no_binding_can_be_called() {
     add(&j, &spec);
     let mut doc = j.obi();
     doc["bindings"]["read.kiln"]["data"]["input"] = json!("$");
+    let mut mixed = doc.clone();
+    mixed["sources"]["unknown"] = json!({"kind":"example.unknown"});
+    mixed["bindings"]["second"] = json!({"operation":"read","source":"unknown"});
+    j.file(DOC, mixed.to_string());
+    let refused = call(&j, "read", &[], 2);
+    refused.says(&[
+        "read has no binding this ob can invoke",
+        "ERR_BINDING_NOT_FOUND",
+        "adaptation-unimplemented",
+        "this ob cannot invoke second, whose kind is example.unknown",
+    ]);
+    assert!(!refused.err.contains("using binding"));
     doc["bindings"]["second"] = doc["bindings"]["read.kiln"].clone();
     j.file(DOC, doc.to_string());
     for (selector, suffix) in [
