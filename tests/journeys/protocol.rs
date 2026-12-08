@@ -106,7 +106,7 @@ fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
             text.err
         );
         assert!(!text.err.contains(typo));
-        text.says(&["entries to carry forward", "elsewhereOnly"]);
+        text.says(&["stored credentials to carry forward", "elsewhereOnly"]);
         let mut args = args;
         args.push("-Fjson");
         let machine = call(&j, "read", &args, 3);
@@ -152,11 +152,44 @@ fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
         result.says(&[
             "needs more context",
             "Supply the credentials",
-            "entries to carry forward",
-            "otherKey",
+            "stored credentials to carry forward",
         ]);
+        let hint = result
+            .err
+            .lines()
+            .find(|line| line.starts_with("hint:"))
+            .unwrap();
+        assert!(
+            hint.contains(&format!(r#""otherKey" for "{ORIGIN}""#)),
+            "{hint}"
+        );
+        if args.contains(&"--preflight") {
+            assert_eq!(result.json()["challenge"], report["challenge"]);
+        }
         assert!(!result.err.contains("names none"));
     }
+    let mut many = json!({});
+    for i in 0..13 {
+        many[format!("held{i:02}")] = json!(SECRET);
+    }
+    let stored = json!({"credentials":{(ORIGIN):many}});
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&stored.to_string()),
+        0,
+    );
+    let result = call(&j, "read", &[], 3);
+    let hint = result
+        .err
+        .lines()
+        .find(|line| line.starts_with("hint:"))
+        .unwrap();
+    assert!(hint.contains(&format!(
+        r#"stored credentials to carry forward: "held00" for "{ORIGIN}""#
+    )));
+    assert!(hint.contains(&format!(r#""held09" for "{ORIGIN}" and 3 more"#)));
+    assert!(!hint.contains("held10"));
+
     let copied = format!("{SECRET}-copy");
     let private_url = "https://url-user:url-password@kiln.example.test/path";
     j.protect(&["url-user", "url-password"]);

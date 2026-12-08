@@ -352,14 +352,10 @@ pub(super) fn stored_challenge<T>(
     if reason(challenge, value) != "security-not-offered" {
         return None;
     }
-    let members = value
-        .view()
-        .members()?
-        .filter(|m| m.name.as_str() != Some("security"))
-        .map(|m| format!("{}:{}", m.name.text(), m.value.text()))
-        .collect::<Vec<_>>();
-    let value = openbindings::JsonValue::parse(format!("{{{}}}", members.join(","))).ok()?;
-    let context = openbindings_context::Context::try_from(value).ok()?;
+    let reduced = openbindings::Document::from_json(value.clone())
+        .remove("/security")
+        .ok()?;
+    let context = openbindings_context::Context::try_from(reduced.value().clone()).ok()?;
     let mut request =
         openbindings_invocation::BindingRequest::new(binding.document().clone(), binding.key());
     request.context = Some(context.clone());

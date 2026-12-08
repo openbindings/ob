@@ -865,7 +865,7 @@ impl Provider {
         self
     }
 
-    /// What the kind still needs when a stored choice can adapt but its credentials are missing.
+    /// The revised challenge and context when the kind can set aside a stored choice.
     pub fn stored_challenge(
         &self,
         binding: &openbindings::Binding,

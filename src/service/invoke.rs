@@ -2849,9 +2849,10 @@ impl Replaced {
             });
         }
         if !self.entries.is_empty() {
+            let entries = crate::output::capped(&self.entries, |more| format!("{more} more"));
             clauses.push(format!(
-                "has entries to carry forward: {}",
-                text::series(&self.entries, "and")
+                "has stored credentials to carry forward: {}",
+                text::series(&entries, "and")
             ));
         }
         if clauses.is_empty() {
