@@ -1633,7 +1633,8 @@ fn pull_groups_webhook_omissions_and_shows_each_deprecation_notice() {
     );
     let args = ["source", "pull", "doc.obi", "--check"];
     let check = work.run(&args, 0);
-    let message = "api: excluded 12 items under OA31-025: A webhook describes requests the API makes, which are not targets of the kind.";
+    let sentence = "A webhook describes requests the API makes, which are not targets of the kind.";
+    let message = format!("api: excluded 12 items under OA31-025: {sentence}");
     let warnings: Vec<_> = notes(&check)
         .lines()
         .take_while(|line| !line.starts_with("hint:"))
@@ -1659,9 +1660,13 @@ fn pull_groups_webhook_omissions_and_shows_each_deprecation_notice() {
     }
     let raw = work.run(&[&args[..], &["-F", "json"]].concat(), 0);
     let json: Value = serde_json::from_slice(&raw.stdout).unwrap();
+    let details: Vec<_> = names
+        .iter()
+        .map(|name| format!("{name}: {sentence}"))
+        .collect();
     assert_eq!(
         json["warnings"],
-        json!([{"message":message,"details":names}])
+        json!([{"message":message,"details":details}])
     );
     let report = &json["sources"][0]["report"];
     let omissions = report["omitted"].as_array().unwrap();
