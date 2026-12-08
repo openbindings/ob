@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- When an omitted Operation Object refers to another file, pull suggests a publisher’s bundled copy once per source and gives the command to add it.
+
 - After a writing pull, a shared context challenge gives the source-wide command once. A choice that can be stored per operation also gives the first operation as an example.
 
 - When a named output schema rejects null under type, invoke names the type’s location and the edit that admits null.
@@ -792,6 +794,8 @@ and is not kept.
 ## 0.1.0 — 2026-04-15
 
 ### Added
+
+- When an omitted Operation Object refers to another file, pull suggests a publisher’s bundled copy once per source and gives the command to add it.
 
 - After a writing pull, a shared context challenge gives the source-wide command once. A choice that can be stored per operation also gives the first operation as an example.
 

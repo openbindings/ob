@@ -6,6 +6,23 @@ use super::{
 use serde_json::json;
 
 #[test]
+fn an_omitted_operation_ref_gives_the_publishers_bundle_hint_once() {
+    let j = Journey::new("recover operations split across files", 0);
+    let location = "https://kiln.example/service.json";
+    let mut spec = api("3.0.3", "https://kiln.example", json!({"/a":{"get":{"$ref":"a.yaml"}},"/b":{"post":{"$ref":"b.yaml#/operation"}}}));
+    let args = ["source","add",DOC,"kiln","--from","service.json","--location",location,"--replace","--pull"];
+    let hint = "a bundled copy of the description, which a publisher may offer, may include these operations; add it with the same location:";
+    j.file("service.json", spec.to_string());
+    let added = j.run(&args, 0);
+    assert_eq!(added.err.matches(hint).count(), 1, "{}", added.err);
+    added.says(&[&format!("ob source add {DOC} kiln --from '<file>' --location {location} --replace --pull")]);
+    spec["paths"] = json!({"/a":{"get":{"$ref":"#/components/example"}},"/b":{"post":{}}});
+    j.file("service.json", spec.to_string());
+    assert!(!j.run(&args,0).err.contains(hint));
+    j.finish();
+}
+
+#[test]
 fn replacement_check_and_text_dry_runs() {
     let j = Journey::new("check description drift and preview source edits", 0);
     let mut spec = api(
