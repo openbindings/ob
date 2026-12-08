@@ -71,7 +71,23 @@ fn a_rare_omission_sentence_is_visible_before_repeated_targets_fill_the_cap() {
         .iter()
         .find(|w| w["message"].as_str().unwrap().contains("excluded 25 items"))
         .unwrap();
-    assert_eq!(warning["details"].as_array().unwrap().len(), 26);
+    let details = warning["details"].as_array().unwrap();
+    assert_eq!(details.len(), 25);
+    for (index, detail) in details.iter().enumerate() {
+        let detail = detail.as_str().unwrap();
+        assert!(
+            detail.starts_with(&format!("operations/op{index:02}: ")),
+            "{detail}"
+        );
+        assert!(
+            detail.contains(if index == 24 {
+                "different.yaml"
+            } else {
+                "same.yaml"
+            }),
+            "{detail}"
+        );
+    }
     assert_eq!(
         check["sources"][0]["report"]["omitted"]
             .as_array()

@@ -2140,50 +2140,53 @@ fn warnings(
             continue;
         }
         let heading = format!("{key}: {status} {} items{rule}", items.len());
+        let details = items
+            .iter()
+            .map(|(_, label, message)| match label {
+                Some(label) => format!("{label}: {message}"),
+                None => message.clone(),
+            })
+            .collect();
         let message = &items[0].2;
         if items.iter().all(|(_, _, other)| other == message) {
-            notes.warn(alike(
-                format!("{heading}: {message}"),
-                items
-                    .into_iter()
-                    .filter_map(|(_, label, _)| label)
-                    .collect(),
-            ));
+            let warning = alike(format!("{heading}: {message}"), details);
+            let labels = items
+                .into_iter()
+                .filter_map(|(_, label, _)| label)
+                .collect();
+            notes.warn(warning.with_text_details(labels));
         } else {
             let mut groups = BTreeMap::<_, Vec<_>>::new();
             for (_, label, sentence) in &items {
                 groups.entry(sentence.as_str()).or_default().extend(label);
             }
-            // Reserve one line per sentence. A singleton fits on that line;
-            // a shared sentence has a separate detail line per named target.
+            // Give each distinct sentence a line before repeated targets fill the text cap.
             let target_lines: usize = groups.values().map(Vec::len).filter(|&n| n > 1).sum();
             let mut extra = if groups.len() + target_lines > crate::output::SHOWN + 1 {
                 crate::output::SHOWN.saturating_sub(groups.len())
             } else {
                 target_lines
             };
-            let mut details = Vec::new();
+            let mut lines = Vec::new();
             let mut overflow = Vec::new();
             for (_, _, sentence) in &items {
                 let Some(labels) = groups.remove(sentence.as_str()) else {
                     continue;
                 };
                 match labels.as_slice() {
-                    [] => details.push(sentence.clone()),
-                    [only] => details.push(format!("{only}: {sentence}")),
+                    [] => lines.push(sentence.clone()),
+                    [only] => lines.push(format!("{only}: {sentence}")),
                     labels => {
-                        details.push(sentence.clone());
+                        lines.push(sentence.clone());
                         let (shown, hidden) = labels.split_at(extra.min(labels.len()));
                         extra -= shown.len();
-                        details.extend(shown.iter().map(|label| format!("  {label}")));
-                        // Beyond the text cap, JSON still identifies the sentence
-                        // for every target, including the rest of a split group.
-                        overflow.extend(hidden.iter().map(|label| format!("{label}: {sentence}")));
+                        lines.extend(shown.iter().map(|label| format!("  {label}")));
+                        overflow.extend(hidden.iter().map(|label| format!("  {label}")));
                     }
                 }
             }
-            details.extend(overflow);
-            notes.warn(alike(heading, details));
+            lines.extend(overflow);
+            notes.warn(alike(heading, details).with_text_details(lines));
         }
     }
     if let Some(warning) = warning {

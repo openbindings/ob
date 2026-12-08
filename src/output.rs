@@ -236,6 +236,8 @@ pub(crate) fn capped(
 pub(crate) struct Warning {
     message: String,
     details: Vec<String>,
+    /// Optional layout of the details for text output, before the display cap.
+    text_details: Option<Vec<String>>,
     hints: Vec<String>,
     /// Whether text shows only the first [SHOWN] details.
     capped: bool,
@@ -245,12 +247,17 @@ impl Warning {
         Self {
             message: message.into(),
             details: Vec::new(),
+            text_details: None,
             hints: Vec::new(),
             capped: false,
         }
     }
     pub(crate) fn detail(&mut self, line: impl Into<String>) {
         self.details.push(line.into());
+    }
+    pub(crate) fn with_text_details(mut self, lines: Vec<String>) -> Self {
+        self.text_details = Some(lines);
+        self
     }
     pub(crate) fn details_for_hint(&self, hint: &str) -> Option<&[String]> {
         self.hints
@@ -274,11 +281,10 @@ impl Warning {
     /// counting one more detail would take the place of that detail, so
     /// it shows instead.
     fn print(&self, err: &mut impl Write) -> io::Result<()> {
+        let lines = self.text_details.as_deref().unwrap_or(&self.details);
         let details = match self.capped {
-            true => capped(&self.details, |n| {
-                format!("and {n} more; -F json lists them all")
-            }),
-            false => std::borrow::Cow::Borrowed(&self.details[..]),
+            true => capped(lines, |n| format!("and {n} more; -F json lists them all")),
+            false => std::borrow::Cow::Borrowed(lines),
         };
         message(err, "warning", &self.message, &details, &self.hints)
     }
@@ -298,6 +304,7 @@ impl From<crate::kinds::SourceNote> for Warning {
         Self {
             message: note.message,
             details: note.details,
+            text_details: None,
             hints: note.hints,
             capped: false,
         }

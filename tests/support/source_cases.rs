@@ -109,6 +109,9 @@ impl Session {
         self.stdin(args, "")
     }
     fn stdin(&self, args: &[&str], input: &str) -> Reply {
+        self.run(args, input, &[])
+    }
+    fn run(&self, args: &[&str], input: &str, warning_details: &[(&str, &[&str])]) -> Reply {
         let argv: Vec<_> = ["ob", "source"]
             .into_iter()
             .chain(args.iter().copied())
@@ -141,7 +144,7 @@ impl Session {
         let output = child.wait_with_output().unwrap();
         let raw = String::from_utf8(output.stdout).unwrap();
         let stdout = raw.strip_prefix("\nrunning 1 test\n").unwrap_or(&raw);
-        crate::warnings::check(stdout.as_bytes(), &output.stderr);
+        crate::warnings::check_with_details(stdout.as_bytes(), &output.stderr, warning_details);
         Reply {
             stdout: stdout.into(),
             stderr: String::from_utf8(output.stderr).unwrap(),
@@ -1275,11 +1278,50 @@ fn omission_warnings_group_by_code_and_rule_and_keep_each_message() {
         "{}",
         check.stderr
     );
-    let json = s
-        .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+    let details = [
+        "operations/first: First reason.",
+        "operations/second: Second reason.",
+        "operations/third: First reason.",
+        "operations/fourth: Second reason.",
+    ];
+    let report = s
+        .run(
+            &["pull", "doc", "s", "--check", "-Fjson"],
+            "",
+            &[("s: excluded 4 items under rule 1", &details)],
+        )
         .code(0)
         .json();
-    assert_eq!(json["sources"][0]["report"]["omitted"], omitted);
+    assert_eq!(report["sources"][0]["report"]["omitted"], omitted);
+}
+
+#[test]
+fn omission_warning_details_count_each_unlabelled_item() {
+    let s = Session::new();
+    for last in ["Repeated.", "Different."] {
+        let messages = ["Repeated.", "Repeated.", last];
+        let omitted = messages.map(|message|
+            json!({"status":"excluded","rule":"one rule","message":message,"reasonCode":"same"})
+        );
+        s.put_result(
+            json!({"added":[],"exhaustive":true,"omitted":omitted,"existing":[{"binding":"b","status":"current"}]}),
+            json!({}),
+        );
+        let heading = if last == "Repeated." {
+            "s: excluded 3 items under one rule: Repeated."
+        } else {
+            "s: excluded 3 items under one rule"
+        };
+        let report = s
+            .run(
+                &["pull", "doc", "s", "--check", "-Fjson"],
+                "",
+                &[(heading, &messages)],
+            )
+            .code(0)
+            .json();
+        assert_eq!(report["warnings"][0]["details"], json!(messages));
+    }
 }
 
 #[test]
