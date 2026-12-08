@@ -303,10 +303,21 @@ pub(super) struct Tokens {
 #[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub(super) struct Renewal {
     endpoint: String,
+    #[serde(rename = "registration")]
     client_id: String,
+    #[serde(rename = "token")]
     refresh_token: String,
 }
 impl Renewal {
+    #[cfg(test)]
+    pub(super) fn fixture() -> Self {
+        Self {
+            endpoint: "https://issuer.example/token".into(),
+            client_id: "fixture-client".into(),
+            refresh_token: "fixture-renewal".into(),
+        }
+    }
+
     /// The destination and registration come only from the original sign-in.
     pub(super) async fn redeem(self) -> Option<(String, Self)> {
         let token = endpoint(Some(&self.endpoint)).ok()?;

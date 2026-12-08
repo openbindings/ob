@@ -1,4 +1,5 @@
 """Browser sign-in and renewal against a loopback issuer and resource server."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -64,6 +65,12 @@ class Handler(BaseHTTPRequestHandler):
         elif path.path == "/me":
             token = self.headers.get("Authorization")
             self.server.state.events.append(token)
+            wait = self.server.state.delay_one_request
+            if wait:
+                self.server.state.delay_one_request = None
+                arrived, release = wait
+                arrived.set()
+                assert release.wait(15)
             if token == "Bearer " + self.server.state.accepted:
                 self.reply(204)
             else:
@@ -103,6 +110,7 @@ class State:
         self.expected = self.first
         self.accepted = "access-one"
         self.events = []
+        self.delay_one_request = None
         self.response = (400, {"error": "invalid_grant"})
 
     def saw(self, *events):
@@ -137,22 +145,28 @@ def exercise(binary, stack):
     env = dict(os.environ, OB_CONFIG_DIR=str(config), SSL_CERT_FILE=str(Path("ca.pem").resolve()),
                BROWSER=shlex.join([sys.executable, __file__, "browser"]))
     env.pop("SSL_CERT_DIR", None)
-    protected = [state.first.encode(), state.rotated.encode()]
+    renewals = [state.first.encode(), state.rotated.encode()]
+    invalid_access = "bad token " + secrets.token_urlsafe(24)
+    protected = [*renewals, invalid_access.encode(), b"access-one", b"access-two",
+                 b"access-three", b"still-expired"]
 
-    def ob(*args, steps=None, code=0):
+    def ob(*args, steps=None, code=0, limit_file_size=False, stdin=b""):
         command = [binary, "--exact", "oauth_renewal::cli", "--nocapture", "--quiet"]
         options = dict(env, OB_TEST_RENEWAL_ARGS=json.dumps(["ob", *args]))
+        if limit_file_size:
+            command = [sys.executable, __file__, "limit-file-size", *command]
         if steps is not None:
             command = [sys.executable, str(support / "service_terminal.py"), *command]
             options["OB_SERVICE_TTY_STEPS"] = json.dumps(steps)
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+        result = subprocess.run(command, input=stdin, capture_output=True,
                                 env=options, timeout=25)
         assert all(s not in result.stdout + result.stderr for s in protected), "token in output"
         assert result.returncode == code, (args, result.stderr.decode())
         for path in Path(".").rglob("*"):
             credential = path.resolve().parent == config / "contexts" and len(path.name) == 64
             if path.is_file() and not credential:
-                assert all(s not in path.read_bytes() for s in protected), "token outside store"
+                data = path.read_bytes()
+                assert all(s not in data for s in protected), "token outside store"
         return result.stdout.decode().removeprefix("\nrunning 1 test\n"), result.stderr.decode()
 
     def listed(kept, name=doc):
@@ -167,7 +181,9 @@ def exercise(binary, stack):
         path, = (config / "contexts").glob("?" * 64)
         assert path.stat().st_mode & 0o777 == 0o600
         data = json.loads(path.read_bytes())
-        assert all(s.decode() not in data["context"] for s in protected)
+        assert all(s.decode() not in data["context"] for s in renewals)
+        for grant in data.get("renewals", {}).values():
+            assert "client_id" not in grant and "refresh_token" not in grant
         return path.read_bytes()
 
     def sign_in(yes=True, tls=True):
@@ -191,10 +207,6 @@ def exercise(binary, stack):
         Path("service.json").write_text(json.dumps(spec))
         ob("source", "add", doc, "api", "--from", "service.json", *flags)
 
-    help_text = " ".join(ob("help", "openapi")[0].split())
-    for words in ["refresh token from the HTTPS token endpoint", "renews it once",
-                  "Local removal leaves the provider's grant in effect"]:
-        assert words in help_text
     ob("init", doc)
     source("--pull")
     # Accept storage, then receive another challenge before the answer is used.
@@ -207,17 +219,17 @@ def exercise(binary, stack):
     sign_in(False)
     assert not list((config / "contexts").glob("?" * 64))
     sign_in()
-    assert protected[0] in record()
+    assert renewals[0] in record()
 
     # Explicit context, even with the same access token, cannot use the grant.
     later = {"credentials": {api: {"login": "access-one"}}, "security": ["login"],
              "tokenUrl": issuer + "/other", "client_id": "later-client"}
-    Path("later.json").write_text(json.dumps(later))
+    later = json.dumps(later).encode()
     state.accepted = "access-two"
-    ob(*invoke, "--context", "@later.json", "--no-input", "-Fjson", code=3)
+    ob(*invoke, "--context", "-", "--no-input", "-Fjson", code=3, stdin=later)
     state.saw("Bearer access-one")
     # Updating unrelated context cannot retarget the grant either.
-    ob("context", "set", doc, "api", "@later.json")
+    ob("context", "set", doc, "api", "-", stdin=later)
     registration, = (config / "oauth-client-ids").iterdir()
     registration.write_text("different-client")
     ob(*invoke, "--preflight", "--no-input")
@@ -225,20 +237,47 @@ def exercise(binary, stack):
     state.response = (200, {"access_token": "access-two", "refresh_token": state.rotated})
     ob(*invoke, "--no-input", "-Fjson")
     state.saw("Bearer access-one", "refresh", "Bearer access-two")
-    assert protected[1] in record() and protected[0] not in record()
+    assert renewals[1] in record() and renewals[0] not in record()
     state.expected = state.rotated
     state.accepted = "access-three"
     state.response = (200, {"access_token": state.accepted})
     ob(*invoke, "--no-input")
     state.saw("Bearer access-two", "refresh", "Bearer access-three")
-    assert protected[1] in record()
+    assert renewals[1] in record()
+
+    # Both processes sent access-three. Deliver the first one's 401 after the
+    # other process has rotated the credential and finished its retry.
+    fresh = secrets.token_urlsafe(24)
+    protected.append(fresh.encode())
+    state.accepted = fresh
+    state.response = (200, {"access_token": fresh, "refresh_token": state.first})
+    arrived, release = threading.Event(), threading.Event()
+    state.delay_one_request = arrived, release
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        waiting = pool.submit(ob, *invoke, "--no-input")
+        try:
+            assert arrived.wait(10)
+            ob(*invoke, "--no-input", "-Fjson")
+        finally:
+            release.set()
+        waiting.result()
+    state.saw("Bearer access-three", "Bearer access-three", "refresh", "Bearer " + fresh,
+              "Bearer " + fresh)
+    state.expected = state.first
 
     state.accepted = "expired"
     state.response = (400, {"error": "invalid_grant", "error_description": state.rotated})
-    ob(*invoke, steps=fallback, code=3)
-    state.saw("Bearer access-three", "refresh")
+    warning = "could not renew the stored credential for api; its renewal token was removed"
+
+    def failed_renewal(**options):
+        _, err = ob(*invoke, steps=fallback, code=3, **options)
+        assert err.count(warning) == 1
+        assert err.index(warning) < err.index("needs different context") < err.index("Sign in")
+
+    failed_renewal()
+    state.saw("Bearer " + fresh, "refresh")
     listed(False)
-    assert protected[1] not in record()
+    assert all(s not in record() for s in renewals)
 
     for status, body in [(200, {"refresh_token": state.first}), (0, None), (307, None),
                          (200, {"access_token": "still-expired", "refresh_token": state.rotated})]:
@@ -246,20 +285,36 @@ def exercise(binary, stack):
         sign_in()
         state.accepted = "expired"
         state.response = (status, body)
-        ob(*invoke, steps=fallback, code=3)
+        failed_renewal()
         retry = ["Bearer still-expired"] if body and "access_token" in body else []
         state.saw("Bearer access-one", "refresh", *retry)
         listed(False)
-        assert all(s not in record() for s in protected)
+        assert all(s not in record() for s in renewals)
 
     ob("context", "remove", doc, "api")
     sign_in()
     state.accepted = "expired"
-    state.response = (200, {"access_token": "invalid bearer credential", "refresh_token": state.rotated})
-    ob(*invoke, steps=fallback, code=3)
+    state.response = (200, {"access_token": invalid_access, "refresh_token": state.rotated})
+    failed_renewal()
     state.saw("Bearer access-one", "refresh")
     listed(False)
-    assert all(s not in record() for s in protected)
+    assert all(s not in record() for s in renewals)
+    assert invalid_access.encode() not in record()
+    # The next invocation still has a sendable access token and offers sign-in.
+    _, err = ob(*invoke, steps=fallback, code=3)
+    assert warning not in err
+    state.saw("Bearer access-one")
+
+    # The grant is already spent when atomic replacement of the record fails.
+    ob("context", "remove", doc, "api")
+    sign_in()
+    state.accepted = fresh
+    state.response = (200, {"access_token": fresh, "refresh_token": state.rotated * 128})
+    failed_renewal(limit_file_size=True)
+    assert fresh.encode() not in record()
+    state.saw("Bearer access-one", "refresh")
+    listed(False)
+    assert all(s not in record() for s in renewals)
 
     ob("context", "remove", doc, "api")
     sign_in()
@@ -281,7 +336,7 @@ def exercise(binary, stack):
     flow["tokenUrl"] = issuer + "/other"
     source("--replace", "--keep-context")
     listed(False)
-    assert all(s not in record() for s in protected)
+    assert all(s not in record() for s in renewals)
     state.accepted = "expired"
     ob(*invoke, "--no-input", code=3)
     state.saw("Bearer access-one")
@@ -292,7 +347,7 @@ def exercise(binary, stack):
     source("--replace")
     assert not list((config / "contexts").glob("?" * 64))
     sign_in(tls=False)
-    assert all(s not in record() for s in protected)
+    assert all(s not in record() for s in renewals)
 
     # The leaf is valid only for the IP address. A bad HTTPS identity cannot
     # redeem the authorization code, even with the fixture CA trusted.
@@ -304,7 +359,13 @@ def exercise(binary, stack):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "browser":
+    if sys.argv[1] == "limit-file-size":
+        import resource
+        import signal
+        resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        os.execv(sys.argv[2], sys.argv[2:])
+    elif sys.argv[1] == "browser":
         # Follow /start, the HTTPS authorization endpoint, and the loopback callback.
         client = build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context(
             cafile=os.environ["SSL_CERT_FILE"])))

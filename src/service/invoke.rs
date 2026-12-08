@@ -871,10 +871,17 @@ async fn execute(
                 let carrier = call.provider.carrier(&error);
                 let mut challenge = error.context_required().filter(|_| carrier.is_none());
                 if let Some((retry, original)) = held.renewed.take()
-                    && (challenge.is_some() || error.code() == "ERR_REFUSED")
+                    && retry_refused(
+                        error.code(),
+                        challenge.is_some(),
+                        &explanation,
+                        &retry.place,
+                    )
                     && let Some(key) = &call.lookup_key
                 {
-                    store::Store::configured()?.discard(key, &retry)?;
+                    if store::Store::configured()?.discard(key, &retry)? {
+                        call.warn_renewal_removed();
+                    }
                     held.withhold(std::slice::from_ref(&retry.place))?;
                     // The kind may refuse the new credential before it can send it.
                     // The earlier service rejection still supplies the sign-in offer.
@@ -1341,6 +1348,16 @@ struct SaveContext {
     open: Vec<String>,
     choice: Option<Context>,
     sign_ins: store::SignIns,
+}
+
+fn retry_refused(code: &str, challenge: bool, why: &kinds::Explanation, place: &str) -> bool {
+    code == "ERR_REFUSED"
+        || challenge
+            && why.request_rejected
+            && why
+                .rejected
+                .as_ref()
+                .is_some_and(|r| r.held.iter().any(|p| p == place))
 }
 
 impl SaveContext {
@@ -2152,17 +2169,62 @@ impl Call<'_> {
         }
         self.renewal_places.borrow_mut().clear();
         let store = store::Store::configured()?;
-        let Some(retry) = store.renew(key, &eligible, sent, original).await? else {
-            return Ok(None);
+        let answer = async |place: &str, access: &str| {
+            use openbindings_invocation::BindingInvoker;
+            let supplied = context::renewed(sent, place, access)?;
+            let (answer, _) = prompt::held(
+                challenge,
+                Some(&supplied),
+                self.binding.document(),
+                self.provider.choices(),
+                std::iter::empty(),
+            )?;
+            let next = answer.value;
+            if next.value().value().at(place).and_then(|v| v.as_str()) != Some(access)
+                || !self.provider.preflight_sends_nothing()
+            {
+                return None;
+            }
+            // The schema permits strings the kind can still refuse to send.
+            let invoker = self.provider.invoker()?;
+            let mut request =
+                BindingRequest::new(self.binding.document().clone(), self.binding.key());
+            request.context = Some(next.clone());
+            invoker
+                .handle_preflight(request, CancellationToken::new())
+                .await
+                .ok()?
+                .is_none()
+                .then_some(next)
         };
-        let replace = |ctx: &Context| context::renewed(ctx, &retry.place, &retry.access);
-        let Some((next, values)) = replace(sent).zip(held.values.as_ref().and_then(replace)) else {
-            store.discard(key, &retry)?;
+        let (retry, next) = match store.renew(key, &eligible, sent, original, answer).await? {
+            store::RenewalOutcome::Retry(retry, next) => (retry, next),
+            store::RenewalOutcome::Unavailable => return Ok(None),
+            store::RenewalOutcome::Removed => {
+                self.warn_renewal_removed();
+                return Ok(None);
+            }
+        };
+        let Some(values) = held
+            .values
+            .as_ref()
+            .and_then(|ctx| context::renewed(ctx, &retry.place, &retry.access))
+        else {
+            if store.discard(key, &retry)? {
+                self.warn_renewal_removed();
+            }
             return Ok(None);
         };
         held.values = Some(values);
         held.renewed = Some((retry, challenge.clone()));
         Ok(Some(next))
+    }
+
+    fn warn_renewal_removed(&self) {
+        self.warnings.warn(format!(
+            "could not renew the stored credential for {}; its renewal token was removed",
+            text::visible(self.binding.source_key())
+        ));
     }
 
     /// Acquire what the challenge asks for: from what the call holds,
@@ -2283,15 +2345,22 @@ impl Call<'_> {
             answer
                 .sign_ins
                 .retain(|at, _| rest.value().value().at(at).is_some());
-            let with = if answer.sign_ins.values().any(Option::is_some) {
+            let (destination, limit) = store.destination_and_limit(&key)?;
+            let with = if store.offer_renewal(
+                &key,
+                &rest,
+                &answer.open,
+                choice.as_ref().map(|c| (self.operation.as_str(), c)),
+                &mut answer.sign_ins,
+                limit,
+            )? {
                 " with a renewal token"
             } else {
                 ""
             };
             let question = format!(
-                "Store this{with} for {} in {}{when}? [Y/n] ",
-                text::visible(&key.source),
-                store.destination(&key)?
+                "Store this{with} for {} in {destination}{when}? [Y/n] ",
+                text::visible(&key.source)
             );
             let store_answer = {
                 let _asking = self.deadline.hold();
@@ -3046,6 +3115,21 @@ fn listed_input(opts: &Options<'_>, op: &Operation, details: Vec<String>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retry_challenge_discards_only_a_rejected_credential() {
+        let mut why = kinds::Explanation::default();
+        let discard = |why: &kinds::Explanation| retry_refused("CONTEXT_REQUIRED", true, why, "/a");
+        assert!(!discard(&why));
+        why.request_rejected = true;
+        why.rejected = Some(Rejected {
+            said: String::new(),
+            held: vec!["/b".into()],
+        });
+        assert!(!discard(&why));
+        why.rejected.as_mut().unwrap().held.push("/a".into());
+        assert!(discard(&why));
+    }
 
     #[test]
     fn a_store_lock_deadline_after_dispatch_does_not_suggest_retrying() {

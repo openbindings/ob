@@ -10,6 +10,7 @@ mod input;
 mod invoke;
 pub(crate) use invoke::{ContextNeed, confirm_call, has_deadline, refresh_preflight};
 mod oauth;
+use oauth::Renewal;
 pub(crate) mod prompt;
 mod references;
 pub(crate) mod store;

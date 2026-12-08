@@ -415,7 +415,7 @@ Remove the context object stored for one source of a document, with the
 choices stored for its operations. To change a member, store the whole
 object again with ob context set. A stored record is removed whatever the
 document now holds, so a record ob context list marks stale is removed the
-same way.
+same way. Removing the record also deletes any renewal token kept with it.
 
 When nothing is stored, ob reads the document. For a source it has, the
 record is already absent: ob says so and exits 0, so a script that removes
