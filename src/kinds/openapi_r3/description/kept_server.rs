@@ -25,29 +25,7 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
         if let Some(note) = removed_server(context, targets, before.as_ref(), after) {
             warnings.push(note);
         }
-        let kept_origin = |servers: &Servers| {
-            let server = context.get("server")?;
-            let url = if let Some(base) = server.get("baseUrl") {
-                reqwest::Url::parse(base.as_str()?).ok()?
-            } else {
-                let mut rest = server.get("url")?.as_str()?;
-                let mut expanded = String::new();
-                while let Some((literal, tail)) = rest.split_once('{') {
-                    let (name, tail) = tail.split_once('}')?;
-                    expanded.push_str(literal);
-                    expanded.push_str(server.get("variables")?.get(name)?.as_str()?);
-                    rest = tail;
-                }
-                expanded.push_str(rest);
-                reqwest::Url::options()
-                    .base_url(servers.1.as_ref())
-                    .parse(&expanded)
-                    .ok()?
-            };
-            Some(url.origin().ascii_serialization())
-        };
-        let old_origin = before.as_ref().and_then(kept_origin);
-        let new_origin = kept_origin(after);
+        let kept = context.get("server").and_then(kept_url);
         for member in context
             .get("credentials")
             .and_then(JsonRef::members)
@@ -64,7 +42,12 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
             }) {
                 continue;
             }
-            if new_origin.as_deref() == Some(origin) {
+            let kept_matches = |servers: &Servers| {
+                kept.as_ref().is_some_and(|url| {
+                    matches_origin(url, None, servers.1.as_ref(), origin) == Some(true)
+                })
+            };
+            if kept_matches(after) {
                 continue;
             }
             let offers = |(description, base): &Servers| {
@@ -74,7 +57,7 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
             };
             if let Some(Offer::Others(choices)) = offers(after)
                 && !choices.is_empty()
-                && (old_origin.as_deref() == Some(origin)
+                && (before.as_ref().is_some_and(kept_matches)
                     || matches!(before.as_ref().and_then(offers), Some(Offer::Matches)))
             {
                 warnings.push(format!("the kept credentials name the origin {origin}, but the new description offers {}", choices.into_iter().collect::<Vec<_>>().join(" or ")));
@@ -85,6 +68,30 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
 }
 
 type Servers = (OpenApi, Option<reqwest::Url>);
+
+/// Fill supplied variables once. A variable left in the path does not
+/// prevent an absolute authority from identifying the credential origin.
+fn kept_url(server: JsonRef<'_>) -> Option<String> {
+    if let Some(base) = server.get("baseUrl") {
+        return Some(reqwest::Url::parse(base.as_str()?).ok()?.to_string());
+    }
+    let mut rest = server.get("url")?.as_str()?;
+    let mut expanded = String::new();
+    while let Some((literal, tail)) = rest.split_once('{') {
+        let (name, after) = tail.split_once('}')?;
+        expanded.push_str(literal);
+        if let Some(value) = server.get("variables").and_then(|vars| vars.get(name)) {
+            expanded.push_str(value.as_str()?);
+        } else {
+            expanded.push('{');
+            expanded.push_str(name);
+            expanded.push('}');
+        }
+        rest = after;
+    }
+    expanded.push_str(rest);
+    Some(expanded)
+}
 
 fn removed_server(
     context: JsonRef<'_>,

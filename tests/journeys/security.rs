@@ -1466,6 +1466,7 @@ fn replacement_names_kept_credential_origins_and_only_stored_member_names() {
     for server in [
         json!({"baseUrl":format!("{stage}/v1")}),
         json!({"url":"https://{env}.example/v1","variables":{"env":"staging"}}),
+        json!({"url":"https://{env}.example/{version}","variables":{"env":"staging"}}),
     ] {
         j.file(
             "ctx.json",
