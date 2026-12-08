@@ -50,8 +50,6 @@ fluent-uri = "0.4.1"
 
 sha2 = "0.10.9"
 shlex = "2.0.1"
-unicode-segmentation = "1.13.3"
-unicode-width = "0.2.3"
 
 base64 = "0.22"
 getrandom = "0.4"

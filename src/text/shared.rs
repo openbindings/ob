@@ -1,10 +1,6 @@
 //! Text used in reports by both the CLI and its kind providers.
 use std::{borrow::Cow, fmt::Write};
 
-#[path = "../network/member_name.rs"]
-mod member_name;
-pub use member_name::member_without_userinfo;
-
 /// The help topic that gives ob's document admission limits.
 pub const DOCUMENT_LIMIT_HINT: &str = "ob help documents gives the limits";
 
@@ -208,4 +204,48 @@ pub fn grouped(n: usize) -> String {
 pub fn is_url(argument: &str) -> bool {
     let lower = argument.get(..8).unwrap_or(argument).to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+/// A public label for a member name containing URL userinfo.
+pub fn member_without_userinfo(name: &str) -> Option<String> {
+    if !name.contains('@') {
+        return None;
+    }
+    let name = name.trim();
+    let relative = name.starts_with("//");
+    let url = if relative {
+        url::Url::parse(&format!("https:{name}"))
+    } else {
+        url::Url::parse(name)
+    };
+    if let Ok(url) = url
+        && (!url.username().is_empty() || url.password().is_some())
+    {
+        let origin = url.origin();
+        return Some(if relative {
+            format!(
+                "//{}",
+                &url[url::Position::BeforeHost..url::Position::AfterPort]
+            )
+        } else if origin.is_tuple() {
+            origin.ascii_serialization()
+        } else {
+            format!(
+                "{}://{}",
+                url.scheme(),
+                &url[url::Position::BeforeHost..url::Position::AfterPort]
+            )
+        });
+    }
+    // A name can contain a URL with userinfo even when it is not itself a URL.
+    let authority_has_userinfo = |rest: &str| {
+        rest.split(['/', '?', '#'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    };
+    (name.strip_prefix("//").is_some_and(authority_has_userinfo)
+        || name
+            .match_indices("://")
+            .any(|(at, separator)| authority_has_userinfo(&name[at + separator.len()..])))
+    .then(|| "<URL>".into())
 }
