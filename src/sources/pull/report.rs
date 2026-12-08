@@ -595,7 +595,7 @@ fn rename_hint(
     )
 }
 
-fn stored_prefix<'a>(doc: &'a Document, key: &str) -> Option<&'a str> {
+pub(super) fn stored_prefix<'a>(doc: &'a Document, key: &str) -> Option<&'a str> {
     doc.value()
         .get("sources")?
         .get(key)?

@@ -97,6 +97,31 @@ impl Additions {
             }
         }
         if let Some(key) = selected.iter().find(|k| !after && !found.contains(**k)) {
+            // A prefix names additions. The puller still recognizes an existing
+            // binding under its old key, so there is no prefixed addition yet.
+            if let [source] = many(m, "key").as_slice()
+                && let Some(prefix) =
+                    arg(m, "prefix").or_else(|| report::stored_prefix(full, source))
+                && let Some(old) = key.strip_prefix(prefix).filter(|old| found.contains(*old))
+                && binding_operations(full, source).any(|(binding, operation)| {
+                    binding == old && old == format!("{operation}.{source}")
+                })
+            {
+                let mut options = String::new();
+                if arg(m, "prefix").is_some() {
+                    options.push_str(&format!(" --prefix {}", text::shell(prefix)));
+                }
+                for name in many(m, "add") {
+                    options.push_str(&format!(" --add {}", text::shell(name)));
+                }
+                let command = SourceCommands::new(one(m, "obi"), source).pull(&options);
+                return Err(unnamed(format!(
+                    "source {source} already holds bindings/{old} under its unprefixed key"
+                ))
+                .hint(format!(
+                    "to add bindings/{key}, remove bindings/{old} in your editor and run {command}"
+                )));
+            }
             let rows: Vec<_> = report
                 .added()
                 .map(|a| (word(a.binding()), word(a.operation())))

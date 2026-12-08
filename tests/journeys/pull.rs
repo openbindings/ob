@@ -797,6 +797,26 @@ fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
                 0,
             );
         }
+        let before = j.obi();
+        j.run(
+            &[
+                "source",
+                "pull",
+                DOC,
+                "orders",
+                "--prefix",
+                "orders.",
+                "--add",
+                "orders.getItem.orders",
+            ],
+            2,
+        )
+        .says(&[
+            "already holds bindings/getItem.orders",
+            "remove bindings/getItem.orders",
+            &format!("ob source pull {DOC} orders --prefix orders. --add orders.getItem.orders"),
+        ]);
+        assert_eq!(j.obi(), before);
         j.run(&["source", "pull", DOC, "orders", "--prefix", "orders."], 0);
         if twin {
             let mut doc = j.obi();
