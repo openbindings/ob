@@ -316,10 +316,6 @@ fn fetch(url: &str, policy: &'static Retrieval, sign_in: impl FnOnce() -> String
             network::Reason::Gated { status, place } => {
                 obi::gated_with_hint(place, *status, sign_in()).into()
             }
-            network::Reason::Other(obi::Unread::NotFound) => {
-                Error::from(obi::Problem::from(failure))
-                    .hint("check the URL, or give a file with --from FILE --location URL")
-            }
             _ => Error::from(obi::Problem::from(failure)),
         })?;
     Ok(Bytes {

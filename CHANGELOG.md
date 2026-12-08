@@ -16,6 +16,10 @@ and is not kept.
 
 ### Added
 
+- Source add suggests ob init when its destination document is missing.
+
+- Description reads offer a file or a next step for an unreachable service, a deadline and unsuccessful statuses. A 429 or 5xx shows the masked, bounded Retry-After value when present.
+
 - Without --binding, invoke selects the only callable binding and explains why the others were passed over.
 
 - When an omitted Operation Object refers to another file, pull suggests a publisher’s bundled copy once per source and gives the command to add it.
@@ -796,6 +800,10 @@ and is not kept.
 ## 0.1.0 — 2026-04-15
 
 ### Added
+
+- Source add suggests ob init when its destination document is missing.
+
+- Description reads offer a file or a next step for an unreachable service, a deadline and unsuccessful statuses. A 429 or 5xx shows the masked, bounded Retry-After value when present.
 
 - Without --binding, invoke selects the only callable binding and explains why the others were passed over.
 

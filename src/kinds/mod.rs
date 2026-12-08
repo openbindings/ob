@@ -44,7 +44,7 @@ mod invoke;
 mod openapi_r3;
 mod provider;
 
-pub use diagnosed::{CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Shown, credential_parts};
+pub use diagnosed::{CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Shown, credential_parts, forms as mask_forms};
 
 pub use exchange::{
     Bound, CONNECT_FAILED, Carried, Dispatches, Exchange, Hop, MaskedRequest, Response,

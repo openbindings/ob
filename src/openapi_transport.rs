@@ -325,7 +325,7 @@ fn sent(request: &PreparedRequest, declared: &[String]) -> Vec<String> {
         let value = String::from_utf8_lossy(header.value());
         if header.name().eq_ignore_ascii_case("cookie") {
             for pair in value.split(';') {
-                sent_value(&mut values, paired(pair.trim()));
+                crate::network::sent_pair(&mut values, pair.trim());
             }
         } else if declared
             .iter()
@@ -334,29 +334,9 @@ fn sent(request: &PreparedRequest, declared: &[String]) -> Vec<String> {
             values.push(value.into_owned());
         }
     }
-    if let Some((_, query)) = request.target().split_once('?') {
-        let query = query.split_once('#').map_or(query, |(query, _)| query);
-        for pair in query.split('&') {
-            sent_value(&mut values, paired(pair));
-        }
-    }
+    crate::network::query_values(request.target(), &mut values);
     values.retain(|value| !value.is_empty());
     values
-}
-
-/// The value of a `name=value` pair, or the whole of one with no `=`.
-fn paired(pair: &str) -> &str {
-    pair.split_once('=').map_or(pair, |(_, value)| value)
-}
-
-/// A value as a request sent it, and decoded too where it was
-/// percent-encoded: a response may repeat either.
-fn sent_value(values: &mut Vec<String>, value: &str) {
-    let decoded = percent_encoding::percent_decode_str(value).decode_utf8_lossy();
-    if decoded != value {
-        values.push(decoded.into_owned());
-    }
-    values.push(value.to_owned());
 }
 
 fn unsent(failure: String, cancellation: &Cancellation) -> Outcome {

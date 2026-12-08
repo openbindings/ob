@@ -231,6 +231,7 @@ fn media_type(headers: &[Header]) -> String {
 pub(crate) struct Failure {
     pub(crate) reason: Reason,
     pub(crate) message: String,
+    hint: Option<String>,
     purpose: Purpose,
     /// The HTTP status of the response it came to, when there was one.
     status: Option<u16>,
@@ -255,6 +256,7 @@ impl Failure {
             message,
             purpose,
             status: None,
+            hint: None,
         }
     }
     fn other(purpose: Purpose, why: Unread, message: String) -> Self {
@@ -267,6 +269,21 @@ impl Failure {
             ..self
         }
     }
+    fn description_hint(&self, url: &str) -> Option<String> {
+        const FILE: &str = "give a file with --from FILE --location URL";
+        let step = match (&self.reason, self.status) {
+            (Reason::Other(Unread::Unreachable), _) => {
+                let url = url::Url::parse(url).ok()?;
+                format!("check that the service at {}:{} is running", url.host_str()?, url.port_or_known_default()?)
+            }
+            (Reason::Other(Unread::HttpStatus), Some(429 | 500..=599)) => "the server reported an error; try again later".into(),
+            (Reason::TimedOut, _) => "try again later".into(),
+            (Reason::Other(Unread::NotFound), _) | (Reason::Other(Unread::HttpStatus), Some(400..=499)) => "check the URL".into(),
+            _ => return None,
+        };
+        Some(format!("{step}, or {FILE}"))
+    }
+
     fn timed_out(purpose: Purpose, place: &str, limit: Duration) -> Self {
         Self::new(purpose, Reason::TimedOut, unanswered(place, limit))
     }
@@ -308,6 +325,7 @@ impl From<Failure> for obi::Problem {
             Reason::TimedOut => obi::unread(Unread::Deadline, failure.status, failure.message),
             Reason::Other(why) => obi::unread(why, failure.status, failure.message),
         };
+        problem.hints.extend(failure.hint);
         if let Purpose::Description(policy) = failure.purpose
             && failure.status == Some(406)
         {
@@ -637,7 +655,12 @@ where
                 ..Failure::timed_out(purpose, &hops.place(), limit)
             })
         }
-    }
+    }.map_err(|mut failure| {
+        if matches!(purpose, Purpose::Description(_)) {
+            failure.hint = failure.description_hint(&hops.borrow().last);
+        }
+        failure
+    })
 }
 
 async fn direct<B, F>(
@@ -653,6 +676,7 @@ where
 {
     let checked = checked_url(uri).map_err(|f| Failure { purpose, ..f })?;
     // A fragment never travels in a request.
+    let mut prior = Vec::new();
     let mut current = checked.strip_fragment().to_owned().into_string();
     loop {
         let target = wire(&current, purpose)?;
@@ -672,10 +696,21 @@ where
             hops.redirects += 1;
             hops.last.clone_from(&next);
             hops.status = None;
+            if matches!(purpose, Purpose::Description(_)) {
+                prior.push(current);
+            }
             current = next;
             continue;
         }
-        check_status(&hops.borrow(), purpose, status).map_err(|f| f.answered(status))?;
+        check_status(&hops.borrow(), purpose, status).map_err(|mut failure| {
+            if matches!(purpose, Purpose::Description(_)) && matches!(status, 429 | 500..=599)
+                && let Some(header) = response.headers.iter().find(|h| h.name.eq_ignore_ascii_case("retry-after"))
+                && let Some(value) = retry_after(&header.value, prior.iter().chain([&current]))
+            {
+                failure.message.push_str(&format!(", Retry-After: {}", text::visible(&value.line())));
+            }
+            failure.answered(status)
+        })?;
         let length = response
             .headers
             .iter()
@@ -788,6 +823,43 @@ fn follow(
         )));
     }
     Ok(target.as_str().to_owned())
+}
+
+/// Mask a description request's query and proxy credentials on every hop.
+fn retry_after<'a>(value: &[u8], urls: impl Iterator<Item = &'a String>) -> Option<crate::kinds::Shown> {
+    use crate::kinds::{credential_parts, mask_forms, Shown, FIELD_SHOWN};
+    let mut values = Vec::new();
+    for url in urls {
+        query_values(url, &mut values);
+        if let Ok(Route::Proxy(endpoint)) = proxy::route(url)
+            && let Some(auth) = endpoint.auth.and_then(|a| a.to_str().ok().map(str::to_owned))
+        {
+            values.extend(credential_parts(&auth).into_iter().map(|v| v.into_owned()));
+        }
+    }
+    let forms: Vec<_> = values.iter().flat_map(|s| mask_forms(s)).collect();
+    Shown::of(value, &forms, FIELD_SHOWN)
+}
+
+pub(crate) fn query_values(target: &str, values: &mut Vec<String>) {
+    if let Some((_, query)) = target.split_once('?') {
+        let query = query.split_once('#').map_or(query, |(query, _)| query);
+        for pair in query.split('&') {
+            sent_pair(values, pair);
+        }
+    }
+}
+
+/// Keep a sent query or cookie value in its wire and decoded forms.
+pub(crate) fn sent_pair(values: &mut Vec<String>, pair: &str) {
+    let value = pair.split_once('=').map_or(pair, |(_, value)| value);
+    if !value.is_empty() {
+        let decoded = percent_encoding::percent_decode_str(value).decode_utf8_lossy();
+        if decoded != value {
+            values.push(decoded.into_owned());
+        }
+        values.push(value.to_owned());
+    }
 }
 
 fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failure> {
@@ -1403,6 +1475,19 @@ mod tests {
             error.message,
             "cannot read http://test/slow.json (after a redirect to http://test/slower.json): it did not answer within 20 milliseconds"
         );
+    }
+
+    #[test]
+    fn description_recovery_uses_the_deadline_and_the_services_default_port() {
+        let purpose = Purpose::Description(description_policy());
+        for (url, want) in [("http://test/d", "test:80"), ("https://[::1]/d", "[::1]:443")] {
+            let refused = Failure::other(purpose, Unread::Unreachable, String::new());
+            assert_eq!(refused.description_hint(url).unwrap(), format!("check that the service at {want} is running, or give a file with --from FILE --location URL"));
+        }
+        let timeout = runtime().block_on(timed("https://test/slow", purpose, Duration::from_millis(5), |_, _| {
+            std::future::pending::<Result<HttpResponse<Stalled>, RequestError>>()
+        })).unwrap_err();
+        assert_eq!(obi::Problem::from(timeout).hints, ["try again later, or give a file with --from FILE --location URL"]);
     }
 
     #[test]

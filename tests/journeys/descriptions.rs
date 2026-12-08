@@ -23,6 +23,42 @@ fn an_omitted_operation_ref_gives_the_publishers_bundle_hint_once() {
 }
 
 #[test]
+fn a_missing_document_names_init_only_for_source_add() {
+    let j = Journey::new("start a document before adding a source",0);
+    let missing = "new doc.obi";
+    let add = j.run(&["source","add",missing,"api","--from","source.json"],2);
+    add.says(&["ERR_DOCUMENT_UNREADABLE", "hint: ob init 'new doc.obi' starts one; then run this command again"]);
+    assert!(!j.path(missing).exists());
+    assert!(!j.run(&["invoke",missing,"read"],2).err.contains("ob init"));
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback for failed description retrievals"]
+fn failed_description_reads_offer_the_next_step() {
+    let mut j = Journey::new("recover from description retrieval failures",1);
+    let secret = "private-signed-ticket";
+    j.protect(&[secret]);
+    let host = &j.servers[0];
+    let url = format!("{}/desc?ticket={secret}",host.url);
+    let args = |url: &str| j.run(&["source","add",DOC,"api","--from",url],2);
+    for status in [410, 429, 500, 503] {
+        host.expect(description_request(&format!("/desc?ticket={secret}")),Reply::new(status,"").field("Retry-After",format!("120 {secret} {}", "a".repeat(70))));
+        let error = args(&url);
+        if status == 410 {
+            error.says(&["check the URL, or give a file with --from FILE --location URL"]);
+            assert!(!error.err.contains("Retry-After"));
+        } else {
+            let shown = format!("answered HTTP {status}, Retry-After: 120 <masked> {}...", "a".repeat(64 - 5 - secret.len()));
+            error.says(&[&shown, "the server reported an error; try again later, or give a file with --from FILE --location URL"]);
+        }
+    }
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    args(&format!("http://{unused}/desc")).says(&[&format!("check that the service at {unused} is running, or give a file with --from FILE --location URL")]);
+    j.finish();
+}
+
+#[test]
 fn replacement_check_and_text_dry_runs() {
     let j = Journey::new("check description drift and preview source edits", 0);
     let mut spec = api(
