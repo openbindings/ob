@@ -773,6 +773,10 @@ fn a_contested_schema_names_the_source_that_can_apply_it() {
     assert!(!check.err.contains("contested"), "{}", check.err);
     assert!(!check.err.contains("--apply=schemas/Zone"), "{}", check.err);
 
+    let refused = j.run(&[&pull[..], &["--apply=schemas/Zone"]].concat(), 0);
+    refused.says(&["schemas/Zone was left as it is because the proposals from carrier and nws are outside what the document binds"]);
+    assert_eq!(j.obi(), outside);
+
     j.file(DOC, doc.to_string());
     for (flags, status) in [
         (&["nws", "carrier", "--check"][..], 1),

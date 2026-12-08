@@ -1668,6 +1668,20 @@ fn contention_refuses_both_writes_but_keeps_other_proposals() {
     }
     s.cmd(&["pull", "doc", "b", "--apply=schemas/Item"]).code(0);
     assert_eq!(s.doc()["schemas"]["Item"], false);
+
+    let mut outside = doc;
+    outside.as_object_mut().unwrap().remove("bindings");
+    for source in ["a", "b"] {
+        outside["sources"][source]["data"]["result"]["report"]["existing"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+    }
+    s.put("doc", &outside.to_string());
+    let result = s.cmd(&["pull", "doc", "--apply=schemas/Item"]).code(0);
+    assert!(result.stderr.contains("schemas/Item was left as it is because the proposals from a and b are outside what the document binds"), "{}",result.stderr);
+    assert!(!result.stderr.contains("is contested"));
+    assert_eq!(s.doc(), outside);
 }
 #[test]
 fn later_failure_cannot_publish_earlier_additions() {
@@ -5152,6 +5166,18 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
         "{}",
         r.stderr
     );
+    three["sources"]["c"]["data"]["result"]["report"]["existing"][1] =
+        json!({"binding":"bc","status":"current"});
+    s.put("doc", &three.to_string());
+    let r = s.cmd(&["pull", "doc", "--apply=schemas/Item"]).code(0);
+    assert!(
+        r.stderr
+            .contains("schemas/Item is contested by a, b; pull a or b with --apply=schemas/Item"),
+        "{}",
+        r.stderr
+    );
+    assert!(!r.stderr.contains("pull doc c --keep=schemas/Item"));
+    assert_eq!(s.doc(), three);
     // Two proposals of one source leave no source to choose.
     let mut own = doc.clone();
     own["sources"].as_object_mut().unwrap().remove("b");
@@ -5641,6 +5667,12 @@ fn the_contested_hint_names_the_operations_to_split() {
     apart["bindings"]["lb"]["operation"] = json!("listB");
     let stderr = said(&apart, &["--check"], 1);
     assert!(stderr.contains(&hint("schemas/Order", "")), "{stderr}");
+    apart["bindings"]["lb"]["operation"] = json!("getUser");
+    let stderr = said(&apart, &["--check"], 1);
+    assert!(
+        !stderr.contains("is contested") && !stderr.contains("to settle"),
+        "{stderr}"
+    );
     // More than two sources, and more than one schema, in one hint.
     doc["sources"]["c"] = source(&["Order", "Item"], "null", &["ic"], &[]);
     doc["sources"]["a"]["data"]["result"]["report"]["existing"]

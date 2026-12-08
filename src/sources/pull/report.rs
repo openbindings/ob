@@ -114,6 +114,28 @@ pub(super) fn render(
     let mut notes = Notes::default();
     let mut sources = Vec::new();
     let mut totals = Totals::default();
+    for label in many(m, "apply")
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<BTreeSet<_>>()
+    {
+        let writers: Vec<_> = rows
+            .iter()
+            .filter_map(|r| {
+                let proposal = r
+                    .pulled
+                    .as_ref()?
+                    .proposals
+                    .iter()
+                    .find(|p| p.label == label)?;
+                Some((&r.key, proposal.outside_conflict))
+            })
+            .collect();
+        if writers.len() > 1 && writers.iter().all(|(_, outside)| *outside) {
+            let names: Vec<_> = writers.into_iter().map(|(key, _)| key).collect();
+            notes.warn(format!("{label} was left as it is because the proposals from {} are outside what the document binds", text::series(&names, "and")));
+        }
+    }
     let mut contests = contests(rows);
     let mut steps = Steps {
         contested: Contested::find(rows, &contests, doc),
