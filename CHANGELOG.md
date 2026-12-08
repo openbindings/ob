@@ -24,7 +24,7 @@ and is not kept.
 
 - When a replacement removes stored context, the removal and keep hint precede a count of the affected bindings. JSON lists each binding and its command.
 
-- Source add takes a stored source’s kind and data from `--from FILE#/sources/KEY`. Merge help and source-conflict hints give this command.
+- Source add takes a stored source's kind and data from `--from FILE#/sources/KEY`. Merge help and source-conflict hints give this command.
 
 - When terminal input ends at a question, ob names the options that supply its answer.
 

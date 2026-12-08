@@ -1178,14 +1178,14 @@ impl Merge<'_> {
     /// is quoted for the shell, and a document read from standard input,
     /// which cannot be read again, is its placeholder.
     fn take_source(&self, key: &str) -> String {
-        let file = if self.from.argument == "-" || obi::is_url(&self.from.argument) {
-            self.from.placeholder
+        let (file, save) = if self.from.argument == "-" || obi::is_url(&self.from.argument) {
+            ("<file>", "save the donor to a file, ")
         } else {
-            &self.from.argument
+            (self.from.argument.as_str(), "")
         };
         let selector = text::document_argument(&format!("{file}#/sources/{key}")).into_owned();
         format!(
-            "to take {}'s source {}, replace yours with it, then merge again:\n    ob source add {} {} --from {selector} --replace",
+            "to take {}'s source {}, {save}replace yours with it, then merge again:\n    ob source add {} {} --from {selector} --replace",
             text::visible(&self.from.name),
             text::visible(key),
             validate::operand(&self.ours.argument, self.ours.placeholder),

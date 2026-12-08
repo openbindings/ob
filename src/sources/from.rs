@@ -69,21 +69,23 @@ fn copied(m: &ArgMatches, from: &str) -> Result<Option<Source>> {
     if obi::is_url(from) || path.is_empty() || path == "-" || std::path::Path::new(from).is_file() {
         return Ok(None);
     }
-    let decoded = percent_encoding::percent_decode_str(fragment).decode_utf8();
-    let Ok(decoded) = decoded else {
-        return Ok(None);
-    };
+    let invalid = || Error::usage("--from takes a source selector of the form FILE#/sources/KEY");
+    let decoded = percent_encoding::percent_decode_str(fragment)
+        .decode_utf8()
+        .unwrap_or_default();
     let Some(pointer) = decoded.strip_prefix("/sources/") else {
-        return Ok(None);
+        return if std::path::Path::new(path).is_file() {
+            Err(invalid())
+        } else {
+            Ok(None)
+        };
     };
     if pointer.is_empty()
         || pointer.contains('/')
         || fluent_uri::UriRef::parse(format!("#{fragment}")).is_err()
         || decoded.parse::<openbindings::Pointer>().is_err()
     {
-        return Err(Error::usage(
-            "--from takes a source selector of the form FILE#/sources/KEY",
-        ));
+        return Err(invalid());
     }
     if arg(m, "location").is_some() {
         return Err(Error::usage(

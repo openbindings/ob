@@ -88,8 +88,9 @@ const PAGE_SOURCE_ADD: &str = r####"Add a source, as its kind describes it
 Usage: ob source add [options] <obi> <key>
 
 Add a source under <key>. The kind checks the entry before ob writes it.
-Use --from FILE#/sources/KEY to copy a source's kind and data from an OBI.
-Stored context belongs to each document. --replace can replace an existing key.
+Use --from FILE#/sources/KEY to copy another OBI's source.
+Its stored context stays with that OBI.
+ob source pull then brings in what the source offers.
 
 Use --from when a built-in kind can read the description. For example,
 the built-in OpenAPI kinds recognise 3.0 and 3.1 descriptions in JSON or

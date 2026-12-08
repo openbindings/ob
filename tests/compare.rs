@@ -1610,7 +1610,8 @@ fn a_source_clash_hints_the_route_that_takes_from_s_source() {
     }
     let piped = f.stdin(&["merge", "a", "-"], &b.to_string(), 3);
     assert!(
-        stderr(&piped).contains("--from '<from>#/sources/api'"),
+        stderr(&piped).contains("save the donor to a file")
+            && stderr(&piped).contains("--from '<file>#/sources/api'"),
         "{}",
         stderr(&piped)
     );

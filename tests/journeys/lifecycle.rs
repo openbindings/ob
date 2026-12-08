@@ -714,6 +714,11 @@ fn copy_a_source_from_another_document() {
     let args = ["source", "add", copy, "provider", "--from"];
     j.run(&[args.as_slice(), &[DOC]].concat(), 2)
         .says(&["--from FILE#/sources/KEY"]);
+    j.run(
+        &[args.as_slice(), &[&format!("{DOC}#sources/rates")]].concat(),
+        2,
+    )
+    .says(&["FILE#/sources/KEY"]);
     let selector = format!("{DOC}#/sources/%72ates");
     j.run(&[args.as_slice(), &[&selector, "--pull"]].concat(), 0);
     let doc: Value = serde_json::from_slice(&std::fs::read(j.path(copy)).unwrap()).unwrap();
@@ -723,6 +728,21 @@ fn copy_a_source_from_another_document() {
     );
     j.run(&["invoke", copy, "rates", "--preflight", "--no-input"], 3)
         .says(&["CONTEXT_REQUIRED"]);
+    let mut remote = doc;
+    remote["sources"]["provider"]["data"]["document"]["info"]["version"] = json!("2");
+    j.servers[0].expect(
+        Wire::new(
+            "GET",
+            "/donor",
+            "application/vnd.openbindings+json, application/json",
+        ),
+        json_reply(&remote),
+    );
+    j.run(&["merge", copy, &format!("{origin}/donor")], 3)
+        .says(&[
+            "save the donor to a file",
+            "--from '<file>#/sources/provider' --replace",
+        ]);
     let mut donor = j.obi();
     donor["sources"]["rates"]["data"]["document"]["info"]["version"] = json!("2");
     j.file(DOC, donor.to_string());
