@@ -153,17 +153,29 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             args.push("--preflight");
         }
         let cancelled = j.terminal(&args, &[("key (not echoed):", "<Ctrl-C>")], 130);
-        let (_, details) = cancelled
-            .err
-            .split_once("error: cancelled; nothing was sent")
-            .unwrap();
-        assert!(
-            details.contains(
-                "\n  credentials for key are given for https://another.test, https://elsewhere.test"
-            ),
+        let (before, after) = cancelled.err.split_once("key (not echoed):").unwrap();
+        let line = format!(
+            "  credentials for key are given for https://another.test, https://elsewhere.test. This request needs {}, and credentials apply to one origin",
+            host.url
+        );
+        assert_eq!(
+            before.lines().filter(|&s| s == line).count(),
+            1,
             "{}",
             cancelled.err
         );
+        assert!(
+            after.contains("error: cancelled; nothing was sent"),
+            "{after}"
+        );
+        assert!(!after.contains("credentials for key"), "{after}");
+
+        args.push("-Fjson");
+        let cancelled = j.terminal(&args, &[("key (not echoed):", "<Ctrl-C>")], 130);
+        let report: serde_json::Value =
+            serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "ERR_CANCELLED");
+        assert_eq!(report["diagnostic"], json!({"kind":KIND31,"method":"GET"}));
     }
     let expired = || {
         Reply::new(401, format!("expired {SECRET}"))

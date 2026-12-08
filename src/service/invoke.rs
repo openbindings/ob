@@ -240,10 +240,6 @@ pub(super) fn run(
             }
         })
         .map_err(|mut error| {
-            error
-                .report
-                .text_details
-                .extend(deadline.reprompt_text_details.take());
             error.frame.binding = opts.first_binding.take();
             if let Some(binding) = opts.selected_binding.take() {
                 error.report.binding = Some(binding.key);
@@ -603,8 +599,6 @@ struct Deadline {
     waiting_for_lock: Cell<bool>,
     kind: RefCell<Option<String>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
-    /// Available to cancellation or timeout while a context question is pending.
-    reprompt_text_details: Cell<Vec<String>>,
     // Available to the outer timeout only while an attempt has emitted no value.
     alternatives: Cell<Vec<(String, String)>>,
     emitted: Cell<bool>,
@@ -651,7 +645,6 @@ impl Deadline {
             waiting_for_lock: Cell::new(false),
             kind: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
-            reprompt_text_details: Cell::default(),
             alternatives: Cell::default(),
             emitted: Cell::new(false),
             dispatches: Default::default(),
@@ -2114,15 +2107,15 @@ impl Call<'_> {
         explanation: &kinds::Explanation,
         held: &mut Held,
     ) -> Result<Context> {
-        self.deadline
-            .reprompt_text_details
-            .set(explanation.text_details.clone());
-        let answer = self.answer_challenge(ch, context, explanation, held).await;
-        let details = self.deadline.reprompt_text_details.take();
-        answer.map_err(|mut error| {
-            error.report.text_details = details;
-            error
-        })
+        self.answer_challenge(ch, context, explanation, held)
+            .await
+            .map_err(|mut error| {
+                error
+                    .report
+                    .text_details
+                    .extend_from_slice(&explanation.text_details);
+                error
+            })
     }
     /// Acquire what the challenge asks for: from what the call holds,
     /// `held`, when that answers it whole ([Call::unasked]), with or without
@@ -2198,7 +2191,7 @@ impl Call<'_> {
         for detail in choice.iter().chain(&rejected) {
             writeln!(crate::output::stderr(), "  {detail}")?;
         }
-        for line in &explanation.details {
+        for line in explanation.details.iter().chain(&explanation.text_details) {
             writeln!(crate::output::stderr(), "  {}", text::visible(line))?;
         }
         // A delegate gets the answer itself, and once (ob delegate --help).
