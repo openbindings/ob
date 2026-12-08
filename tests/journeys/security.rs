@@ -1444,7 +1444,7 @@ fn replacement_names_kept_credential_origins_and_only_stored_member_names() {
     j.file("next.json", spec.to_string());
     let same = j.run(&[&replace[..], &["--dry-run"]].concat(), 0);
     assert!(!same.err.contains("kept credentials"), "{}", same.err);
-    same.says(&["replaces the stored object, which holds credentials and server"]);
+    same.says(&["the kept server.baseUrl"]);
     spec["servers"] = json!([{"url": next}]);
     j.file("next.json", spec.to_string());
     for flags in [&["--dry-run"][..], &[]] {
@@ -1535,7 +1535,7 @@ fn replacement_checks_kept_source_and_operation_servers() {
         warnings[1]["hint"]
             .as_str()
             .unwrap()
-            .contains("--operation seal")
+            .contains("--operation seal - replaces the stored object, which holds server")
     );
     j.run(&replace, 0).says(&[
         "kept server.baseUrl",
