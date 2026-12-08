@@ -131,12 +131,12 @@ security-not-offered (the supplied set is unavailable), server-choice (choose
 a server or its variables), server-base-url (supply a base URL), rejected
 (the service refused credentials) or anonymous-unauthorized (an anonymous 401).
 For credential-origin, the diagnostic names the scheme and the origins.
+credentialSchemes.undeclared lists stored names this operation does not declare.
 On a call, contextRejected means the binding asked again after receiving
 context. The challenge schema describes the context still needed.
 limit names the bound that stopped the call. For a request deadline, limit
 is request-deadline and limitSeconds gives its duration. clientCause gives
 the client's code and message, and reason for a known native failure.
-
 method gives the binding's request method in uppercase, even before sending.
 origin names the last destination. request gives the method and masked
 path when sent. proxy, redirectedFrom and hostLimit identify the route

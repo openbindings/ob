@@ -954,6 +954,10 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
             "For credential-origin, the diagnostic names the scheme and the origins.",
         ),
         (
+            "openapi",
+            "credentialSchemes.undeclared lists stored names this operation does not declare.",
+        ),
+        (
             "documents",
             "A document that another host or port served after a redirect gets a warning \
              naming the URL that answered; an upgrade from http to https on the same host does \

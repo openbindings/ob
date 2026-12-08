@@ -437,7 +437,21 @@ fn dispatch(
     if obi::is_url(arg) {
         return Err(Error::usage("the document to change must be a path or -").hint(syntax(id)));
     }
-    let loaded = document::read(arg)?;
+    let loaded = document::read(arg).map_err(|problem| {
+        if id == SourceAdd
+            && problem.unread == Some((obi::Unread::NotFound, None))
+            && std::path::Path::new(arg)
+                .parent()
+                .is_some_and(|parent| parent.as_os_str().is_empty() || parent.is_dir())
+        {
+            problem.hint(format!(
+                "ob init {} starts one; then run this command again",
+                hint_document(arg)
+            ))
+        } else {
+            problem
+        }
+    })?;
     if id == SourcePull
         && let Some(refusal) = unpulled(&loaded, arg)
     {

@@ -348,6 +348,8 @@ pub(crate) struct Problem {
     pub(crate) forbidden_member: Option<String>,
     /// The named schema containing the failed output keyword.
     pub(crate) output_schema: Option<String>,
+    /// The schema-relative pointer to a type that rejected an actual null output.
+    pub(crate) null_type_at: Option<String>,
     pub(crate) message: String,
     /// The one scalar type the schema takes for the whole value, when the
     /// evaluator reports that type problem at the root of an object.
@@ -504,10 +506,12 @@ pub(crate) fn judged_with(
             let mut problems: Vec<Problem> = leaves
                 .iter()
                 .map(|(p, through)| {
-                    let target = through
-                        .iter()
-                        .find(|step| !step.decided)
-                        .map_or(*p, |step| step.applicator);
+                    let undecided = through.iter().find(|step| !step.decided);
+                    let schema = if view == ProblemView::InvokeOutput {
+                        output_location(undecided.map_or(*p, |step| step.applicator))
+                    } else {
+                        None
+                    };
                     let mut worded = match value.filter(|_| view != ProblemView::InvokeOutput) {
                         Some(value) => problem(p, value, document),
                         None => Problem {
@@ -516,19 +520,20 @@ pub(crate) fn judged_with(
                             code: p.code.clone(),
                             keyword: keyword(p).to_owned(),
                             forbidden_member: None,
-                            output_schema: if view == ProblemView::InvokeOutput
-                                && target.schema.retrieval_uri.is_none()
-                            {
-                                target
-                                    .schema
-                                    .pointer
-                                    .as_str()
-                                    .and_then(|p| p.strip_prefix("/schemas/"))
-                                    .and_then(|s| s.split('/').next())
-                                    .map(|name| name.replace("~1", "/").replace("~0", "~"))
-                            } else {
-                                None
-                            },
+                            output_schema: schema
+                                .and_then(|(name, _)| name)
+                                .map(|name| name.replace("~1", "/").replace("~0", "~")),
+                            null_type_at: schema.and_then(|(_, at)| {
+                                if undecided.is_some()
+                                    || p.code != "type"
+                                    || value?.at_pointer(&p.instance)?.kind() != JsonKind::Null
+                                {
+                                    return None;
+                                }
+                                Some(
+                                    crate::text::pointer_text(at.strip_suffix("/type")?).to_owned(),
+                                )
+                            }),
                             message: if view == ProblemView::InvokeOutput
                                 && value.is_some()
                                 && matches!(p.code.as_str(), "enum" | "type" | "const")
@@ -576,6 +581,22 @@ pub(crate) fn judged_with(
         ValueOutcome::Undefined { detail } => undefined(detail.clone()),
         ValueOutcome::NoVerdict { detail } => no_verdict(detail, document),
     }
+}
+
+/// The schema key (absent for an inline output) and the pointer within it.
+fn output_location(problem: &ValueProblem) -> Option<(Option<&str>, &str)> {
+    if problem.schema.retrieval_uri.is_some() {
+        return None;
+    }
+    let pointer = problem.schema.pointer.as_str()?;
+    if let Some(entry) = pointer.strip_prefix("/schemas/") {
+        let end = entry.find('/').unwrap_or(entry.len());
+        let (key, at) = entry.split_at(end);
+        return Some((Some(key), at));
+    }
+    let (_, output) = pointer.strip_prefix("/operations/")?.split_once('/')?;
+    let at = output.strip_prefix("output")?;
+    at.starts_with('/').then_some((None, at))
 }
 
 /// An alternative a problem was reached through: the failed `anyOf` or
@@ -697,16 +718,16 @@ fn reached<'a>(
             reach(b)
                 .cmp(&reach(a))
                 .then_with(|| {
+                    branches
+                        .matches_member(problem, *j)
+                        .cmp(&branches.matches_member(problem, *i))
+                })
+                .then_with(|| {
                     if complete {
                         a.len().cmp(&b.len())
                     } else {
                         std::cmp::Ordering::Equal
                     }
-                })
-                .then_with(|| {
-                    branches
-                        .matches_member(problem, *j)
-                        .cmp(&branches.matches_member(problem, *i))
                 })
         };
         ranked.sort_by(compare);
@@ -851,6 +872,7 @@ fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocum
             .map(|at| Place::new(value.original_source(), &at)),
         code: problem.code.clone(),
         output_schema: None,
+        null_type_at: None,
         forbidden_member: (problem.code == "not")
             .then(|| {
                 let rule = operand(problem, schemas(problem, document))?;

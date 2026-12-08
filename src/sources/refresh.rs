@@ -176,8 +176,8 @@ pub(super) fn report(
         );
         let mut new_needs = 0;
         let mut lost = 0;
-        let mut commands = BTreeSet::new();
-        let mut new_commands = BTreeSet::new();
+        let mut commands = Supply::default();
+        let mut new_commands = Supply::default();
         let mut details = Output::default();
         for ((binding, op, added), was) in bindings.into_iter().zip(prior) {
             let (was, without) = was.unzip();
@@ -217,7 +217,7 @@ pub(super) fn report(
                     if added {
                         new_needs += 1;
                         if !preview(m) {
-                            new_commands.insert(command.clone());
+                            new_commands.add(schema, operation_choice, &command);
                         }
                     } else if let Some(ContextNeed::Required {
                         schema: old_schema, ..
@@ -232,7 +232,7 @@ pub(super) fn report(
                     {
                         lost += 1;
                         if !preview(m) {
-                            commands.insert(command.clone());
+                            commands.add(schema, operation_choice, &command);
                         }
                     } else {
                         writeln!(
@@ -278,7 +278,7 @@ pub(super) fn report(
                 "{noun} of source {} {verb} context according to preflight. ",
                 text::visible(source)
             )?;
-            supply(&mut io.err(), commands)?;
+            commands.write(&mut io.err(), &command)?;
         }
         io.append(details);
         if new_needs > 0 {
@@ -299,7 +299,7 @@ pub(super) fn report(
                 "{new_needs} new {noun} of source {} {verb} context according to preflight. ",
                 text::visible(source)
             )?;
-            supply(&mut io.err(), new_commands)?;
+            new_commands.write(&mut io.err(), &command)?;
         }
     }
     if !changes.is_empty() {
@@ -311,19 +311,47 @@ pub(super) fn report(
 /// Ends a counted context line. A run that wrote names the commands that
 /// supply the context, since running it again reports no change; a preview
 /// collects none and points to its own JSON report.
-fn supply(err: &mut impl Write, commands: BTreeSet<String>) -> Result<()> {
-    let commands: Vec<_> = commands.into_iter().collect();
-    match commands.as_slice() {
-        [] => writeln!(err, "-F json lists each binding and its command")?,
-        [command] => writeln!(err, "Supply it with {command}")?,
-        _ => {
-            writeln!(err, "Supply it with these commands:")?;
-            for line in
-                crate::output::capped(&commands, |n| format!("and {n} more commands")).iter()
-            {
-                writeln!(err, "    {line}")?;
+#[derive(Default)]
+struct Supply {
+    commands: BTreeSet<String>,
+    shared: Option<(openbindings::JsonObject, Option<String>)>,
+}
+
+impl Supply {
+    fn add(&mut self, schema: openbindings::JsonObject, choice: bool, command: &str) {
+        if self.commands.is_empty() {
+            self.shared = Some((schema, choice.then(|| command.to_owned())));
+        } else if self
+            .shared
+            .as_ref()
+            .is_some_and(|(first, _)| first.value().semantic_eq(schema.value()) != Some(true))
+        {
+            self.shared = None;
+        }
+        self.commands.insert(command.to_owned());
+    }
+
+    fn write(self, err: &mut impl Write, source_command: &str) -> Result<()> {
+        if let Some((_, example)) = self.shared {
+            writeln!(err, "Supply it with {source_command} -")?;
+            if let Some(example) = example {
+                writeln!(err, "    or per operation, such as: {example}")?;
+            }
+            return Ok(());
+        }
+        let commands: Vec<_> = self.commands.into_iter().collect();
+        match commands.as_slice() {
+            [] => writeln!(err, "-F json lists each binding and its command")?,
+            [command] => writeln!(err, "Supply it with {command}")?,
+            _ => {
+                writeln!(err, "Supply it with these commands:")?;
+                for line in
+                    crate::output::capped(&commands, |n| format!("and {n} more commands")).iter()
+                {
+                    writeln!(err, "    {line}")?;
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
 }

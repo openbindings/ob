@@ -121,7 +121,7 @@ pub(super) fn explain<T: Transport>(
                         &mut explanation,
                     )
                 };
-                unused_credential_schemes(&challenge, hints, &mask, &mut explanation);
+                undeclared_credential_schemes(&challenge, hints, &mask, &mut explanation);
                 set_challenge_reason(&mut explanation, reason);
             }
             if explanation.rejected.is_some() {
@@ -176,7 +176,7 @@ pub(super) fn explain<T: Transport>(
                 &mask,
                 &mut explanation,
             );
-            unused_credential_schemes(challenge, hints, &mask, &mut explanation);
+            undeclared_credential_schemes(challenge, hints, &mask, &mut explanation);
             set_challenge_reason(&mut explanation, reason);
             explanation
         }
@@ -272,7 +272,7 @@ fn offered_schemes(security: openbindings::JsonRef<'_>) -> impl Iterator<Item = 
         .filter_map(JsonRef::as_str)
 }
 
-fn unused_credential_schemes(
+fn undeclared_credential_schemes(
     challenge: &openbindings_context::ContextChallenge,
     hints: Option<&dyn CallHints>,
     mask: &MessageMask,
@@ -310,12 +310,12 @@ fn unused_credential_schemes(
     if super::collect_scheme_names(&operation, &mut declared).is_none() {
         return;
     }
-    let unused: BTreeSet<_> = stored
+    let undeclared: BTreeSet<_> = stored
         .into_iter()
         .filter(|name| !declared.contains(*name))
         .map(|name| super::public_scheme(name, mask))
         .collect();
-    if unused.is_empty() {
+    if undeclared.is_empty() {
         return;
     }
     let declared: BTreeSet<_> = declared
@@ -330,13 +330,13 @@ fn unused_credential_schemes(
             .join(", ")
     };
     explanation.text_details.push(format!(
-        "unused credential scheme names for this origin: {}. This operation declares {}",
-        quoted(&unused),
+        "stored credential scheme names for this origin that this operation does not declare: {}. This operation declares {}",
+        quoted(&undeclared),
         quoted(&declared)
     ));
     explanation.diagnostic.get_or_insert_with(Map::new).insert(
         "credentialSchemes".into(),
-        json!({"unused":unused,"declared":declared}),
+        json!({"undeclared":undeclared,"declared":declared}),
     );
 }
 
@@ -551,6 +551,9 @@ fn transport_hint(
     hints: Option<&dyn CallHints>,
     explanation: &mut Explanation,
 ) {
+    explanation.connection_lost_before_response = exchange.hops.last().is_some_and(|hop| {
+        hop.status.is_none() && hop.failure_reason() == Some("connection-closed")
+    });
     let hint = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
         Some("request dispatch failed" | "connection closed before a response was received") => {
             Some(format!(
@@ -822,8 +825,8 @@ fn describe(
     }
     if let Some(limit) = diagnostic.limit() {
         fields.insert("limit".into(), limit.into());
-        if !words.contains(limit) {
-            explanation.details.push(format!("limit: {limit}"));
+        if limit == "limits.nodes" && diagnostic.response().is_some() {
+            explanation.hints.push("ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter.".into());
         }
     }
     let client_cause = diagnostic

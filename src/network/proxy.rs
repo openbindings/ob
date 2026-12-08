@@ -57,6 +57,17 @@ impl Endpoint {
             .expect("a matched proxy has a host")
             .as_str()
     }
+
+    pub(super) fn host_port(&self) -> String {
+        let authority = self.uri.authority().expect("a matched proxy has a host");
+        let default = if self.uri.scheme_str() == Some("https") {
+            443
+        } else {
+            80
+        };
+        let port = authority.port_u16().unwrap_or(default);
+        format!("{}:{port}", authority.host())
+    }
 }
 
 /// The route of a request to `url`, or, as the cause of a read failure, why
@@ -171,6 +182,24 @@ mod tests {
     }
     fn proxy(at: &str) -> Result<Option<String>, String> {
         Ok(Some(at.into()))
+    }
+
+    #[test]
+    fn a_proxy_hint_uses_its_port_and_omits_userinfo() {
+        for (configured, expected) in [
+            ("http://user:password@proxy.example", "proxy.example:80"),
+            ("https://user:password@[::1]", "[::1]:443"),
+            ("http://proxy.example:3128", "proxy.example:3128"),
+        ] {
+            let route = decide("https://service.example/spec", |name| {
+                (name == "HTTPS_PROXY").then(|| OsString::from(configured))
+            })
+            .unwrap();
+            let Route::Proxy(proxy) = route else {
+                panic!("expected a proxy")
+            };
+            assert_eq!(proxy.host_port(), expected);
+        }
     }
 
     #[test]

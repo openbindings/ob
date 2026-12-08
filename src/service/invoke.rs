@@ -302,7 +302,8 @@ async fn call(
     loop {
         let op = identify(opts, &proof)?;
         references::check(&op, opts.doc)?;
-        let mut wanted: Vec<_> = ordered_bindings(&op)
+        let bindings = ordered_bindings(&op);
+        let mut wanted: Vec<_> = bindings
             .iter()
             .map(|b| b.source().kind().to_owned())
             .collect();
@@ -315,7 +316,7 @@ async fn call(
             ExternalSchemas::default(),
         )
         .with_validation_detail(Detail::Explain);
-        let mut call = select(opts, &op, &registry, &invoker, deadline, warnings)?;
+        let mut call = select(opts, &op, bindings, &registry, &invoker, deadline, warnings)?;
         inputs = input::prepare(&opts.inputs, &op, inputs, |outcome| {
             call.explain_input_omissions(outcome, control);
         })
@@ -347,16 +348,19 @@ async fn call(
                 let key = text::visible(call.binding.key());
                 warnings.warn(format!("binding {key} is deprecated"));
             }
-            // Every call names the binding that carries it, so a script knows
-            // where to store what it acquires; preflight names it in its value.
-            if announced.as_deref() != Some(call.binding.key()) {
-                writeln!(
-                    crate::output::stderr(),
-                    "using binding {}",
-                    text::visible(call.binding.key())
-                )?;
-                announced = Some(call.binding.key().to_owned());
-            }
+        }
+        if (!opts.preflight || !call.passed_over.is_empty())
+            && announced.as_deref() != Some(call.binding.key())
+        {
+            writeln!(
+                crate::output::stderr(),
+                "using binding {}{}",
+                text::visible(call.binding.key()),
+                call.passed_over
+            )?;
+            announced = Some(call.binding.key().to_owned());
+        }
+        if !opts.preflight {
             call.confirm(control).await?;
         }
         if opts.context.is_none() {
@@ -385,14 +389,8 @@ async fn call(
         };
         let context = call.context(stored).await?;
         let result = execute(&call, &op, &registry, &invoker, inputs, context, control).await;
-        if result.as_ref().is_err_and(|e| e.code == "CONTEXT_REQUIRED")
-            && call.stored.get().is_none()
-            && let Some(original) = call.copy_of.take()
-        {
-            warnings.warn(format!(
-                "context for this entry is stored for {}; ob uses only this document's context",
-                text::visible(&context::as_typed(&original))
-            ));
+        if result.as_ref().is_err_and(|e| e.code == "CONTEXT_REQUIRED") {
+            call.warn_on_copy();
         }
         return result;
     }
@@ -465,6 +463,10 @@ fn consumers(op: &Operation) -> Vec<String> {
 /// The operation's bindings in document order (STYLE S12), as ob show lists
 /// them; the SDK keeps them by key.
 fn ordered_bindings(op: &Operation) -> Vec<Binding> {
+    let bindings = op.bindings();
+    if bindings.len() < 2 {
+        return bindings;
+    }
     let root = op.document().document().value().view();
     root.get("bindings")
         .and_then(|bindings| bindings.members())
@@ -704,27 +706,51 @@ type Invoker<'a> = DefaultOperationInvoker<&'a Registry, Evaluator>;
 fn select<'a>(
     opts: &'a Options<'a>,
     op: &Operation,
+    bindings: Vec<Binding>,
     registry: &'a Registry,
     invoker: &Invoker<'_>,
     deadline: &'a Deadline,
     warnings: &'a Warnings,
 ) -> Result<Call<'a>> {
-    let named = named_bindings(registry, op, opts)?;
-    let binding = invoker
-        .select(
-            op.document(),
-            &OperationAddress::Operation {
-                name: op.key().into(),
-                selection: (!named.is_empty()).then(|| named.clone()),
-            },
-        )
-        .map_err(|e| {
-            let mut error = selection_error(registry, op, opts, &named, e.code());
-            if opts.frames && e.code() != "ERR_BINDING_SELECTION_REQUIRED" {
-                error.frame.data = e.data().cloned();
-            }
-            error
-        })?;
+    let named = named_bindings(registry, op, &bindings, opts)?;
+    let mut passed_over = String::new();
+    let binding = if named.is_empty()
+        && bindings.len() > 1
+        && bindings
+            .iter()
+            .any(|b| registry.can_act_on(b.source().kind()))
+    {
+        let mut candidates = Candidates::of(registry, bindings);
+        if candidates.callable.len() != 1 {
+            return Err(candidates.selection(registry, op, opts, None));
+        }
+        for reason in candidates
+            .unavailable
+            .into_iter()
+            .map(|r| r.describe(true))
+            .chain(candidates.unsupported)
+        {
+            passed_over.push_str("; ");
+            passed_over.push_str(&reason);
+        }
+        candidates.callable.pop().expect("one callable binding")
+    } else {
+        invoker
+            .select(
+                op.document(),
+                &OperationAddress::Operation {
+                    name: op.key().into(),
+                    selection: (!named.is_empty()).then(|| named.clone()),
+                },
+            )
+            .map_err(|e| {
+                let mut error = selection_error(registry, op, opts, &named, e.code());
+                if opts.frames && e.code() != "ERR_BINDING_SELECTION_REQUIRED" {
+                    error.frame.data = e.data().cloned();
+                }
+                error
+            })?
+    };
     let provider = registry.for_invoke(binding.source().kind());
     opts.selected_binding.set(Some(SelectedBinding {
         key: binding.key().to_owned(),
@@ -748,6 +774,7 @@ fn select<'a>(
         opts,
         operation: op.key().to_owned(),
         binding,
+        passed_over,
         provider,
         deadline,
         warnings,
@@ -958,7 +985,8 @@ async fn execute(
                         err.hints.extend(input_hint(opts, op));
                     }
                     if explanation.unreached
-                        || explanation.attempt_timed_out
+                        || (explanation.attempt_timed_out
+                            || explanation.connection_lost_before_response)
                             && !call.deadline.emitted.get()
                             && err.report.may_have_taken_effect == Some(false)
                     {
@@ -1016,11 +1044,12 @@ fn input_hint(opts: &Options<'_>, op: &Operation) -> Option<String> {
 /// (exit 3) with each of them listed, since a source's key never makes ob
 /// choose among bindings. Any other name is left for the selection, whose
 /// error says what it names.
-fn named_bindings(registry: &Registry, op: &Operation, opts: &Options<'_>) -> Result<Vec<String>> {
-    if opts.bindings.is_empty() {
-        return Ok(Vec::new());
-    }
-    let all = ordered_bindings(op);
+fn named_bindings(
+    registry: &Registry,
+    op: &Operation,
+    all: &[Binding],
+    opts: &Options<'_>,
+) -> Result<Vec<String>> {
     let mut named = Vec::with_capacity(opts.bindings.len());
     for name in &opts.bindings {
         let through: Vec<_> = all.iter().filter(|b| b.source_key() == name).collect();
@@ -1169,8 +1198,25 @@ fn binding_count(count: usize) -> String {
 #[derive(Default)]
 struct Candidates {
     callable: Vec<Binding>,
-    unavailable: Vec<String>,
+    unavailable: Vec<Unavailable>,
     unsupported: Vec<String>,
+}
+
+enum Unavailable {
+    Uncallable(String, kinds::Uncallable),
+    Problem(String),
+}
+
+impl Unavailable {
+    fn describe(self, selecting: bool) -> String {
+        match self {
+            Self::Uncallable(key, why) if selecting => {
+                format!("this ob cannot call {key} ({})", why.reason)
+            }
+            Self::Uncallable(key, why) => why.sentence(&format!("binding {key}'s data")),
+            Self::Problem(message) => message,
+        }
+    }
 }
 
 impl Candidates {
@@ -1192,11 +1238,13 @@ impl Candidates {
             match provider.check_binding(binding.document(), binding.key()) {
                 kinds::BindingCheck::Uncallable(why) => result
                     .unavailable
-                    .push(why.sentence(&format!("binding {key}'s data"))),
-                kinds::BindingCheck::Problem(problem) => result.unavailable.push(format!(
-                    "this ob cannot invoke {key}: {}",
-                    text::visible(&problem.message)
-                )),
+                    .push(Unavailable::Uncallable(key.into_owned(), why)),
+                kinds::BindingCheck::Problem(problem) => {
+                    result.unavailable.push(Unavailable::Problem(format!(
+                        "this ob cannot invoke {key}: {}",
+                        text::visible(&problem.message)
+                    )))
+                }
                 _ => result.callable.push(binding),
             }
         }
@@ -1220,7 +1268,11 @@ impl Candidates {
                 "ERR_BINDING_NOT_FOUND",
                 format!("{key} has no binding this ob can invoke{through}"),
             );
-            err.details = self.unavailable;
+            err.details = self
+                .unavailable
+                .into_iter()
+                .map(|r| r.describe(false))
+                .collect();
             err.details.extend(self.unsupported);
             if let Some(source) = source {
                 let others = ordered_bindings(op)
@@ -1256,13 +1308,15 @@ impl Candidates {
             }
         }
         err.details = binding_rows(registry, &self.callable);
-        err.details.extend(self.unavailable);
+        err.details
+            .extend(self.unavailable.into_iter().map(|r| r.describe(false)));
         err.hints = self.callable.iter().map(|b| opts.retry(b)).collect();
         err
     }
 
     fn offer(self, err: &mut Error, opts: &Options<'_>, named: &[Binding]) {
-        err.details.extend(self.unavailable);
+        err.details
+            .extend(self.unavailable.into_iter().map(|r| r.describe(false)));
         for b in self.callable {
             err.report.candidates.push(b.key().to_owned());
             err.hints
@@ -1386,6 +1440,7 @@ struct Call<'a> {
     /// among the alternatives the kind elects between is stored.
     operation: String,
     binding: Binding,
+    passed_over: String,
     provider: &'a Provider,
     deadline: &'a Deadline,
     warnings: &'a Warnings,
@@ -1563,7 +1618,12 @@ fn other_bindings(err: &mut Error, opts: &Options<'_>, used: &Binding, registry:
         .into_iter()
         .filter(|b| b.key() != used.key());
     let candidates = Candidates::of(registry, others);
-    err.details.extend(candidates.unavailable);
+    err.details.extend(
+        candidates
+            .unavailable
+            .into_iter()
+            .map(|r| r.describe(false)),
+    );
     for b in candidates.callable {
         err.report.candidates.push(b.key().to_owned());
         err.hints.push(format!(
@@ -2333,6 +2393,17 @@ impl Call<'_> {
         Ok(Some(next))
     }
 
+    fn warn_on_copy(&self) {
+        if self.stored.get().is_none()
+            && let Some(original) = self.copy_of.take()
+        {
+            self.warnings.warn(format!(
+                "context for this entry is stored for {}; ob uses only this document's context",
+                text::visible(&context::as_typed(&original))
+            ));
+        }
+    }
+
     /// Acquire what the challenge asks for: from what the call holds,
     /// `held`, when that answers it whole ([Call::unasked]), with or without
     /// a terminal; otherwise at a terminal, where ob asks only for what what
@@ -2393,6 +2464,7 @@ impl Call<'_> {
             ));
             return Err(err);
         }
+        self.warn_on_copy();
         self.asked.set(self.asked.get() + 1);
         let _asking = self.deadline.hold();
         let from = prompt::speaker(self.provider);
@@ -2609,6 +2681,11 @@ struct Advice<'a> {
     initial_context: Option<&'a Context>,
 }
 
+/// The primary problems grouped by output schema. A missing pointer means
+/// at least one problem in that schema needs an edit other than admitting null.
+type OutputSchemaEdits =
+    std::collections::BTreeMap<Option<String>, std::collections::BTreeSet<Option<String>>>;
+
 impl Advice<'_> {
     fn pull_command(&self) -> String {
         let doc = self.call.opts.doc;
@@ -2643,7 +2720,7 @@ impl Advice<'_> {
 
     fn withheld_output(
         &self,
-        schemas: &std::collections::BTreeSet<Option<String>>,
+        schemas: &OutputSchemaEdits,
         keep_context: bool,
     ) -> kinds::Explanation {
         let mut why = self.call.provider.explain(
@@ -2656,19 +2733,34 @@ impl Advice<'_> {
         if let Some(compare) = why.compare_source.take() {
             let pull = self.pull_command();
             let options: Vec<_> = schemas
-                .iter()
+                .keys()
                 .map(|s| self.keep_option(s.as_deref()))
                 .collect();
-            let edits: Vec<_> = schemas
-                .iter()
-                .map(|s| match s {
-                    Some(key) => format!("schema {}", text::visible(key)),
-                    None => "the operation's output".into(),
-                })
-                .collect();
-            let target = text::series(&edits, "and");
+            let mut targets = Vec::new();
+            let mut edits = Vec::new();
+            for (key, paths) in schemas {
+                let target = key.as_ref().map_or_else(
+                    || "the operation's output".into(),
+                    |k| format!("schema {}", text::visible(k)),
+                );
+                if paths.contains(&None) {
+                    targets.push(target);
+                } else {
+                    for path in paths.iter().flatten() {
+                        edits.push(format!(
+                            "add \"null\" to the type at {} in {target}",
+                            text::visible(path)
+                        ));
+                    }
+                }
+            }
+            let end = if edits.is_empty() { "." } else { ":" };
+            if !targets.is_empty() {
+                edits.push(format!("edit {}", text::series(&targets, "and")));
+            }
+            let edit = text::series(&edits, "and");
             why.hints.push(format!(
-                "First compare the operation with the embedded description.\n    {pull} --check\n  {compare}\n  If neither changed, the publisher's description may be wrong, so edit {target} and keep the change.\n    {pull} {}",
+                "First compare the operation with the embedded description.\n    {pull} --check\n  {compare}\n  If neither changed, the publisher's description may be wrong, so {edit} and keep the change{end}\n    {pull} {}",
                 options.join(" ")
             ));
         }
@@ -3161,19 +3253,19 @@ fn invalid_value(
             .call
             .explain_input_omissions(&mut outcome, &CancellationToken::new());
     }
-    let mut schemas = std::collections::BTreeSet::new();
+    let mut schemas = OutputSchemaEdits::new();
     if failure.direction() == Direction::Output
         && let crate::values::Outcome::Fails { problems, .. } = &outcome
     {
-        schemas.extend(
-            problems
-                .iter()
-                .filter(|p| !p.secondary)
-                .map(|p| p.output_schema.clone()),
-        );
+        for problem in problems.iter().filter(|p| !p.secondary) {
+            schemas
+                .entry(problem.output_schema.clone())
+                .or_default()
+                .insert(problem.null_type_at.clone());
+        }
     }
     if schemas.is_empty() {
-        schemas.insert(None);
+        schemas.entry(None).or_default().insert(None);
     }
     let mut details = input::details(outcome, &mut error.report);
     match failure.direction() {

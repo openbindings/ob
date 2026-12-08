@@ -1475,6 +1475,26 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
         "",
         &unread(&format!("the proxy {proxy} refused the connection")),
     );
+    let add = |url: &str, var: &str, proxy: &str| {
+        with_proxies(
+            &d,
+            &["source", "add", "tasks.obi.json", "api", "--from", url],
+            &[(var, &format!("http://joe:pw@{proxy}"))],
+        )
+    };
+    let running = |proxy: &str| {
+        format!(
+            "check that the proxy at {proxy} is running, or give a file with --from FILE --location URL"
+        )
+    };
+    add(url, "HTTP_PROXY", &proxy).expect(
+        2,
+        "",
+        &format!(
+            "error: cannot read {url}: the proxy {proxy} refused the connection\nhint: {}\n",
+            running(&proxy)
+        ),
+    );
     // So does a proxy that will not open a tunnel for an https URL; one
     // that asks for sign-in says so.
     let secure = url.replacen("http:", "https:", 1);
@@ -1485,7 +1505,7 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
             "asks for sign-in (407), which ob does not supply",
         ),
     ] {
-        let (proxy, connects) = answering(vec![http(answer, "", "")]);
+        let (proxy, connects) = answering(vec![http(answer, "", ""); 2]);
         let at = proxy.trim_start_matches("http://");
         with_proxies(&d, &["show", &secure], &[("HTTPS_PROXY", &proxy)]).expect(
             2,
@@ -1494,9 +1514,19 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
                 "error: cannot read {secure}: the proxy {at} {cause} (ERR_DOCUMENT_UNREADABLE)\n"
             ),
         );
+        let hint = if answer.starts_with("407") {
+            "fetch the description with a tool that can sign in, and give it to --from - with its URL as --location".to_owned()
+        } else {
+            running(at)
+        };
+        add(&secure, "HTTPS_PROXY", at).expect(
+            2,
+            "",
+            &format!("error: cannot read {secure}: the proxy {at} {cause}\nhint: {hint}\n"),
+        );
         assert_eq!(
             connects.join().unwrap(),
-            ["CONNECT documents.invalid:443 HTTP/1.1"]
+            ["CONNECT documents.invalid:443 HTTP/1.1"; 2]
         );
     }
 }

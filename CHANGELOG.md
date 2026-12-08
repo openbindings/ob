@@ -16,6 +16,34 @@ and is not kept.
 
 ### Added
 
+- Source add suggests ob init when its destination document is missing and its parent directory exists.
+
+- Description reads offer a file or a next step for an unreachable service, a deadline and unsuccessful statuses. A 429 or 5xx shows the masked, bounded Retry-After value when present.
+
+- When a description read cannot reach its proxy, the hint names the proxy's host and port. When the proxy asks for sign-in (407), ob suggests fetching the description with a tool that can sign in.
+
+- Without --binding, invoke selects the only callable binding and explains why the others were passed over.
+
+- When the only binding of a supported kind fails its kind's check and the other binding has an unsupported kind, invoke reports ERR_BINDING_NOT_FOUND (exit 2). Previously it selected the supported binding and reported ERR_REFUSED (exit 3).
+
+- When an omitted Operation Object refers to another file, pull suggests a publisher’s bundled copy once per source and gives the command to add it.
+
+- After a writing pull, a shared context challenge gives the source-wide command once. A choice that can be stored per operation also gives the first operation as an example.
+
+- For a single binding that needs a choice, a writing pull now prints the source-wide context command followed by the per-operation example. Previously it printed only the command with --operation.
+
+- When every reported problem the hint covers in an output schema is a type rejecting null, invoke gives each type's location and the edit that admits null. When the schema also needs another edit, the hint names the schema to edit.
+
+- Invoke offers other callable bindings when the connection closed before a response, no output was emitted and the call could not have taken effect.
+
+- Invoke keeps the limit identifier in diagnostic.limit and drops its separate detail line. For the response value bound it suggests asking for a smaller response.
+
+- Credential challenges name stored schemes the operation does not declare. Their JSON lists them in diagnostic.credentialSchemes.undeclared.
+
+- At equal depth, a failing union alternative whose fixed member matches the value ranks ahead of alternatives with fewer problems.
+
+- At a terminal, invoke warns before the first context question when exactly one other document holds the entry’s context.
+
 - When you store a browser sign-in, ob keeps a refresh token from an HTTPS token endpoint if it fits the credential record. When a 401 rejects the stored access token before any redirect, ob checks the renewed token and retries once. A concurrent caller can reuse the replacement for the exact token it sent. If a rotated refresh token would make the record too large, ob warns and retries with the new access token alone. A failed or interrupted renewal warns when its refresh token is removed. Context list shows when a renewal token is kept.
 
 - Invoke and preflight show the credential origins as an indented detail before the terminal context question and on the unmet challenge. When input ends at the question, the origins appear only before the question. Invoke also renders the redirected 401 and content negotiation facts as escaped details. Their JSON fields are in the kind diagnostic. An error carrying a delegate call omits the carrier's text-only facts along with its diagnostic.
@@ -493,7 +521,7 @@ and is not kept.
 
 - Pull excludes schema proposals outside their source's bindings from contests and their prefix and split hints.
 
-- OpenAPI context challenges name unused credential schemes for the requested origin and the schemes the operation declares. `ob context set` warns about a credential scheme that no operation of the source declares.
+- OpenAPI context challenges name undeclared credential schemes for the requested origin and the schemes the operation declares. `ob context set` warns about a credential scheme that no operation of the source declares.
 
 - `ob context list` wraps long member lists under MEMBERS at the terminal width.
 
