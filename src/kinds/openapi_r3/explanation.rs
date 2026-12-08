@@ -632,16 +632,22 @@ fn explain_negotiation(
         let fields = explanation
             .diagnostic
             .get_or_insert_with(|| exchange_fields(exchange));
-        let line = if encoding.invalid_gzip {
+        if encoding.invalid_gzip {
             fields.insert("invalidGzip".into(), true.into());
-            format!(
-                "invalid gzip response body. response Content-Encoding: {}",
+            let cause = "invalid gzip response body";
+            if let Some(message) = explanation.outcome.as_mut().or(explanation.words.as_mut()) {
+                message.push_str(": ");
+                message.push_str(cause);
+            }
+            explanation.details.push(format!(
+                "{cause}. response Content-Encoding: {}",
                 encoding.field
-            )
+            ));
         } else {
-            super::negotiation::unremoved(&encoding.field)
-        };
-        explanation.text_details.push(line);
+            explanation
+                .text_details
+                .push(super::negotiation::unremoved(&encoding.field));
+        }
         fields.insert("contentEncoding".into(), encoding.field.into());
     }
 }

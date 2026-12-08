@@ -2048,7 +2048,21 @@ fn gzip_descriptions_are_bounded() {
                 assert_eq!(error["diagnostic"]["invalidGzip"], true);
                 assert_eq!(error["diagnostic"]["status"], status);
                 assert_eq!(error["code"], code);
-                assert!(!error["details"].to_string().contains("Content-Encoding"));
+                assert!(
+                    error["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("invalid gzip response body"),
+                    "{error}"
+                );
+                assert!(
+                    error["details"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(format!(
+                            "invalid gzip response body. response Content-Encoding: {coding}"
+                        )))
+                );
             }
         }
     }

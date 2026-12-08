@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- Invalid gzip responses now name the cause in the invocation error message and JSON details alongside the reported content coding.
+
 - An input member left out by pull under OA31-023 now gets the same explanation when its parameter is reached through a local reference outside components.
 
 - When a stored security choice is unavailable and the operation lacks a credential, invoke and preflight report the missing context. Replacement hints name stored credential entries outside the challenge.
