@@ -15,6 +15,7 @@ Exit status
        CONTEXT_REQUIRED or ERR_REFUSED may have sent a request.
   4    no verdict: a check could not decide, or ob source pull skipped
        a source and may have written changes
+  129  invoke cancelled by SIGHUP (Unix)
   130  cancelled
   143  invoke cancelled by SIGTERM (Unix)
 

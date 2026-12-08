@@ -103,6 +103,7 @@ Exit status:
        binding choice or approval is needed, or the binding refused
        the call or needs context
   4    with --preflight, the binding could not answer
+  129  cancelled by SIGHUP (Unix)
   130  cancelled (Ctrl-C)
   143  cancelled by SIGTERM (Unix)
   See 'ob help exit-codes'."####;

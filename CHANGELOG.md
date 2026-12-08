@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- On Unix, SIGHUP during invoke now reports ERR_CANCELLED and exits 129. The invoke and exit-code help pages list the status.
+
 - The withheld-output hint gives pull's fresh comparison, including how to re-add a local copy, preserve its recorded location and keep stored context.
 
 - A withheld output with tied or incomplete branch evidence points to the schema containing the union. A uniquely closest branch with complete evidence still names its own schema.

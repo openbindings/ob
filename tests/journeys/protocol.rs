@@ -169,11 +169,11 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         json!({"credentials":{(&host.url):{"key":SECRET}}}).to_string(),
     );
     #[cfg(unix)]
-    {
+    for (signal, status) in [("<Ctrl-C>", 130), ("<SIGHUP>", 129)] {
         let cancelled = j.terminal(
             &["invoke", DOC, "read", "-Fjson"],
-            &[("key (not echoed):", "<Ctrl-C>")],
-            130,
+            &[("key (not echoed):", signal)],
+            status,
         );
         cancelled.says(&["First paragraph.\n\n    Second paragraph!\\u0009End."]);
         let report: serde_json::Value =

@@ -60,8 +60,8 @@ try:
         time.sleep(pause)
         if paste and termios.tcgetattr(slave)[3] & termios.ECHO:
             raise RuntimeError("terminal echo was not disabled")
-        if answer == "<Ctrl-C>":
-            child.send_signal(signal.SIGINT)
+        if answer in ("<Ctrl-C>", "<SIGHUP>"):
+            child.send_signal(signal.SIGINT if answer == "<Ctrl-C>" else signal.SIGHUP)
         elif answer == "<Ctrl-D>":
             os.write(master, b"\x04")
         else:

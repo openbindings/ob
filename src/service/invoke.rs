@@ -209,7 +209,7 @@ pub(super) fn run(
                 signal = cancellation_signal() => {
                     let status = signal?;
                     control.cancel();
-                    // The signal's own status (130, 143), as shells expect, whether or not
+                    // The signal's own status (129, 130, 143), as shells expect, whether or not
                     // a request left; the message says which.
                     let message = if deadline.dispatches.may_have_taken_effect() {
                         "cancelled; the call may have taken effect"
@@ -265,9 +265,11 @@ async fn cancellation_signal() -> io::Result<u8> {
     {
         use tokio::signal::unix::{SignalKind, signal};
         let mut term = signal(SignalKind::terminate())?;
+        let mut hup = signal(SignalKind::hangup())?;
         tokio::select! {
             signal = tokio::signal::ctrl_c() => signal.map(|()| 130),
             _ = term.recv() => Ok(143),
+            _ = hup.recv() => Ok(129),
         }
     }
     #[cfg(not(unix))]
