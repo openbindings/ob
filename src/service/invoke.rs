@@ -2411,7 +2411,7 @@ impl Advice<'_> {
                 ""
             };
             why.hints = vec![format!(
-                "check the withheld output in order:\n    {pull} --check  # compare the operation with the embedded description\n    {compare}  # compare a fresh description with the embedded copy{keep}\n    {pull} {}  # if both checks find no change, edit {} first to correct the publisher's description",
+                "check the withheld output in order:\n    {pull} --check  # compare the operation with the embedded description\n    {compare}  # compare a fresh description with the embedded copy{keep}\n    {pull} {}  # if both checks find no change, the publisher's description may be wrong. Edit {} first",
                 options.join(" "),
                 text::series(&edits, "and")
             )];

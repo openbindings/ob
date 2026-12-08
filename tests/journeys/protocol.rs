@@ -940,7 +940,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     let named = call(&j, "read", &[], 1);
     named.says(&[
         "at /count",
-        "edit schema Reading first",
+        "Edit schema Reading first",
         "--keep=schemas/Reading",
     ]);
     assert!(!named.err.contains("--keep=bindings/"));
