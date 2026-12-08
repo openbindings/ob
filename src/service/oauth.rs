@@ -345,7 +345,7 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<String>> {
         None => "Enter to cancel".into(),
     };
     let question = format!("Public OAuth client ID registered with this service ({default}): ");
-    let entered = prompt::line(&question, false).await?;
+    let entered = prompt::line(&question, false, prompt::CONTEXT_HINT).await?;
     let client_id = if entered.is_empty() {
         remembered.clone().unwrap_or_default()
     } else {

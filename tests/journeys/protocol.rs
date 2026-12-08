@@ -212,6 +212,9 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             &[("key (not echoed):", "<Ctrl-C>")],
             130,
         );
+        host.expect(wire(), expired());
+        j.terminal(&["invoke", DOC, "read"], &[("key (not echoed):", "<Ctrl-D>")], 3)
+            .says(&["terminal input ended", "--context @FILE", "ob context set"]);
         cancelled.says(&["answering 401", "WWW-Authenticate", "expired <masked>"]);
         let report: serde_json::Value =
             serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();

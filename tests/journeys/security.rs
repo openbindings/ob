@@ -916,6 +916,12 @@ fn move_and_refresh_context() {
         "--replace",
         "--keep-context",
     ];
+    #[cfg(unix)]
+    j.terminal(
+        &replace[..replace.len() - 1],
+        &[("for the new entry? [y/N]", "<Ctrl-D>")],
+        3,
+    ).says(&["terminal input ended", "hint: give --keep-context"]);
     j.run(&replace, 0);
     let record = &j.run(&["context", "list", DOC, "-F", "json"], 0).json()["contexts"][0];
     assert_eq!(record["stale"], false);

@@ -562,7 +562,7 @@ tokio::task_local! {
 pub(crate) async fn confirm_call(question: &str) -> Result<bool> {
     let deadline = INVOKE_DEADLINE.try_with(Rc::clone).ok();
     let _hold = deadline.as_deref().map(Deadline::hold);
-    prompt::confirm(question, false).await
+    prompt::confirm(question, false, prompt::TERMINAL_HINT).await
 }
 
 /// A synchronous store operation inside invoke shares the call's clock.
@@ -1594,7 +1594,7 @@ impl Call<'_> {
         );
         let moved = {
             let _asking = self.deadline.hold();
-            prompt::confirm(&question, false).await?
+            prompt::confirm(&question, false, prompt::TERMINAL_HINT).await?
         };
         if !moved {
             return Ok(None);
@@ -1730,7 +1730,7 @@ impl Call<'_> {
                 false
             } else {
                 let _asking = self.deadline.hold();
-                prompt::confirm("Run it? [y/N] ", false).await?
+                prompt::confirm("Run it? [y/N] ", false, prompt::CONFIRM_HINT).await?
             };
             if !answer {
                 return Err(Error::new(
@@ -2198,7 +2198,7 @@ impl Call<'_> {
             );
             let store_answer = {
                 let _asking = self.deadline.hold();
-                prompt::confirm(&question, true).await?
+                prompt::confirm(&question, true, prompt::CONTEXT_HINT).await?
             };
             if store_answer {
                 // What the person chose among the operation's alternatives

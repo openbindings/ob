@@ -613,7 +613,7 @@ fn write_checked(
     if !identical
         && old.is_some()
         && !flag(m, "replace")
-        && !prompt::yes(&format!("Replace source {}?", text::visible(key)))?
+        && !prompt::yes(&format!("Replace source {}?", text::visible(key)), "give --replace to replace this source")?
     {
         return Err(taken(key));
     }
@@ -843,7 +843,7 @@ fn write_checked(
             "Store this for {} in {}?",
             text::visible(key),
             context::destination(path, key, source.value().view())?
-        ))?
+        ), crate::service::prompt::CONTEXT_HINT)?
     {
         result.stored.extend(acquired.map(|c| (key.into(), c)));
     }
@@ -1067,7 +1067,7 @@ fn kept(
         || prompt::yes(&format!(
             "Keep the context stored for source {} for the new entry?",
             text::visible(key)
-        ))?;
+        ), "give --keep-context to keep the stored context for the new entry")?;
     Ok(keep.then_some(context))
 }
 /// What the add wrote, in one line: the entry's kind, description and size,
