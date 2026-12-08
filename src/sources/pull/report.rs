@@ -331,6 +331,10 @@ pub(super) fn render(
                     notes.hint(hint);
                 }
                 key_collision |= loss.status() == OmittedStatus::Conflict
+                    && !p
+                        .proposals
+                        .iter()
+                        .any(|q| q.outside_conflict && resolves(&loss, q))
                     && loss
                         .existing()
                         .and_then(|name| name.as_str())

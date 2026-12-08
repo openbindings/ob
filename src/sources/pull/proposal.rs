@@ -27,6 +27,8 @@ pub(super) struct ProposalEdit {
     /// The kind's class for the change, as the report labels it.
     pub change: Option<Change>,
     pub contested: BTreeSet<String>,
+    /// An unreachable schema proposal must also yield to overlapping writes.
+    pub outside_conflict: bool,
     /// What the proposal changes, in one line, for an entry the kind gives
     /// no message.
     pub carries: String,
@@ -236,6 +238,7 @@ impl ProposalEdit {
             affected: vec![],
             change: entry.change(),
             contested: BTreeSet::new(),
+            outside_conflict: false,
             carries: String::new(),
             compatibility: vec![],
         };
@@ -574,7 +577,8 @@ impl ProposalEdit {
         Some((risk, operations))
     }
     pub fn selected(&self, flags: &[&str], kept: &BTreeMap<String, Comparison>) -> bool {
-        self.contested.is_empty()
+        !self.outside_conflict
+            && self.contested.is_empty()
             && (flags.contains(&self.label.as_str())
                 || flags.contains(&"") && !kept.contains_key(&self.label) && self.held().is_none())
     }
@@ -1022,10 +1026,19 @@ pub(super) fn contests(rows: &mut [Row], doc: &Document, remaining: &mut usize) 
         }
     }
     let mut contests: Vec<((usize, usize), BTreeSet<String>)> = Vec::new();
-    for (path, at) in owners {
+    let mut outside = Vec::new();
+    for (path, mut at) in owners {
         if at.len() < 2 {
             continue;
         }
+        at.retain(|&(i, j)| {
+            let p = rows[i].pulled.as_ref().unwrap();
+            if p.outside(&p.proposals[j].label) {
+                outside.push((i, j));
+                return false;
+            }
+            true
+        });
         let values: Vec<_> = at
             .iter()
             .filter_map(|&(i, j)| {
@@ -1063,11 +1076,18 @@ pub(super) fn contests(rows: &mut [Row], doc: &Document, remaining: &mut usize) 
                 .map(|(k, _)| rows[k].key.clone())
                 .collect();
             if !others.is_empty() {
+                if p.outside(&proposal.label) {
+                    outside.push((i, j));
+                    continue;
+                }
                 let mut sources = others;
                 sources.insert(row.key.clone());
                 contests.push(((i, j), sources));
             }
         }
+    }
+    for (i, j) in outside {
+        rows[i].pulled.as_mut().unwrap().proposals[j].outside_conflict = true;
     }
     for ((i, j), sources) in contests {
         let per_entry = sources
@@ -1096,6 +1116,7 @@ mod tests {
             affected: vec![Affected::new("op", vec!["input".into()])],
             change: Some(Change::Breaking),
             contested: BTreeSet::new(),
+            outside_conflict: false,
             carries: String::new(),
             compatibility: vec![],
         };

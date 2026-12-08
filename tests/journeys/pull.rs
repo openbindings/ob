@@ -690,7 +690,8 @@ fn a_contested_schema_names_the_source_that_can_apply_it() {
     let pull = ["source", "pull", DOC];
     // Only nws proposes a change. Carrier already has its shape.
     let check = j.run(&[&pull[..], &["--check"]].concat(), 0);
-    check.says(&["schemas/Zone is contested by carrier, nws"]);
+    assert!(!check.err.contains("contested"), "{}", check.err);
+    assert!(!check.err.contains("--prefix"), "{}", check.err);
     assert!(!check.err.contains("--apply=schemas/Zone"), "{}", check.err);
 
     let mut doc = j.obi();
@@ -707,10 +708,13 @@ fn a_contested_schema_names_the_source_that_can_apply_it() {
         .remove("track");
     j.file(DOC, outside.to_string());
     let check = j.run(&[&pull[..], &["--check"]].concat(), 0);
-    check.says(&[
-        "schemas/Zone is contested by carrier, nws",
-        "2 stale schemas outside",
-    ]);
+    check.says(&["2 stale schemas outside"]);
+    assert!(
+        !check.err.contains("to settle schemas/Zone"),
+        "{}",
+        check.err
+    );
+    assert!(!check.err.contains("contested"), "{}", check.err);
     assert!(!check.err.contains("--apply=schemas/Zone"), "{}", check.err);
 
     j.file(DOC, doc.to_string());
@@ -719,9 +723,9 @@ fn a_contested_schema_names_the_source_that_can_apply_it() {
         (&["--dry-run"], 0),
         (&[], 0),
     ] {
-        j.run(&[&pull[..], flags].concat(), status).says(&[
-            "schemas/Zone is contested by carrier, nws; pull carrier with --apply=schemas/Zone",
-        ]);
+        let report = j.run(&[&pull[..], flags].concat(), status);
+        report.says(&["schemas/Zone"]);
+        assert!(!report.err.contains("is contested"), "{}", report.err);
     }
     j.run(
         &[&pull[..], &["carrier", "--apply=schemas/Zone"]].concat(),

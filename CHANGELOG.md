@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- Pull excludes schema proposals outside their source’s bindings from contests and their prefix and split hints.
+
 - OpenAPI context challenges name unused credential schemes for the requested origin and the schemes the operation declares. `ob context set` warns about a credential scheme that no operation of the source declares.
 
 - `ob context list` wraps long member lists under MEMBERS at the terminal width.
