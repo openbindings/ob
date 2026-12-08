@@ -712,7 +712,7 @@ fn select<'a>(
         )
         .map_err(|e| {
             let mut error = selection_error(registry, op, opts, &named, e.code());
-            if opts.frames && error.frame.data.is_none() {
+            if opts.frames && e.code() != "ERR_BINDING_SELECTION_REQUIRED" {
                 error.frame.data = e.data().cloned();
             }
             error
@@ -1009,6 +1009,9 @@ fn input_hint(opts: &Options<'_>, op: &Operation) -> Option<String> {
 /// choose among bindings. Any other name is left for the selection, whose
 /// error says what it names.
 fn named_bindings(registry: &Registry, op: &Operation, opts: &Options<'_>) -> Result<Vec<String>> {
+    if opts.bindings.is_empty() {
+        return Ok(Vec::new());
+    }
     let all = ordered_bindings(op);
     let mut named = Vec::with_capacity(opts.bindings.len());
     for name in &opts.bindings {
@@ -1018,10 +1021,19 @@ fn named_bindings(registry: &Registry, op: &Operation, opts: &Options<'_>) -> Re
             [one] if !binding => named.push(one.key().to_owned()),
             [_, _, ..] if !binding => {
                 let key = text::visible(op.key());
+                let total = through.len();
                 let candidates = Candidates::of(registry, through.into_iter().cloned());
                 let count = candidates.callable.len();
+                let qualifier = if count == total {
+                    ""
+                } else {
+                    " this ob can invoke"
+                };
                 let source = text::visible(name);
-                let message = format!("{key} has {} through source {source}", binding_count(count));
+                let message = format!(
+                    "{key} has {}{qualifier} through source {source}",
+                    binding_count(count)
+                );
                 return Err(candidates.selection(registry, opts, message));
             }
             _ => named.push(name.clone()),
@@ -1197,17 +1209,22 @@ impl Candidates {
     }
 
     fn selection(self, registry: &Registry, opts: &Options<'_>, mut message: String) -> Error {
-        if !self.callable.is_empty() {
-            message.push_str("; choose one with --binding");
+        match self.callable.len() {
+            0 => {}
+            1 => message.push_str("; select it with --binding"),
+            _ => message.push_str("; choose one with --binding"),
         }
         let mut err = Error::new(3, "ERR_BINDING_SELECTION_REQUIRED", message);
         err.report.candidates = self.callable.iter().map(|b| b.key().to_owned()).collect();
         if opts.frames {
-            err.frame.data = JsonValue::from_serializable(&std::collections::BTreeMap::from([(
+            let keys = &err.report.candidates;
+            match JsonValue::from_serializable(&std::collections::BTreeMap::from([(
                 "candidates",
-                &err.report.candidates,
-            )]))
-            .ok();
+                keys,
+            )])) {
+                Ok(data) => err.frame.data = Some(data),
+                Err(error) => return Error::usage(error.to_string()),
+            }
         }
         err.details = binding_rows(registry, &self.callable);
         err.details.extend(self.unavailable);

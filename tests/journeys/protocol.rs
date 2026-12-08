@@ -998,7 +998,15 @@ fn respond_to_a_call() {
     for selector in [&[][..], &["--binding", "kiln"][..]] {
         let args = [selector, &["--frames", "-Fjson"]].concat();
         let choice = call(&j, "read", &args, 3);
-        choice.says(&["1 binding", "unsupported", "adaptation-unimplemented"]);
+        choice.says(&[
+            "1 binding this ob can invoke",
+            "select it with --binding",
+            "unsupported",
+            "adaptation-unimplemented",
+        ]);
+        if !selector.is_empty() {
+            choice.says(&["this ob can invoke through source kiln"]);
+        }
         let report: serde_json::Value =
             serde_json::from_str(choice.err.lines().last().unwrap()).unwrap();
         assert_eq!(report["candidates"], json!(["read.kiln"]));
