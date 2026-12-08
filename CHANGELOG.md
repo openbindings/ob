@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- A malformed JSON response points to the service for correction and explains how the content label governs decoding.
+
 - Withheld output gives the embedded check, fresh comparison and edit-and-keep route as three commands under one hint.
 
 - When a source description cannot be parsed, source add suggests correcting the file or a local copy. An empty response points back to the URL.

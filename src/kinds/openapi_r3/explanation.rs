@@ -512,6 +512,9 @@ fn describe(
     if let Some(response) = diagnostic.response() {
         if let Some(reason) = diagnostic.response_reason() {
             fields.insert("reason".into(), qualified(reason.code()).into());
+            if reason == openbindings_openapi::ResponseReason::MalformedJson {
+                explanation.hints.push("the service labelled this content as JSON, but it is not well-formed JSON. The service needs to correct it. No binding member, including responseMedia, changes how labelled content is read".into());
+            }
         }
         fields.insert("status".into(), response.status().into());
         fields.insert("origin".into(), response.origin().into());
