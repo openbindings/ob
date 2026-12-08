@@ -1,5 +1,5 @@
 use openbindings::{ConformantDocument, JsonRef, JsonValue};
-use openbindings_context::ContextChallenge;
+use openbindings_context::{Context, ContextChallenge};
 use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CanActOnKind, InvocationError, ProviderIo,
@@ -38,7 +38,10 @@ pub enum CallEnd<'a> {
         error: Option<&'a InvocationError>,
         control: &'a openbindings_invocation::InvocationControl,
     },
-    WithheldOutput,
+    WithheldOutput {
+        readd: &'a dyn Fn(&str) -> String,
+        note: &'a str,
+    },
     Challenge(&'a ContextChallenge),
     Preflight(&'a BindingRequest, &'a CancellationToken),
 }
@@ -78,6 +81,15 @@ type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
 type BindingDiagnostic = fn(JsonRef<'_>) -> Option<serde_json::Map<String, serde_json::Value>>;
 type PublicChoice = fn(&str, JsonRef<'_>) -> Option<JsonValue>;
 type UnacceptedChoice = fn(&ContextChallenge, &JsonValue) -> Option<&'static str>;
+type StoredChallenge = Rc<
+    dyn Fn(
+        &openbindings::Binding,
+        &ContextChallenge,
+        &Context,
+        &CancellationToken,
+    ) -> Option<(ContextChallenge, Context)>,
+>;
+type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
 type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<String>;
 type InputOmissions = Rc<
     dyn Fn(&openbindings::Binding, &BTreeSet<&str>, &CancellationToken) -> BTreeMap<String, String>,
@@ -126,11 +138,13 @@ pub struct Explanation {
     /// A complete description when the kind knows how the call ended.
     pub outcome: Option<String>,
     pub details: Vec<String>,
+    /// Details for the JSON report whose cause is already in the text message.
+    pub json_details: Vec<String>,
     /// Detail lines for the text report. The kind supplies their machine form in `diagnostic`.
     pub text_details: Vec<String>,
     pub hints: Vec<String>,
     /// How to read a fresh description for the withheld-output comparison.
-    pub compare_source_options: Option<String>,
+    pub compare_source: Option<String>,
     pub unreached: bool,
     /// The binding attempt reached its own time limit.
     pub attempt_timed_out: bool,
@@ -275,6 +289,8 @@ pub struct Provider {
     choices: &'static [&'static str],
     unaccepted_choice: Option<UnacceptedChoice>,
     show_choice: Option<PublicChoice>,
+    stored_challenge: Option<StoredChallenge>,
+    stored_entries: Option<StoredEntries>,
     context_warnings: Option<ContextWarnings>,
     input_omissions: Option<InputOmissions>,
     preview: bool,
@@ -391,6 +407,8 @@ impl Provider {
             choices: &[],
             unaccepted_choice: None,
             show_choice: None,
+            stored_challenge: None,
+            stored_entries: None,
             context_warnings: None,
             input_omissions: None,
             preview: false,
@@ -837,6 +855,32 @@ impl Provider {
         context: &JsonValue,
     ) -> Option<&'static str> {
         (self.unaccepted_choice?)(challenge, context)
+    }
+
+    pub(super) fn with_stored_challenge(
+        mut self,
+        check: StoredChallenge,
+        entries: StoredEntries,
+    ) -> Self {
+        self.stored_challenge = Some(check);
+        self.stored_entries = Some(entries);
+        self
+    }
+
+    /// The revised challenge and context when the kind can set aside a stored choice.
+    pub fn stored_challenge(
+        &self,
+        binding: &openbindings::Binding,
+        challenge: &ContextChallenge,
+        stored: &Context,
+        control: &CancellationToken,
+    ) -> Option<(ContextChallenge, Context)> {
+        self.stored_challenge.as_ref()?(binding, challenge, stored, control)
+    }
+
+    pub fn stored_entries(&self, challenge: &ContextChallenge, stored: &JsonValue) -> Vec<String> {
+        self.stored_entries
+            .map_or_else(Vec::new, |entries| entries(challenge, stored))
     }
 
     pub(super) fn with_context_warnings(mut self, warnings: ContextWarnings) -> Self {

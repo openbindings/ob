@@ -192,7 +192,10 @@ async fn within(
 }
 async fn response_json(mut response: Response) -> Result<JsonValue> {
     if !response.status().is_success() {
-        return Err(refused("the OAuth server refused the request"));
+        return Err(refused(&format!(
+            "the OAuth server answered HTTP {}",
+            response.status().as_u16()
+        )));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response
@@ -348,7 +351,7 @@ async fn exchange(
             .form(form)
             .send()
             .await
-            .map_err(|_| refused("cannot exchange the OAuth authorization code"))?;
+            .map_err(|error| refused(&crate::network::transport(error).message))?;
         response_json(response).await
     })
     .await?;
@@ -443,7 +446,18 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<Tokens>> {
         )?;
         return Ok(None);
     };
-    let token = grant.redeem(&code, &client, &server.token).await?;
+    let token = match grant.redeem(&code, &client, &server.token).await {
+        Ok(token) => token,
+        Err(error) => {
+            writeln!(
+                crate::output::stderr(),
+                "  browser sign-in is unavailable: token exchange at {} failed: {}",
+                text::public_url(server.token.as_str()),
+                error.message
+            )?;
+            return Ok(None);
+        }
+    };
     if remembered.as_ref() != Some(&grant.client_id)
         && let Some(path) = &server.registration
         && remember_client_id(path, &grant.client_id).is_err()

@@ -453,6 +453,28 @@ and is not kept.
 
 ### Fixed
 
+- OpenAPI help lists the 1,000,000-value JSON response limit beside the 32 MiB body limit and describes diagnostic.limit as a bound.
+
+- On Unix, invoke catches SIGHUP, SIGINT and SIGTERM when they have their default action. A caught SIGHUP reports ERR_CANCELLED and exits 129. An invocation started under nohup keeps ignoring SIGHUP. The invoke, invoking and exit-codes help pages list the status.
+
+- The withheld-output hint gives pull's fresh comparison, including how to re-add a local copy, preserve its recorded location and keep stored context.
+
+- A withheld output with tied or incomplete branch evidence points to the schema containing the union. A uniquely closest branch with complete evidence still names its own schema.
+
+- A matching const or single-value enum breaks an anyOf branch tie, as it already does for oneOf.
+
+- When a browser sign-in token exchange fails, ob names the token URL and cause, including an unsuccessful HTTP status, and asks for a token without echo.
+
+- When input validation quotes a style disclosure for a nested member, it names the member to leave out and the object that can still be sent.
+
+- Invalid gzip responses now name the cause in the invocation error message and JSON details alongside the reported content coding.
+
+- An input member left out by pull under OA31-023 now gets the same explanation when its parameter is reached through a local reference outside components.
+
+- When a stored security choice is unavailable and the operation lacks a credential, invoke and preflight report the missing context. Replacement hints identify the stored credentials outside the challenge by name and origin and count entries beyond the display limit.
+
+- Invoke checks each binding it offers at selection or after a failed attempt. It lists bindings the kind cannot call separately with the reason. When none can be called, invoke exits 2 with ERR_BINDING_NOT_FOUND and points to the kind or binding-data check.
+
 - Pull shows the first ten current entries per source in text and counts the rest. JSON still lists every entry.
 
 - Source replacement warns when kept credentials name an origin the replacement removed, taking the kept server into account.

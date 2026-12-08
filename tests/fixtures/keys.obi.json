@@ -1,0 +1,128 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Keys",
+  "operations": {
+    "listPeople": {
+      "input": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object"
+      }
+    },
+    "listTeams": {
+      "input": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object"
+      }
+    }
+  },
+  "sources": {
+    "api": {
+      "kind": "local.openapi-3.1.r3",
+      "data": {
+        "document": {
+          "openapi": "3.1.0",
+          "info": {
+            "title": "Keys fixture",
+            "version": "1.0.0"
+          },
+          "servers": [
+            {
+              "url": "http://127.0.0.1:19800/api"
+            }
+          ],
+          "paths": {
+            "/people": {
+              "get": {
+                "operationId": "listPeople",
+                "security": [
+                  {
+                    "staffKey": []
+                  }
+                ],
+                "responses": {
+                  "200": {
+                    "description": "ok",
+                    "content": {
+                      "application/json": {
+                        "schema": {
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "/teams": {
+              "get": {
+                "operationId": "listTeams",
+                "security": [
+                  {
+                    "legacyKey": []
+                  }
+                ],
+                "responses": {
+                  "200": {
+                    "description": "ok",
+                    "content": {
+                      "application/json": {
+                        "schema": {
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "components": {
+            "securitySchemes": {
+              "staffKey": {
+                "type": "apiKey",
+                "in": "header",
+                "name": "X-Staff-Key"
+              },
+              "legacyKey": {
+                "type": "apiKey",
+                "in": "header",
+                "name": "X-Legacy-Key"
+              }
+            }
+          }
+        },
+        "location": "http://127.0.0.1:19800/d/keys.json"
+      }
+    }
+  },
+  "bindings": {
+    "listPeople.api": {
+      "operation": "listPeople",
+      "source": "api",
+      "data": {
+        "path": "/people",
+        "method": "get",
+        "responseMedia": "application/json",
+        "input": {}
+      }
+    },
+    "listTeams.api": {
+      "operation": "listTeams",
+      "source": "api",
+      "data": {
+        "path": "/teams",
+        "method": "get",
+        "responseMedia": "application/json",
+        "input": {}
+      }
+    }
+  }
+}

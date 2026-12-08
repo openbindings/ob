@@ -1064,6 +1064,9 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         "{stdout}"
     );
 
+    let (_, invoking, _) = run_in(path, &["help", "invoking"]);
+    assert!(invoking.contains("SIGHUP (exit 129)"));
+    assert!(invoking.lines().count() <= 150);
     let (_, codes, _) = run_in(path, &["help", "exit-codes"]);
     assert!(!codes.contains("Scripts written for diff or grep"));
     assert!(codes.contains("Scripts read ob as they read grep: 0 yes, 1 no, 2 trouble."));
