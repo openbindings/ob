@@ -6,6 +6,36 @@ use super::{
 use serde_json::{Value, json};
 
 #[test]
+fn current_rows_are_capped_in_text_and_complete_in_json() {
+    let j = Journey::new("check twelve current bindings", 0);
+    let mut paths = json!({});
+    for i in 0..12 {
+        let op = format!("op{i:02}");
+        paths[format!("/{op}")] = json!({"get":empty(&op)});
+    }
+    add(&j, &api("3.0.3", "https://example.org", paths));
+    let args = ["source", "pull", DOC, "kiln", "--check"];
+    let text = j.run(&args, 0);
+    assert_eq!(
+        text.out
+            .lines()
+            .filter(|l| l.trim_start().starts_with("current "))
+            .count(),
+        10
+    );
+    text.says(&["and 2 more; -F json lists them all"]);
+    let json = j.run(&[&args[..], &["-Fjson"]].concat(), 0).json();
+    assert_eq!(
+        json["sources"][0]["report"]["existing"]
+            .as_array()
+            .unwrap()
+            .len(),
+        12
+    );
+    j.finish();
+}
+
+#[test]
 fn unsupported_declaration_names_its_location_in_pull_and_prune() {
     let j = Journey::new("locate an unsupported form declaration", 0);
     let mut paths = json!({});

@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- Pull shows the first ten current entries per source in text and counts the rest. JSON still lists every entry.
+
 - Source replacement warns when kept credentials name an origin absent from the new server choices.
 - Kept-context warnings name the stored members to include when replacing the source context or an operation choice.
 

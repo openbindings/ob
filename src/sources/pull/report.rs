@@ -1124,6 +1124,7 @@ fn entries(
             .unwrap_or_default();
         rows.push((verb, format!("{label}{detail}")));
     }
+    let mut current = 0usize;
     for status in [
         ExistingStatus::Stale,
         ExistingStatus::Unmatched,
@@ -1154,7 +1155,12 @@ fn entries(
             let Some(row) = existing_entry(p, entry, mode, bare_apply) else {
                 continue;
             };
-            rows.push(row);
+            if row.0 == "current" {
+                current += 1;
+            }
+            if row.0 != "current" || current <= crate::output::SHOWN {
+                rows.push(row);
+            }
             entry_notices(
                 &mut rows,
                 entry,
@@ -1162,6 +1168,10 @@ fn entries(
                 grouped.as_ref().map(|(code, _)| *code),
             );
         }
+    }
+    if current > crate::output::SHOWN {
+        let more = current - crate::output::SHOWN;
+        rows.push(("", format!("and {more} more; -F json lists them all")));
     }
     if let Some((_, notices)) = grouped {
         rows.extend(notices);
