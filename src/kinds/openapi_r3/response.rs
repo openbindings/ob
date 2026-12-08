@@ -65,27 +65,7 @@ impl Exchange {
                 .filter(move |h| h.name().eq_ignore_ascii_case(name))
                 .map(|h| h.value())
         };
-        let sent_accept = (outcome.status() == Some(406)).then(|| {
-            // The companion preserves prepared fields. It supplies Accept-Encoding
-            // when missing, and the underlying HTTP client defaults Accept to */*.
-            let sent = |name: &str, fallback: &str| {
-                let values: Vec<_> = request
-                    .headers()
-                    .iter()
-                    .filter(|h| h.name().eq_ignore_ascii_case(name))
-                    .map(|h| String::from_utf8_lossy(h.value()))
-                    .collect();
-                if values.is_empty() {
-                    shown(fallback)
-                } else {
-                    shown(&values.join(", "))
-                }
-            };
-            (
-                sent("accept", super::negotiation::DEFAULT_ACCEPT),
-                sent("accept-encoding", super::negotiation::ACCEPT),
-            )
-        });
+        let sent_accept = (outcome.status() == Some(406)).then(|| sent_negotiation(request));
         let unremoved_coding = (outcome.provenance()
             == Some(dynamic_openapi_client::transport::Provenance::Wire)
             && outcome.body_state() == Some(BodyState::Complete)
@@ -116,6 +96,43 @@ impl Exchange {
             unauthorized: unauthorized(outcome),
         });
     }
+}
+
+fn sent_negotiation(request: &PreparedRequest) -> (String, String) {
+    // The companion preserves prepared fields. It supplies Accept-Encoding
+    // when missing, and the underlying HTTP client defaults Accept to */*.
+    let mask = crate::kinds::exchange::MessageMask::for_call(None);
+    let sent = |name: &str, fallback: &str| {
+        let values: Vec<_> = request
+            .headers()
+            .iter()
+            .filter(|h| h.name().eq_ignore_ascii_case(name))
+            .map(|h| String::from_utf8_lossy(h.value()))
+            .collect();
+        if values.is_empty() {
+            return mask.words(fallback);
+        }
+        let value = values.join(", ");
+        let parameter = name == "accept-encoding"
+            && request
+                .operation()
+                .parameters()
+                .into_iter()
+                .flatten()
+                .any(|p| {
+                    p.location() == dynamic_openapi_client::ParameterLocation::Header
+                        && p.name().eq_ignore_ascii_case(name)
+                });
+        if parameter {
+            Exchange::field_display_with_limit(CONTENT_SHOWN)(&value)
+        } else {
+            mask.show(&value, Some(&[]), CONTENT_SHOWN).line()
+        }
+    };
+    (
+        sent("accept", super::negotiation::DEFAULT_ACCEPT),
+        sent("accept-encoding", super::negotiation::ACCEPT),
+    )
 }
 
 /// Read the one complete Location to which OA31-113 applies. Keep only
@@ -318,6 +335,31 @@ fn declared_scopes(request: &PreparedRequest) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn a_prepared_encoding_header_parameter_uses_sent_value_masking() {
+        use dynamic_openapi_client::{Document, ParameterLocation};
+        let doc = Document::parse(
+            br#"{"openapi":"3.1.2","info":{"title":"test","version":"1"} ,"servers":[{"url":"https://api.test"}],
+            "paths":{"/":{"get":{"operationId":"read",
+            "parameters":[{"in":"header","name":"Accept-Encoding","schema":{"type":"string"}}],
+            "responses":{"204":{"description":"done"}}}}}}"#, None, Default::default()).unwrap();
+        let request = doc
+            .operation_id("read")
+            .unwrap()
+            .request()
+            .parameter(
+                ParameterLocation::Header,
+                "Accept-Encoding",
+                &"sample-coding",
+            )
+            .prepare()
+            .unwrap();
+        Exchange::observe(false, async {
+            Exchange::sent(["sample-coding".into()]);
+            assert_eq!(sent_negotiation(&request).1, "<masked>");
+        })
+        .await;
+    }
     #[test]
     fn the_error_belongs_to_its_authentication_scheme() {
         for (fields, matched) in [

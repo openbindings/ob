@@ -512,7 +512,121 @@ fn mask_sent_values_where_diagnostics_can_echo_them() {
         ],
         1,
     )
-    .says(&["<masked> closed before a response was received"]);
+    .says(&["connection closed before a response was received"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for request and response diagnostics"]
+fn request_origins_and_client_wording_survive_matching_query_values() {
+    let j = Journey::new("report the request origin and the transport cause", 1);
+    let host = &j.servers[0];
+    let mut read = empty("read");
+    read["parameters"] = json!([{"in":"query","name":"to","schema":{"type":"string"}}]);
+    add(&j, &api("3.1.2", &host.url, json!({"/r":{"get":read}})));
+
+    for args in [&[][..], &["-Fjson"][..]] {
+        host.expect(
+            Wire::new("GET", "/r?to=127.0.0.1", "*/*"),
+            Reply::new(500, "127.0.0.1"),
+        );
+        let mut options = vec!["--input", r#"{"to":"127.0.0.1"}"#];
+        options.extend(args);
+        let result = call(&j, "read", &options, 1);
+        result.says(&[
+            &format!("{} answered with status 500", host.url),
+            "GET /r?to=<masked>",
+        ]);
+        if !args.is_empty() {
+            let error: serde_json::Value =
+                serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+            assert_eq!(error["diagnostic"]["origin"], host.url);
+            assert_eq!(error["diagnostic"]["content"], "<masked>");
+        }
+    }
+
+    host.expect(
+        Wire::new("GET", "/r?to=transport", "*/*"),
+        Reply::disconnect(),
+    );
+    let result = call(
+        &j,
+        "read",
+        &["--input", r#"{"to":"transport"}"#, "-Fjson"],
+        1,
+    );
+    let error: serde_json::Value =
+        serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        error["diagnostic"]["clientCause"]["message"],
+        "the HTTP transport failed"
+    );
+    assert!(!result.err.contains("client cause:"), "{}", result.err);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for request negotiation"]
+fn a_406_keeps_negotiation_defaults_that_match_a_query_value() {
+    let j = Journey::new("show negotiation defaults echoed by a query value", 1);
+    let host = &j.servers[0];
+    let mut read = output("read", JSON, json!({}));
+    read["parameters"] = json!([
+        {"in":"query","name":"to","schema":{"type":"string"}},
+        {"in":"header","name":"Accept-Encoding","schema":{"type":"string"}}
+    ]);
+    add(&j, &api("3.1.2", &host.url, json!({"/r":{"get":read}})));
+    for (value, target) in [
+        (JSON, "/r?to=application%2Fjson"),
+        ("gzip, identity", "/r?to=gzip%2C%20identity"),
+    ] {
+        let input = json!({"to":value});
+        host.expect(
+            Wire::new("GET", target, JSON).field("accept-encoding", "gzip, identity"),
+            Reply::new(406, ""),
+        );
+        let result = call(&j, "read", &["--input", &input.to_string(), "-Fjson"], 1);
+        let error: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(error["diagnostic"]["sentAccept"], JSON);
+        assert_eq!(error["diagnostic"]["sentAcceptEncoding"], "gzip, identity");
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a mapped 406"]
+fn a_mapped_406_reports_the_negotiation_fields_on_success() {
+    let j = Journey::new("read a 406 mapped by the binding", 1);
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            &host.url,
+            json!({"/r":{"get":output("read", JSON, json!({}))}}),
+        ),
+    );
+    let mut doc = j.obi();
+    doc["bindings"]["read.kiln"]["data"]["failure"] = json!(["406"]);
+    j.file(DOC, doc.to_string());
+    for args in [&[][..], &["-Fjson"][..]] {
+        host.expect(
+            Wire::new("GET", "/r", JSON).field("accept-encoding", "gzip, identity"),
+            Reply::new(406, ""),
+        );
+        let result = call(&j, "read", args, 0);
+        assert!(result.out.is_empty());
+        if args.is_empty() {
+            result
+                .says(&["request sent Accept: application/json, Accept-Encoding: gzip, identity"]);
+        } else {
+            let note: serde_json::Value =
+                serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+            assert_eq!(note["diagnostic"]["sentAccept"], JSON);
+            assert_eq!(note["diagnostic"]["sentAcceptEncoding"], "gzip, identity");
+        }
+    }
     j.finish();
 }
 

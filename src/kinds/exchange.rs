@@ -326,6 +326,22 @@ pub struct Hop {
 }
 
 impl Hop {
+    /// The companion's fixed failure labels. Other host details can contain echoed values.
+    pub(super) fn failure_reason(&self) -> Option<&'static str> {
+        match self.failure.as_deref() {
+            Some("request dispatch failed") => Some("request-dispatch-failed"),
+            Some("connection closed before a response was received") => Some("connection-closed"),
+            Some("DNS resolution failed") => Some("dns-resolution"),
+            Some("connection refused") => Some("connection-refused"),
+            Some("TLS establishment failed") => Some("tls-establishment"),
+            Some(CONNECT_FAILED) => Some("connection-or-tls"),
+            Some("request deadline exceeded") => Some("request-deadline"),
+            Some("response body deadline exceeded") => Some("response-body-deadline"),
+            Some("response body delivery failed") => Some("response-body-delivery"),
+            _ => None,
+        }
+    }
+
     /// Whether no connection to its origin could be made, TLS included: the
     /// service may be elsewhere.
     pub fn unconnected(&self) -> bool {
@@ -761,11 +777,10 @@ impl Exchange {
         let first = &self.hops.first()?.origin;
         (first != final_origin).then(|| {
             let mask = MessageMask::for_call(None);
-            let show = |text: &str| mask.show(text, None, usize::MAX).text;
             format!(
                 " from {}, where a redirect from {} led",
-                show(final_origin),
-                show(first)
+                mask.words(final_origin),
+                mask.words(first)
             )
         })
     }
@@ -811,16 +826,20 @@ impl Exchange {
     pub fn said(&self) -> Option<String> {
         let last = self.hops.last()?;
         let mask = MessageMask::for_call(None);
-        let show = |text: &str| mask.show(text, None, usize::MAX).text;
-        let origin = show(&last.origin);
+        let origin = mask.words(&last.origin);
         let through = match &last.proxy {
-            Some(proxy) if last.unconnected() => format!(" through the proxy {}", show(proxy)),
+            Some(proxy) if last.unconnected() => {
+                format!(" through the proxy {}", mask.words(proxy))
+            }
             _ => String::new(),
         };
         let with_failure = |said: String| match (last.bound, &last.failure) {
             (Some(bound), _) => format!("{said}: {}", bound.words(last.status.is_some())),
             (None, Some(failure)) => {
-                let spans = self.stop_reason.map(|_| [].as_slice());
+                let spans = self
+                    .stop_reason
+                    .or_else(|| last.failure_reason())
+                    .map(|_| [].as_slice());
                 let failure = mask.show(failure, spans, CONTENT_SHOWN).line();
                 format!("{said}: {failure}")
             }
