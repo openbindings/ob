@@ -593,9 +593,6 @@ struct Branches<'a> {
 
 impl Branches<'_> {
     fn matches_member(&self, problem: &ValueProblem, index: usize) -> bool {
-        if problem.code != "oneOf" {
-            return false;
-        }
         let Some(value) = self.value.and_then(|v| v.at_pointer(&problem.instance)) else {
             return false;
         };

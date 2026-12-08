@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- A matching const or single-value enum breaks an anyOf branch tie, as it already does for oneOf.
+
 - When a browser sign-in token exchange fails, ob names the token URL and cause, including an unsuccessful HTTP status, and asks for a token without echo.
 
 - When input validation quotes a style disclosure for a nested member, it names the member to leave out and the object that can still be sent.

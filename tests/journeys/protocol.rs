@@ -1146,6 +1146,40 @@ fn repeat_advice_follows_the_request_method() {
 }
 
 #[test]
+fn a_matching_const_breaks_a_tie_in_either_union() {
+    let j = Journey::new("compare tagged union alternatives before dispatch", 0);
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            "https://kiln.example.test",
+            json!({"/read":{"get":empty("read")}}),
+        ),
+    );
+    let mut doc = j.obi();
+    for keyword in ["oneOf", "anyOf"] {
+        doc["operations"]["read"]["input"] = json!({(keyword):[
+            {"properties":{"kind":{"const":"a"}}},
+            {"properties":{"kind":{"const":"b"}, "n":{"type":"integer"}}}
+        ]});
+        j.file(DOC, doc.to_string());
+        let report = call(
+            &j,
+            "read",
+            &["--input", r#"{"kind":"b","n":"wrong"}"#, "-Fjson"],
+            3,
+        );
+        let err: serde_json::Value =
+            serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            err["problems"][0]["alternatives"][0]["index"], 1,
+            "{keyword}"
+        );
+    }
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for the withheld output"]
 fn a_withheld_output_discloses_the_explanation_cap() {
     let j = Journey::new(
