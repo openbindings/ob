@@ -439,8 +439,10 @@ fn dispatch(
     }
     let loaded = document::read(arg).map_err(|problem| {
         if id == SourceAdd
-            && !arg.is_empty()
             && problem.unread == Some((obi::Unread::NotFound, None))
+            && std::path::Path::new(arg)
+                .parent()
+                .is_some_and(|parent| parent.as_os_str().is_empty() || parent.is_dir())
         {
             problem.hint(format!(
                 "ob init {} starts one; then run this command again",

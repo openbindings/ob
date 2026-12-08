@@ -16,9 +16,11 @@ and is not kept.
 
 ### Added
 
-- Source add suggests ob init when its destination document is missing.
+- Source add suggests ob init when its destination document is missing and its parent directory exists.
 
 - Description reads offer a file or a next step for an unreachable service, a deadline and unsuccessful statuses. A 429 or 5xx shows the masked, bounded Retry-After value when present.
+
+- When a description read cannot reach its proxy, the hint names the proxy's host and port. When the proxy asks for sign-in (407), ob suggests fetching the description with a tool that can sign in.
 
 - Without --binding, invoke selects the only callable binding and explains why the others were passed over.
 

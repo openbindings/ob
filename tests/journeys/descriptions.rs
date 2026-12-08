@@ -52,11 +52,44 @@ fn a_missing_document_names_init_only_for_source_add() {
         "hint: ob init 'new doc.obi' starts one; then run this command again",
     ]);
     assert!(!j.path(missing).exists());
+    let nested = "new/absent.obi";
+    let args = ["source", "add", nested, "api", "--from", "source.json"];
+    let no_parent = j.run(&args, 2);
+    no_parent.says(&["ERR_DOCUMENT_UNREADABLE"]);
+    assert!(!no_parent.err.contains("ob init"), "{}", no_parent.err);
+    std::fs::create_dir(j.path("new")).unwrap();
+    j.run(&args, 2).says(&[&format!(
+        "hint: ob init {nested} starts one; then run this command again"
+    )]);
+    j.run(&["init", nested], 0);
     assert!(
         !j.run(&["invoke", missing, "read"], 2)
             .err
             .contains("ob init")
     );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback proxy"]
+fn a_forward_proxys_sign_in_response_offers_the_sign_in_step() {
+    let j = Journey::new(
+        "read a description through a proxy that asks for sign-in",
+        1,
+    );
+    let proxy = &j.servers[0];
+    let url = "http://descriptions.invalid/spec";
+    proxy.expect(description_request(url), Reply::new(407, ""));
+    let report = j.run(&["source", "add", DOC, "api", "--from", url], 2);
+    report.says(&[
+        &format!(
+            "the proxy {} asks for sign-in (407)",
+            proxy.url.trim_start_matches("http://")
+        ),
+        "fetch the description with a tool that can sign in",
+        "--from - with its URL as --location",
+    ]);
+    assert!(!report.err.contains("check the URL"));
     j.finish();
 }
 

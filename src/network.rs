@@ -247,8 +247,17 @@ pub(crate) enum Reason {
     NotPublished,
     DocumentLimit,
     TimedOut,
+    Proxy(ProxyFailure),
     Other(Unread),
 }
+
+/// What the selected proxy needs before it can carry the request.
+#[derive(Debug)]
+pub(crate) enum ProxyFailure {
+    Unreachable(String),
+    SignIn,
+}
+
 impl Failure {
     fn new(purpose: Purpose, reason: Reason, message: String) -> Self {
         Self {
@@ -271,7 +280,14 @@ impl Failure {
     }
     fn description_hint(&self, url: &str) -> Option<String> {
         const FILE: &str = "give a file with --from FILE --location URL";
+        let Purpose::Description(policy) = self.purpose else {
+            return None;
+        };
         let step = match (&self.reason, self.status) {
+            (Reason::Proxy(ProxyFailure::Unreachable(address)), _) => {
+                format!("check that the proxy at {address} is running")
+            }
+            (Reason::Proxy(ProxyFailure::SignIn), _) => return Some(policy.sign_in.to_owned()),
             (Reason::Other(Unread::Unreachable), _) => {
                 let url = url::Url::parse(url).ok()?;
                 format!(
@@ -330,6 +346,12 @@ impl From<Failure> for obi::Problem {
                     .hint(openbindings_cli::text::DOCUMENT_LIMIT_HINT.to_owned())
             }
             Reason::TimedOut => obi::unread(Unread::Deadline, failure.status, failure.message),
+            Reason::Proxy(ProxyFailure::SignIn)
+                if matches!(failure.purpose, Purpose::Description(_)) =>
+            {
+                obi::unread(Unread::SignIn, Some(407), failure.message)
+            }
+            Reason::Proxy(_) => obi::unread(Unread::Unreachable, failure.status, failure.message),
             Reason::Other(why) => obi::unread(why, failure.status, failure.message),
         };
         problem.hints.extend(failure.hint);
@@ -575,7 +597,7 @@ async fn read_document<B, F>(
 ) -> Result<Served, Failure>
 where
     B: ResponseBody,
-    F: Future<Output = Result<HttpResponse<B>, RequestError>>,
+    F: Future<Output = Result<HttpResponse<B>, HopError>>,
 {
     let purpose = Purpose::Document;
     if limit.is_zero() {
@@ -650,7 +672,7 @@ async fn timed<B, F>(
 ) -> Result<Retrieval, Failure>
 where
     B: ResponseBody,
-    F: Future<Output = Result<HttpResponse<B>, RequestError>>,
+    F: Future<Output = Result<HttpResponse<B>, HopError>>,
 {
     let hops = RefCell::new(Hops::new(uri));
     match tokio::time::timeout(limit, direct(uri, purpose, limit, &hops, get)).await {
@@ -664,9 +686,7 @@ where
         }
     }
     .map_err(|mut failure| {
-        if matches!(purpose, Purpose::Description(_)) {
-            failure.hint = failure.description_hint(&hops.borrow().last);
-        }
+        failure.hint = failure.description_hint(&hops.borrow().last);
         failure
     })
 }
@@ -680,7 +700,7 @@ async fn direct<B, F>(
 ) -> Result<Retrieval, Failure>
 where
     B: ResponseBody,
-    F: Future<Output = Result<HttpResponse<B>, RequestError>>,
+    F: Future<Output = Result<HttpResponse<B>, HopError>>,
 {
     let checked = checked_url(uri).map_err(|f| Failure { purpose, ..f })?;
     // A fragment never travels in a request.
@@ -691,9 +711,17 @@ where
         // A source stores the retrieval URL in the form the HTTP client used.
         // Schema and document readers retain their RFC 3986 base spelling.
         let served = matches!(purpose, Purpose::Description(_)).then(|| target.clone());
-        let mut response = get(target, purpose.accept())
-            .await
-            .map_err(|e| unreadable(&hops.borrow().place(), purpose, limit, &e))?;
+        let mut response = get(target, purpose.accept()).await.map_err(|e| {
+            let place = hops.borrow().place();
+            match e {
+                HopError::Request(error) => unreadable(&place, purpose, limit, &error),
+                HopError::Proxy { cause, failure } => Failure::new(
+                    purpose,
+                    Reason::Proxy(failure),
+                    format!("cannot read {place}: {cause}"),
+                ),
+            }
+        })?;
         let status = response.status;
         hops.borrow_mut().status = Some(status);
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
@@ -1007,7 +1035,7 @@ async fn origin<B, F>(
 ) -> Result<Served, Failure>
 where
     B: ResponseBody,
-    F: Future<Output = Result<HttpResponse<B>, RequestError>>,
+    F: Future<Output = Result<HttpResponse<B>, HopError>>,
 {
     let purpose = Purpose::Document;
     let options = ClientOptions {
@@ -1028,7 +1056,8 @@ where
         |r| {
             requests += 1;
             last.clone_from(&r.url);
-            get(r.url, Some(r.accept))
+            let response = get(r.url, Some(r.accept));
+            async move { response.await.map_err(HopError::into_request_error) }
         },
     )
     .await
@@ -1128,30 +1157,77 @@ impl discovery::DiscoveryTimer for Clock {
     }
 }
 
+/// The SDK takes a RequestError for discovery. Direct reads also keep
+/// which failures came from the proxy selected for this hop.
+enum HopError {
+    Request(RequestError),
+    Proxy {
+        cause: String,
+        failure: ProxyFailure,
+    },
+}
+
+impl From<RequestError> for HopError {
+    fn from(error: RequestError) -> Self {
+        Self::Request(error)
+    }
+}
+
+impl HopError {
+    fn into_request_error(self) -> RequestError {
+        match self {
+            Self::Request(error) => error,
+            Self::Proxy { cause, .. } => RequestError::new(ErrorKind::Network, cause),
+        }
+    }
+
+    fn proxy_sign_in(proxy: &proxy::Endpoint) -> Self {
+        Self::Proxy {
+            cause: format!(
+                "the proxy {} asks for sign-in (407), which ob does not supply",
+                proxy.authority()
+            ),
+            failure: ProxyFailure::SignIn,
+        }
+    }
+}
+
 /// One hop on the route ob selects for this URL.
 async fn request(
     client: &Client,
     url: String,
     accept: Option<&'static str>,
-    gzip: bool,
-) -> Result<HttpResponse<Body>, RequestError> {
+    description: bool,
+) -> Result<HttpResponse<Body>, HopError> {
     let (client, route) = client
         .for_url(&url)
         .map_err(|cause| RequestError::new(ErrorKind::Other, cause))?;
     let mut request = client.get(&url).header(
         reqwest::header::ACCEPT_ENCODING,
-        if gzip { coding::ACCEPT } else { "identity" },
+        if description {
+            coding::ACCEPT
+        } else {
+            "identity"
+        },
     );
     if let Some(accept) = accept {
         request = request.header(reqwest::header::ACCEPT, accept);
     }
-    let response = request.send().await.map_err(|error| match &route {
-        Route::Proxy(proxy) => {
-            unreached(proxy.authority(), &error).unwrap_or_else(|| transport(error))
+    let response = request.send().await.map_err(|error| {
+        if let Route::Proxy(proxy) = &route
+            && let Some(failure) = unreached(proxy, &error)
+        {
+            return failure;
         }
-        Route::Direct => transport(error),
+        transport(error).into()
     })?;
-    if !gzip
+    if description
+        && response.status() == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED
+        && let Route::Proxy(proxy) = &route
+    {
+        return Err(HopError::proxy_sign_in(proxy));
+    }
+    if !description
         && response.status().is_success()
         && coding::gzip_layers(
             response
@@ -1161,7 +1237,7 @@ async fn request(
                 .map(|v| v.as_bytes()),
         ) != Some(0)
     {
-        return Err(RequestError::new(ErrorKind::Decode, coding::UNSUPPORTED));
+        return Err(RequestError::new(ErrorKind::Decode, coding::UNSUPPORTED).into());
     }
     let headers = response
         .headers()
@@ -1237,18 +1313,19 @@ pub(crate) fn transport(error: reqwest::Error) -> RequestError {
 /// proxy would not open for an https URL, which hyper-util reports in these
 /// words of its own. A failed TLS handshake is the URL's host's, through
 /// the tunnel.
-fn unreached(proxy: &str, error: &reqwest::Error) -> Option<RequestError> {
+fn unreached(endpoint: &proxy::Endpoint, error: &reqwest::Error) -> Option<HopError> {
     if !error.is_connect() {
         return None;
     }
+    let proxy = endpoint.authority();
     let refused = || format!("the proxy {proxy} refused the connection");
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
         let reason = match cause.to_string().as_str() {
             "tunnel error: unsuccessful" => Some(refused()),
-            "tunnel error: proxy authorization required" => Some(format!(
-                "the proxy {proxy} asks for sign-in (407), which ob does not supply"
-            )),
+            "tunnel error: proxy authorization required" => {
+                return Some(HopError::proxy_sign_in(endpoint));
+            }
             _ => match plain_reason(cause) {
                 Some(REFUSED) => Some(refused()),
                 Some(UNSECURED | UNVERIFIED) => return None,
@@ -1257,7 +1334,10 @@ fn unreached(proxy: &str, error: &reqwest::Error) -> Option<RequestError> {
             },
         };
         if let Some(reason) = reason {
-            return Some(RequestError::new(ErrorKind::Network, reason));
+            return Some(HopError::Proxy {
+                cause: reason,
+                failure: ProxyFailure::Unreachable(endpoint.host_port()),
+            });
         }
         source = cause.source();
     }
@@ -1338,17 +1418,14 @@ mod tests {
             body: Bytes(Cursor::new(body.to_vec())),
         }
     }
-    fn answered(r: HttpResponse<Bytes>) -> Ready<Result<HttpResponse<Bytes>, RequestError>> {
+    fn answered(r: HttpResponse<Bytes>) -> Ready<Result<HttpResponse<Bytes>, HopError>> {
         ready(Ok(r))
     }
 
     fn fetch(
         uri: &str,
         purpose: Purpose,
-        get: impl FnMut(
-            String,
-            Option<&'static str>,
-        ) -> Ready<Result<HttpResponse<Bytes>, RequestError>>,
+        get: impl FnMut(String, Option<&'static str>) -> Ready<Result<HttpResponse<Bytes>, HopError>>,
     ) -> Result<Fetched, Failure> {
         runtime()
             .block_on(timed(uri, purpose, DEADLINE, get))
@@ -1523,7 +1600,7 @@ mod tests {
                 "https://test/slow",
                 purpose,
                 Duration::from_millis(5),
-                |_, _| std::future::pending::<Result<HttpResponse<Stalled>, RequestError>>(),
+                |_, _| std::future::pending::<Result<HttpResponse<Stalled>, HopError>>(),
             ))
             .unwrap_err();
         assert_eq!(
