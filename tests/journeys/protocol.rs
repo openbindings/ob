@@ -1775,23 +1775,51 @@ fn gzip_descriptions_are_bounded() {
     );
     host.expect(Wire::new("GET", "/final", JSON), json_reply(&json!({})));
     call(&j, "read", &[], 0);
-    for bytes in [vec![], b"invalid gzip".to_vec()] {
-        host.expect(
-            read(),
-            Reply::new(401, bytes)
-                .field("Content-Encoding", "gzip")
-                .field("Content-Type", JSON),
-        );
-        call(&j, "read", &[], 1).says(&["status 401", "openbindings.openapi.status"]);
+    host.expect(
+        read(),
+        Reply::new(401, "").field("Content-Encoding", "gzip"),
+    );
+    let empty = call(&j, "read", &[], 1);
+    empty.says(&["status 401", "openbindings.openapi.status"]);
+    assert!(!empty.err.contains("invalid gzip"));
+    for (status, coding, code) in [
+        (200, "x-gzip, gzip", "openbindings.openapi.response"),
+        (401, "gzip", "openbindings.openapi.status"),
+    ] {
+        for args in [&[][..], &["-Fjson"][..]] {
+            host.expect(
+                read(),
+                Reply::new(status, "invalid gzip")
+                    .field("Content-Encoding", coding)
+                    .field("Content-Type", JSON),
+            );
+            let corrupt = call(&j, "read", args, 1);
+            assert!(
+                !corrupt.err.contains("host did not remove"),
+                "{}",
+                corrupt.err
+            );
+            if args.is_empty() {
+                corrupt.says(&[
+                    "invalid gzip response body",
+                    &format!("response Content-Encoding: {coding}"),
+                    code,
+                ]);
+            } else {
+                let error: serde_json::Value =
+                    serde_json::from_str(corrupt.err.lines().last().unwrap()).unwrap();
+                assert_eq!(error["diagnostic"]["contentEncoding"], coding);
+                assert_eq!(error["diagnostic"]["invalidGzip"], true);
+                assert_eq!(error["diagnostic"]["status"], status);
+                assert_eq!(error["code"], code);
+                assert!(!error["details"].to_string().contains("Content-Encoding"));
+            }
+        }
     }
-    host.expect(read(), reply("gzip", b"invalid gzip".to_vec()));
-    let corrupt = call(&j, "read", &["-Fjson"], 1);
-    let error: serde_json::Value =
-        serde_json::from_str(corrupt.err.lines().last().unwrap()).unwrap();
-    assert_eq!(error["diagnostic"]["contentEncoding"], "gzip");
-    assert_eq!(error["diagnostic"]["status"], 200);
-    assert_eq!(error["code"], "openbindings.openapi.response");
-    assert!(!error["details"].to_string().contains("Content-Encoding"));
+    host.expect(read(), reply("gzip, identity", gzip(b"{}")));
+    let mixed = call(&j, "read", &[], 1);
+    mixed.says(&["response Content-Encoding: gzip, identity"]);
+    assert!(!mixed.err.contains("invalid gzip"));
     for (response, line) in [
         (
             Reply::new(406, ""),

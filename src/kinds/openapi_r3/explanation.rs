@@ -39,6 +39,7 @@ pub(super) fn explain<T: Transport>(
             let diagnostic = diagnostic
                 .as_deref()
                 .and_then(|d| d.downcast_ref::<OpenApiDiagnostic>());
+            let mut facts = Exchange::response_facts();
             let mut exchange = Exchange::current().unwrap_or_default();
             if let Some(diagnostic) = diagnostic
                 && let Some(response) = diagnostic.response()
@@ -48,15 +49,24 @@ pub(super) fn explain<T: Transport>(
                     .last()
                     .filter(|_| response.status() == 407)
                     .and_then(|hop| hop.proxy.clone());
+                let invalid_body = error
+                    .is_some_and(|e| e.code() == openbindings_openapi::CODE_RESPONSE)
+                    && facts
+                        .unremoved_coding
+                        .as_ref()
+                        .is_some_and(|coding| coding.invalid_gzip);
                 exchange.diagnosed = Exchange::masked_response(Response {
                     origin: response.origin(),
                     status: response.status(),
-                    reason: Some(masked_reason(
-                        &diagnostic.to_string(),
-                        diagnostic.message_spans(),
-                        &mask,
-                        CONTENT_SHOWN,
-                    )),
+                    // The native decoder explains this case more precisely below.
+                    reason: (!invalid_body).then(|| {
+                        masked_reason(
+                            &diagnostic.to_string(),
+                            diagnostic.message_spans(),
+                            &mask,
+                            CONTENT_SHOWN,
+                        )
+                    }),
                     retry_after: response.retry_after(),
                     content: response.content(),
                     proxy,
@@ -66,25 +76,23 @@ pub(super) fn explain<T: Transport>(
             }
             let unmapped = error.is_some_and(|e| e.code() == "openbindings.openapi.status");
             let mut explanation = exchange.explanation(error, unmapped, hints);
-            if completed_without_output {
-                let facts = Exchange::response_facts();
-                if let Some(note) = facts.empty_note {
-                    let sentence = exchange.status_line(note.sentence);
-                    let mut fields = Map::from_iter([
-                        ("note".into(), mask.words(&sentence).into()),
-                        ("status".into(), note.status.into()),
-                        ("statusDeclared".into(), note.declared.into()),
-                        ("mediaType".into(), facts.media_type.into()),
-                    ]);
-                    let headers = authentication_details(facts.authenticate, &mut fields);
-                    explanation.note = Some(
-                        std::iter::once(sentence)
-                            .chain(headers)
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    );
-                    explanation.success_note = Some(fields);
-                }
+            if completed_without_output && let Some(note) = facts.empty_note.take() {
+                let sentence = exchange.status_line(note.sentence);
+                let mut fields = Map::from_iter([
+                    ("note".into(), mask.words(&sentence).into()),
+                    ("status".into(), note.status.into()),
+                    ("statusDeclared".into(), note.declared.into()),
+                    ("mediaType".into(), facts.media_type.take().into()),
+                ]);
+                let headers =
+                    authentication_details(std::mem::take(&mut facts.authenticate), &mut fields);
+                explanation.note = Some(
+                    std::iter::once(sentence)
+                        .chain(headers)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+                explanation.success_note = Some(fields);
             }
             if error.is_some() {
                 transport_hint(&exchange, hints, &mut explanation);
@@ -127,7 +135,7 @@ pub(super) fn explain<T: Transport>(
                 explanation.details.extend(explanation.note.clone());
             }
             explain_scope(&mut explanation, &exchange, error.is_none());
-            explain_negotiation(&mut explanation, &exchange, error.is_none());
+            explain_negotiation(&mut explanation, &exchange, facts, error.is_none());
             if error.is_some() {
                 explain_redirected_401(&mut explanation, &exchange);
                 explain_authentication(&mut explanation, &exchange);
@@ -426,8 +434,12 @@ fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) 
     }
 }
 
-fn explain_negotiation(explanation: &mut Explanation, exchange: &Exchange, success: bool) {
-    let facts = Exchange::response_facts();
+fn explain_negotiation(
+    explanation: &mut Explanation,
+    exchange: &Exchange,
+    facts: super::ResponseFacts,
+    success: bool,
+) {
     if let Some((accept, encoding)) = facts.sent_accept {
         let line = super::negotiation::sent_accept(Some(&accept), Some(&encoding));
         let fields = if success {
@@ -446,13 +458,16 @@ fn explain_negotiation(explanation: &mut Explanation, exchange: &Exchange, succe
         fields.insert("sentAcceptEncoding".into(), encoding.into());
     }
     if !success && let Some(encoding) = facts.unremoved_coding {
-        explanation
-            .text_details
-            .push(super::negotiation::unremoved(&encoding));
-        explanation
+        let fields = explanation
             .diagnostic
-            .get_or_insert_with(|| exchange_fields(exchange))
-            .insert("contentEncoding".into(), encoding.into());
+            .get_or_insert_with(|| exchange_fields(exchange));
+        let mut line = super::negotiation::unremoved(&encoding.field);
+        if encoding.invalid_gzip {
+            line = format!("invalid gzip response body. {line}");
+            fields.insert("invalidGzip".into(), true.into());
+        }
+        explanation.text_details.push(line);
+        fields.insert("contentEncoding".into(), encoding.field.into());
     }
 }
 

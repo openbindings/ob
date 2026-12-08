@@ -89,6 +89,7 @@ a 10-second connection limit (including TLS) and a 32 MiB response body
 limit, including after gzip removal. Calls and description fetches accept
 gzip and identity. A 406 report shows the Accept and Accept-Encoding sent.
 An unremoved Content-Encoding is named. ob removes gzip and x-gzip.
+If a gzip stream is invalid, the call diagnostic sets invalidGzip to true.
 
 Responses and invocation diagnostics
 

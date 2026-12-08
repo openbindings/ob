@@ -14,10 +14,16 @@ pub(in crate::kinds) struct ResponseFacts {
     pub(super) unauthorized: Option<Unauthorized>,
     pub(super) authenticate: Vec<String>,
     pub(super) sent_accept: Option<(String, String)>,
-    pub(super) unremoved_coding: Option<String>,
+    pub(super) unremoved_coding: Option<UnremovedCoding>,
     pub(super) prompt_hints: Vec<String>,
     pub(super) repeat_hint: &'static str,
     pub(super) redirect_location: Option<RedirectLocation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct UnremovedCoding {
+    pub field: String,
+    pub invalid_gzip: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,12 +78,28 @@ impl Exchange {
             && outcome.raw().is_some_and(|body| !body.is_empty())
             && super::negotiation::gzip_layers(values("content-encoding")) != Some(0))
         .then(|| {
-            shown(
-                &values("content-encoding")
-                    .map(String::from_utf8_lossy)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            )
+            // The native decoder attempts a complete response with gzip layers only.
+            // A mixed or unknown coding stays on the wire without a decode attempt.
+            let invalid_gzip = outcome.header_delivery() == Some(HeaderDelivery::Complete)
+                && request.method().as_str() != "HEAD"
+                && !matches!(outcome.status(), Some(204 | 304))
+                && values("content-encoding")
+                    .flat_map(|field| field.split(|&b| b == b','))
+                    .map(<[u8]>::trim_ascii)
+                    .filter(|coding| !coding.is_empty())
+                    .all(|coding| {
+                        coding.eq_ignore_ascii_case(b"gzip")
+                            || coding.eq_ignore_ascii_case(b"x-gzip")
+                    });
+            UnremovedCoding {
+                field: shown(
+                    &values("content-encoding")
+                        .map(String::from_utf8_lossy)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+                invalid_gzip,
+            }
         });
         Exchange::set_response(ResponseFacts {
             sent_accept,
