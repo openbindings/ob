@@ -418,7 +418,12 @@ async fn confirm_redirect(previous: &str, origin: &str, hints: &mut Vec<String>)
         }
         Err(error) => {
             Exchange::stopped("body-resend-confirmation-unreadable");
-            *hints = error.hints;
+            // EOF refuses the confirmation. Only a terminal can authorize this resend.
+            if error.code == "ERR_REFUSED" {
+                hints.push("answer at a terminal to resend the body, refresh the source, or set server.baseUrl to the new base URL in context".into());
+            } else {
+                *hints = error.hints;
+            }
             Some(format!("{}; {sent}", error.message))
         }
     }

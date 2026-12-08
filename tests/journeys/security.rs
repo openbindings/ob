@@ -353,7 +353,7 @@ fn redirected_operations() {
                     ended.says(&[
                         "terminal input ended",
                         "was already sent",
-                        "hint: answer at a terminal",
+                        "hint: answer at a terminal to resend the body, refresh the source, or set server.baseUrl to the new base URL in context",
                     ]);
                     start.expect(
                         bearer(Wire::new("POST", "/items", "*/*").body(JSON, "8")),
