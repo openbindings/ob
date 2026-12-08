@@ -697,16 +697,16 @@ fn reached<'a>(
             reach(b)
                 .cmp(&reach(a))
                 .then_with(|| {
+                    branches
+                        .matches_member(problem, *j)
+                        .cmp(&branches.matches_member(problem, *i))
+                })
+                .then_with(|| {
                     if complete {
                         a.len().cmp(&b.len())
                     } else {
                         std::cmp::Ordering::Equal
                     }
-                })
-                .then_with(|| {
-                    branches
-                        .matches_member(problem, *j)
-                        .cmp(&branches.matches_member(problem, *i))
                 })
         };
         ranked.sort_by(compare);

@@ -1257,7 +1257,7 @@ fn repeat_advice_follows_the_request_method() {
 }
 
 #[test]
-fn a_matching_const_breaks_a_tie_in_either_union() {
+fn a_matching_fixed_member_outranks_problem_count_in_either_union() {
     let j = Journey::new("compare tagged union alternatives before dispatch", 0);
     add(
         &j,
@@ -1269,9 +1269,10 @@ fn a_matching_const_breaks_a_tie_in_either_union() {
     );
     let mut doc = j.obi();
     for keyword in ["oneOf", "anyOf"] {
+        let fixed = if keyword == "oneOf" { json!({"const":"b"}) } else { json!({"enum":["b"]}) };
         doc["operations"]["read"]["input"] = json!({(keyword):[
             {"properties":{"kind":{"const":"a"}}},
-            {"properties":{"kind":{"const":"b"}, "n":{"type":"integer"}}}
+            {"properties":{"kind":fixed, "n":{"type":"integer"}}, "required":["label"]}
         ]});
         j.file(DOC, doc.to_string());
         let report = call(

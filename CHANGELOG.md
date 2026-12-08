@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- At equal depth, a failing union alternative whose fixed member matches the value ranks ahead of alternatives with fewer problems.
+
 - At a terminal, invoke warns before the first context question when exactly one other document holds the entry’s context.
 
 - When you store a browser sign-in, ob keeps a refresh token from an HTTPS token endpoint if it fits the credential record. When a 401 rejects the stored access token before any redirect, ob checks the renewed token and retries once. A concurrent caller can reuse the replacement for the exact token it sent. If a rotated refresh token would make the record too large, ob warns and retries with the new access token alone. A failed or interrupted renewal warns when its refresh token is removed. Context list shows when a renewal token is kept.
@@ -780,6 +782,8 @@ and is not kept.
 ## 0.1.0 — 2026-04-15
 
 ### Added
+
+- At equal depth, a failing union alternative whose fixed member matches the value ranks ahead of alternatives with fewer problems.
 
 - At a terminal, invoke warns before the first context question when exactly one other document holds the entry’s context.
 
