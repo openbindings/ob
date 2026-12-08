@@ -263,12 +263,20 @@ pub(super) fn render(
                 if let Some(split) = &proposal.split
                     && !p.applied.contains(&split.label)
                 {
+                    let owners: BTreeSet<_> =
+                        proposal.affected.iter().flat_map(|a| &a.through).collect();
+                    let owners: Vec<_> = owners.into_iter().collect();
+                    let schema = if split.operations.len() == 1 {
+                        "a schema of its own"
+                    } else {
+                        "a schema of their own"
+                    };
                     notes.hint(format!(
-                        "to keep {} for the other source bindings, run {} to use {} for {}",
+                        "to keep {} for {}'s bindings and give {} {schema}, run {}",
                         proposal.label,
+                        text::series(&owners, "and"),
+                        few(&split.operations),
                         hints.pull(&format!(" --apply={}", text::shell(&split.label))),
-                        split.label,
-                        few(&split.operations)
                     ));
                 }
             }

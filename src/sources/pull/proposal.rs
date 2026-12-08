@@ -841,7 +841,7 @@ impl Referrer {
     }
 }
 /// The entry a pointer lies in, `/<map>/<key>`, when it lies in one.
-fn entry_of(pointer: &str) -> Option<&str> {
+pub(super) fn entry_of(pointer: &str) -> Option<&str> {
     let mut slashes = pointer.match_indices('/').map(|(i, _)| i);
     if slashes.next() != Some(0) {
         return None;
@@ -850,7 +850,7 @@ fn entry_of(pointer: &str) -> Option<&str> {
     Some(slashes.next().map_or(pointer, |end| &pointer[..end]))
 }
 /// Whether one pointer lies within the other, or they are the same.
-fn overlaps(a: &str, b: &str) -> bool {
+pub(super) fn overlaps(a: &str, b: &str) -> bool {
     let within = |a: &str, b: &str| {
         a.strip_prefix(b)
             .is_some_and(|r| r.is_empty() || r.starts_with('/'))

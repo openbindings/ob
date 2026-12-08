@@ -1089,6 +1089,132 @@ fn apply_the_prefixed_schema_after_the_hinted_repull() {
 }
 
 #[test]
+fn apply_two_prefixed_schemas_through_one_page() {
+    let j = Journey::new("move both references in a shared page", 0);
+    let mut doc = j.obi();
+    for (key, prefix, shape) in [("catalog", "", "string"), ("desk", "desk.", "integer")] {
+        let reference = |name: &str| json!({"$ref":format!("#/components/schemas/{name}")});
+        let paths = json!({"/page":{"get":output("page", JSON, reference("Page"))}});
+        let mut spec = api("3.1.1", "https://example.org", paths);
+        spec["components"]["schemas"] = json!({
+            "Page":{"type":"object","properties":{"a":reference("A"),"b":reference("B")}},
+            "A":{"type":shape}, "B":{"type":shape}
+        });
+        doc["sources"][key] = json!({"kind":KIND31,"data":{"document":spec}});
+        let op = format!("{prefix}page");
+        doc["operations"][&op] = json!({"input":{"type":"object","properties":{},"additionalProperties":false},"output":{"$ref":"#/schemas/Page"}});
+        doc["bindings"][format!("{op}.{key}")] = json!({"source":key,"operation":op,"data":{"path":"/page","method":"get","responseMedia":JSON,"input":{}}});
+    }
+    doc["sources"]["desk"]["x-ob-pull"] = json!({"prefix":"desk."});
+    doc["schemas"] = json!({"Page":{"type":"object","properties":{"a":{"$ref":"#/schemas/A"},"b":{"$ref":"#/schemas/B"}}},"A":{"type":"string"},"B":{"type":"string"}});
+    j.file(DOC, doc.to_string());
+    let args = [
+        "source",
+        "pull",
+        DOC,
+        "desk",
+        "--apply=schemas/desk.A",
+        "--apply=schemas/desk.B",
+    ];
+    // The binding proposal comes before the split in report order. A proposal
+    // for the prefixed intermediate schema comes after it.
+    for (entry, path) in [
+        (
+            "bindings/desk.page.desk",
+            "/operations/desk.page/output/items/$ref",
+        ),
+        ("schemas/desk.Page", "/schemas/desk.Page/properties/a/$ref"),
+    ] {
+        let mut overlap = doc.clone();
+        if entry.starts_with("bindings/") {
+            overlap["sources"]["desk"]["data"]["document"]["paths"]["/other"] =
+                json!({"get":output("other", JSON, json!({"$ref":"#/components/schemas/Page"}))});
+            overlap["operations"]["desk.other"] = doc["operations"]["desk.page"].clone();
+            overlap["bindings"]["desk.other.desk"] = doc["bindings"]["desk.page.desk"].clone();
+            overlap["bindings"]["desk.other.desk"]["operation"] = json!("desk.other");
+            overlap["bindings"]["desk.other.desk"]["data"]["path"] = json!("/other");
+            overlap["operations"]["desk.page"]["output"] =
+                json!({"type":"array","items":{"$ref":"#/schemas/Page"}});
+        } else {
+            overlap["schemas"]["desk.Page"] = doc["schemas"]["Page"].clone();
+            overlap["schemas"]["desk.Page"]["required"] = json!(["a"]);
+            overlap["operations"]["desk.page"]["output"]["$ref"] = json!("#/schemas/desk.Page");
+        }
+        j.file(DOC, overlap.to_string());
+        j.run(
+            &[
+                "source",
+                "pull",
+                DOC,
+                "desk",
+                "--apply=schemas/desk.A",
+                &format!("--apply={entry}"),
+            ],
+            3,
+        )
+        .says(&[&format!(
+            "another selected change writes {path}; pull this proposal separately"
+        )]);
+        assert_eq!(j.obi(), overlap);
+    }
+    j.file(DOC, doc.to_string());
+    let check = j.run(&["source", "pull", DOC, "--check"], 1);
+    check.says(&[
+        "to keep schemas/A for catalog's bindings and give desk.page a schema of its own",
+        "--apply=schemas/desk.B",
+    ]);
+    j.run(
+        &["source", "pull", DOC, "desk", "--apply=schemas/Unknown"],
+        2,
+    )
+    .says(&[
+        "the pull has 4 proposals",
+        "schemas/desk.A",
+        "schemas/desk.B",
+    ]);
+    j.run(
+        &[
+            "source",
+            "pull",
+            DOC,
+            "desk",
+            "--apply=schemas/A",
+            "--apply=schemas/desk.A",
+        ],
+        2,
+    )
+    .says(&["choose either --apply=schemas/A or --apply=schemas/desk.A"]);
+    assert_eq!(j.obi(), doc);
+    j.run(&args[..5], 0);
+    assert_eq!(
+        j.obi()["schemas"]["desk.Page"]["properties"]["b"]["$ref"],
+        "#/schemas/B"
+    );
+    assert!(j.obi()["schemas"].get("desk.B").is_none());
+    j.file(DOC, doc.to_string());
+    let report = j
+        .run(&[&args[..], &["--dry-run", "-Fjson"]].concat(), 0)
+        .json();
+    assert_eq!(
+        report["sources"][0]["appliedProposals"],
+        json!(["schemas/desk.A", "schemas/desk.B"])
+    );
+    assert_eq!(j.obi(), doc);
+    j.run(&args, 0);
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    validate(&j);
+    let after = j.obi();
+    assert_eq!(after["schemas"]["Page"], doc["schemas"]["Page"]);
+    for (slot, name) in [("a", "A"), ("b", "B")] {
+        assert_eq!(
+            after["schemas"]["desk.Page"]["properties"][slot]["$ref"],
+            format!("#/schemas/desk.{name}")
+        );
+    }
+    j.finish();
+}
+
+#[test]
 fn retarget_a_moved_binding_and_keep_its_authored_input() {
     let j = Journey::new(
         "keep the public input when the path and operationId change",

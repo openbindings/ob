@@ -513,28 +513,28 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         for p in &mut pull.proposals {
             p.find_affected(&plan.doc, graph, &row.key, &binds, &mut remaining)?;
             p.judge(&plan.doc, &pulled);
-            if !pull.kept.contains_key(&p.label)
-                && row
-                    .provider
-                    .is_some_and(|provider| provider.origin() == "built-in")
-                && let Some(prefix) = report::stored_prefix(&plan.doc, &row.key)
-                && let Some(split) = prefix_split::offer(&plan.doc, graph, p, prefix, &row.key)
-            {
-                // A name correspondence is only a candidate until the puller
-                // recognizes the moved references and its prefixed schema.
-                if let Some(candidate) = split.candidate(&plan.doc)
-                    && let Ok(read) = command.observe(
-                        &row.kind,
-                        &row.key,
-                        &candidate,
-                        Run::Again(pull.used.as_ref()),
+        }
+        if row.provider.is_some_and(|p| p.origin() == "built-in")
+            && let Some(prefix) = report::stored_prefix(&plan.doc, &row.key)
+        {
+            let used = pull.used.clone();
+            prefix_split::offer(
+                &plan.doc,
+                graph,
+                pull,
+                prefix,
+                &row.key,
+                &mut remaining,
+                |candidate| {
+                    Some(
+                        command
+                            .observe(&row.kind, &row.key, candidate, Run::Again(used.as_ref()))
+                            .ok()?
+                            .result
+                            .report(),
                     )
-                    && split.confirmed(&pull.report, &read.result.report(), &p.label)
-                {
-                    reserve(&mut remaining, split.bytes())?;
-                    p.split = Some(split);
-                }
-            }
+                },
+            )?;
         }
     }
     proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
@@ -1768,19 +1768,13 @@ fn apply(
         }
         return Err(error);
     }
+    prefix_split::apply(rows, &flags, plan)?;
     for row in rows {
         let Some(p) = &mut row.pulled else { continue };
         for proposal in &p.proposals {
             if let Some(split) = &proposal.split
                 && flags.contains(&split.label.as_str())
             {
-                if flags.contains(&proposal.label.as_str()) {
-                    return Err(Error::usage(format!(
-                        "choose either --apply={} or --apply={}",
-                        proposal.label, split.label
-                    )));
-                }
-                split.apply(plan)?;
                 p.applied.push(split.label.clone());
                 continue;
             }

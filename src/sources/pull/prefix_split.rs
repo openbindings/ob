@@ -5,184 +5,506 @@ use openbindings::Edit;
 pub(super) struct Split {
     pub label: String,
     pub operations: Vec<String>,
-    // Also retain the expected values so two selections in the same command
-    // cannot overwrite each other's work.
-    writes: Vec<(String, Option<JsonValue>, JsonValue)>,
+    writes: Writes,
 }
 
-impl Split {
-    pub fn candidate(&self, doc: &Document) -> Option<ConformantDocument> {
-        let edits: Vec<_> = self
-            .writes
-            .iter()
-            .map(|(path, _, v)| Edit::set_at(path, v.clone()))
-            .collect();
-        conformant(&doc.edit(&edits).ok()?).ok()
+// Keep the starting shape and the individual reference moves separate. Two
+// splits can copy the same schema and move different references inside it.
+#[derive(Default)]
+struct Writes {
+    copies: BTreeMap<String, JsonValue>,
+    references: BTreeMap<String, JsonValue>,
+}
+
+impl Writes {
+    fn paths(&self) -> impl Iterator<Item = &String> {
+        self.copies.keys().chain(self.references.keys())
     }
-    pub fn confirmed(&self, before: &PullReport, after: &PullReport, shared: &str) -> bool {
-        if !after.is_complete() || has_conflict(after) {
-            return false;
-        }
-        let prior: BTreeSet<_> = before
-            .existing()
-            .into_iter()
-            .flatten()
-            .filter(|e| e.status() != ExistingStatus::Current)
-            .map(|e| proposal::target(&e))
-            .collect();
-        let mut current = false;
-        for entry in after.existing().into_iter().flatten() {
-            let (map, key) = proposal::target(&entry);
-            let label = format!("{map}/{key}");
-            if entry.status() == ExistingStatus::Current {
-                current |= label == self.label;
-            } else if label == shared || !prior.contains(&(map, key)) {
-                return false;
+
+    fn combine(splits: &[&Split]) -> std::result::Result<Self, String> {
+        let mut result = Self::default();
+        for split in splits {
+            for (writes, combined) in [
+                (&split.writes.copies, &mut result.copies),
+                (&split.writes.references, &mut result.references),
+            ] {
+                for (path, value) in writes {
+                    if let Some(other) = combined.get(path) {
+                        if !context::same(Some(other.view()), Some(value.view())) {
+                            return Err(path.clone());
+                        }
+                    } else {
+                        combined.insert(path.clone(), value.clone());
+                    }
+                }
             }
         }
-        current
+        Ok(result)
     }
-    pub fn bytes(&self) -> usize {
-        self.writes
+
+    fn changes(self) -> std::result::Result<Vec<(String, JsonValue)>, String> {
+        let mut inside = BTreeMap::<&str, Vec<Edit>>::new();
+        let mut changes = Vec::new();
+        for (site, target) in self.references {
+            if let Some(entry) = proposal::entry_of(&site)
+                && let Some((copy, _)) = self.copies.get_key_value(entry)
+            {
+                inside
+                    .entry(copy)
+                    .or_default()
+                    .push(Edit::set_at(&site[entry.len()..], target));
+            } else {
+                changes.push((site, target));
+            }
+        }
+        for (path, base) in &self.copies {
+            let value = match inside.remove(path.as_str()) {
+                Some(edits) => Document::from_json(base.clone())
+                    .edit(&edits)
+                    .map_err(|_| path.clone())?
+                    .value()
+                    .clone(),
+                None => base.clone(),
+            };
+            changes.push((path.clone(), value));
+        }
+        Ok(changes)
+    }
+
+    fn bytes(&self) -> usize {
+        self.copies
             .iter()
-            .map(|(path, _, value)| path.len() + value.text().len())
+            .chain(&self.references)
+            .map(|(path, value)| path.len() + value.text().len())
             .sum()
     }
-    pub fn apply(&self, plan: &mut Plan) -> Result<()> {
-        for (path, old, _) in &self.writes {
-            if !context::same(plan.doc.value().at(path), old.as_ref().map(JsonValue::view)) {
-                return Err(Error::refuse(format!(
-                    "another selected change writes {path}; pull this proposal separately"
+}
+
+fn collision(path: impl std::fmt::Display) -> Error {
+    Error::refuse(format!(
+        "another selected change writes {path}; pull this proposal separately"
+    ))
+}
+
+/// Check all selected paths before changing the plan, independent of source
+/// and report order. An ordinary proposal may replace a whole output while
+/// a split moves just one reference within it.
+pub(super) fn apply(rows: &[Row], flags: &[&str], plan: &mut Plan) -> Result<()> {
+    let proposals = rows
+        .iter()
+        .filter_map(|r| r.pulled.as_ref())
+        .flat_map(|p| p.proposals.iter().map(move |q| (p, q)));
+    let mut selected = Vec::new();
+    for (_, proposal) in proposals.clone() {
+        if let Some(split) = &proposal.split
+            && flags.contains(&split.label.as_str())
+        {
+            if flags.contains(&proposal.label.as_str()) {
+                return Err(Error::usage(format!(
+                    "choose either --apply={} or --apply={}",
+                    proposal.label, split.label
                 )));
             }
+            selected.push(split);
         }
-        plan.batch(
-            self.writes
-                .iter()
-                .map(|(at, _, v)| (at.clone(), Some(v.clone())))
-                .collect(),
-        )
+    }
+    if selected.is_empty() {
+        return Ok(());
+    }
+    let writes = Writes::combine(&selected).map_err(collision)?;
+    for (pull, p) in proposals {
+        if !p.selected(flags, &pull.kept)
+            || p.split
+                .as_ref()
+                .is_some_and(|s| flags.contains(&s.label.as_str()))
+        {
+            continue;
+        }
+        for (path, _) in &p.writes {
+            if let Some(at) = writes.paths().find(|at| proposal::overlaps(at, path)) {
+                return Err(collision(at));
+            }
+        }
+    }
+    plan.batch(
+        writes
+            .changes()
+            .map_err(collision)?
+            .into_iter()
+            .map(|(at, v)| (at, Some(v)))
+            .collect(),
+    )
+}
+
+struct Candidate<'a> {
+    index: usize,
+    shared: String,
+    copy: String,
+    offered: &'a JsonValue,
+    operations: Vec<String>,
+}
+
+fn candidate<'a>(
+    index: usize,
+    p: &'a ProposalEdit,
+    doc: &Document,
+    prefix: &str,
+) -> Option<Candidate<'a>> {
+    let old = p.label.strip_prefix("schemas/")?;
+    let copy = label("schemas", &format!("{prefix}{old}"));
+    if old.starts_with(prefix)
+        || doc.value().at(&copy).is_some()
+        || !p.affected.iter().any(|a| !a.through.is_empty())
+    {
+        return None;
+    }
+    let mut operations = Vec::new();
+    for a in p.affected.iter().filter(|a| a.unbound.is_none()) {
+        if !a.operation.starts_with(prefix) || !a.through.is_empty() {
+            return None;
+        }
+        operations.push(a.operation.clone());
+    }
+    if operations.is_empty() {
+        return None;
+    }
+    Some(Candidate {
+        index,
+        shared: label("schemas", old),
+        copy,
+        offered: p.writes.first()?.1.as_ref()?,
+        operations,
+    })
+}
+
+struct References<'a> {
+    doc: &'a Document,
+    projected: Document,
+    incoming: BTreeMap<String, Vec<String>>,
+    proposed: BTreeSet<&'a str>,
+    reach: &'a Reach,
+    own: HashSet<&'a str>,
+    others: HashSet<&'a str>,
+    prefix: &'a str,
+}
+
+impl References<'_> {
+    fn split(&self, candidate: &Candidate) -> Option<Split> {
+        let mut copies = BTreeMap::from([(candidate.shared.clone(), candidate.copy.clone())]);
+        let mut pending = vec![candidate.shared.clone()];
+        let mut writes = Writes::default();
+        let mut moved = false;
+        let no_opaque_refs = HashSet::new();
+        while let Some(target) = pending.pop() {
+            let replacement = string(&format!("#{}", copies[&target])).ok()?;
+            for site in self.incoming.get(&target).into_iter().flatten() {
+                let entry = proposal::entry_of(site)?;
+                // For this split use its offered root and every other schema
+                // as authored. Do not mix in another candidate's offered shape.
+                let holder = if entry == candidate.copy {
+                    candidate.shared.as_str()
+                } else if entry == candidate.shared || self.proposed.contains(entry) {
+                    continue;
+                } else {
+                    entry
+                };
+                let (map, key) = holder.strip_prefix('/')?.split_once('/')?;
+                let rest = &site[entry.len()..];
+                let scope = match map {
+                    "operations" if self.own.contains(key) && key.starts_with(self.prefix) => {
+                        format!("{holder}/{}", rest.strip_prefix('/')?.split('/').next()?)
+                    }
+                    "schemas"
+                        if copies.contains_key(holder)
+                            || self.reach.bound(holder, &self.own, &no_opaque_refs) =>
+                    {
+                        holder.to_owned()
+                    }
+                    _ => continue,
+                };
+                if !site.ends_with("/$ref")
+                    || self.projected.value().at(site)?.as_str()? != format!("#{target}")
+                {
+                    return None;
+                }
+                let dest = if map == "schemas" && !key.starts_with(self.prefix) {
+                    if !copies.contains_key(holder) {
+                        let copy = label("schemas", &format!("{}{key}", self.prefix));
+                        if self.doc.value().at(&copy).is_some() {
+                            return None;
+                        }
+                        copies.insert(holder.to_owned(), copy);
+                        pending.push(holder.to_owned());
+                    }
+                    format!("{}{rest}", copies[holder])
+                } else {
+                    if map == "operations" && self.others.contains(key)
+                        || self.reach.bound(&scope, &self.others, &no_opaque_refs)
+                    {
+                        return None;
+                    }
+                    moved = true;
+                    site.clone()
+                };
+                writes.references.insert(dest, replacement.clone());
+            }
+        }
+        if !moved {
+            return None;
+        }
+        for (from, to) in copies {
+            let base = if from == candidate.shared {
+                candidate.offered.clone()
+            } else {
+                self.doc.value().at(&from)?.to_owned()
+            };
+            writes.copies.insert(to, base);
+        }
+        Some(Split {
+            label: candidate.copy.strip_prefix('/')?.to_owned(),
+            operations: candidate.operations.clone(),
+            writes,
+        })
     }
 }
 
 pub(super) fn offer(
     doc: &Document,
     reach: &Reach,
-    proposal: &ProposalEdit,
+    pull: &mut Pulled,
     prefix: &str,
     source: &str,
-) -> Option<Split> {
-    let old = proposal.label.strip_prefix("schemas/")?;
-    let new = format!("{prefix}{old}");
-    if old.starts_with(prefix) || doc.value().at(&label("schemas", &new)).is_some() {
-        return None;
-    }
-    let own: Vec<_> = proposal
-        .affected
+    remaining: &mut usize,
+    confirm: impl Fn(&ConformantDocument) -> Option<PullReport>,
+) -> Result<()> {
+    let candidates: Vec<_> = pull
+        .proposals
         .iter()
-        .filter(|a| a.unbound.is_none())
+        .enumerate()
+        .filter(|(_, p)| !pull.kept.contains_key(&p.label))
+        .filter_map(|(i, p)| candidate(i, p, doc, prefix))
         .collect();
-    if own.is_empty()
-        || !proposal.affected.iter().any(|a| !a.through.is_empty())
-        || own
-            .iter()
-            .any(|a| !a.operation.starts_with(prefix) || !a.through.is_empty())
-    {
-        return None;
+    if candidates.is_empty() {
+        return Ok(());
     }
-    let operations = own.iter().map(|a| a.operation.clone()).collect();
-    let own: HashSet<_> = binding_operations(doc, source).map(|(_, op)| op).collect();
-    let others: HashSet<_> = entries(doc.value().view(), "bindings")
-        .filter(|(_, b)| b.get("source").and_then(JsonRef::as_str) != Some(source))
-        .filter_map(|(_, b)| b.get("operation")?.as_str())
+    // Include every proposed shape in one SDK reference scan, alongside the
+    // original schemas needed for copies of intermediate references.
+    let edits: Vec<_> = candidates
+        .iter()
+        .map(|c| Edit::set_at(&c.copy, c.offered.clone()))
         .collect();
-    let old_path = label("schemas", old);
-    let offered = proposal.writes.first()?.1.as_ref()?;
-    // Inspect the proposed shape too, so a recursive reference in its new
-    // copy follows the copy. Only SDK-resolved references are rewritten.
-    let projected = doc.edit(&[Edit::set_at(&old_path, offered.clone())]).ok()?;
-    let mut incoming = BTreeMap::<String, Vec<String>>::new();
-    for (site, target) in additions::references(&projected).ok()? {
+    let Ok(projected) = doc.edit(&edits) else {
+        return Ok(());
+    };
+    let Ok(sites) = additions::references(&projected) else {
+        return Ok(());
+    };
+    let mut incoming = BTreeMap::<_, Vec<_>>::new();
+    for (site, target) in sites {
         incoming.entry(target).or_default().push(site);
     }
-    let mut copies = BTreeMap::from([(old_path.clone(), label("schemas", &new))]);
-    let mut pending = vec![old_path];
-    let mut changes = BTreeMap::new();
-    let mut inside = BTreeMap::<String, Vec<Edit>>::new();
-    let no_opaque_refs = HashSet::new();
-    while let Some(target) = pending.pop() {
-        let replacement = string(&format!("#{}", copies[&target])).ok()?;
-        for site in incoming.get(&target).into_iter().flatten() {
-            let mut parts = site.strip_prefix('/')?.split('/');
-            let map = parts.next()?;
-            let key = parts.next()?;
-            let entry = label(map, key);
-            let holder = match map {
-                "operations" if own.contains(key) && key.starts_with(prefix) => {
-                    format!("{entry}/{}", parts.next()?)
-                }
-                "schemas"
-                    if copies.contains_key(&entry)
-                        || reach.bound(&entry, &own, &no_opaque_refs) =>
-                {
-                    entry.clone()
-                }
-                _ => continue,
-            };
-            if !site.ends_with("/$ref")
-                || projected.value().at(site)?.as_str()? != format!("#{target}")
-            {
-                return None;
-            }
-            if map == "schemas" && !key.starts_with(prefix) {
-                if !copies.contains_key(&entry) {
-                    let copy = label("schemas", &format!("{prefix}{key}"));
-                    if doc.value().at(&copy).is_some() {
-                        return None;
-                    }
-                    copies.insert(entry.clone(), copy);
-                    pending.push(entry.clone());
-                }
-                inside.entry(entry.clone()).or_default().push(Edit::set_at(
-                    site.strip_prefix(&entry)?,
-                    replacement.clone(),
-                ));
-            } else {
-                // A reference from another operation can reach this slot or
-                // schema even when no foreign binding directly names it.
-                if others.contains(key) && map == "operations"
-                    || reach.bound(&holder, &others, &no_opaque_refs)
-                {
-                    return None;
-                }
-                changes.insert(site.clone(), replacement.clone());
-            }
+    let graph = References {
+        doc,
+        projected,
+        incoming,
+        reach,
+        prefix,
+        proposed: candidates.iter().map(|c| c.copy.as_str()).collect(),
+        own: binding_operations(doc, source).map(|(_, op)| op).collect(),
+        others: entries(doc.value().view(), "bindings")
+            .filter(|(_, b)| b.get("source").and_then(JsonRef::as_str) != Some(source))
+            .filter_map(|(_, b)| b.get("operation")?.as_str())
+            .collect(),
+    };
+    let mut splits = Vec::new();
+    let mut budget = *remaining;
+    for c in &candidates {
+        if let Some(split) = graph.split(c) {
+            reserve(&mut budget, split.writes.bytes())?;
+            splits.push((c.index, split));
         }
     }
-    if changes.is_empty() {
-        return None;
-    }
-    for (from, to) in copies {
-        let value = projected.value().at(&from)?.to_owned();
-        let value = match inside.remove(&from) {
-            Some(edits) => Document::from_json(value)
-                .edit(&edits)
-                .ok()?
-                .value()
-                .clone(),
-            None => value,
-        };
-        changes.insert(to, value);
-    }
-    Some(Split {
-        label: format!("schemas/{new}"),
-        operations,
-        writes: changes
+    let prior: BTreeSet<_> = pull
+        .report
+        .existing()
+        .into_iter()
+        .flatten()
+        .filter(|e| e.status() != ExistingStatus::Current)
+        .map(|e| proposal::target(&e))
+        .collect();
+    let mut accepted = vec![false; splits.len()];
+    let assess = |group: &[usize]| {
+        let selected: Vec<_> = group.iter().map(|i| &splits[*i].1).collect();
+        let changes = Writes::combine(&selected)
+            .and_then(Writes::changes)
+            .map_err(|path| vec![path])?;
+        let edits: Vec<_> = changes
             .into_iter()
-            .map(|(at, v)| {
-                let old = doc.value().at(&at).map(JsonRef::to_owned);
-                (at, old, v)
+            .map(|(at, v)| Edit::set_at(&at, v))
+            .collect();
+        let candidate = doc.edit(&edits).ok().and_then(|d| conformant(&d).ok());
+        let report = candidate.as_ref().and_then(&confirm).ok_or_else(Vec::new)?;
+        let mut current = BTreeSet::new();
+        let mut stale = BTreeSet::new();
+        let mut problems = Vec::new();
+        for e in report.existing().into_iter().flatten() {
+            let target = proposal::target(&e);
+            let (map, key) = &target;
+            let entry = format!("{map}/{key}");
+            if e.status() == ExistingStatus::Current {
+                current.insert(entry);
+            } else {
+                if e.status() == ExistingStatus::Unassessed || !prior.contains(&target) {
+                    let at = label(map, key);
+                    if *map == "bindings"
+                        && let Some(op) = doc
+                            .value()
+                            .at(&at)
+                            .and_then(|b| b.get("operation"))
+                            .and_then(JsonRef::as_str)
+                    {
+                        problems.push(label("operations", op));
+                    }
+                    problems.push(at);
+                }
+                stale.insert(entry);
+            }
+        }
+        for o in report.omitted().into_iter().flatten().filter(|o| {
+            matches!(
+                o.status(),
+                OmittedStatus::Conflict | OmittedStatus::ImplementationUnsupported
+            )
+        }) {
+            problems.extend(
+                o.existing()
+                    .into_iter()
+                    .chain(o.item())
+                    .chain(o.through().into_iter().flatten())
+                    .chain(o.also_identifies().into_iter().flatten())
+                    .map(|v| format!("/{}", word(v))),
+            );
+        }
+        if !problems.is_empty() || !report.is_complete() || has_conflict(&report) {
+            return Err(problems);
+        }
+        Ok(group
+            .iter()
+            .map(|i| {
+                let (j, split) = &splits[*i];
+                current.contains(&split.label) && !stale.contains(&pull.proposals[*j].label)
             })
-            .collect(),
-    })
+            .collect())
+    };
+    confirm_groups(&mut accepted, assess, |i, path| {
+        let (j, split) = &splits[i];
+        path.strip_prefix('/') == Some(&pull.proposals[*j].label)
+            || split.writes.paths().any(|at| proposal::overlaps(at, path))
+            || path
+                .strip_prefix("/operations/")
+                .and_then(|p| p.split('/').next())
+                .is_some_and(|op| split.operations.iter().any(|s| s == op))
+    });
+    for ((index, split), accepted) in splits.into_iter().zip(accepted) {
+        if accepted {
+            reserve(remaining, split.writes.bytes())?;
+            pull.proposals[index].split = Some(split);
+        }
+    }
+    Ok(())
+}
+
+/// A complete report can confirm individual names even if a different split
+/// was not recognized. For a conflict or new drift, check the remaining names
+/// together without the implicated writes. An unlocated failure is bisected.
+fn confirm_groups(
+    accepted: &mut [bool],
+    assess: impl Fn(&[usize]) -> std::result::Result<Vec<bool>, Vec<String>>,
+    touches: impl Fn(usize, &str) -> bool,
+) {
+    if accepted.is_empty() {
+        return;
+    }
+    let mut groups = vec![(0..accepted.len()).collect::<Vec<_>>()];
+    while let Some(mut group) = groups.pop() {
+        match assess(&group) {
+            Ok(results) => {
+                let size = group.len();
+                let mut results = results.into_iter();
+                group.retain(|i| {
+                    accepted[*i] = results.next().unwrap();
+                    !accepted[*i]
+                });
+                if group.len() < size {
+                    if !group.is_empty() {
+                        groups.push(group);
+                    }
+                    continue;
+                }
+            }
+            Err(paths) if group.len() > 1 && !paths.is_empty() => {
+                let (implicated, others): (Vec<_>, Vec<_>) = group
+                    .iter()
+                    .copied()
+                    .partition(|i| paths.iter().any(|path| touches(*i, path)));
+                if !implicated.is_empty() && !others.is_empty() {
+                    groups.push(others);
+                    groups.push(implicated);
+                    continue;
+                }
+            }
+            Err(_) => {}
+        }
+        if group.len() > 1 {
+            let rest = group.split_off(group.len() / 2);
+            groups.extend([rest, group]);
+        }
+    }
+}
+
+#[test]
+fn retry_only_the_splits_the_confirmation_did_not_recognize() {
+    use std::cell::RefCell;
+    let pulls = RefCell::new(Vec::new());
+    let mut accepted = [false; 4];
+    confirm_groups(
+        &mut accepted,
+        |group| {
+            pulls.borrow_mut().push(group.to_vec());
+            Ok(group.iter().map(|i| *i != 2).collect())
+        },
+        |_, _| false,
+    );
+    assert_eq!(accepted, [true, true, false, true]);
+    assert_eq!(pulls.into_inner(), [vec![0, 1, 2, 3], vec![2]]);
+}
+
+#[test]
+fn isolate_a_conflicting_copy_and_check_the_other_splits_together() {
+    use std::cell::RefCell;
+    let pulls = RefCell::new(Vec::new());
+    let mut accepted = [false; 5];
+    confirm_groups(
+        &mut accepted,
+        |group| {
+            pulls.borrow_mut().push(group.to_vec());
+            if group.contains(&1) && group.contains(&4) {
+                Err(vec!["/schemas/desk.Page".into()])
+            } else {
+                Ok(vec![true; group.len()])
+            }
+        },
+        |i, _| i == 1 || i == 4,
+    );
+    assert_eq!(accepted, [true; 5]);
+    assert_eq!(
+        pulls.into_inner(),
+        [
+            vec![0, 1, 2, 3, 4],
+            vec![1, 4],
+            vec![1],
+            vec![4],
+            vec![0, 2, 3]
+        ]
+    );
 }
