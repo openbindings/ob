@@ -154,6 +154,8 @@ and is not kept.
 
 ### Changed
 
+- The built-in OpenAPI kinds use the panel 11 adapter, client and SDK (openapi#57 and #58, openapi-client#111 and #112, sdk#140). Pull can offer an operation with an optional parameter that declares neither schema nor content and explains why its input leaves the parameter out.
+
 - Freshly pulled OpenAPI operations take request content in `payload` (previously `body`). Pull writes `"body": "payload"` in the binding's input map. Pull keeps an existing `"body": "body"` map as authored, so callers of that saved operation still pass `body`.
 
 - The built-in kinds use the adapter from openapi#56 and the SDK from sdk#139, which updates the SDK's `serde_json` lock to 1.0.157.
@@ -478,7 +480,7 @@ and is not kept.
 
 - `ob validate --kinds` reports an unusable OpenAPI response media selector at the binding's `responseMedia` member and gives the OA31-105 refusal.
 
-- A supplied OpenAPI multipart body that produces no parts now refuses the call with `cannotBeSent` before sending. The [3.0](https://github.com/openbindings/spec/blob/e53e557ef79cc05f545862cb5af36b3019800c2f/binding-specs/openapi-3.0/openbindings.openapi-3.0.md) and [3.2](https://github.com/openbindings/spec/blob/e53e557ef79cc05f545862cb5af36b3019800c2f/binding-specs/openapi-3.2/openbindings.openapi-3.2.md) kind texts both incorporate the [3.1 multipart rule](https://github.com/openbindings/spec/blob/88c24c666a2c7aa6aa0c963963f08d8146466044/binding-specs/openapi-3.1/openbindings.openapi-3.1.md).
+- A supplied OpenAPI multipart body that produces no parts now refuses the call with `cannotBeSent` before sending. The [3.0](https://github.com/openbindings/spec/blob/b1056b395365d6a663e65452f77f2e85ac6b6b7f/binding-specs/openapi-3.0/openbindings.openapi-3.0.md) and [3.2](https://github.com/openbindings/spec/blob/b1056b395365d6a663e65452f77f2e85ac6b6b7f/binding-specs/openapi-3.2/openbindings.openapi-3.2.md) kind texts both incorporate the [3.1 multipart rule](https://github.com/openbindings/spec/blob/b1056b395365d6a663e65452f77f2e85ac6b6b7f/binding-specs/openapi-3.1/openbindings.openapi-3.1.md).
 
 - OpenAPI pull names the Path Item and missing file when it cannot read a mounted reference, including a relative reference with no recorded location.
 
