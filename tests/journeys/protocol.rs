@@ -528,10 +528,13 @@ fn respond_to_a_call() {
         json_reply(&json!(null)).delayed(Duration::from_secs(2)),
     );
     let input = json!({"label":MARK}).to_string();
+    let mut doc = j.obi();
+    doc["bindings"]["fallback"] = doc["bindings"]["read.kiln"].clone();
+    j.file(DOC, doc.to_string());
     let timed = call(
         &j,
         "read",
-        &["--timeout", "1s", "--input", &input, "-Fjson"],
+        &["--binding", "read.kiln", "--timeout", "1s", "--input", &input, "-Fjson"],
         1,
     );
     timed.says(&["deadline", "GET /kiln?label=<masked>"]);
@@ -541,6 +544,8 @@ fn respond_to_a_call() {
     assert_eq!(error["diagnostic"]["request"], "GET /kiln?label=<masked>");
     assert_eq!(error["mayHaveTakenEffect"], false);
     assert!(!timed.err.contains("may have taken effect"));
+    assert_eq!(error["candidates"], json!(["fallback"]));
+    timed.says(&["--binding fallback"]);
     timed.says(&[
         "nothing took effect",
         "a longer --timeout",

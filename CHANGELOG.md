@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- When a binding times out before emitting a value and no attempt could have made a change, invoke offers the other available bindings.
+
 - A context challenge on a copy names the one other document that still holds the entry and its stored context.
 
 - An unknown operation name can suggest keys and aliases that start with it when no near spelling matches.

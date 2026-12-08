@@ -599,6 +599,9 @@ struct Deadline {
     waiting_for_lock: Cell<bool>,
     kind: RefCell<Option<String>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
+    // Available to the outer timeout only while an attempt has emitted no value.
+    alternatives: Cell<Vec<(String, String)>>,
+    emitted: Cell<bool>,
     /// Requests the operation dispatched or whose transport is still running.
     dispatches: kinds::Dispatches,
 }
@@ -623,6 +626,12 @@ impl Deadline {
                 .hints
                 .push("a longer --timeout gives the service more time".into());
             error.hints.extend(flight.repeat_hint.map(str::to_owned));
+            if !self.emitted.get() && !self.dispatches.may_have_taken_effect() {
+                for (key, hint) in self.alternatives.take() {
+                    error.report.candidates.push(key);
+                    error.hints.push(hint);
+                }
+            }
         }
     }
 
@@ -636,6 +645,8 @@ impl Deadline {
             waiting_for_lock: Cell::new(false),
             kind: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
+            alternatives: Cell::default(),
+            emitted: Cell::new(false),
             dispatches: Default::default(),
         }
     }
@@ -784,6 +795,9 @@ async fn execute(
         .map_err(|e| Error::usage(e.to_string()))?;
         let sent = input::Sent::new();
         let observed = invocation.control();
+        if opts.timeout.is_some() && !call.deadline.emitted.get() {
+            call.deadline.alternatives.set(call.other_bindings(op, registry));
+        }
         let (outcome, explanation) = kinds::observe_call(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
@@ -900,7 +914,10 @@ async fn execute(
                         err.hints.extend(input_hint(opts, op));
                     }
                     if unsent {
-                        call.other_bindings(op, registry, &mut err);
+                        for (key, hint) in call.other_bindings(op, registry) {
+                            err.report.candidates.push(key);
+                            err.hints.push(hint);
+                        }
                     }
                     return Err(err);
                 }
@@ -1437,19 +1454,17 @@ impl Call<'_> {
     /// so the same command through each of the operation's other bindings
     /// ob can invoke is a safe next try (the invoke page's Errors), once it
     /// leaves out what was given for this source: a hint for each.
-    fn other_bindings(&self, op: &Operation, registry: &Registry, error: &mut Error) {
+    fn other_bindings(&self, op: &Operation, registry: &Registry) -> Vec<(String, String)> {
         let used = self.binding.source_key();
-        for b in ordered_bindings(op)
+        ordered_bindings(op)
             .iter()
             .filter(|b| b.key() != self.binding.key() && registry.can_act_on(b.source().kind()))
-        {
-            error.report.candidates.push(b.key().to_owned());
-            error.hints.push(format!(
+            .map(|b| (b.key().to_owned(), format!(
                 "{} calls it through source {}",
                 self.opts.retry_after(b, std::iter::once(used)),
                 text::visible(b.source_key())
-            ));
-        }
+            )))
+            .collect()
     }
     /// How the caller can supply the kind's destination setting.
     fn elsewhere(&self, context: Option<&Context>) -> Option<String> {
@@ -2663,6 +2678,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         match event {
             Some(OutputEvent::Output(v)) => {
                 outputs += 1;
+                advice.call.deadline.emitted.set(true);
                 let value = text::compact(v.text());
                 let line = if frames {
                     format!("{{\"kind\":\"output\"{},\"value\":{value}}}\n", binding())
