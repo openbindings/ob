@@ -879,6 +879,7 @@ async fn execute(
                         .await;
                     call.deadline.reprompt_diagnostic.take();
                     context = Some(next.map_err(|mut e| {
+                        e.report.text_details = explanation.text_details;
                         if e.code == error.code() {
                             e.report.context_rejected = context.is_some();
                             e.report.challenge = Some(challenge.value().value().clone());
@@ -1841,6 +1842,7 @@ impl Call<'_> {
                                 self.acquire(ch, context.as_ref(), &why, held)
                                     .await
                                     .map_err(|mut error| {
+                                        error.report.text_details = why.text_details;
                                         if error.code == "CONTEXT_REQUIRED" {
                                             error.report.diagnostic = why.diagnostic;
                                             error.report.challenge =
@@ -1882,6 +1884,7 @@ impl Call<'_> {
                     let mut err = self.unmet(ch, context.as_ref(), refused);
                     err.report.challenge = Some(ch.value().value().clone());
                     err.report.diagnostic = why.diagnostic;
+                    err.report.text_details = why.text_details;
                     err.details.splice(0..0, unchosen);
                     return Err(err);
                 }
@@ -2675,6 +2678,7 @@ fn terminal(
     error.frame.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     if let Some(why) = explanation {
+        error.report.text_details.clone_from(&why.text_details);
         error.details.extend(
             why.details
                 .iter()
@@ -2919,6 +2923,7 @@ fn invalid_value(
             let why = advice.withheld_output(&schemas, keep_context);
             error.report.diagnostic = why.diagnostic;
             error.details = details;
+            error.report.text_details = why.text_details;
             error.details.extend(why.details);
             error.details.extend(why.note);
             error.hints = why.hints;

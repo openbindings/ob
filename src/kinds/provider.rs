@@ -123,6 +123,8 @@ pub struct Explanation {
     /// A complete description when the kind knows how the call ended.
     pub outcome: Option<String>,
     pub details: Vec<String>,
+    /// Detail lines for the text report. The kind supplies their machine form in `diagnostic`.
+    pub text_details: Vec<String>,
     pub hints: Vec<String>,
     /// How to read a fresh description for the withheld-output comparison.
     pub compare_source_options: Option<String>,

@@ -308,7 +308,7 @@ fn redirected_operations() {
                 other.url
             );
             if format.is_empty() {
-                result.says(&[&line]);
+                result.says(&[&format!("\n  {line}\n")]);
             } else {
                 let error: serde_json::Value =
                     serde_json::from_str(result.err.lines().last().unwrap()).unwrap();

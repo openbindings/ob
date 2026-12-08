@@ -122,9 +122,27 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
                     }])
                 );
                 assert!(!report["details"].to_string().contains("elsewhere.test"));
-                if !preflight {
-                    call(&j, "read", &["--context", "@other"], 3).says(&["credentials for key are given for https://another.test, https://elsewhere.test", "credentials apply to one origin"]);
-                }
+                assert_eq!(
+                    report.get("contextRejected"),
+                    (!preflight).then_some(&json!(true))
+                );
+                let args = if preflight {
+                    &["--context", "@other", "--preflight"][..]
+                } else {
+                    &["--context", "@other"][..]
+                };
+                let text = call(&j, "read", args, 3);
+                let line = format!(
+                    "  credentials for key are given for https://another.test, https://elsewhere.test. This request needs {}, and credentials apply to one origin",
+                    host.url
+                );
+                assert_eq!(
+                    text.err.lines().filter(|s| *s == line).count(),
+                    1,
+                    "{}",
+                    text.err
+                );
+                assert!(!result.err.contains("credentials apply to one origin"));
             }
         }
     }
@@ -979,12 +997,12 @@ fn exchange_failures() {
         Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
         Reply::new(200, "example")
             .field("Content-Type", JSON)
-            .field("Content-Encoding", "br"),
+            .field("Content-Encoding", "\u{009b}31mbr"),
     );
     call(&j, "read", &[], 1).says(&[
         "status 200",
         "openbindings.openapi.response",
-        "response Content-Encoding: br. ob removes gzip and x-gzip",
+        "\n  response Content-Encoding: \\u009b31mbr. ob removes gzip and x-gzip\n",
     ]);
     for args in [&[][..], &["-Fjson"][..]] {
         host.expect(
@@ -993,8 +1011,9 @@ fn exchange_failures() {
         );
         let result = call(&j, "read", args, 1);
         if args.is_empty() {
-            result
-                .says(&["request sent Accept: application/json, Accept-Encoding: gzip, identity"]);
+            result.says(&[
+                "\n  request sent Accept: application/json, Accept-Encoding: gzip, identity\n",
+            ]);
         } else {
             let report: serde_json::Value =
                 serde_json::from_str(result.err.lines().last().unwrap()).unwrap();

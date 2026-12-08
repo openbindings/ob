@@ -123,8 +123,8 @@ pub(super) fn explain<T: Transport>(
                 explanation.details.extend(explanation.note.clone());
             }
             explain_scope(&mut explanation, &exchange, error.is_none());
-            explain_negotiation(&mut explanation, &exchange, error.is_none());
             if error.is_some() {
+                explain_negotiation(&mut explanation, &exchange);
                 explain_redirected_401(&mut explanation, &exchange);
                 explain_authentication(&mut explanation, &exchange);
                 if explanation.request_rejected {
@@ -181,6 +181,7 @@ pub(super) fn explain<T: Transport>(
         .iter_mut()
         .chain(&mut explained.outcome)
         .chain(&mut explained.note)
+        .chain(&mut explained.text_details)
         .chain(&mut explained.details)
         .chain(&mut explained.hints)
         .chain(explained.rejected.as_mut().map(|r| &mut r.said))
@@ -341,7 +342,7 @@ fn challenge_reason(
         if lines.is_empty() {
             return "missing";
         }
-        explanation.hints.push(format!(
+        explanation.text_details.push(format!(
             "{}, and credentials apply to one origin",
             lines.join(". ")
         ));
@@ -417,42 +418,29 @@ fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) 
     }
 }
 
-fn explain_negotiation(explanation: &mut Explanation, exchange: &Exchange, success: bool) {
+fn explain_negotiation(explanation: &mut Explanation, exchange: &Exchange) {
     let facts = Exchange::response_facts();
     if facts.sent_accept.is_none() && facts.unremoved_coding.is_none() {
         return;
     }
-    let fields = if success {
-        &mut explanation.success_note
-    } else {
-        &mut explanation.diagnostic
-    }
-    .get_or_insert_with(|| exchange_fields(exchange));
-    let mut lines = Vec::new();
+    let fields = explanation
+        .diagnostic
+        .get_or_insert_with(|| exchange_fields(exchange));
     if let Some((accept, encoding)) = facts.sent_accept {
-        lines.push(super::negotiation::sent_accept(
-            Some(&accept),
-            Some(&encoding),
-        ));
+        explanation
+            .text_details
+            .push(super::negotiation::sent_accept(
+                Some(&accept),
+                Some(&encoding),
+            ));
         fields.insert("sentAccept".into(), accept.into());
         fields.insert("sentAcceptEncoding".into(), encoding.into());
     }
     if let Some(encoding) = facts.unremoved_coding {
-        lines.push(super::negotiation::unremoved(&encoding));
+        explanation
+            .text_details
+            .push(super::negotiation::unremoved(&encoding));
         fields.insert("contentEncoding".into(), encoding.into());
-    }
-    if success {
-        explanation.note = Some(
-            explanation
-                .note
-                .take()
-                .into_iter()
-                .chain(lines)
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-    } else {
-        explanation.hints.extend(lines);
     }
 }
 
@@ -467,7 +455,7 @@ fn explain_redirected_401(explanation: &mut Explanation, exchange: &Exchange) {
             .any(|hop| hop.dispatched && !hop.credentials.is_empty() && hop.origin != last.origin)
     {
         let origin = Exchange::field_display_with_limit(usize::MAX)(&last.origin);
-        explanation.hints.push(format!("no credential was sent to {origin}: none is sent after a redirect to another origin (OA31-115)"));
+        explanation.text_details.push(format!("no credential was sent to {origin}: none is sent after a redirect to another origin (OA31-115)"));
         explanation
             .diagnostic
             .get_or_insert_with(|| exchange_fields(exchange))

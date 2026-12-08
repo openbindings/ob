@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Invoke and preflight show the credential origins as an indented detail. Invoke also renders the redirected 401 and content negotiation facts as escaped details. Their JSON fields are in the kind diagnostic.
+
 - OpenAPI calls and description reads name unremoved response codings and the codings ob removes. An HTTP 406 names the Accept and Accept-Encoding values the request sent.
 
 - A final 401 after a credentialed request redirects to another origin reports that the final request carried no credential.
