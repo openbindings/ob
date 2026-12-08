@@ -815,7 +815,7 @@ fn write_checked(
                     checked
                         .provider
                         .description_reader()?
-                        .kept_context_check(data)
+                        .kept_context_check(o.get("data")?, data)
                 }) {
                     kept_context_warnings(&mut result, path, key, doc, &context, check);
                 }

@@ -1141,6 +1141,7 @@ dependencies = [
  "clap_complete",
  "dynamic-openapi-client",
  "dynamic-openapi-client-reqwest",
+ "fancy-regex",
  "flate2",
  "fluent-uri",
  "getrandom 0.4.3",

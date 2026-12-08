@@ -423,7 +423,7 @@ and is not kept.
 
 - OpenAPI input refusals match member disclosures by their full input pointer, including members inside a parameter or form body.
 
-- Source replacement warns when a kept OpenAPI server choice differs from the servers the new description offers.
+- Source replacement warns when a kept OpenAPI server matched the old description and the replacement no longer offers it. The warning shows the declared URL or template.
 
 - Source description reads accept gzip and x-gzip and bound compressed and decoded bodies to the same byte limit.
 

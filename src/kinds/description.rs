@@ -136,7 +136,11 @@ pub trait DescriptionReader {
     }
     /// A kept source context, or a choice for the operation whose bindings
     /// supply these targets, that the replacement description no longer offers.
-    fn kept_context_check<'a>(&self, _data: JsonRef<'a>) -> Option<KeptContextCheck<'a>> {
+    fn kept_context_check<'a>(
+        &self,
+        _old: JsonRef<'a>,
+        _new: JsonRef<'a>,
+    ) -> Option<KeptContextCheck<'a>> {
         None
     }
     fn replacement_note(
