@@ -1270,7 +1270,7 @@ fn omission_warnings_group_by_code_and_rule_and_keep_each_message() {
     let check = s.cmd(&["pull", "doc", "s", "--check"]).code(0);
     assert!(
         check.stderr.starts_with(
-            "warning: s: excluded 4 items under rule 1\n  operations/first: First reason.\n  operations/second: Second reason.\n  operations/third: First reason.\n  operations/fourth: Second reason.\nhint: "
+            "warning: s: excluded 4 items under rule 1\n  First reason.\n    operations/first\n    operations/third\n  Second reason.\n    operations/second\n    operations/fourth\nhint: "
         ),
         "{}",
         check.stderr
