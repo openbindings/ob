@@ -971,7 +971,7 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     assert_eq!(got.line, format!("GET {remote}/read HTTP/1.1"));
     let agent = concat!("ob/", env!("CARGO_PKG_VERSION"));
     assert_eq!(got.field("user-agent"), Some(agent));
-    assert_eq!(got.field("accept-encoding"), Some("identity"));
+    assert_eq!(got.field("accept-encoding"), Some("gzip, identity"));
     assert_eq!(got.field("proxy-authorization"), Some("Basic dXNlcjpwYXNz"));
     destination.empty();
 
@@ -2878,6 +2878,28 @@ fn keep_context_keeps_the_choices_stored_for_operations() {
         contexts[0]["choices"]["listTasks"]["server"].is_object(),
         "{list}"
     );
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a service requiring gzip"]
+fn invoke_reads_a_service_that_requires_gzip() {
+    let work = Work::new();
+    let server = Server::serve(|request| {
+        if request.field("accept-encoding") != Some("gzip, identity") {
+            return Reply::new(406, "gzip required");
+        }
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(b"42").unwrap();
+        Reply::new(200, encoder.finish().unwrap())
+            .field("Content-Type", "application/json")
+            .field("Content-Encoding", "gzip")
+    });
+    let operation = json!({"responses":{"200":{"description":"answer","content":{
+        "application/json":{"schema":{"type":"integer"}}
+    }}}});
+    write_call(&work, KIND_31, "3.1.1", &server.origin, operation, "get");
+    let output = work.run(INVOKE, 0);
+    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "42");
 }
 
 /// A description by URL, read as the OpenAPI kinds retrieve one: no Accept

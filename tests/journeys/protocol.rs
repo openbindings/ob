@@ -873,7 +873,7 @@ fn exchange_failures() {
             .contains("more than 20 redirects")
     );
     host.expect(
-        Wire::new("GET", "/read", JSON).field("accept-encoding", "identity"),
+        Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
         Reply::new(200, "example")
             .field("Content-Type", JSON)
             .field("Content-Encoding", "br"),
@@ -1469,8 +1469,35 @@ fn gzip_descriptions_are_bounded() {
             0,
         );
     }
+    add(&j, &spec);
+    let read = || Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity");
+    host.expect(read(), reply("gzip", gzip(br#"{"clay":"red"}"#)));
+    assert_eq!(call(&j, "read", &[], 0).json(), json!({"clay":"red"}));
+    host.expect(read(), reply("gzip", vec![]));
+    call(&j, "read", &[], 0).says(&["status 200 returned no content"]);
+    host.expect(
+        read(),
+        Reply::new(302, "")
+            .field("Content-Encoding", "gzip")
+            .field("Location", "/final"),
+    );
+    host.expect(Wire::new("GET", "/final", JSON), json_reply(&json!({})));
+    call(&j, "read", &[], 0);
+    for bytes in [vec![], b"invalid gzip".to_vec()] {
+        host.expect(
+            read(),
+            Reply::new(401, bytes)
+                .field("Content-Encoding", "gzip")
+                .field("Content-Type", JSON),
+        );
+        call(&j, "read", &[], 1).says(&["status 401", "openbindings.openapi.status"]);
+    }
+    host.expect(read(), reply("gzip", b"invalid gzip".to_vec()));
+    call(&j, "read", &[], 1).says(&["status 200", "openbindings.openapi.response"]);
     compressed.pop();
     large.push(b' ');
+    host.expect(read(), reply("gzip", gzip(&large)));
+    call(&j, "read", &[], 1).says(&["exceeds 32 MiB, ob's limit on a response body"]);
     for (path, body, reason) in [
         ("/bomb", gzip(&large), "over the 33,554,432 bytes"),
         ("/truncated", compressed, "invalid gzip response body"),

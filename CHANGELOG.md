@@ -154,6 +154,8 @@ and is not kept.
 
 ### Changed
 
+- OpenAPI calls advertise `gzip, identity` and decode gzip and x-gzip responses. The 32 MiB limit applies to the wire body and each decoded layer.
+
 - The built-in OpenAPI kinds use the panel 11 adapter, client and SDK (openapi#57 and #58, openapi-client#111 and #112, sdk#140). Pull can offer an operation with an optional parameter that declares neither schema nor content and explains why its input leaves the parameter out.
 
 - Freshly pulled OpenAPI operations take request content in `payload` (previously `body`). Pull writes `"body": "payload"` in the binding's input map. Pull keeps an existing `"body": "body"` map as authored, so callers of that saved operation still pass `body`.

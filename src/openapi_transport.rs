@@ -186,7 +186,9 @@ impl Transport for Native {
 
     fn execute(&self, request: PreparedRequest, cancellation: Cancellation) -> Self::Execution<'_> {
         let route = proxy::route(request.target());
-        let builder = Client::builder().user_agent(crate::network::USER_AGENT);
+        let builder = Client::builder()
+            .decode_gzip(true)
+            .user_agent(crate::network::USER_AGENT);
         Box::pin(self.execute_with(
             request,
             cancellation,
