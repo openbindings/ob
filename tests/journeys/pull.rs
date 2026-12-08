@@ -61,7 +61,7 @@ fn a_rare_omission_sentence_is_visible_before_repeated_targets_fill_the_cap() {
     ] {
         assert_eq!(report.err.matches(needle).count(), 1, "{}", report.err);
     }
-    report.says(&["and 15 more"]);
+    report.says(&["and 16 more"]);
     let check = j
         .run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0)
         .json();
@@ -71,7 +71,7 @@ fn a_rare_omission_sentence_is_visible_before_repeated_targets_fill_the_cap() {
         .iter()
         .find(|w| w["message"].as_str().unwrap().contains("excluded 25 items"))
         .unwrap();
-    assert_eq!(warning["details"].as_array().unwrap().len(), 25);
+    assert_eq!(warning["details"].as_array().unwrap().len(), 26);
     assert_eq!(
         check["sources"][0]["report"]["omitted"]
             .as_array()

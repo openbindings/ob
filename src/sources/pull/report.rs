@@ -2150,14 +2150,18 @@ fn warnings(
                     .collect(),
             ));
         } else {
-            let budget = crate::output::shown_items(&items).0.len();
             let mut groups = BTreeMap::<_, Vec<_>>::new();
             for (_, label, sentence) in &items {
                 groups.entry(sentence.as_str()).or_default().extend(label);
             }
-            // Reserve a target for each distinct sentence before spending the
-            // remaining text slots on other targets with the same explanation.
-            let mut extra = budget.saturating_sub(groups.len());
+            // Reserve one line per sentence. A singleton fits on that line;
+            // a shared sentence has a separate detail line per named target.
+            let target_lines: usize = groups.values().map(Vec::len).filter(|&n| n > 1).sum();
+            let mut extra = if groups.len() + target_lines > crate::output::SHOWN + 1 {
+                crate::output::SHOWN.saturating_sub(groups.len())
+            } else {
+                target_lines
+            };
             let mut details = Vec::new();
             let mut overflow = Vec::new();
             for (_, _, sentence) in &items {
@@ -2167,9 +2171,9 @@ fn warnings(
                 match labels.as_slice() {
                     [] => details.push(sentence.clone()),
                     [only] => details.push(format!("{only}: {sentence}")),
-                    [first, rest @ ..] => {
-                        details.push(format!("{sentence}\n    {first}"));
-                        let (shown, hidden) = rest.split_at(extra.min(rest.len()));
+                    labels => {
+                        details.push(sentence.clone());
+                        let (shown, hidden) = labels.split_at(extra.min(labels.len()));
                         extra -= shown.len();
                         details.extend(shown.iter().map(|label| format!("  {label}")));
                         // Beyond the text cap, JSON still identifies the sentence
