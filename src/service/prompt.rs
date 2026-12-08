@@ -235,7 +235,7 @@ pub(crate) fn held<'a>(
             value: context::parse(one.text.as_bytes()).ok()?,
             open: one.open.clone(),
             acquired: false,
-            sign_ins: Default::default(),
+            acquired_renewals: Default::default(),
         }),
         _ => None,
     };
@@ -334,7 +334,7 @@ pub(crate) async fn acquire(
         value: context::parse(asked.text.as_bytes())?,
         open: asked.open,
         acquired: asked.acquired,
-        sign_ins: asked.sign_ins,
+        acquired_renewals: asked.acquired_renewals,
     })
 }
 /// A challenge answered: the object the next attempt supplies.
@@ -349,7 +349,7 @@ pub(crate) struct Answer {
     /// Whether a person gave any of it, by typing it, choosing it from a
     /// menu or signing in for it, so there is something new to store.
     pub acquired: bool,
-    pub(super) sign_ins: store::SignIns,
+    pub(super) acquired_renewals: store::AcquiredRenewals,
 }
 /// What was answered for one place in the context: its JSON text, the
 /// places within it that are open objects ([Answer]), and whether a person
@@ -359,7 +359,7 @@ struct Asked {
     text: String,
     open: Vec<String>,
     acquired: bool,
-    sign_ins: store::SignIns,
+    acquired_renewals: store::AcquiredRenewals,
 }
 impl Asked {
     /// A value the schema fixes, or one ob holds.
@@ -368,7 +368,7 @@ impl Asked {
             text,
             open: Vec::new(),
             acquired: false,
-            sign_ins: Default::default(),
+            acquired_renewals: Default::default(),
         }
     }
     fn typed(text: String) -> Self {
@@ -376,7 +376,7 @@ impl Asked {
             text,
             open: Vec::new(),
             acquired: true,
-            sign_ins: Default::default(),
+            acquired_renewals: Default::default(),
         }
     }
 }
@@ -565,7 +565,7 @@ impl<'a> Walk<'a> {
                     text: format!("{{{text}}}"),
                     open,
                     acquired: false,
-                    sign_ins: Default::default(),
+                    acquired_renewals: Default::default(),
                 });
                 return many.collect();
             }
@@ -585,7 +585,7 @@ impl<'a> Walk<'a> {
                     text,
                     open,
                     acquired: false,
-                    sign_ins: Default::default(),
+                    acquired_renewals: Default::default(),
                 },
             );
         }
@@ -613,7 +613,7 @@ impl<'a> Walk<'a> {
     {
         Box::pin(async move {
             let mut acquired = false;
-            let mut sign_ins = store::SignIns::new();
+            let mut acquired_renewals = store::AcquiredRenewals::new();
             while let Some((place, branches)) = level.choice.take() {
                 let viable: Vec<usize> = (0..branches.len())
                     .filter(|i| branches[*i].as_bool() != Some(false))
@@ -664,7 +664,7 @@ impl<'a> Walk<'a> {
                     }
                 };
                 acquired |= asked.acquired;
-                sign_ins.extend(asked.sign_ins);
+                acquired_renewals.extend(asked.acquired_renewals);
                 open.extend(asked.open);
                 if json.len() > 1 {
                     json.push(',');
@@ -689,7 +689,7 @@ impl<'a> Walk<'a> {
                     text: json,
                     open,
                     acquired,
-                    sign_ins,
+                    acquired_renewals,
                 })),
                 Some(problems) => {
                     let shown = name.map_or("the context".into(), text::visible);
@@ -1125,7 +1125,7 @@ async fn property(
         .filter(|v| v.kind() == openbindings::JsonKind::Object)
     {
         // The question names the hosts the annotation gives, so the person
-        // knows where the sign-in goes before saying yes (choice 79). It is
+        // knows the destination before saying yes (choice 79). It is
         // asked only where the annotation gives what a browser sign-in
         // needs: a client-credentials server, say, takes no browser.
         let annotation: serde_json::Value = serde_json::from_str(ann.text()).unwrap_or_default();
@@ -1156,7 +1156,7 @@ async fn property(
                 && let Some(token) = oauth::acquire(annotation).await?
             {
                 let mut asked = Asked::typed(quoted(&token.access));
-                asked.sign_ins.insert(at.to_owned(), token.renewal);
+                asked.acquired_renewals.insert(at.to_owned(), token.renewal);
                 return Ok(Some(asked));
             }
             // Declined, or the browser did not finish: the token can still

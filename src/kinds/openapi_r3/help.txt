@@ -113,10 +113,10 @@ error="insufficient_scope", ob names the scopes declared for the selected
 alternative. The JSON diagnostic gives bearerError and scopes.
 
 On failure, ob shows available status, Retry-After and masked content.
-It makes no retry and does not wait on Retry-After. It masks credentials
-everywhere and sent header, cookie and query values of eight or more
-characters in exchanges and in values quoted by the adapter. This includes
-their decoded forms. A redirected 401 can show where ob sent no credential.
+It does not wait on Retry-After. It masks credentials everywhere and sent
+header, cookie and query values of eight or more characters in exchanges and in
+values quoted by the adapter. This includes their decoded forms. A redirected
+401 can show where ob sent no credential.
 Malformed JSON is for the service to correct, including a truncated body.
 
 With ob invoke -F json, the diagnostic block's kind field names the kind

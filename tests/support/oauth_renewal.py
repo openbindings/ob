@@ -1,12 +1,14 @@
 """Browser sign-in and renewal against a loopback issuer and resource server."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
 import shlex
+import signal
 import ssl
 import subprocess
 import sys
@@ -88,10 +90,15 @@ class Handler(BaseHTTPRequestHandler):
         elif form.get("grant_type") == ["authorization_code"]:
             assert form["code"] == ["fixture-code"] and form["code_verifier"]
             state.events.append("code")
-            self.reply(200, {"access_token": "access-one", "refresh_token": state.first})
+            self.reply(200, {"access_token": state.initial_access, "refresh_token": state.first})
         elif form == {"grant_type": ["refresh_token"], "client_id": ["public-client"],
                       "refresh_token": [state.expected]}:
             state.events.append("refresh")
+            if state.hold_exchange:
+                arrived, release = state.hold_exchange
+                arrived.set()
+                assert release.wait(15)
+                return
             status, body = state.response
             if status == 307:
                 self.reply(status, Location=self.server.trap)
@@ -108,9 +115,10 @@ class State:
         self.first = secrets.token_urlsafe(32)
         self.rotated = secrets.token_urlsafe(32)
         self.expected = self.first
-        self.accepted = "access-one"
+        self.initial_access = self.accepted = "access-one"
         self.events = []
         self.delay_one_request = None
+        self.hold_exchange = None
         self.response = (400, {"error": "invalid_grant"})
 
     def saw(self, *events):
@@ -133,7 +141,7 @@ def server(stack, state, tls):
     return url
 
 
-def exercise(binary, stack):
+def exercise(binary, stack, scenario):
     certificates()
     state = State()
     issuer = server(stack, state, True)
@@ -150,7 +158,7 @@ def exercise(binary, stack):
     protected = [*renewals, invalid_access.encode(), b"access-one", b"access-two",
                  b"access-three", b"still-expired"]
 
-    def ob(*args, steps=None, code=0, limit_file_size=False, stdin=b""):
+    def ob(*args, steps=None, code=0, limit_file_size=False, stdin=b"", interrupt=None):
         command = [binary, "--exact", "oauth_renewal::cli", "--nocapture", "--quiet"]
         options = dict(env, OB_TEST_RENEWAL_ARGS=json.dumps(["ob", *args]))
         if limit_file_size:
@@ -158,16 +166,24 @@ def exercise(binary, stack):
         if steps is not None:
             command = [sys.executable, str(support / "service_terminal.py"), *command]
             options["OB_SERVICE_TTY_STEPS"] = json.dumps(steps)
-        result = subprocess.run(command, input=stdin, capture_output=True,
-                                env=options, timeout=25)
-        assert all(s not in result.stdout + result.stderr for s in protected), "token in output"
-        assert result.returncode == code, (args, result.stderr.decode())
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=options) as child:
+            try:
+                if interrupt:
+                    assert interrupt.wait(10)
+                    child.send_signal(signal.SIGINT)
+                out, err = child.communicate(input=stdin, timeout=25)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        assert all(s not in out + err for s in protected), "token in output"
+        assert child.returncode == code, (args, err.decode())
         for path in Path(".").rglob("*"):
             credential = path.resolve().parent == config / "contexts" and len(path.name) == 64
             if path.is_file() and not credential:
                 data = path.read_bytes()
                 assert all(s not in data for s in protected), "token outside store"
-        return result.stdout.decode().removeprefix("\nrunning 1 test\n"), result.stderr.decode()
+        return out.decode().removeprefix("\nrunning 1 test\n"), err.decode()
 
     def listed(kept, name=doc):
         args = ["context", "list", name]
@@ -186,14 +202,14 @@ def exercise(binary, stack):
             assert "client_id" not in grant and "refresh_token" not in grant
         return path.read_bytes()
 
-    def sign_in(yes=True, tls=True):
-        state.accepted = "access-one"
+    def sign_in(yes=True, tls=True, extra=()):
+        state.accepted = state.initial_access
         state.expected = state.first
         steps = [("for login? [y/N] ", "y"), ("): ", "public-client"),
                  ("once used? [Y/n] ", "" if yes else "n")]
-        _, err = ob(*invoke, steps=steps)
+        _, err = ob(*invoke, *extra, steps=steps)
         assert ("with a renewal token" in err) == tls
-        state.saw("authorize", "code", "Bearer access-one")
+        state.saw("authorize", "code", "Bearer " + state.initial_access)
         listed(yes and tls)
 
     spec = {"openapi": "3.1.0", "info": {"title": "Fixture", "version": "1"},
@@ -209,6 +225,151 @@ def exercise(binary, stack):
 
     ob("init", doc)
     source("--pull")
+    warning = "could not renew the stored credential for api; its renewal token was removed"
+
+    @contextmanager
+    def delayed_rejection(*, warns=False):
+        arrived, release = threading.Event(), threading.Event()
+        state.delay_one_request = arrived, release
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            waiting = pool.submit(ob, *invoke, "--no-input", code=3)
+            try:
+                assert arrived.wait(10)
+                state.saw("Bearer access-one")
+                yield
+            finally:
+                release.set()
+            _, err = waiting.result()
+            assert err.count(warning) == int(warns)
+
+    if scenario != "browser_sign_in_and_renewal":
+        sign_in()
+        state.accepted = "access-two"
+        state.response = (200, {"access_token": state.accepted, "refresh_token": state.rotated})
+    if scenario == "rejected_concurrent_retry":
+        with delayed_rejection():
+            ob(*invoke, "--no-input")
+            state.saw("Bearer access-one", "refresh", "Bearer access-two")
+            saved = record()
+            digest = hashlib.sha256(b"access-one").hexdigest()
+            assert list(json.loads(saved)["renewed_from"].values()) == [digest]
+            assert b"access-one" not in saved
+            state.accepted = "access-three"
+        state.saw("Bearer access-two")
+        listed(True)
+        state.expected = state.rotated
+        state.response = (200, {"access_token": state.accepted})
+        ob(*invoke, "--no-input")
+        state.saw("Bearer access-two", "refresh", "Bearer access-three")
+
+        # Across two renewals, only the most recent predecessor may be reused.
+        ob("context", "remove", doc, "api")
+        sign_in()
+        state.accepted = "access-two"
+        with delayed_rejection(warns=True):
+            for sent, current in [("access-one", "access-two"), ("access-two", "access-three")]:
+                state.accepted = current
+                state.response = (200, {"access_token": current})
+                ob(*invoke, "--no-input")
+                state.saw("Bearer " + sent, "refresh", "Bearer " + current)
+            state.response = (400, {})
+        state.saw("refresh")
+        return
+    if scenario == "hand_set_during_call":
+        def hand_set(access, *flags):
+            context = {"credentials": {api: {"login": access}}}
+            return ob("context", "set", doc, "api", "-", *flags, stdin=json.dumps(context).encode())
+
+        with delayed_rejection(warns=True):
+            # Even writing the same renewed value by hand clears its provenance.
+            ob(*invoke, "--no-input")
+            state.saw("Bearer access-one", "refresh", "Bearer access-two")
+            before = record()
+            _, preview = hand_set("access-two", "--dry-run")
+            assert "would store" in preview and record() == before
+            hand_set("access-two")
+            # The equal access value retains its renewal. The ordinary exchange
+            # refuses it, so the late caller must never send the hand-set value.
+            state.expected = state.rotated
+            state.response = (400, {})
+        state.saw("refresh")
+
+        ob("context", "remove", doc, "api")
+        sign_in()
+        state.accepted = "access-two"
+        with delayed_rejection():
+            hand_set(state.accepted)
+        state.saw()
+        listed(False)
+        return
+    if scenario == "sign_in_during_call":
+        with delayed_rejection(warns=True):
+            ob(*invoke, "--no-input")
+            state.saw("Bearer access-one", "refresh", "Bearer access-two")
+            # Sign in again over the existing record. Even if the issuer
+            # repeats the access value, the previous renewal no longer owns it.
+            Path("empty.json").write_text("{}")
+            state.initial_access = "access-two"
+            state.first = state.expected = secrets.token_urlsafe(32)
+            renewals.append(state.first.encode())
+            protected.append(state.first.encode())
+            sign_in(extra=("--context", "@empty.json"))
+            state.response = (400, {})
+        state.saw("refresh")
+        listed(False)
+        return
+    if scenario in ("timeout_during_renewal", "interrupt_during_renewal"):
+        arrived, release = threading.Event(), threading.Event()
+        state.hold_exchange = arrived, release
+        try:
+            if scenario == "timeout_during_renewal":
+                _, err = ob(*invoke, "--timeout", "2s", "--no-input", code=1)
+            else:
+                _, err = ob(*invoke, "--no-input", interrupt=arrived, code=130)
+            assert arrived.is_set() and err.count(warning) == 1
+        finally:
+            release.set()
+        state.saw("Bearer access-one", "refresh")
+        listed(False)
+        return
+    if scenario == "oversized_rotation":
+        env["OB_TEST_RECORD_LIMIT"] = "2560"
+        state.response = (200, {"access_token": state.accepted, "refresh_token": state.rotated * 64})
+        _, err = ob(*invoke, "--no-input", "-Fjson")
+        assert err.count("could not keep the renewal token for api") == 1 and warning not in err
+        state.saw("Bearer access-one", "refresh", "Bearer access-two")
+        assert b"access-two" in record() and all(s not in record() for s in renewals)
+        listed(False)
+        ob(*invoke, "--no-input")
+        state.saw("Bearer access-two")
+
+        # When the access-only record fits exactly, the optional digest must
+        # not crowd it out. A waiting caller then has no shortcut.
+        plain = json.loads(record())
+        del plain["renewed_from"]
+        plain_size = len(json.dumps(plain, separators=(",", ":")).encode())
+        ob("context", "remove", doc, "api")
+        sign_in()
+        state.accepted = "access-two"
+        limit = len(record())
+        env["OB_TEST_RECORD_LIMIT"] = str(limit)
+        # Lengthen only the access token to fill the space once used by renewal.
+        state.accepted += "a" * (limit - plain_size)
+        protected.append(state.accepted.encode())
+        state.response = (200, {"access_token": state.accepted, "refresh_token": state.rotated * 64})
+        _, err = ob(*invoke, "--no-input")
+        assert "could not keep the renewal token for api" in err and warning not in err
+        state.saw("Bearer access-one", "refresh", "Bearer " + state.accepted)
+        assert len(record()) == limit and "renewed_from" not in json.loads(record())
+        return
+    if scenario == "renewal_without_local_preflight":
+        env["OB_TEST_NO_LOCAL_PREFLIGHT"] = "1"
+        before = record()
+        _, err = ob(*invoke, "--no-input", code=3)
+        assert warning not in err and record() == before
+        state.saw("Bearer access-one")
+        return
+
     # Accept storage, then receive another challenge before the answer is used.
     fallback = [("for login? [y/N] ", "n"), ("not echoed):", ""), ("not echoed):", "")]
     state.accepted = "expired"
@@ -267,7 +428,6 @@ def exercise(binary, stack):
 
     state.accepted = "expired"
     state.response = (400, {"error": "invalid_grant", "error_description": state.rotated})
-    warning = "could not renew the stored credential for api; its renewal token was removed"
 
     def failed_renewal(**options):
         _, err = ob(*invoke, steps=fallback, code=3, **options)
@@ -361,7 +521,6 @@ def exercise(binary, stack):
 if __name__ == "__main__":
     if sys.argv[1] == "limit-file-size":
         import resource
-        import signal
         resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
         os.execv(sys.argv[2], sys.argv[2:])
@@ -374,4 +533,4 @@ if __name__ == "__main__":
     else:
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             os.chdir(directory)
-            exercise(sys.argv[1], stack)
+            exercise(sys.argv[1], stack, sys.argv[2])

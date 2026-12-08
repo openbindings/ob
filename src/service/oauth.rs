@@ -319,7 +319,7 @@ impl Renewal {
     }
 
     /// The destination and registration come only from the original sign-in.
-    pub(super) async fn redeem(self) -> Option<(String, Self)> {
+    pub(super) async fn renew(self) -> Option<(String, Self)> {
         let token = endpoint(Some(&self.endpoint)).ok()?;
         if token.scheme() != "https" {
             return None;

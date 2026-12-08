@@ -746,6 +746,7 @@ fn help_describes_renewal_and_the_choices_an_operation_accepts() {
     ] {
         assert!(openapi.contains(phrase), "{phrase}");
     }
+    assert!(!openapi.contains("makes no retry"));
     let remove = words(&page_text(&["context", "remove"]));
     assert!(remove.contains("Removing the record also deletes any renewal token kept with it"));
 }

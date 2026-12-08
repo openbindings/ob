@@ -879,12 +879,10 @@ async fn execute(
                     )
                     && let Some(key) = &call.lookup_key
                 {
-                    if store::Store::configured()?.discard(key, &retry)? {
-                        call.warn_renewal_removed();
-                    }
+                    store::Store::configured()?.discard(key, &retry, call.warnings)?;
                     held.withhold(std::slice::from_ref(&retry.place))?;
                     // The kind may refuse the new credential before it can send it.
-                    // The earlier service rejection still supplies the sign-in offer.
+                    // The earlier service rejection still supplies the challenge.
                     if challenge.is_none()
                         && carrier.is_none()
                         && !explanation.service_answered
@@ -1306,7 +1304,7 @@ struct Call<'a> {
     /// The choices stored for the source's other operations, which ob
     /// offers where this operation offers the same ([prompt::held]).
     candidates: std::cell::OnceCell<store::Choices>,
-    /// Credential paths from this call's record, consumed together for one grant.
+    /// Credential paths from this call's record, considered together for one renewal.
     renewal_places: RefCell<Vec<String>>,
     /// ob has said that an answer it gave from what it holds replaced a
     /// choice the context made.
@@ -1347,7 +1345,7 @@ struct SaveContext {
     rest: Context,
     open: Vec<String>,
     choice: Option<Context>,
-    sign_ins: store::SignIns,
+    acquired_renewals: store::AcquiredRenewals,
 }
 
 fn retry_refused(code: &str, challenge: bool, why: &kinds::Explanation, place: &str) -> bool {
@@ -1363,10 +1361,13 @@ fn retry_refused(code: &str, challenge: bool, why: &kinds::Explanation, place: &
 impl SaveContext {
     fn save(self, call: &Call<'_>) -> Result<()> {
         let choice = self.choice.as_ref().map(|c| (call.operation.as_str(), c));
-        if let Some(stored) =
-            self.store
-                .merge(&self.key, &self.rest, &self.open, choice, &self.sign_ins)?
-        {
+        if let Some(stored) = self.store.merge(
+            &self.key,
+            &self.rest,
+            &self.open,
+            choice,
+            &self.acquired_renewals,
+        )? {
             context::stored_message(&stored, call.opts.doc, &self.key.source, false)?;
         } else {
             call.warnings.warn(format!(
@@ -2146,7 +2147,7 @@ impl Call<'_> {
             ));
         }
     }
-    /// On a live rejection, try one stored grant before answering the challenge.
+    /// On a live rejection, try one renewal before answering the challenge.
     async fn renew(
         &self,
         challenge: &ContextChallenge,
@@ -2155,6 +2156,13 @@ impl Call<'_> {
         held: &mut Held,
     ) -> Result<Option<Context>> {
         let (Some(key), Some(original)) = (&self.lookup_key, self.stored.get()) else {
+            return Ok(None);
+        };
+        let Some(invoker) = self
+            .provider
+            .invoker()
+            .filter(|_| self.provider.preflight_sends_nothing())
+        else {
             return Ok(None);
         };
         let eligible: Vec<_> = self
@@ -2180,13 +2188,10 @@ impl Call<'_> {
                 std::iter::empty(),
             )?;
             let next = answer.value;
-            if next.value().value().at(place).and_then(|v| v.as_str()) != Some(access)
-                || !self.provider.preflight_sends_nothing()
-            {
+            if next.value().value().at(place).and_then(|v| v.as_str()) != Some(access) {
                 return None;
             }
             // The schema permits strings the kind can still refuse to send.
-            let invoker = self.provider.invoker()?;
             let mut request =
                 BindingRequest::new(self.binding.document().clone(), self.binding.key());
             request.context = Some(next.clone());
@@ -2197,34 +2202,23 @@ impl Call<'_> {
                 .is_none()
                 .then_some(next)
         };
-        let (retry, next) = match store.renew(key, &eligible, sent, original, answer).await? {
-            store::RenewalOutcome::Retry(retry, next) => (retry, next),
-            store::RenewalOutcome::Unavailable => return Ok(None),
-            store::RenewalOutcome::Removed => {
-                self.warn_renewal_removed();
-                return Ok(None);
-            }
+        let Some((retry, next)) = store
+            .renew(key, &eligible, sent, original, self.warnings, answer)
+            .await?
+        else {
+            return Ok(None);
         };
         let Some(values) = held
             .values
             .as_ref()
             .and_then(|ctx| context::renewed(ctx, &retry.place, &retry.access))
         else {
-            if store.discard(key, &retry)? {
-                self.warn_renewal_removed();
-            }
+            store.discard(key, &retry, self.warnings)?;
             return Ok(None);
         };
         held.values = Some(values);
         held.renewed = Some((retry, challenge.clone()));
         Ok(Some(next))
-    }
-
-    fn warn_renewal_removed(&self) {
-        self.warnings.warn(format!(
-            "could not renew the stored credential for {}; its renewal token was removed",
-            text::visible(self.binding.source_key())
-        ));
     }
 
     /// Acquire what the challenge asks for: from what the call holds,
@@ -2343,7 +2337,7 @@ impl Call<'_> {
             };
             let (rest, choice) = context::split(&answer.value, self.provider.choices())?;
             answer
-                .sign_ins
+                .acquired_renewals
                 .retain(|at, _| rest.value().value().at(at).is_some());
             let (destination, limit) = store.destination_and_limit(&key)?;
             let with = if store.offer_renewal(
@@ -2351,7 +2345,7 @@ impl Call<'_> {
                 &rest,
                 &answer.open,
                 choice.as_ref().map(|c| (self.operation.as_str(), c)),
-                &mut answer.sign_ins,
+                &mut answer.acquired_renewals,
                 limit,
             )? {
                 " with a renewal token"
@@ -2376,7 +2370,7 @@ impl Call<'_> {
                     rest,
                     open: answer.open.clone(),
                     choice,
-                    sign_ins: std::mem::take(&mut answer.sign_ins),
+                    acquired_renewals: std::mem::take(&mut answer.acquired_renewals),
                 };
                 if self.opts.preflight {
                     pending.save(self)?;
