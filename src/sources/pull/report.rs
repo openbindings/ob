@@ -269,18 +269,15 @@ pub(super) fn render(
                 if let Some(split) = &proposal.split
                     && !p.applied.contains(&split.label)
                 {
-                    let owners: BTreeSet<_> =
-                        proposal.affected.iter().flat_map(|a| &a.through).collect();
-                    let owners: Vec<_> = owners.into_iter().collect();
                     let schema = if split.operations.len() == 1 {
                         "a schema of its own"
                     } else {
                         "a schema of their own"
                     };
                     notes.hint(format!(
-                        "to keep {} for {}'s bindings and give {} {schema}, run {}",
+                        "to keep {} for {} and give {} {schema}, run {}",
                         proposal.label,
-                        text::series(&owners, "and"),
+                        other_bindings(proposal),
                         few(&split.operations),
                         hints.pull(&format!(" --apply={}", text::shell(&split.label))),
                     ));
@@ -777,23 +774,37 @@ fn shared_prefix_hints(
     Ok(())
 }
 
+fn other_bindings(proposal: &ProposalEdit) -> String {
+    let owners: BTreeSet<_> = proposal.affected.iter().flat_map(|a| &a.through).collect();
+    let owners: Vec<_> = owners.into_iter().collect();
+    match owners.as_slice() {
+        [owner] => format!("{owner}'s bindings"),
+        _ => format!("the bindings of {}", text::series(&owners, "and")),
+    }
+}
+
 #[derive(Default)]
 struct Contest {
     sources: BTreeSet<String>,
     /// Sources with an actionable proposal for this label. A source that
     /// vouches for the current shape has no proposal to apply.
     apply: BTreeSet<String>,
+    split_remedy: Option<String>,
 }
 
 impl Contest {
     fn warning(self, label: &str) -> String {
         let sources: Vec<_> = self.sources.into_iter().collect();
-        if let [source] = sources.as_slice() {
-            return format!(
-                "{label} is contested by another proposal of {source}; make the change you choose in your editor"
-            );
+        let mut warning = match sources.as_slice() {
+            [source] => format!("{label} is contested by another proposal of {source}"),
+            _ => format!("{label} is contested by {}", sources.join(", ")),
+        };
+        if let Some(remedy) = self.split_remedy {
+            return format!("{warning}. {remedy}");
         }
-        let mut warning = format!("{label} is contested by {}", sources.join(", "));
+        if sources.len() == 1 {
+            return format!("{warning}; make the change you choose in your editor");
+        }
         let route = if label.starts_with("schemas/") {
             if self.apply.is_empty() {
                 return warning;
@@ -829,6 +840,14 @@ fn contests(rows: &[Row]) -> BTreeMap<String, Contest> {
             contest.sources.extend(item.contested.iter().cloned());
             if item.label.starts_with("schemas/") && !p.outside(&item.label) {
                 contest.apply.insert(row.key.clone());
+                if let Some(split) = &item.split {
+                    contest.split_remedy.get_or_insert_with(|| {
+                        let source = text::shell(&row.key);
+                        let shared = &item.label;
+                        format!("Pull {source} with --apply={} to keep {shared} for {}. Pulling {source} with --apply={} would change the schema those bindings use",
+                            text::shell(&split.label), other_bindings(item), text::shell(shared))
+                    });
+                }
             }
         }
     }

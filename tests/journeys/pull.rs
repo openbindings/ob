@@ -15,6 +15,7 @@ fn current_rows_are_capped_in_text_and_complete_in_json() {
     }
     add(&j, &api("3.0.3", "https://example.org", paths));
     j.run(&["help", "pulling-sources"], 0).says(&[
+        "For a schema another source also uses",
         "ten current entries per source",
         "prefixProposals",
         "reportAfterApply (the pull after --apply)",
@@ -1170,9 +1171,20 @@ fn apply_two_prefixed_schemas_through_one_page() {
     j.file(DOC, doc.to_string());
     let check = j.run(&["source", "pull", DOC, "--check"], 1);
     check.says(&[
+        "warning: schemas/A is contested by catalog, desk. Pull desk with --apply=schemas/desk.A to keep schemas/A for catalog's bindings. Pulling desk with --apply=schemas/A would change the schema those bindings use",
         "to keep schemas/A for catalog's bindings and give desk.page a schema of its own",
         "--apply=schemas/desk.B",
     ]);
+    let mut several = doc.clone();
+    several["sources"]["shop"] = doc["sources"]["catalog"].clone();
+    several["bindings"]["page.shop"] = doc["bindings"]["page.catalog"].clone();
+    several["bindings"]["page.shop"]["source"] = json!("shop");
+    j.file(DOC, several.to_string());
+    j.run(&["source", "pull", DOC, "--check"], 1).says(&[
+        "to keep schemas/A for the bindings of catalog and shop and give desk.page a schema of its own",
+        "Pull desk with --apply=schemas/desk.A to keep schemas/A for the bindings of catalog and shop",
+    ]);
+    j.file(DOC, doc.to_string());
     j.run(
         &["source", "pull", DOC, "desk", "--apply=schemas/Unknown"],
         2,

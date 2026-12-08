@@ -465,7 +465,7 @@ and is not kept.
 
 - For an unsupported OpenAPI operation declaration, pull and prune print its JSON Pointer when the adapter identifies it.
 
-- After a late prefix leaves a source's operations using a shared schema, pull offers a named proposal to copy the schema and move their references. JSON lists the choices in `prefixProposals`. A pull can apply several together.
+- After a late prefix leaves a source's operations using a shared schema, pull offers a named proposal to copy the source's shape to the prefixed key and move its operations' references. JSON lists the choices in `prefixProposals`. A pull can apply proposals confirmed together.
 
 - A named pull addition that a source already binds under its old key identifies that binding and gives the command to pull the prefixed key after removal, with the other requested names and options.
 
