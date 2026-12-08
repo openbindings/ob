@@ -1417,6 +1417,65 @@ fn www_authenticate_keeps_public_scheme_names_and_masks_credentials() {
 }
 
 #[test]
+fn replacement_names_kept_credential_origins_and_only_stored_member_names() {
+    let mut j = Journey::new("warn about credentials for the previous origin", 0);
+    j.protect(&[TOKEN]);
+    let old = "https://old.example";
+    let next = "https://new.example/v2";
+    let mut spec = api("3.1.1", old, json!({"/seal":{"post":empty("seal")}}));
+    add(&j, &spec);
+    let credentials = json!({(old):{"staff":TOKEN}});
+    j.file(
+        "ctx.json",
+        json!({"credentials":credentials, "server":{"baseUrl":old}}).to_string(),
+    );
+    j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
+    spec["servers"] = json!([{"url":"https://{region}.example/v2", "variables":{"region":{"default":"new", "enum":["new","old"]}}}]);
+    let replace = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "next.json",
+        "--keep-context",
+        "--replace",
+    ];
+    j.file("next.json", spec.to_string());
+    let same = j.run(&[&replace[..], &["--dry-run"]].concat(), 0);
+    assert!(!same.err.contains("kept credentials"), "{}", same.err);
+    same.says(&["replaces the stored object, which holds credentials and server"]);
+    spec["servers"] = json!([{"url": next}]);
+    j.file("next.json", spec.to_string());
+    for flags in [&["--dry-run"][..], &[]] {
+        let report = j.run(&[&replace[..], flags].concat(), 0);
+        report.says(&[
+            "the kept credentials name the origin https://old.example",
+            next,
+            "replaces the stored object, which holds credentials and server",
+            "include the members you want to keep",
+        ]);
+    }
+    // A credential record can have no server election.
+    j.file("ctx.json", json!({"credentials":credentials}).to_string());
+    j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
+    spec["info"]["version"] = json!("3");
+    j.file("next.json", spec.to_string());
+    let report = j
+        .run(&[&replace[..], &["--dry-run", "-Fjson"]].concat(), 0)
+        .json();
+    let warning = &report["keptContextWarnings"][0];
+    assert!(warning["message"].as_str().unwrap().contains(old));
+    assert!(
+        warning["hint"]
+            .as_str()
+            .unwrap()
+            .contains("holds credentials (")
+    );
+    j.finish();
+}
+
+#[test]
 #[ignore = "replays source replacement with a private context store"]
 fn replacement_checks_kept_source_and_operation_servers() {
     let j = Journey::new("replace a source with stored server choices", 1);

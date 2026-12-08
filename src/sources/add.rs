@@ -1019,11 +1019,23 @@ fn kept_context_warnings(
         }
     }
     let mut notes = Vec::new();
-    let mut warn = |message: String, select: String| {
+    let mut warn = |message: String, select: &str, context: JsonRef<'_>| {
+        let mut members: Vec<_> = context
+            .members()
+            .into_iter()
+            .flatten()
+            .map(|m| {
+                let name = m.name.as_str().unwrap_or(m.name.text());
+                text::member_without_userinfo(name)
+                    .unwrap_or_else(|| text::visible(name).into_owned())
+            })
+            .collect();
+        members.sort();
         let hint = format!(
-            "ob context set {} {}{select} - updates the stored context",
+            "ob context set {} {}{select} - replaces the stored object, which holds {} (include the members you want to keep)",
             hint_document(path),
-            text::shell(key)
+            text::shell(key),
+            text::series(&members, "and")
         );
         notes.push(Json::Object(vec![
             ("message", Json::string(&message)),
@@ -1033,12 +1045,18 @@ fn kept_context_warnings(
             .warnings
             .push(Warning::new(message).hints(vec![hint]));
     };
-    if let Some(message) = check(record.context.value().value().view(), None) {
-        warn(message, String::new());
+    let context = record.context.value().value().view();
+    for message in check(context, None) {
+        warn(message, "", context);
     }
     for (op, bindings) in targets {
-        if let Some(message) = check(record.choices[op].value().value().view(), Some(&bindings)) {
-            warn(message, format!(" --operation {}", text::shell(op)));
+        let context = record.choices[op].value().value().view();
+        for message in check(context, Some(&bindings)) {
+            warn(
+                message,
+                &format!(" --operation {}", text::shell(op)),
+                context,
+            );
         }
     }
     if !notes.is_empty() {

@@ -453,6 +453,9 @@ and is not kept.
 
 ### Fixed
 
+- Source replacement warns when kept credentials name an origin absent from the new server choices.
+- Kept-context warnings name the stored members to include when replacing the source context or an operation choice.
+
 - Replacement from a file names relative schema resources and their reference sites when the schema has only a private base.
 - An incomplete JSON description reports that its value ends early, with the position and file correction hint.
 
