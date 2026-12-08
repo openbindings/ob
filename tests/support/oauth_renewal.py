@@ -191,7 +191,7 @@ def exercise(binary, stack, scenario):
 
     def listed(kept, name=doc):
         args = ["context", "list", name]
-        assert ("a renewal token is kept" in ob(*args)[0]) == kept
+        assert ("a renewal token is kept" in " ".join(ob(*args)[0].split())) == kept
         rows = json.loads(ob(*args, "-Fjson")[0])["contexts"]
         assert any(row.get("renewalTokenKept") is True for row in rows) == kept
         for row in rows:

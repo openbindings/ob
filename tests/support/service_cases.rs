@@ -105,6 +105,8 @@ impl Dir {
             "OB_SERVICE_FIXTURE_ARGS",
             serde_json::to_string(args).unwrap(),
         )
+        // These fixtures assert complete report text on one line.
+        .env("COLUMNS", "1000")
         .env(task_fixture::KIND_ENV, self.kind)
         .env("OB_SERVICE_FIXTURE_HTTP", "1")
         .env("OB_CONFIG_DIR", self.path("config"))

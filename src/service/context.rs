@@ -12,6 +12,9 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
 pub(super) fn parse(bytes: &[u8]) -> Result<Context> {
     let label = "context";
     object(
@@ -906,6 +909,72 @@ pub(super) fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
     });
     relative.map_or(document.into(), Into::into)
 }
+/// Wrap at a space when possible. A name longer than the column still
+/// appears in full, split between graphemes.
+fn wrapped_cell(mut cell: &str, width: usize) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let mut used = 0;
+        let mut space = None;
+        for (at, grapheme) in cell.grapheme_indices(true) {
+            if grapheme == " " && at > 0 {
+                space = Some(at);
+            }
+            used += grapheme.width();
+            if used > width && at > 0 {
+                let (line, rest) = cell.split_at(space.unwrap_or(at));
+                cell = rest.strip_prefix(' ').unwrap_or(rest);
+                return Some(line);
+            }
+        }
+        (!cell.is_empty()).then(|| std::mem::take(&mut cell))
+    })
+}
+
+fn write_context_table(out: &mut impl Write, table: &[[String; 4]]) -> io::Result<()> {
+    let columns = crate::output::columns();
+    if columns < 8 {
+        for cell in table.iter().flatten() {
+            for line in wrapped_cell(cell, columns) {
+                writeln!(out, "{line}")?;
+            }
+        }
+        return Ok(());
+    }
+    let gap = 3.min((columns - 8) / 3);
+    let available = columns - 3 * gap;
+    // Keep short columns at their natural widths. When a document path or
+    // a stale choice is long, leave room for members and wrap both cells.
+    let mut widths =
+        [0, 1, 2, 3].map(|i| table.iter().map(|row| row[i].width()).max().unwrap_or(0));
+    let mut remaining = available - (available / 4).clamp(2, 20).min(widths[3]);
+    let mut leading = [0, 1, 2];
+    leading.sort_by_key(|&i| widths[i]);
+    for (index, i) in leading.into_iter().enumerate() {
+        widths[i] = widths[i].min(remaining / (3 - index));
+        remaining -= widths[i];
+    }
+    widths[3] = available - widths[..3].iter().sum::<usize>();
+    for row in table {
+        let mut cells = [0, 1, 2, 3].map(|i| wrapped_cell(&row[i], widths[i]));
+        loop {
+            let parts = cells.each_mut().map(Iterator::next);
+            let Some(last) = parts.iter().rposition(Option::is_some) else {
+                break;
+            };
+            for (i, part) in parts[..=last].iter().enumerate() {
+                let part = part.unwrap_or("");
+                if i == last {
+                    writeln!(out, "{part}")?;
+                } else {
+                    let pad = widths[i].saturating_sub(part.width()) + gap;
+                    write!(out, "{part}{:pad$}", "")?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The stored records, with credentials masked: all of them, or one document's,
 /// or one record, `only` giving the document as typed, its store key and
 /// the source. When nothing is stored for them, the document and source
@@ -1065,16 +1134,7 @@ fn list(
                 },
             ]);
         }
-        let widths = [0, 1, 2].map(|i| {
-            table
-                .iter()
-                .map(|row| row[i].chars().count())
-                .max()
-                .unwrap_or_default()
-        });
-        for row in table {
-            writeln!(out, "{}", crate::output::row(&row, &widths)).map_err(Error::output)?;
-        }
+        write_context_table(&mut out, &table).map_err(Error::output)?;
     }
     warnings.print(&mut crate::output::stderr())?;
     // A record is addressed by its document and source, even when the

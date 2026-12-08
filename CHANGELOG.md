@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- `ob context list` wraps long member lists under MEMBERS at the terminal width.
+
 - Pull gives one rename hint per unmatched binding and lists tied alternatives with one command.
 
 - If terminal input ends at the redirect body resend question, invoke keeps the prompt error and its recovery hint.
