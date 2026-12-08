@@ -1,6 +1,10 @@
 //! Text used in reports by both the CLI and its kind providers.
 use std::{borrow::Cow, fmt::Write};
 
+#[path = "../network/member_name.rs"]
+mod member_name;
+pub use member_name::member_without_userinfo;
+
 /// The help topic that gives ob's document admission limits.
 pub const DOCUMENT_LIMIT_HINT: &str = "ob help documents gives the limits";
 

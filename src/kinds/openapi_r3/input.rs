@@ -95,11 +95,9 @@ fn disclosure_pointer(notice: &openbindings_source_pull::PullNotice) -> Option<S
 /// form disclosures identify members inside the slot as the binding maps it.
 fn may_have_omitted(binding: &Binding, pointers: &BTreeSet<&str>) -> Option<bool> {
     let data = binding.value().get("data")?;
-    let path = data.get("path")?.as_str()?;
-    let method = dynamic_openapi_client::inspect::Method::parse(data.get("method")?.as_str()?)?;
-    let source = binding.source();
-    let document = super::description::embedded(source.value().get("data")?)?;
-    let operation = document.operation(path, method).ok()?.describe().ok()?;
+    let operation = super::description::bound_operation(binding)?
+        .describe()
+        .ok()?;
     let input = data.get("input");
     let nested = |at: &str| {
         pointers

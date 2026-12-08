@@ -6,7 +6,8 @@ use openbindings_cli::text::{posix, powershell};
 use std::borrow::Cow;
 
 pub(crate) use openbindings_cli::text::{
-    escape, hint_url, needs_escape, public_url, shell, uncredentialed, visible,
+    escape, hint_url, member_without_userinfo, needs_escape, public_url, shell, uncredentialed,
+    visible,
 };
 
 /// Names joined as prose with `conjunction`: `a`, `a and b`, `a, b and c`.

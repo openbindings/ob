@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- OpenAPI context challenges name unused credential schemes for the requested origin and the schemes the operation declares. `ob context set` warns about a credential scheme that no operation of the source declares.
+
 - `ob context list` wraps long member lists under MEMBERS at the terminal width.
 
 - Pull gives one rename hint per unmatched binding and lists tied alternatives with one command.

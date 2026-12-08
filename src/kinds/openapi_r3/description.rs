@@ -454,6 +454,17 @@ pub(super) fn embedded(data: JsonRef<'_>) -> Option<OpenApi> {
     parse(bytes, location, &super::options()).ok()
 }
 
+pub(super) fn bound_operation(
+    binding: &openbindings::Binding,
+) -> Option<dynamic_openapi_client::Operation> {
+    let data = binding.data()?;
+    let path = data.get("path")?.as_str()?;
+    let method = dynamic_openapi_client::inspect::Method::parse(data.get("method")?.as_str()?)?;
+    embedded(binding.source().value().get("data")?)?
+        .operation(path, method)
+        .ok()
+}
+
 fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<String> {
     let bases = (
         old.get("location").and_then(JsonRef::as_str),

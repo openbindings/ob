@@ -7,6 +7,116 @@ use serde_json::json;
 use std::time::Duration;
 
 #[test]
+fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
+    const ORIGIN: &str = "https://kiln.example.test";
+    const SECRET: &str = "private-credential-value";
+    let mut j = Journey::new("explain unused credential scheme names", 0);
+    j.protect(&[SECRET]);
+    let mut other = empty("other");
+    other["security"] = json!([{"otherKey":[]}]);
+    let mut spec = api(
+        "3.1.2",
+        ORIGIN,
+        json!({
+            "/read":{"get":empty("read")}, "/other":{"get":other}
+        }),
+    );
+    spec["security"] = json!([{"bearKey":[]},{"cert":[]}]);
+    spec["components"] = json!({"securitySchemes":{
+        "bearKey":{"type":"http","scheme":"bearer"},
+        "cert":{"type":"mutualTLS"},
+        "otherKey":{"type":"apiKey","in":"header","name":"X-Key"},
+        "parkedKey":{"type":"http","scheme":"bearer"}
+    }});
+    add(&j, &spec);
+    let typo = "old\u{202e}Key";
+    let context = json!({"credentials":{
+        (ORIGIN):{(typo):SECRET,"otherKey":SECRET,"parkedKey":SECRET},
+        "https://elsewhere.test":{"elsewhereOnly":SECRET}
+    }});
+    let saved = j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&context.to_string()),
+        0,
+    );
+    for args in [vec![], vec!["--preflight"]] {
+        let text = call(&j, "read", &args, 3);
+        let detail = r#"  unused credential scheme names for this origin: "old\u202eKey", "otherKey", "parkedKey". This operation declares "bearKey", "cert""#;
+        assert_eq!(
+            text.err.lines().filter(|s| *s == detail).count(),
+            1,
+            "{}",
+            text.err
+        );
+        assert!(!text.err.contains(typo));
+        assert!(!text.err.contains("elsewhereOnly"));
+        let mut args = args;
+        args.push("-Fjson");
+        let machine = call(&j, "read", &args, 3);
+        let report: serde_json::Value =
+            serde_json::from_str(machine.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["diagnostic"]["kind"], KIND31);
+        assert_eq!(
+            report["diagnostic"]["credentialSchemes"],
+            json!({
+                "unused":[typo,"otherKey","parkedKey"],"declared":["bearKey","cert"]
+            })
+        );
+        assert!(report.get("credentialSchemes").is_none());
+        assert!(!machine.err.contains("unused credential scheme names"));
+    }
+    for name in [r#""old\u202eKey""#, r#""parkedKey""#, r#""elsewhereOnly""#] {
+        assert!(
+            saved.err.contains(&format!(
+                "warning: no operation of this source declares credential scheme {name}"
+            )),
+            "{}",
+            saved.err
+        );
+    }
+    assert!(!saved.err.contains("otherKey"));
+    assert!(!saved.err.contains("cert"));
+    assert!(!saved.err.contains(typo));
+    let copied = format!("{SECRET}-copy");
+    let private_url = "https://url-user:url-password@kiln.example.test/path";
+    j.protect(&["url-user", "url-password"]);
+    let context = json!({"credentials":{(ORIGIN):{(copied):SECRET,(private_url):"another-value"}}});
+    let saved = j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&context.to_string()),
+        0,
+    );
+    saved.says(&[
+        "<masked>-copy",
+        "https://kiln.example.test [userinfo removed]",
+    ]);
+    let machine = call(&j, "read", &["--preflight", "-Fjson"], 3);
+    let report: serde_json::Value =
+        serde_json::from_str(machine.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        report["diagnostic"]["credentialSchemes"]["unused"],
+        json!([
+            "<masked>-copy",
+            "https://kiln.example.test [userinfo removed]"
+        ])
+    );
+
+    // An unused name at a different origin is irrelevant to this challenge.
+    let context = json!({"credentials":{"https://elsewhere.test":{(typo):SECRET}}});
+    j.file("other-origin", context.to_string());
+    let machine = call(
+        &j,
+        "read",
+        &["--context", "@other-origin", "--preflight", "-Fjson"],
+        3,
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(machine.err.lines().last().unwrap()).unwrap();
+    assert!(report["diagnostic"].get("credentialSchemes").is_none());
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for a credentialed call"]
 fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     const SECRET: &str = "private-kiln-key";
