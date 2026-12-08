@@ -2689,13 +2689,13 @@ fn terminal(
         && carrier.is_none()
     {
         error.report.diagnostic.clone_from(&why.diagnostic);
+        error.report.text_details.clone_from(&why.text_details);
         error.hints.extend(why.hints.iter().cloned());
     }
     error.report.may_have_taken_effect = Some(may_have_taken_effect);
     error.frame.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     if let Some(why) = explanation {
-        error.report.text_details.clone_from(&why.text_details);
         error.details.extend(
             why.details
                 .iter()

@@ -2159,6 +2159,35 @@ fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
     assert_eq!(*paths.lock().unwrap(), ["/listKinds", "/describeKind"]);
 }
 
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_delegate_carriers_text_facts_stay_with_its_diagnostic() {
+    let (doc, _) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#,
+        ),
+        "/preflightBinding" => (406, ""),
+        _ => panic!("unexpected delegate request {path}"),
+    });
+    let s = seeded(&doc);
+    s.file("echo.obi.json", r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"e":{"kind":"mini.echo@1"}},"bindings":{"echo.e":{"operation":"echo","source":"e"}}}"#);
+    let mut args = vec!["invoke", "echo.obi.json", "echo", "--preflight"];
+    let out = s.call(&args, 4);
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("binding preflightBinding.http of delegate"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("answered with status 406"), "{stderr}");
+    assert!(!stderr.contains("request sent Accept:"), "{stderr}");
+    args.push("-Fjson");
+    let out = s.call(&args, 4);
+    let report: Value = serde_json::from_str(text(&out.stderr).lines().last().unwrap()).unwrap();
+    assert!(report["diagnostic"].get("sentAccept").is_none(), "{report}");
+}
+
 /// A preflight answer that is neither a challenge nor null is named by
 /// where it fails preflightBinding's output schema, beside a code that
 /// claims no cause: preflight exchanges no frames (choice 73).
