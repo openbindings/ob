@@ -853,8 +853,16 @@ fn move_and_refresh_context() {
     let wire =
         || Wire::new("GET", "/seal", "*/*").field("authorization", format!("Bearer {TOKEN}"));
     std::fs::copy(j.path(DOC), j.path("copy.obi")).unwrap();
-    j.run(&["invoke", "copy.obi", "seal", "--no-input"], 3)
-        .says(&["CONTEXT_REQUIRED"]);
+    for flags in [&[][..], &["--preflight", "-Fjson"][..]] {
+        let args = [&["invoke", "copy.obi", "seal", "--no-input"][..], flags].concat();
+        let missing = j.run(&args, 3);
+        let warning = format!("warning: context for this entry is stored for {DOC}; ob uses only this document's context");
+        assert!(missing.err.find(&warning).unwrap() < missing.err.find("CONTEXT_REQUIRED").unwrap());
+        if !flags.is_empty() {
+            let report: serde_json::Value = serde_json::from_str(missing.err.lines().last().unwrap()).unwrap();
+            assert!(!report.to_string().contains(DOC));
+        }
+    }
     host.expect(wire(), Reply::new(204, ""));
     call(&j, "seal", &[], 0);
     #[cfg(unix)]

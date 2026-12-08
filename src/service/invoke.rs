@@ -377,7 +377,17 @@ async fn call(
             store::Lookup::Absent
         };
         let context = call.context(stored).await?;
-        return execute(&call, &op, &registry, &invoker, inputs, context, control).await;
+        let result = execute(&call, &op, &registry, &invoker, inputs, context, control).await;
+        if result.as_ref().is_err_and(|e| e.code == "CONTEXT_REQUIRED")
+            && call.stored.get().is_none()
+            && let Some(original) = call.copy_of.take()
+        {
+            warnings.warn(format!(
+                "context for this entry is stored for {}; ob uses only this document's context",
+                text::visible(&context::as_typed(&original))
+            ));
+        }
+        return result;
     }
 }
 
@@ -731,6 +741,7 @@ fn select<'a>(
         narrowed: Default::default(),
         asked: Default::default(),
         looked_elsewhere: Default::default(),
+        copy_of: Default::default(),
     })
 }
 
@@ -1187,7 +1198,16 @@ fn binding_rows(registry: &Registry, bindings: &[Binding]) -> Vec<String> {
 }
 
 /// As with the move offer, name a document only when exactly one qualifies.
-async fn unique_record_elsewhere(key: store::Key, moved_only: bool) -> Result<Option<store::Key>> {
+struct OtherRecords {
+    current: Vec<store::Key>,
+    moved: Vec<store::Key>,
+}
+
+fn unique(mut records: Vec<store::Key>) -> Option<store::Key> {
+    (records.len() == 1).then(|| records.pop().unwrap())
+}
+
+async fn records_elsewhere(key: store::Key) -> Result<OtherRecords> {
     read_on_worker(move || {
         let mut documents = std::collections::HashMap::new();
         let found = store::Store::configured()?.elsewhere(&key)?;
@@ -1195,28 +1215,20 @@ async fn unique_record_elsewhere(key: store::Key, moved_only: bool) -> Result<Op
         let mut moved = Vec::new();
         for record in found {
             match context::freshness(&record, &mut documents) {
-                context::Freshness::Current { .. } if !moved_only => current.push(record),
+                context::Freshness::Current { .. } => current.push(record),
                 context::Freshness::Stale => moved.push(record),
                 _ => {}
             }
         }
-        let records = if current.is_empty() {
-            &mut moved
-        } else {
-            &mut current
-        };
-        Ok(if records.len() == 1 {
-            records.pop()
-        } else {
-            None
-        })
+        Ok(OtherRecords { current, moved })
     })
     .await
 }
 
 async fn stored_for_other_document(key: Option<store::Key>) -> Option<String> {
     // The sending notice is advisory even when a record cannot be checked.
-    let record = unique_record_elsewhere(key?, false).await.ok()??;
+    let records = records_elsewhere(key?).await.ok()?;
+    let record = unique(if records.current.is_empty() { records.moved } else { records.current })?;
     Some(context::as_typed(&record.document).into_owned())
 }
 
@@ -1248,6 +1260,7 @@ struct Call<'a> {
     /// ob has looked for context stored for this source's entry under
     /// another document ([Call::moved]).
     looked_elsewhere: Cell<bool>,
+    copy_of: Cell<Option<String>>,
 }
 /// The most times ob asks a person for context in one call. A service that
 /// rejects every answer would otherwise be asked, and sent a request,
@@ -1545,7 +1558,9 @@ impl Call<'_> {
         let Some(key) = &self.lookup_key else {
             return Ok(None);
         };
-        let Some(from) = unique_record_elsewhere(key.clone(), true).await? else {
+        let records = records_elsewhere(key.clone()).await?;
+        self.copy_of.set(unique(records.current).map(|record| record.document));
+        let Some(from) = unique(records.moved) else {
             return Ok(None);
         };
         let source = text::visible(&key.source);

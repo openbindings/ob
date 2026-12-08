@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- A context challenge on a copy names the one other document that still holds the entry and its stored context.
+
 - An unknown operation name can suggest keys and aliases that start with it when no near spelling matches.
 
 - Invocation help explains when a failed call may have taken effect.
