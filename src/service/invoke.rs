@@ -385,14 +385,8 @@ async fn call(
         };
         let context = call.context(stored).await?;
         let result = execute(&call, &op, &registry, &invoker, inputs, context, control).await;
-        if result.as_ref().is_err_and(|e| e.code == "CONTEXT_REQUIRED")
-            && call.stored.get().is_none()
-            && let Some(original) = call.copy_of.take()
-        {
-            warnings.warn(format!(
-                "context for this entry is stored for {}; ob uses only this document's context",
-                text::visible(&context::as_typed(&original))
-            ));
+        if result.as_ref().is_err_and(|e| e.code == "CONTEXT_REQUIRED") {
+            call.warn_on_copy();
         }
         return result;
     }
@@ -2333,6 +2327,17 @@ impl Call<'_> {
         Ok(Some(next))
     }
 
+    fn warn_on_copy(&self) {
+        if self.stored.get().is_none()
+            && let Some(original) = self.copy_of.take()
+        {
+            self.warnings.warn(format!(
+                "context for this entry is stored for {}; ob uses only this document's context",
+                text::visible(&context::as_typed(&original))
+            ));
+        }
+    }
+
     /// Acquire what the challenge asks for: from what the call holds,
     /// `held`, when that answers it whole ([Call::unasked]), with or without
     /// a terminal; otherwise at a terminal, where ob asks only for what what
@@ -2393,6 +2398,7 @@ impl Call<'_> {
             ));
             return Err(err);
         }
+        self.warn_on_copy();
         self.asked.set(self.asked.get() + 1);
         let _asking = self.deadline.hold();
         let from = prompt::speaker(self.provider);

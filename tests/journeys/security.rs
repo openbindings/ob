@@ -1072,6 +1072,18 @@ fn move_and_refresh_context() {
             assert!(!report.to_string().contains(DOC));
         }
     }
+    #[cfg(unix)]
+    {
+        let warning = format!("warning: context for this entry is stored for {DOC}; ob uses only this document's context");
+        for (steps, code) in [
+            (vec![("not echoed):", "<Ctrl-D>")], 3),
+            (vec![("not echoed):", TOKEN), ("[Y/n] ", "n")], 0),
+        ] {
+            let answer = j.terminal(&["invoke", "copy.obi", "seal", "--preflight"], &steps, code);
+            assert_eq!(answer.err.matches(&warning).count(), 1, "{}", answer.err);
+            assert!(answer.err.find(&warning).unwrap() < answer.err.find("not echoed):").unwrap());
+        }
+    }
     host.expect(wire(), Reply::new(204, ""));
     call(&j, "seal", &[], 0);
     #[cfg(unix)]

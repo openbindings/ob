@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- At a terminal, invoke warns before the first context question when exactly one other document holds the entry’s context.
+
 - When you store a browser sign-in, ob keeps a refresh token from an HTTPS token endpoint if it fits the credential record. When a 401 rejects the stored access token before any redirect, ob checks the renewed token and retries once. A concurrent caller can reuse the replacement for the exact token it sent. If a rotated refresh token would make the record too large, ob warns and retries with the new access token alone. A failed or interrupted renewal warns when its refresh token is removed. Context list shows when a renewal token is kept.
 
 - Invoke and preflight show the credential origins as an indented detail before the terminal context question and on the unmet challenge. When input ends at the question, the origins appear only before the question. Invoke also renders the redirected 401 and content negotiation facts as escaped details. Their JSON fields are in the kind diagnostic. An error carrying a delegate call omits the carrier's text-only facts along with its diagnostic.
@@ -778,6 +780,8 @@ and is not kept.
 ## 0.1.0 — 2026-04-15
 
 ### Added
+
+- At a terminal, invoke warns before the first context question when exactly one other document holds the entry’s context.
 
 - `ob serve` — local HTTP server exposing ob's full capability surface with
   OAuth2 Authorization Code + PKCE authentication
