@@ -132,17 +132,42 @@ impl<S: LocalService> Journey<S> {
     }
 
     #[cfg(unix)]
-    pub fn terminate_after(&self, args: &[&str], ready: impl Fn() -> bool) -> Report {
+    pub fn signal_after(
+        &self,
+        args: &[&str],
+        signal: rustix::process::Signal,
+        ignored: bool,
+        ready: impl Fn() -> bool,
+    ) -> Report {
+        use std::os::unix::process::CommandExt;
         let mut command = Command::new(&self.binary);
         command.args(args).stdin(Stdio::null());
+        let number = signal.as_raw();
+        // SAFETY: signal is async-signal-safe between fork and exec.
+        unsafe {
+            command.pre_exec(move || {
+                libc::signal(
+                    number,
+                    if ignored {
+                        libc::SIG_IGN
+                    } else {
+                        libc::SIG_DFL
+                    },
+                );
+                Ok(())
+            });
+        }
         let mut signalled = false;
-        self.execute(command, args, 143, None, |child| {
+        let code = if ignored { 0 } else { 128 + number };
+        let report = self.execute(command, args, code, None, |child| {
             if !signalled && ready() {
                 let pid = rustix::process::Pid::from_raw(child.id().try_into().unwrap()).unwrap();
-                rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+                rustix::process::kill_process(pid, signal).unwrap();
                 signalled = true;
             }
-        })
+        });
+        assert!(signalled, "the call ended before the signal was sent");
+        report
     }
 
     #[track_caller]

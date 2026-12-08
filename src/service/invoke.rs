@@ -209,7 +209,7 @@ pub(super) fn run(
                 signal = cancellation_signal() => {
                     let status = signal?;
                     control.cancel();
-                    // The signal's own status (130, 143), as shells expect, whether or not
+                    // The signal's own status (129, 130, 143), as shells expect, whether or not
                     // a request left; the message says which.
                     let message = if deadline.dispatches.may_have_taken_effect() {
                         "cancelled; the call may have taken effect"
@@ -220,7 +220,7 @@ pub(super) fn run(
                     };
                     let mut error = Error::new(status, "ERR_CANCELLED", message);
                     error.report.diagnostic = deadline.reprompt_diagnostic.take();
-                    deadline.describe_in_flight(&mut error, false);
+                    deadline.describe_in_flight(&mut error, None);
                     Err(error)
                 }
                 _ = deadline.passed() => {
@@ -264,10 +264,17 @@ async fn cancellation_signal() -> io::Result<u8> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let mut term = signal(SignalKind::terminate())?;
+        async fn caught(kind: SignalKind, status: u8) -> io::Result<u8> {
+            if crate::signals::default_action(kind.as_raw_value()).is_none() {
+                return std::future::pending().await;
+            }
+            signal(kind)?.recv().await;
+            Ok(status)
+        }
         tokio::select! {
-            signal = tokio::signal::ctrl_c() => signal.map(|()| 130),
-            _ = term.recv() => Ok(143),
+            status = caught(SignalKind::interrupt(), 130) => status,
+            status = caught(SignalKind::terminate(), 143) => status,
+            status = caught(SignalKind::hangup(), 129) => status,
         }
     }
     #[cfg(not(unix))]
@@ -301,9 +308,9 @@ async fn call(
             .collect();
         wanted.sort();
         wanted.dedup();
-        let registry = kinds(wanted).await?;
+        let registry = Rc::new(kinds(wanted).await?);
         let invoker = DefaultOperationInvoker::new(
-            &registry,
+            registry.as_ref(),
             Evaluator::new(&op, opts.output_problems.clone()),
             ExternalSchemas::default(),
         )
@@ -525,7 +532,7 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
         "ERR_CANCELLED",
         format!("the {given}deadline for the call passed{effect}"),
     );
-    deadline.describe_in_flight(&mut error, true);
+    deadline.describe_in_flight(&mut error, Some(opts));
     error
 }
 fn context_locked(deadline: &Deadline, given: &str) -> Error {
@@ -599,14 +606,14 @@ struct Deadline {
     waiting_for_lock: Cell<bool>,
     kind: RefCell<Option<String>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
-    // Available to the outer timeout only while an attempt has emitted no value.
-    alternatives: Cell<Vec<(String, String)>>,
+    // The outer deadline checks other bindings only if it can offer another call.
+    selected: Cell<Option<(Binding, Rc<Registry>)>>,
     emitted: Cell<bool>,
     /// Requests the operation dispatched or whose transport is still running.
     dispatches: kinds::Dispatches,
 }
 impl Deadline {
-    fn describe_in_flight(&self, error: &mut Error, timed_out: bool) {
+    fn describe_in_flight(&self, error: &mut Error, timed_out: Option<&Options<'_>>) {
         let kind = self.kind.borrow();
         let (Some(kind), Some(flight)) = (kind.as_ref(), self.dispatches.in_flight()) else {
             return;
@@ -621,16 +628,16 @@ impl Deadline {
             ("origin".into(), origin.into()),
             ("request".into(), request.full.into()),
         ]));
-        if timed_out {
+        if let Some(opts) = timed_out {
             error
                 .hints
                 .push("a longer --timeout gives the service more time".into());
             error.hints.extend(flight.repeat_hint.map(str::to_owned));
-            if !self.emitted.get() && !self.dispatches.may_have_taken_effect() {
-                for (key, hint) in self.alternatives.take() {
-                    error.report.candidates.push(key);
-                    error.hints.push(hint);
-                }
+            if !self.emitted.get()
+                && !self.dispatches.may_have_taken_effect()
+                && let Some((binding, registry)) = self.selected.take()
+            {
+                other_bindings(error, opts, &binding, &registry);
             }
         }
     }
@@ -645,7 +652,7 @@ impl Deadline {
             waiting_for_lock: Cell::new(false),
             kind: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
-            alternatives: Cell::default(),
+            selected: Cell::default(),
             emitted: Cell::new(false),
             dispatches: Default::default(),
         }
@@ -713,7 +720,7 @@ fn select<'a>(
         )
         .map_err(|e| {
             let mut error = selection_error(registry, op, opts, &named, e.code());
-            if opts.frames {
+            if opts.frames && e.code() != "ERR_BINDING_SELECTION_REQUIRED" {
                 error.frame.data = e.data().cloned();
             }
             error
@@ -760,7 +767,7 @@ fn select<'a>(
 async fn execute(
     call: &Call<'_>,
     op: &Operation,
-    registry: &Registry,
+    registry: &Rc<Registry>,
     invoker: &Invoker<'_>,
     mut inputs: Vec<input::Input>,
     mut context: Option<Context>,
@@ -781,6 +788,11 @@ async fn execute(
             return Ok(status);
         }
     }
+    if opts.timeout.is_some() {
+        call.deadline
+            .selected
+            .set(Some((call.binding.clone(), registry.clone())));
+    }
     loop {
         held.carry(context.as_ref());
         let request = call.request(context.clone());
@@ -796,11 +808,6 @@ async fn execute(
         .map_err(|e| Error::usage(e.to_string()))?;
         let sent = input::Sent::new();
         let observed = invocation.control();
-        if opts.timeout.is_some() && !call.deadline.emitted.get() {
-            call.deadline
-                .alternatives
-                .set(call.other_bindings(op, registry));
-        }
         let (outcome, mut explanation) = kinds::observe_call(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
@@ -893,6 +900,15 @@ async fn execute(
                         challenge = Some(original);
                     }
                 }
+                if !explanation.service_answered
+                    && let Some((missing, effective)) = challenge
+                        .as_ref()
+                        .and_then(|ch| call.stored_challenge(ch, context.as_ref(), control))
+                {
+                    explanation = call.explain_challenge(&missing, Some(&effective));
+                    context = Some(effective);
+                    challenge = Some(missing);
+                }
                 if let Some(challenge) = challenge {
                     if explanation.request_rejected {
                         call.deadline.dispatches.rejected_last();
@@ -946,10 +962,7 @@ async fn execute(
                             && !call.deadline.emitted.get()
                             && err.report.may_have_taken_effect == Some(false)
                     {
-                        for (key, hint) in call.other_bindings(op, registry) {
-                            err.report.candidates.push(key);
-                            err.hints.push(hint);
-                        }
+                        other_bindings(&mut err, opts, &call.binding, registry);
                     }
                     return Err(err);
                 }
@@ -1004,6 +1017,9 @@ fn input_hint(opts: &Options<'_>, op: &Operation) -> Option<String> {
 /// choose among bindings. Any other name is left for the selection, whose
 /// error says what it names.
 fn named_bindings(registry: &Registry, op: &Operation, opts: &Options<'_>) -> Result<Vec<String>> {
+    if opts.bindings.is_empty() {
+        return Ok(Vec::new());
+    }
     let all = ordered_bindings(op);
     let mut named = Vec::with_capacity(opts.bindings.len());
     for name in &opts.bindings {
@@ -1012,31 +1028,8 @@ fn named_bindings(registry: &Registry, op: &Operation, opts: &Options<'_>) -> Re
         match through[..] {
             [one] if !binding => named.push(one.key().to_owned()),
             [_, _, ..] if !binding => {
-                let key = text::visible(op.key());
-                let mut err = Error::new(
-                    3,
-                    "ERR_BINDING_SELECTION_REQUIRED",
-                    format!(
-                        "{key} has {} bindings through source {}; choose one with --binding",
-                        through.len(),
-                        text::visible(name)
-                    ),
-                );
-                let through: Vec<Binding> = through.into_iter().cloned().collect();
-                err.report.candidates = through.iter().map(|b| b.key().to_owned()).collect();
-                if opts.frames {
-                    let keys = &err.report.candidates;
-                    err.frame.data = Some(
-                        JsonValue::from_serializable(&std::collections::BTreeMap::from([(
-                            "candidates",
-                            keys,
-                        )]))
-                        .map_err(|e| Error::usage(e.to_string()))?,
-                    );
-                }
-                err.details = binding_rows(registry, &through);
-                err.hints = through.iter().map(|b| opts.retry(b)).collect();
-                return Err(err);
+                let candidates = Candidates::of(registry, through.into_iter().cloned());
+                return Err(candidates.selection(registry, op, opts, Some(name)));
             }
             _ => named.push(name.clone()),
         }
@@ -1165,26 +1158,121 @@ fn selection_error(
         }
         return err;
     }
-    let candidates: Vec<_> = all
-        .into_iter()
-        .filter(|b| registry.can_act_on(b.source().kind()))
-        .collect();
-    let mut err = Error::new(
-        3,
-        code,
-        format!(
-            "{key} has {} bindings this ob can invoke; choose one with --binding",
-            candidates.len()
-        ),
-    );
-    err.report.candidates = candidates.iter().map(|b| b.key().to_owned()).collect();
-    err.details = binding_rows(registry, &candidates);
-    err.hints = candidates.iter().map(|b| opts.retry(b)).collect();
-    err
+    Candidates::of(registry, all).selection(registry, op, opts, None)
+}
+
+fn binding_count(count: usize) -> String {
+    let noun = if count == 1 { "binding" } else { "bindings" };
+    format!("{count} {noun}")
+}
+
+#[derive(Default)]
+struct Candidates {
+    callable: Vec<Binding>,
+    unavailable: Vec<String>,
+    unsupported: Vec<String>,
+}
+
+impl Candidates {
+    fn of(registry: &Registry, bindings: impl IntoIterator<Item = Binding>) -> Self {
+        let mut result = Self::default();
+        for binding in bindings {
+            let key = text::visible(binding.key());
+            let source = binding.source();
+            let Some(provider) = registry
+                .for_invoke(source.kind())
+                .filter(|p| p.invoker().is_some())
+            else {
+                result.unsupported.push(format!(
+                    "this ob cannot invoke {key}, whose kind is {}",
+                    text::visible(source.kind())
+                ));
+                continue;
+            };
+            match provider.check_binding(binding.document(), binding.key()) {
+                kinds::BindingCheck::Uncallable(why) => result
+                    .unavailable
+                    .push(why.sentence(&format!("binding {key}'s data"))),
+                kinds::BindingCheck::Problem(problem) => result.unavailable.push(format!(
+                    "this ob cannot invoke {key}: {}",
+                    text::visible(&problem.message)
+                )),
+                _ => result.callable.push(binding),
+            }
+        }
+        result
+    }
+
+    fn selection(
+        self,
+        registry: &Registry,
+        op: &Operation,
+        opts: &Options<'_>,
+        source: Option<&str>,
+    ) -> Error {
+        let key = text::visible(op.key());
+        let through = source
+            .map(|s| format!(" through source {}", text::visible(s)))
+            .unwrap_or_default();
+        if self.callable.is_empty() {
+            let mut err = Error::new(
+                NO_BINDING,
+                "ERR_BINDING_NOT_FOUND",
+                format!("{key} has no binding this ob can invoke{through}"),
+            );
+            err.details = self.unavailable;
+            err.details.extend(self.unsupported);
+            if let Some(source) = source {
+                let others = ordered_bindings(op)
+                    .into_iter()
+                    .filter(|b| b.source_key() != source);
+                Candidates::of(registry, others).offer(&mut err, opts, &[]);
+            }
+            no_call_hint(&mut err, registry, op, opts);
+            return err;
+        }
+        let count = binding_count(self.callable.len());
+        let qualifier = if source.is_some() && self.unavailable.is_empty() {
+            ""
+        } else {
+            " this ob can invoke"
+        };
+        let choice = if self.callable.len() == 1 {
+            "select it"
+        } else {
+            "choose one"
+        };
+        let message = format!("{key} has {count}{qualifier}{through}; {choice} with --binding");
+        let mut err = Error::new(3, "ERR_BINDING_SELECTION_REQUIRED", message);
+        err.report.candidates = self.callable.iter().map(|b| b.key().to_owned()).collect();
+        if opts.frames {
+            let keys = &err.report.candidates;
+            match JsonValue::from_serializable(&std::collections::BTreeMap::from([(
+                "candidates",
+                keys,
+            )])) {
+                Ok(data) => err.frame.data = Some(data),
+                Err(error) => return Error::usage(error.to_string()),
+            }
+        }
+        err.details = binding_rows(registry, &self.callable);
+        err.details.extend(self.unavailable);
+        err.hints = self.callable.iter().map(|b| opts.retry(b)).collect();
+        err
+    }
+
+    fn offer(self, err: &mut Error, opts: &Options<'_>, named: &[Binding]) {
+        err.details.extend(self.unavailable);
+        for b in self.callable {
+            err.report.candidates.push(b.key().to_owned());
+            err.hints
+                .push(opts.retry_after(&b, named.iter().map(Binding::source_key)));
+        }
+    }
 }
 /// The next step after naming no binding this ob can invoke: the call
 /// again through each of the operation's bindings it can invoke (STYLE S6),
-/// or, with none, ob kind, which lists what it can.
+/// or, with none, the kind listing or the binding-data check.
 fn next_calls(
     err: &mut Error,
     registry: &Registry,
@@ -1197,17 +1285,24 @@ fn next_calls(
         .iter()
         .filter_map(|name| op.document().binding(name))
         .collect();
-    for b in all
-        .iter()
-        .filter(|b| registry.can_act_on(b.source().kind()))
-    {
-        err.report.candidates.push(b.key().to_owned());
-        err.hints
-            .push(opts.retry_after(b, named.iter().map(Binding::source_key)));
-    }
+    Candidates::of(registry, all.iter().cloned()).offer(err, opts, &named);
+    no_call_hint(err, registry, op, opts);
+}
+
+fn no_call_hint(err: &mut Error, registry: &Registry, op: &Operation, opts: &Options<'_>) {
     if err.hints.is_empty() {
-        err.hints
-            .push("ob kind shows the kinds this ob supports, and for what".into());
+        let unsupported = op
+            .bindings()
+            .iter()
+            .any(|b| !registry.can_act_on(b.source().kind()));
+        err.hints.push(if unsupported {
+            "ob kind shows the kinds this ob supports, and for what".into()
+        } else {
+            format!(
+                "ob validate {} --kinds checks the binding data",
+                copyable(opts.doc)
+            )
+        });
     }
 }
 /// One detail row per binding: its key, source and kind, and what is
@@ -1462,6 +1557,23 @@ impl Held {
         Ok(answer.value)
     }
 }
+/// Offer another call after a failed attempt. Keep supplied context only for the same source.
+fn other_bindings(err: &mut Error, opts: &Options<'_>, used: &Binding, registry: &Registry) {
+    let others = ordered_bindings(&used.operation())
+        .into_iter()
+        .filter(|b| b.key() != used.key());
+    let candidates = Candidates::of(registry, others);
+    err.details.extend(candidates.unavailable);
+    for b in candidates.callable {
+        err.report.candidates.push(b.key().to_owned());
+        err.hints.push(format!(
+            "{} calls it through source {}",
+            opts.retry_after(&b, std::iter::once(used.source_key())),
+            text::visible(b.source_key())
+        ));
+    }
+}
+
 impl Call<'_> {
     fn explain_input_omissions(
         &self,
@@ -1501,25 +1613,6 @@ impl Call<'_> {
                 message.clone_from(explanation);
             }
         }
-    }
-    /// The commands a caller can choose after a failed attempt. A command
-    /// through another source leaves out the context supplied for this one.
-    fn other_bindings(&self, op: &Operation, registry: &Registry) -> Vec<(String, String)> {
-        let used = self.binding.source_key();
-        ordered_bindings(op)
-            .iter()
-            .filter(|b| b.key() != self.binding.key() && registry.can_act_on(b.source().kind()))
-            .map(|b| {
-                (
-                    b.key().to_owned(),
-                    format!(
-                        "{} calls it through source {}",
-                        self.opts.retry_after(b, std::iter::once(used)),
-                        text::visible(b.source_key())
-                    ),
-                )
-            })
-            .collect()
     }
     /// How the caller can supply the kind's destination setting.
     fn elsewhere(&self, context: Option<&Context>) -> Option<String> {
@@ -1692,7 +1785,7 @@ impl Call<'_> {
         if self.opts.context.is_some() {
             return None;
         }
-        Replaced::of(self.stored.get()?, ch)
+        Replaced::of(self.stored.get()?, ch, self.provider)
     }
     fn choice_set(&self) -> String {
         format!(
@@ -1864,7 +1957,14 @@ impl Call<'_> {
                     ));
                 }
             };
-            let challenge = prediction.challenge;
+            let mut challenge = prediction.challenge;
+            if let Some((missing, effective)) = challenge
+                .as_ref()
+                .and_then(|ch| self.stored_challenge(ch, context.as_ref(), control))
+            {
+                *context = Some(effective);
+                challenge = Some(missing);
+            }
             let mut unchosen = None;
             if let Some(ch) = &challenge {
                 // What ob holds answers it, so the binding is asked again
@@ -1937,6 +2037,18 @@ impl Call<'_> {
             }
             return Ok(None);
         }
+    }
+    fn stored_challenge(
+        &self,
+        ch: &ContextChallenge,
+        context: Option<&Context>,
+        control: &CancellationToken,
+    ) -> Option<(ContextChallenge, Context)> {
+        if self.opts.context.is_some() || self.stored.get().is_none() || self.asked.get() != 0 {
+            return None;
+        }
+        self.provider
+            .stored_challenge(&self.binding, ch, context?, control)
     }
     fn explain_challenge(
         &self,
@@ -2408,7 +2520,12 @@ impl Call<'_> {
         let hint = if only_choice {
             format!("{} stores the choice", self.choice_set())
         } else {
-            self.set_stores(stored.as_ref().and_then(|s| Replaced::of(s, ch)), false)
+            self.set_stores(
+                stored
+                    .as_ref()
+                    .and_then(|s| Replaced::of(s, ch, self.provider)),
+                false,
+            )
         };
         let warning = Warning::new(format!(
             "the answer for source {} was not stored, so the next call needs it again",
@@ -2514,14 +2631,14 @@ impl Advice<'_> {
         text::shell(&format!("--keep={entry}")).into_owned()
     }
 
-    fn compare_source(&self, options: &str, keep: bool) -> String {
+    fn readd_source(&self, options: &str, keep: bool) -> String {
         let add = self.add_source().unwrap_or_else(|| {
             format!(
                 "ob source add '<file>' {}",
                 text::shell(self.call.binding.source_key())
             )
         });
-        crate::sources::readd_command(&add, &format!("{options} --replace --dry-run"), keep)
+        crate::sources::readd_command(&add, options, keep)
     }
 
     fn withheld_output(
@@ -2529,12 +2646,14 @@ impl Advice<'_> {
         schemas: &std::collections::BTreeSet<Option<String>>,
         keep_context: bool,
     ) -> kinds::Explanation {
-        let mut why = self
-            .call
-            .provider
-            .explain(kinds::CallEnd::WithheldOutput, Some(self));
-        if let Some(options) = why.compare_source_options.take() {
-            let compare = self.compare_source(&options, keep_context);
+        let mut why = self.call.provider.explain(
+            kinds::CallEnd::WithheldOutput {
+                readd: &|options| self.readd_source(options, keep_context),
+                note: crate::sources::readd_note(keep_context),
+            },
+            Some(self),
+        );
+        if let Some(compare) = why.compare_source.take() {
             let pull = self.pull_command();
             let options: Vec<_> = schemas
                 .iter()
@@ -2547,14 +2666,9 @@ impl Advice<'_> {
                     None => "the operation's output".into(),
                 })
                 .collect();
-            let keep = if keep_context {
-                ", keeping stored context"
-            } else {
-                ""
-            };
             let target = text::series(&edits, "and");
             why.hints.push(format!(
-                "check the withheld output in order: compare the operation with the embedded description, then compare a fresh description with the embedded copy{keep}. If neither changed, the publisher's description may be wrong, so edit {target} and keep the change:\n    {pull} --check\n    {compare}\n    {pull} {}",
+                "First compare the operation with the embedded description.\n    {pull} --check\n  {compare}\n  If neither changed, the publisher's description may be wrong, so edit {target} and keep the change.\n    {pull} {}",
                 options.join(" ")
             ));
         }
@@ -2684,10 +2798,12 @@ struct Replaced {
     /// nothing, so `unasked` holds every member and is not said to be
     /// outside what the challenge asks for.
     decided: bool,
+    entries: Vec<String>,
 }
 impl Replaced {
     /// Nothing when `stored` has no members to drop.
-    fn of(stored: &Context, ch: &ContextChallenge) -> Option<Self> {
+    fn of(stored: &Context, ch: &ContextChallenge, provider: &Provider) -> Option<Self> {
+        let entries = provider.stored_entries(ch, stored.value().value());
         let stored = context::members(stored);
         if stored.is_empty() {
             return None;
@@ -2704,6 +2820,7 @@ impl Replaced {
                 .map(|(name, _)| shown(name))
                 .collect(),
             decided: !described.is_empty(),
+            entries,
         })
     }
     /// What a hint says after "the stored object": `, which lacks key, and
@@ -2730,10 +2847,18 @@ impl Replaced {
                 (true, _) => format!("holds {names}, members this challenge does not ask for"),
             });
         }
-        if clauses.is_empty() {
-            return String::new();
+        if !self.entries.is_empty() {
+            let entries = crate::output::capped(&self.entries, |more| format!("{more} more"));
+            clauses.push(format!(
+                "has stored credentials to carry forward: {}",
+                text::series(&entries, "and")
+            ));
         }
-        format!(", which {}", clauses.join(", and "))
+        if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(", which {}", clauses.join(", and "))
+        }
     }
 }
 
@@ -2824,9 +2949,12 @@ fn terminal(
     error.frame.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     if let Some(why) = explanation {
+        let details = why.details.iter();
+        // A carrier's outcome may be hidden by the delegate's error.
+        let extra = (call.opts.json || carrier.is_some()).then_some(&why.json_details);
         error.details.extend(
-            why.details
-                .iter()
+            details
+                .chain(extra.into_iter().flatten())
                 .map(|line| text::visible(line).into_owned()),
         );
     }
@@ -3222,12 +3350,14 @@ mod tests {
     /// each is named without either (choice 75; panel g16 Opus 3).
     #[test]
     fn a_hint_names_what_the_stored_object_lacks_and_what_the_challenge_does_not_ask_for() {
+        let registry = crate::installed_kinds::builtins();
+        let provider = registry.iter().next().unwrap();
         let which = |schema: &str, stored: &str| {
             let value = |text: &str| JsonValue::parse(text).unwrap();
             let challenge = format!(r#"{{"message":"m","schema":{schema}}}"#);
             let challenge = ContextChallenge::try_from(value(&challenge)).unwrap();
             let stored = Context::try_from(value(stored)).unwrap();
-            Replaced::of(&stored, &challenge).map(|replaced| replaced.which())
+            Replaced::of(&stored, &challenge, provider).map(|replaced| replaced.which())
         };
         let both = r#"{"token":1,"zone":2}"#;
         let zone = || Some(", which holds zone, a member this challenge does not ask for".into());

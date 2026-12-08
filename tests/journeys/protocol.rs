@@ -7,6 +7,76 @@ use serde_json::json;
 use std::time::Duration;
 
 #[test]
+fn selection_explains_why_no_binding_can_be_called() {
+    let j = Journey::new("inspect the bindings that cannot be called", 0);
+    let spec = api(
+        "3.1.2",
+        "https://kiln.example.test",
+        json!({
+            "/read":{"get":empty("read")}, "/other":{"get":empty("other")}
+        }),
+    );
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["bindings"]["read.kiln"]["data"]["input"] = json!("$");
+    doc["bindings"]["second"] = doc["bindings"]["read.kiln"].clone();
+    j.file(DOC, doc.to_string());
+    for (selector, suffix) in [
+        (&[][..], ""),
+        (&["--binding", "kiln"][..], " through source kiln"),
+    ] {
+        let args = [selector, &["--frames", "-Fjson"]].concat();
+        let result = call(&j, "read", &args, 2);
+        let report: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            report["message"],
+            format!("read has no binding this ob can invoke{suffix}")
+        );
+        assert_eq!(report["code"], "ERR_BINDING_NOT_FOUND");
+        assert_eq!(result.json()["error"]["code"], report["code"]);
+        assert!(report.get("candidates").is_none());
+        for key in ["read.kiln", "second"] {
+            assert!(report["details"].as_array().unwrap().iter().any(|line| {
+                let line = line.as_str().unwrap();
+                line.contains(key) && line.contains("adaptation-unimplemented")
+            }));
+        }
+        result.says(&[&format!("ob validate {DOC} --kinds")]);
+    }
+    let wrong = call(&j, "read", &["--binding", "other.kiln"], 2);
+    wrong.says(&[&format!("ob validate {DOC} --kinds")]);
+    assert!(!wrong.err.contains("ob kind "));
+
+    doc["sources"]["unknown"] = json!({"kind":"example.unknown"});
+    for key in ["first.unknown", "second.unknown"] {
+        doc["bindings"][key] = json!({"operation":"read", "source":"unknown"});
+    }
+    j.file(DOC, doc.to_string());
+    let through = call(&j, "read", &["--binding", "unknown"], 2);
+    through.says(&[
+        "read has no binding this ob can invoke through source unknown",
+        "this ob cannot invoke first.unknown, whose kind is example.unknown",
+        "this ob cannot invoke second.unknown, whose kind is example.unknown",
+        "ob kind shows the kinds this ob supports",
+    ]);
+    doc["bindings"]["read.kiln"]["data"]["input"] = json!({});
+    j.file(DOC, doc.to_string());
+    let through = call(
+        &j,
+        "read",
+        &["--binding", "unknown", "--context", "@private", "-Fjson"],
+        2,
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(through.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["candidates"], json!(["read.kiln"]));
+    through.says(&["--binding read.kiln --no-input -F json"]);
+    assert!(!through.err.contains("@private"));
+    j.finish();
+}
+
+#[test]
 fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
     const ORIGIN: &str = "https://kiln.example.test";
     const SECRET: &str = "private-credential-value";
@@ -49,7 +119,7 @@ fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
             text.err
         );
         assert!(!text.err.contains(typo));
-        assert!(!text.err.contains("elsewhereOnly"));
+        text.says(&["stored credentials to carry forward", "elsewhereOnly"]);
         let mut args = args;
         args.push("-Fjson");
         let machine = call(&j, "read", &args, 3);
@@ -77,6 +147,62 @@ fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
     assert!(!saved.err.contains("otherKey"));
     assert!(!saved.err.contains("cert"));
     assert!(!saved.err.contains(typo));
+    let mut unavailable = context.clone();
+    unavailable["security"] = json!(["otherKey"]);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&unavailable.to_string()),
+        0,
+    );
+    for args in [vec!["-Fjson"], vec!["-Fjson", "--preflight"]] {
+        let result = call(&j, "read", &args, 3);
+        let report: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            report["diagnostic"]["reason"],
+            "openbindings.openapi.missing"
+        );
+        result.says(&[
+            "needs more context",
+            "Supply the credentials",
+            "stored credentials to carry forward",
+        ]);
+        let hint = result
+            .err
+            .lines()
+            .find(|line| line.starts_with("hint:"))
+            .unwrap();
+        assert!(
+            hint.contains(&format!(r#""otherKey" for "{ORIGIN}""#)),
+            "{hint}"
+        );
+        if args.contains(&"--preflight") {
+            assert_eq!(result.json()["challenge"], report["challenge"]);
+        }
+        assert!(!result.err.contains("names none"));
+    }
+    let mut many = json!({});
+    for i in 0..13 {
+        many[format!("held{i:02}")] = json!(SECRET);
+    }
+    let stored = json!({"credentials":{(ORIGIN):many}});
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&stored.to_string()),
+        0,
+    );
+    let result = call(&j, "read", &[], 3);
+    let hint = result
+        .err
+        .lines()
+        .find(|line| line.starts_with("hint:"))
+        .unwrap();
+    assert!(hint.contains(&format!(
+        r#"stored credentials to carry forward: "held00" for "{ORIGIN}""#
+    )));
+    assert!(hint.contains(&format!(r#""held09" for "{ORIGIN}" and 3 more"#)));
+    assert!(!hint.contains("held10"));
+
     let copied = format!("{SECRET}-copy");
     let private_url = "https://url-user:url-password@kiln.example.test/path";
     j.protect(&["url-user", "url-password"]);
@@ -146,11 +272,11 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         json!({"credentials":{(&host.url):{"key":SECRET}}}).to_string(),
     );
     #[cfg(unix)]
-    {
+    for (signal, status) in [("<Ctrl-C>", 130), ("<SIGHUP>", 129)] {
         let cancelled = j.terminal(
             &["invoke", DOC, "read", "-Fjson"],
-            &[("key (not echoed):", "<Ctrl-C>")],
-            130,
+            &[("key (not echoed):", signal)],
+            status,
         );
         cancelled.says(&["First paragraph.\n\n    Second paragraph!\\u0009End."]);
         let report: serde_json::Value =
@@ -967,14 +1093,41 @@ fn respond_to_a_call() {
         Reply::new(200, vec![b'a'; 32 * 1024 * 1024 + 1]).field("Content-Type", "text/plain"),
     );
     call(&j, "export", &[], 1).says(&["32 MiB"]);
+    let input = json!({"label":MARK}).to_string();
+    let mut doc = j.obi();
+    doc["bindings"]["unsupported"] = doc["bindings"]["read.kiln"].clone();
+    doc["bindings"]["unsupported"]["data"]["input"] = json!("$");
+    j.file(DOC, doc.to_string());
+    for selector in [&[][..], &["--binding", "kiln"][..]] {
+        let args = [selector, &["--frames", "-Fjson"]].concat();
+        let choice = call(&j, "read", &args, 3);
+        choice.says(&[
+            "1 binding this ob can invoke",
+            "select it with --binding",
+            "unsupported",
+            "adaptation-unimplemented",
+        ]);
+        if !selector.is_empty() {
+            choice.says(&["this ob can invoke through source kiln"]);
+        }
+        let report: serde_json::Value =
+            serde_json::from_str(choice.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["candidates"], json!(["read.kiln"]));
+        assert_eq!(
+            choice.json()["error"]["data"]["candidates"],
+            report["candidates"]
+        );
+        assert!(!choice.err.contains("--binding unsupported"));
+    }
+    let other = call(&j, "read", &["--binding", "head.kiln", "-Fjson"], 2);
+    other.says(&["adaptation-unimplemented", "--binding read.kiln"]);
+    assert!(!other.err.contains("--binding unsupported"));
+    doc["bindings"]["fallback"] = doc["bindings"]["read.kiln"].clone();
+    j.file(DOC, doc.to_string());
     service.expect(
         Wire::new("GET", format!("/kiln?label={MARK}"), JSON),
         json_reply(&json!(null)).delayed(Duration::from_secs(2)),
     );
-    let input = json!({"label":MARK}).to_string();
-    let mut doc = j.obi();
-    doc["bindings"]["fallback"] = doc["bindings"]["read.kiln"].clone();
-    j.file(DOC, doc.to_string());
     let timed = call(
         &j,
         "read",
@@ -997,7 +1150,7 @@ fn respond_to_a_call() {
     assert_eq!(error["mayHaveTakenEffect"], false);
     assert!(!timed.err.contains("may have taken effect"));
     assert_eq!(error["candidates"], json!(["fallback"]));
-    timed.says(&["--binding fallback"]);
+    timed.says(&["--binding fallback", "adaptation-unimplemented"]);
     timed.says(&[
         "nothing took effect",
         "a longer --timeout",
@@ -1099,6 +1252,85 @@ fn repeat_advice_follows_the_request_method() {
         assert!(!result.err.contains("asked for no change"));
         assert!(!result.err.contains("--binding fallback"));
         assert!(report.get("candidates").is_none());
+    }
+    j.finish();
+}
+
+#[test]
+fn a_matching_const_breaks_a_tie_in_either_union() {
+    let j = Journey::new("compare tagged union alternatives before dispatch", 0);
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            "https://kiln.example.test",
+            json!({"/read":{"get":empty("read")}}),
+        ),
+    );
+    let mut doc = j.obi();
+    for keyword in ["oneOf", "anyOf"] {
+        doc["operations"]["read"]["input"] = json!({(keyword):[
+            {"properties":{"kind":{"const":"a"}}},
+            {"properties":{"kind":{"const":"b"}, "n":{"type":"integer"}}}
+        ]});
+        j.file(DOC, doc.to_string());
+        let report = call(
+            &j,
+            "read",
+            &["--input", r#"{"kind":"b","n":"wrong"}"#, "-Fjson"],
+            3,
+        );
+        let err: serde_json::Value =
+            serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            err["problems"][0]["alternatives"][0]["index"], 1,
+            "{keyword}"
+        );
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for withheld union outputs"]
+fn the_keep_target_follows_only_a_decided_branch() {
+    let j = Journey::new(
+        "keep the schema identified by the retained branch evidence",
+        1,
+    );
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            &host.url,
+            json!({"/values":{"get":output("values", JSON, json!({}))}}),
+        ),
+    );
+    let mut doc = j.obi();
+    doc["operations"]["values"]["output"] = json!({"$ref":"#/schemas/Event"});
+    for (count, value, expected) in [
+        (2, "unknown", "Event"),
+        (2, "1", "Event1"),
+        (125, "1", "Event"),
+    ] {
+        let mut alternatives = Vec::new();
+        for i in 0..count {
+            let key = format!("Event{i}");
+            doc["schemas"][&key] =
+                json!({"properties":{"kind":{"const":i.to_string()}, "n":{"type":"integer"}}});
+            alternatives.push(json!({"$ref":format!("#/schemas/{key}")}));
+        }
+        doc["schemas"]["Event"] = json!({"oneOf":alternatives});
+        j.file(DOC, doc.to_string());
+        host.expect(
+            Wire::new("GET", "/values", JSON),
+            json_reply(&json!({"kind":value, "n":"wrong"})),
+        );
+        let result = call(&j, "values", &[], 1);
+        result.says(&[
+            &format!("edit schema {expected} and keep"),
+            &format!("--keep=schemas/{expected}\n"),
+        ]);
     }
     j.finish();
 }
@@ -1234,6 +1466,10 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
             "/items/{id}":{"parameters":[{"$ref":"#/components/parameters/ids"}],"get":read}
         }),
     );
+    let mut legacy = empty("legacy");
+    legacy["parameters"] = json!([{"$ref":"#/parameters/legacy"}]);
+    spec["paths"]["/legacy"] = json!({"get":legacy});
+    spec["parameters"]["legacy"] = json!({"in":"query","name":"legacy"});
     spec["components"]["parameters"]["ids"] = json!({
         "in":"cookie","name":"ids","schema":{"type":"array","items":{"type":"string"}}
     });
@@ -1251,6 +1487,7 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
             "cookie parameter",
             "OA31-072",
         ),
+        ("legacy", r#"{"legacy":"x"}"#, "query parameter", "OA31-023"),
     ] {
         let report = call(&j, op, &["--input", input, "-Fjson"], 3);
         let error: serde_json::Value =
@@ -1386,6 +1623,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         ),
         &format!("ob source pull {DOC} kiln --keep=bindings/read.kiln"),
     ]);
+    report.says(&["If you added a local copy, the location may hold a different description. Re-add the file instead:"]);
     assert!(!report.err.contains("--keep-context"));
     let original = j.obi();
     let mut doc = original.clone();
@@ -1402,11 +1640,11 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     j.file(DOC, original.to_string());
     let offline = report
         .err
-        .find("compare the operation with the embedded description")
+        .find("First compare the operation with the embedded description.")
         .unwrap();
     let live = report
         .err
-        .find("compare a fresh description with the embedded copy")
+        .find("Then compare a newer copy of the description with --dry-run.")
         .unwrap();
     let publisher = report.err.find("If neither changed").unwrap();
     assert!(offline < live && live < publisher);
@@ -1428,6 +1666,9 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
             format!("    ob source pull {DOC} kiln --check"),
             format!(
                 "    ob source add {DOC} kiln --from {location} --location {location} --replace --dry-run"
+            ),
+            format!(
+                "    ob source add {DOC} kiln --from '<file>' --location {location} --replace --dry-run"
             ),
             format!("    ob source pull {DOC} kiln --keep=bindings/read.kiln"),
         ]
@@ -1452,15 +1693,22 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         .remove("location");
     j.file(DOC, doc.to_string());
     start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
-    call(&j, "read", &[], 1).says(&[&format!(
-        "ob source add {DOC} kiln --from '<file>' --replace --dry-run"
-    )]);
+    call(&j, "read", &[], 1).says(&[
+        "Then compare a newer copy of the description from its file with --dry-run.",
+        &format!("ob source add {DOC} kiln --from '<file>' --replace --dry-run"),
+    ]);
     doc["sources"]["kiln"]["data"]["location"] =
         json!(format!("{location}?secret=fixture-location-query"));
     j.file(DOC, doc.to_string());
     start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
     let hidden = call(&j, "read", &[], 1);
-    hidden.says(&["--from '<url>' --location '<url>' --replace --dry-run"]);
+    let (from, base) = if cfg!(windows) {
+        (r#""$env:DESCRIPTION_URL""#, r#""$env:LOCATION""#)
+    } else {
+        (r#""$DESCRIPTION_URL""#, r#""$LOCATION""#)
+    };
+    let compare = format!("--from {from} --location {base} --replace --dry-run");
+    hidden.says(&["Then set DESCRIPTION_URL", &compare]);
     assert!(!hidden.err.contains("fixture-location-query"));
     let stored = json!({"credentials":{(&start.url):{"key":"fixture-stored-key"}}}).to_string();
     j.input(&["context", "set", DOC, "kiln", "-"], Some(&stored), 0);
@@ -1468,8 +1716,8 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     for options in [&[][..], &["--context", "@explicit.json"][..]] {
         start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
         call(&j, "read", options, 1).says(&[
-            "--from '<url>' --location '<url>' --replace --dry-run --keep-context",
-            "keeping stored context",
+            &format!("{compare} --keep-context"),
+            "--keep-context carries the stored context",
         ]);
     }
     j.finish();
@@ -1653,7 +1901,7 @@ fn a_signal_reports_the_in_flight_request_and_its_origin() {
         Reply::new(204, "").delayed(Duration::from_secs(2)),
     );
     let input = json!({"label":token}).to_string();
-    let result = j.terminate_after(
+    let result = j.signal_after(
         &[
             "invoke",
             DOC,
@@ -1663,6 +1911,8 @@ fn a_signal_reports_the_in_flight_request_and_its_origin() {
             &input,
             "-Fjson",
         ],
+        rustix::process::Signal::TERM,
+        false,
         || host.has_received(),
     );
     result.says(&[&format!("POST /items?label=<masked> to {}", host.url)]);
@@ -1675,6 +1925,40 @@ fn a_signal_reports_the_in_flight_request_and_its_origin() {
     assert_eq!(error["diagnostic"]["request"], "POST /items?label=<masked>");
     assert_eq!(error["diagnostic"]["method"], "POST");
     j.finish();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "sends SIGHUP during a loopback call"]
+fn invoke_preserves_an_inherited_ignored_hangup() {
+    for ignored in [true, false] {
+        let j = Journey::new("send a hangup during a read", 1);
+        let host = &j.servers[0];
+        add(
+            &j,
+            &api(
+                "3.1.1",
+                &host.url,
+                json!({"/read":{"get":output("read", JSON, json!({}))}}),
+            ),
+        );
+        host.expect(
+            Wire::new("GET", "/read", JSON),
+            json_reply(&json!({"done":true})).delayed(Duration::from_millis(500)),
+        );
+        let result = j.signal_after(
+            &["invoke", DOC, "read", "--no-input"],
+            rustix::process::Signal::HUP,
+            ignored,
+            || host.has_received(),
+        );
+        if ignored {
+            assert_eq!(result.json(), json!({"done":true}));
+        } else {
+            result.says(&["ERR_CANCELLED", "nothing took effect"]);
+        }
+        j.finish();
+    }
 }
 
 #[test]
@@ -1988,6 +2272,12 @@ fn gzip_descriptions_are_bounded() {
                 corrupt.err
             );
             if args.is_empty() {
+                assert_eq!(
+                    corrupt.err.matches("invalid gzip response body").count(),
+                    1,
+                    "{}",
+                    corrupt.err
+                );
                 assert!(!corrupt.err.contains("ob removes"), "{}", corrupt.err);
                 corrupt.says(&[
                     "invalid gzip response body",
@@ -2001,7 +2291,21 @@ fn gzip_descriptions_are_bounded() {
                 assert_eq!(error["diagnostic"]["invalidGzip"], true);
                 assert_eq!(error["diagnostic"]["status"], status);
                 assert_eq!(error["code"], code);
-                assert!(!error["details"].to_string().contains("Content-Encoding"));
+                assert!(
+                    error["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("invalid gzip response body"),
+                    "{error}"
+                );
+                assert!(
+                    error["details"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(format!(
+                            "invalid gzip response body. response Content-Encoding: {coding}"
+                        )))
+                );
             }
         }
     }
@@ -2099,7 +2403,19 @@ fn input_refusals_use_the_disclosures_for_their_own_members() {
             .iter()
             .find(|n| n["details"]["inputPointer"] == pointer);
         match notice {
-            Some(notice) => assert_eq!(message, notice["message"].as_str().unwrap()),
+            Some(notice) => {
+                let disclosure = notice["message"].as_str().unwrap();
+                if pointer.ends_with("/t~1~0") {
+                    assert_eq!(
+                        message,
+                        format!(
+                            "{disclosure} If the operation's input allows it, leave \"t/~\" out of \"v\" to send the remaining members."
+                        )
+                    );
+                } else {
+                    assert_eq!(message, disclosure);
+                }
+            }
             None => assert!(!message.contains("OA31-059")),
         }
         assert_eq!(error["mayHaveTakenEffect"], false);

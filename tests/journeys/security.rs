@@ -509,6 +509,132 @@ fn terminal_credential() {
     j.finish();
 }
 
+#[cfg(unix)]
+fn answer_stored_choice(wrong_origin: bool) {
+    const STAFF: &str = "private-staff-key";
+    const LEGACY: &str = "private-legacy-key";
+    const PARKED: &str = "private-other-origin-key";
+    const ELSEWHERE: &str = "https://elsewhere.test";
+    let mut j = Journey::new("answer the teams challenge and use both stored keys", 1);
+    j.protect(&[STAFF, LEGACY, PARKED]);
+    let host = &j.servers[0];
+    let mut doc: serde_json::Value = serde_json::from_str(
+        &include_str!("../fixtures/keys.obi.json").replace("http://127.0.0.1:19800", &host.url),
+    )
+    .unwrap();
+    let mut stored =
+        json!({"security":["staffKey"],"credentials":{(&host.url):{"staffKey":STAFF}}});
+    if wrong_origin {
+        stored["credentials"][ELSEWHERE] = json!({"legacyKey":PARKED});
+        // People also accepts the new key if its service later rejects the stored choice.
+        doc["sources"]["api"]["data"]["document"]["paths"]["/people"]["get"]["security"] =
+            json!([{"staffKey":[]},{"legacyKey":[]}]);
+    }
+    j.file(DOC, doc.to_string());
+    j.input(
+        &["context", "set", DOC, "api", "-"],
+        Some(&stored.to_string()),
+        0,
+    );
+    let preflight = call(&j, "listTeams", &["--preflight", "-Fjson"], 3);
+    let report: serde_json::Value =
+        serde_json::from_str(preflight.err.lines().last().unwrap()).unwrap();
+    let reason = if wrong_origin {
+        "credential-origin"
+    } else {
+        "missing"
+    };
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        format!("openbindings.openapi.{reason}")
+    );
+    let challenge = &preflight.json()["challenge"];
+    assert_eq!(challenge, &report["challenge"]);
+    assert_eq!(challenge["schema"]["title"], "legacyKey");
+    let message = format!(
+        "Supply the credentials of one of the operation's security alternatives for {}.",
+        host.url
+    );
+    assert_eq!(challenge["message"], message);
+    let hint = preflight
+        .err
+        .lines()
+        .find(|line| line.starts_with("hint:"))
+        .unwrap();
+    assert!(hint.contains(&format!(r#""staffKey" for "{}""#, host.url)));
+    if wrong_origin {
+        assert!(hint.contains(&format!(r#""legacyKey" for "{ELSEWHERE}""#)));
+        assert_eq!(
+            report["diagnostic"]["credentialOrigins"],
+            json!([{"scheme":"legacyKey","givenFor":[ELSEWHERE],"neededFor":host.url}])
+        );
+    }
+
+    let teams = || Wire::new("GET", "/api/teams", JSON).field("x-legacy-key", LEGACY);
+    let reply = || json_reply(&json!({"ok":true}));
+    host.expect(teams(), reply());
+    let terminal = j.terminal(
+        &["invoke", DOC, "listTeams"],
+        &[
+            ("legacyKey (not echoed):", LEGACY),
+            ("once used? [Y/n] ", "y"),
+        ],
+        0,
+    );
+    terminal.says(&[
+        "listTeams.api needs more context",
+        &message,
+        "stored context",
+    ]);
+    assert_eq!(terminal.json(), json!({"ok":true}));
+    if wrong_origin {
+        terminal.says(&[&format!(
+            "credentials for legacyKey are given for {ELSEWHERE}. This request needs {}",
+            host.url
+        )]);
+    }
+
+    // Drop just the per-operation choice. Teams must adapt the original
+    // source-wide choice using the newly stored credential.
+    j.run(
+        &["context", "remove", DOC, "api", "--operation", "listTeams"],
+        0,
+    );
+    host.expect(teams(), reply());
+    assert_eq!(call(&j, "listTeams", &[], 0).json(), json!({"ok":true}));
+    let people = Wire::new("GET", "/api/people", JSON).field("x-staff-key", STAFF);
+    if wrong_origin {
+        host.expect(people, Reply::new(401, ""));
+        host.expect(
+            Wire::new("GET", "/api/people", JSON).field("x-legacy-key", LEGACY),
+            reply(),
+        );
+        let retry = call(&j, "listPeople", &[], 0);
+        let note =
+            "the security alternative legacyKey replaces staffKey, which the context elected";
+        assert_eq!(retry.err.matches(note).count(), 1, "{}", retry.err);
+        assert_eq!(retry.json(), json!({"ok":true}));
+    } else {
+        host.expect(people, reply());
+        assert_eq!(call(&j, "listPeople", &[], 0).json(), json!({"ok":true}));
+    }
+    j.finish();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "answers a stored choice's missing credential at a terminal on loopback"]
+fn a_stored_choice_adapts_after_answering_the_teams_challenge() {
+    answer_stored_choice(false);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "answers an origin-specific credential challenge at a terminal on loopback"]
+fn a_stored_choice_needs_a_credential_for_the_request_origin() {
+    answer_stored_choice(true);
+}
+
 #[test]
 #[ignore = "requires loopback origins for declared server choices"]
 fn elect_servers() {
@@ -1249,6 +1375,37 @@ assert connection.getresponse().status == 200
             ],
         );
     }
+
+    host.expect(
+        Wire::new("POST", "/token", "*/*").form(&[
+            ("grant_type", "authorization_code"),
+            ("code", "fixture-authorization-code"),
+            ("client_id", "other-client"),
+        ]),
+        Reply::new(200, ""),
+    );
+    host.expect(
+        Wire::new("GET", "/login", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+        Reply::new(204, ""),
+    );
+    j.terminal_with_env(
+        &["invoke", DOC, "login"],
+        &[
+            ("for login? [y/N] ", "y"),
+            (r#"(Enter to use "other-client"): "#, ""),
+            ("login (not echoed):", TOKEN),
+            ("once used? [Y/n] ", "n"),
+        ],
+        0,
+        &[
+            ("BROWSER", "python3 browser.py"),
+            ("JOURNEY_OAUTH_CLIENT", "other-client"),
+        ],
+    )
+    .says(&[&format!(
+        "token exchange at {}/token failed: the OAuth response holds no JSON value",
+        host.url
+    )]);
 
     // A different endpoint on the same server, or the same endpoint
     // paired with a different token origin, gets no remembered ID.

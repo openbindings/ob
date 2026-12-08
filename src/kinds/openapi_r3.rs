@@ -312,6 +312,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
     for kind in [KIND_31, KIND_30] {
         let explain = api.clone();
         let project = api.clone();
+        let preflight = api.clone();
         let provider = Provider::new(kind, "built-in", api.clone())
             .with_checker(api.clone())
             .with_puller(api.clone(), 0)
@@ -331,6 +332,12 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_input_omissions(Rc::new(move |binding, names, control| {
                 input::omissions(&project, binding, names, control)
             }))
+            .with_stored_challenge(
+                Rc::new(move |binding, challenge, stored, control| {
+                    explanation::stored_challenge(&preflight, binding, challenge, stored, control)
+                }),
+                explanation::stored_entries,
+            )
             .with_context_warnings(context_warnings)
             .with_target_input(Rc::new(|_, data| {
                 data.get("input").is_none().then(|| Takes {

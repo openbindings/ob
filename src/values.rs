@@ -504,6 +504,10 @@ pub(crate) fn judged_with(
             let mut problems: Vec<Problem> = leaves
                 .iter()
                 .map(|(p, through)| {
+                    let target = through
+                        .iter()
+                        .find(|step| !step.decided)
+                        .map_or(*p, |step| step.applicator);
                     let mut worded = match value.filter(|_| view != ProblemView::InvokeOutput) {
                         Some(value) => problem(p, value, document),
                         None => Problem {
@@ -513,9 +517,10 @@ pub(crate) fn judged_with(
                             keyword: keyword(p).to_owned(),
                             forbidden_member: None,
                             output_schema: if view == ProblemView::InvokeOutput
-                                && p.schema.retrieval_uri.is_none()
+                                && target.schema.retrieval_uri.is_none()
                             {
-                                p.schema
+                                target
+                                    .schema
                                     .pointer
                                     .as_str()
                                     .and_then(|p| p.strip_prefix("/schemas/"))
@@ -581,6 +586,7 @@ struct Through<'a> {
     index: usize,
     of: usize,
     closest: bool,
+    decided: bool,
 }
 
 /// Schema and value evidence used only to break a tie between branches.
@@ -593,9 +599,6 @@ struct Branches<'a> {
 
 impl Branches<'_> {
     fn matches_member(&self, problem: &ValueProblem, index: usize) -> bool {
-        if problem.code != "oneOf" {
-            return false;
-        }
         let Some(value) = self.value.and_then(|v| v.at_pointer(&problem.instance)) else {
             return false;
         };
@@ -689,7 +692,8 @@ fn reached<'a>(
             .enumerate()
             .filter(|(_, list)| !list.is_empty())
             .collect();
-        ranked.sort_by(|(i, a), (j, b)| {
+        let compare = |(i, a): &(usize, &Vec<ValueProblem>),
+                       (j, b): &(usize, &Vec<ValueProblem>)| {
             reach(b)
                 .cmp(&reach(a))
                 .then_with(|| {
@@ -704,8 +708,14 @@ fn reached<'a>(
                         .matches_member(problem, *j)
                         .cmp(&branches.matches_member(problem, *i))
                 })
-        });
+        };
+        ranked.sort_by(compare);
         if !ranked.is_empty() {
+            let decided = complete
+                && (branches.view != ProblemView::InvokeOutput
+                    || ranked
+                        .get(1)
+                        .is_none_or(|next| !compare(&ranked[0], next).is_eq()));
             if branches.view == ProblemView::Closest {
                 ranked.truncate(1);
             }
@@ -715,6 +725,7 @@ fn reached<'a>(
                     index,
                     of: problems.len(),
                     closest: rank == 0,
+                    decided,
                 });
                 for nested in list {
                     reached(nested, branches, complete, through, out);

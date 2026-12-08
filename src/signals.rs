@@ -45,9 +45,13 @@ fn action(signal: c_int) -> Option<libc::sigaction> {
     let read = unsafe { libc::sigaction(signal, std::ptr::null(), now.as_mut_ptr()) };
     (read == 0).then(|| unsafe { now.assume_init() })
 }
+/// The default action, if no handler or inherited ignore owns this signal.
+pub(crate) fn default_action(signal: c_int) -> Option<libc::sigaction> {
+    action(signal).filter(|old| old.sa_sigaction == libc::SIG_DFL)
+}
 /// Catch `signal`, if its action is the default: what it was, to put back.
 fn catch(signal: c_int, all: &[c_int], handler: Handler) -> Option<(c_int, libc::sigaction)> {
-    let old = action(signal).filter(|old| old.sa_sigaction == libc::SIG_DFL)?;
+    let old = default_action(signal)?;
     let mut new = old;
     new.sa_sigaction = address(handler);
     // What a handler that returns interrupted goes on.

@@ -3983,6 +3983,55 @@ fn a_binding_name_that_identifies_nothing_lists_suggests_or_maps_a_source() {
         &format!("error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n{rows}hint: ob invoke two echo --binding echo.zeta --input '<value>'\nhint: ob invoke two echo --binding echo.alpha --input '<value>'\n"),
     );
 }
+#[test]
+fn a_successful_call_with_a_deadline_skips_the_other_binding_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two.obi.json");
+    fs::write(&path, TWO).unwrap();
+    let context = dir.path().join("context.json");
+    fs::write(&context, "{}").unwrap();
+    let args = commands::root()
+        .try_get_matches_from([
+            "ob",
+            "invoke",
+            path.to_str().unwrap(),
+            "echo",
+            "--binding",
+            "echo.zeta",
+            "--context",
+            &format!("@{}", context.display()),
+            "--timeout",
+            "30s",
+        ])
+        .unwrap();
+    let (_, invoke) = args.subcommand().unwrap();
+    let registry = || {
+        let mut registry = crate::kinds::Registry::default();
+        let provider = kinds::registry()
+            .for_invoke("fixture.echo")
+            .unwrap()
+            .clone();
+        registry.register(provider.with_binding_check(std::rc::Rc::new(|_, key| {
+            assert_ne!(
+                key, "echo.alpha",
+                "checked an alternative on a successful call"
+            );
+            crate::kinds::BindingCheck::Met
+        })));
+        registry
+    };
+    assert_eq!(
+        service::run_using(
+            command_id::CommandId::Invoke,
+            invoke,
+            registry,
+            &crate::output::Warnings::default()
+        )
+        .unwrap()
+        .unwrap(),
+        0
+    );
+}
 /// A binding that could not reach its service sent nothing, so the hint
 /// gives the call through each other binding ob can invoke (consumer F14).
 #[test]

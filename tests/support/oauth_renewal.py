@@ -522,7 +522,9 @@ def exercise(binary, stack, scenario):
     # redeem the authorization code, even with the fixture CA trusted.
     flow["tokenUrl"] = issuer.replace("127.0.0.1", "localhost") + "/token"
     source("--replace")
-    ob(*invoke, steps=[("for login? [y/N] ", "y"), ("): ", "public-client")], code=3)
+    _, err = ob(*invoke, steps=[("for login? [y/N] ", "y"), ("): ", "public-client"),
+                               ("not echoed):", "<Ctrl-D>")], code=3)
+    assert f"token exchange at {flow['tokenUrl']} failed: its certificate could not be verified" in err
     state.saw("authorize")
     listed(False)
 

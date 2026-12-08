@@ -146,7 +146,7 @@ pub(super) fn explain<T: Transport>(
             }
             explanation
         }
-        CallEnd::WithheldOutput => {
+        CallEnd::WithheldOutput { readd, note } => {
             let exchange = Exchange::current().unwrap_or_default();
             let mut explanation = Explanation {
                 details: exchange.said().into_iter().collect(),
@@ -156,11 +156,16 @@ pub(super) fn explain<T: Transport>(
             };
             explain_scope(&mut explanation, &exchange, false);
             explain_authentication(&mut explanation, &exchange);
-            explanation.compare_source_options =
-                Some(match hints.and_then(|h| h.source_location("location")) {
-                    Some(url) => format!(" --from {url} --location {url}"),
-                    None => " --from '<file>'".into(),
-                });
+            let data = hints
+                .and_then(CallHints::binding)
+                .and_then(|b| b.source().data());
+            let location = data.as_ref().and_then(|d| d.get("location")?.as_str());
+            explanation.compare_source = super::findings::readd(
+                location,
+                super::findings::Readd::WithheldOutput,
+                readd,
+                note,
+            );
             explanation
         }
         CallEnd::Challenge(challenge) => {
@@ -196,6 +201,7 @@ pub(super) fn explain<T: Transport>(
         .chain(&mut explained.outcome)
         .chain(&mut explained.notes)
         .chain(&mut explained.text_details)
+        .chain(&mut explained.json_details)
         .chain(&mut explained.details)
         .chain(&mut explained.hints)
         .chain(explained.rejected.as_mut().map(|r| &mut r.said))
@@ -332,6 +338,80 @@ fn unused_credential_schemes(
         "credentialSchemes".into(),
         json!({"unused":unused,"declared":declared}),
     );
+}
+
+/// Ask the adapter what this operation needs without a stored, unoffered choice.
+pub(super) fn stored_challenge<T>(
+    api: &OpenApi<T>,
+    binding: &openbindings::Binding,
+    challenge: &openbindings_context::ContextChallenge,
+    stored: &openbindings_context::Context,
+    control: &openbindings_invocation::CancellationToken,
+) -> Option<(
+    openbindings_context::ContextChallenge,
+    openbindings_context::Context,
+)> {
+    let value = stored.value().value();
+    value.get("security")?;
+    let mask = MessageMask::for_call(value.get("credentials"));
+    let reason = |ch, ctx| challenge_reason(ch, Some(ctx), &mask, &mut Explanation::default());
+    if reason(challenge, value) != "security-not-offered" {
+        return None;
+    }
+    let reduced = openbindings::Document::from_json(value.clone())
+        .remove("/security")
+        .ok()?;
+    let context = openbindings_context::Context::try_from(reduced.value().clone()).ok()?;
+    let mut request =
+        openbindings_invocation::BindingRequest::new(binding.document().clone(), binding.key());
+    request.context = Some(context.clone());
+    let Preflight::Challenge(ch) = api.preflight_details(&request, control).ok()? else {
+        return None;
+    };
+    matches!(
+        reason(&ch, context.value().value()),
+        "missing" | "credential-origin"
+    )
+    .then_some((ch, context))
+}
+
+/// Stored credential entries outside the challenge. Name only origins and scheme names.
+pub(super) fn stored_entries(
+    ch: &openbindings_context::ContextChallenge,
+    stored: &openbindings::JsonValue,
+) -> Vec<String> {
+    use openbindings::JsonRef;
+    let schema = ch.schema();
+    let required: Vec<_> = branches(schema.value().view())
+        .filter_map(|b| b.at("/properties/credentials/properties"))
+        .collect();
+    if required.is_empty() {
+        return Vec::new();
+    }
+    let credentials = stored.get("credentials");
+    let mask = MessageMask::for_call(credentials);
+    let mut entries = Vec::new();
+    for origin in credentials.and_then(JsonRef::members).into_iter().flatten() {
+        let Some(key) = origin.name.as_str() else {
+            continue;
+        };
+        for scheme in origin.value.members().into_iter().flatten() {
+            let Some(name) = scheme.name.as_str() else {
+                continue;
+            };
+            if !required.iter().any(|map| {
+                map.get(key)
+                    .and_then(|s| s.get("properties")?.get(name))
+                    .is_some()
+            }) {
+                let origin = mask.words(&crate::text::public_url(key));
+                let name = crate::text::quoted(&super::public_scheme(name, &mask));
+                entries.push(format!("{name} for {}", crate::text::quoted(&origin)));
+            }
+        }
+    }
+    entries.sort();
+    entries
 }
 
 /// The pinned adapter offers either a server or usable security sets. Its
@@ -554,16 +634,24 @@ fn explain_negotiation(
         let fields = explanation
             .diagnostic
             .get_or_insert_with(|| exchange_fields(exchange));
-        let line = if encoding.invalid_gzip {
+        if encoding.invalid_gzip {
             fields.insert("invalidGzip".into(), true.into());
-            format!(
-                "invalid gzip response body. response Content-Encoding: {}",
-                encoding.field
-            )
+            let cause = "invalid gzip response body";
+            let coding = format!("response Content-Encoding: {}", encoding.field);
+            let detail = format!("{cause}. {coding}");
+            if let Some(message) = explanation.outcome.as_mut().or(explanation.words.as_mut()) {
+                message.push_str(": ");
+                message.push_str(cause);
+                explanation.text_details.push(coding);
+                explanation.json_details.push(detail);
+            } else {
+                explanation.details.push(detail);
+            }
         } else {
-            super::negotiation::unremoved(&encoding.field)
-        };
-        explanation.text_details.push(line);
+            explanation
+                .text_details
+                .push(super::negotiation::unremoved(&encoding.field));
+        }
         fields.insert("contentEncoding".into(), encoding.field.into());
     }
 }
