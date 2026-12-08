@@ -1735,9 +1735,9 @@ mod tests {
         );
     }
 
-    /// When the evaluator's detail is incomplete, ob says so: an anyOf
-    /// whose alternatives it could not keep says it gave none, and a
-    /// problem reached through alternatives that another may be closer.
+    /// A wide anyOf keeps evidence for 99 alternatives. When the evaluator
+    /// reaches its limit, another alternative may be closer, and some later
+    /// items may have no alternative details left.
     #[test]
     fn incomplete_detail_of_alternatives_is_said() {
         let wide = (0..1000)

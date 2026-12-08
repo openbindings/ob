@@ -306,7 +306,8 @@ fn malformed_response() {
     host.expect(get(), malformed());
     call(&j, "samples", &[], 1).says(&[
         "status 200",
-        "The service needs to correct it",
+        "is not well-formed JSON: it fails at line ",
+        "hint: the service labelled this content as JSON, but it is not well-formed JSON. The service needs to correct it.",
         "including responseMedia",
     ]);
     host.expect(
