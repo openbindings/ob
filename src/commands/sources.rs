@@ -231,8 +231,8 @@ Arguments:
 
 Options:
       --prefix <prefix>        Store the prefix for this and later pulls. A
-                               plain pull writes every addition. With --add
-                               it takes only the ones you name and their needs
+                               plain pull writes every addition. With --add it
+                               takes only the ones you name and what they need
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)

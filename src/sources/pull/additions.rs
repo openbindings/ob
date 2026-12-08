@@ -297,9 +297,6 @@ impl Additions {
             .filter(|k| k.starts_with("schemas/") && self.counted(k, check))
             .collect()
     }
-    pub fn labels(&self) -> impl Iterator<Item = &str> {
-        self.values.iter().map(|(label, _)| label.as_str())
-    }
     /// What this pull wrote, or for a check would write, as counts of
     /// operations, schemas and bindings.
     pub fn counts(&self, check: bool) -> [usize; 3] {

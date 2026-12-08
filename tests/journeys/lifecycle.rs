@@ -749,30 +749,45 @@ fn preview_then_select_prefixed_additions() {
         "3.1.0",
         "https://rates.example",
         json!({
-            "/rate": {"get":output("rate", JSON, json!({"$ref":"#/components/schemas/Rate"}))},
+            "/rate": {"get":output("rate", JSON, json!({"$ref":"#/components/schemas/Price"}))},
             "/alive": {"get":empty("alive")}
         }),
     );
-    spec["components"] = json!({"schemas":{"Rate":{"type":"string"}}});
+    spec["components"] = json!({"schemas":{
+        "Price":{"type":"object","properties":{"rate":{"$ref":"#/components/schemas/Rate"}}},
+        "Rate":{"type":"string"}
+    }});
     j.file("rates.json", spec.to_string());
     j.run(&["source", "add", DOC, "rates", "--from", "rates.json"], 0);
     let pull = ["source", "pull", DOC, "rates"];
     let check = j.run(&[pull.as_slice(), &["--check"]].concat(), 0);
-    check.says(&[
-        "2 operations and 1 schema",
-        "writes every addition:",
-        "--prefix P --dry-run",
-        "--add KEY",
-    ]);
-    assert!(
-        check.err.find("writes every addition").unwrap()
-            < check.err.find("--prefix '<prefix>'").unwrap()
-    );
+    assert!(!check.out.contains("schemas/Price"), "{}", check.out);
+    let original = j.obi();
+    let prefix = |count: &str| {
+        format!(
+            "hint: a pull with --prefix writes every remaining addition of source rates under prefixed keys ({count}):\n    ob source pull {DOC} rates --prefix '<prefix>'\n  with --dry-run it lists the prefixed keys. With --add '<binding>' it takes only the additions you name"
+        )
+    };
+    check.says(&[&prefix("2 operations and the schemas they need")]);
     j.run(
         &[pull.as_slice(), &["--prefix", "r.", "--dry-run"]].concat(),
         0,
     )
-    .says(&["r.rate.rates", "r.alive.rates"]);
+    .says(&[
+        "r.rate.rates",
+        "r.alive.rates",
+        "would add 2 operations, 2 schemas and 2 bindings",
+    ]);
+    j.run(&pull, 0).says(&[
+        "added 1 operation",
+        &prefix("1 operation and the schemas it needs"),
+    ]);
+    j.run(
+        &[pull.as_slice(), &["--prefix", "r.", "--dry-run"]].concat(),
+        0,
+    )
+    .says(&["would add 1 operation, 2 schemas and 1 binding"]);
+    j.file(DOC, original.to_string());
     j.run(
         &[
             pull.as_slice(),

@@ -20,7 +20,7 @@ and is not kept.
 
 - When a source description cannot be parsed, source add suggests correcting the file or a local copy. An empty response points back to the URL.
 
-- A pull key-conflict hint counts the operations and schemas its report names and explains how to preview and select prefixed additions.
+- A pull key-conflict hint counts remaining operations when the report identifies them and explains how to preview and select prefixed additions.
 
 - When a replacement removes stored context, the removal and keep hint precede a count of the affected bindings. JSON lists each binding and its command.
 

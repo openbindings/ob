@@ -64,6 +64,7 @@ fn help_and_version_work_without_a_document() {
     )
     .unwrap();
     assert!(short.len() < long.len());
+    assert!(long.contains("and what they need"));
     // The summary says what the arguments are, and points to the exit
     // statuses the page lists (choice 76).
     assert!(short.contains("\nArguments:\n  <obi> "));

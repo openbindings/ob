@@ -340,9 +340,13 @@ pub(super) fn render(
             }
             if key_collision {
                 let command = hints.pull(" --prefix '<prefix>'");
-                let named = prefix_counts(p);
+                let scope = match remaining_operations(p, mode, doc) {
+                    Some(1) => " (1 operation and the schemas it needs)".into(),
+                    Some(n) => format!(" ({n} operations and the schemas they need)"),
+                    None => String::new(),
+                };
                 notes.hint(format!(
-                    "{key}'s additions and key conflicts name {named}. A plain pull with --prefix writes every addition:\n    {command}\n    --prefix P --dry-run lists the prefixed keys. Use --add KEY with those keys to take only some."
+                    "a pull with --prefix writes every remaining addition of source {key} under prefixed keys{scope}:\n    {command}\n  with --dry-run it lists the prefixed keys. With --add '<binding>' it takes only the additions you name"
                 ));
             }
             let shared: BTreeSet<_> = p
@@ -923,32 +927,37 @@ pub(super) fn completeness(report: &PullReport, through: &str, sentence: Option<
     let why = text::visible(sentence.unwrap_or(&message));
     format!("read in part{through}: {why}")
 }
-/// Count what this pull actually names. Resolving a conflict under a
-/// prefix can uncover further schemas that the original report never listed.
-fn prefix_counts(p: &Pulled) -> String {
-    let additions = p.after.as_ref().map_or(&p.additions, |a| &a.additions);
-    let mut labels: BTreeSet<String> = additions.labels().map(str::to_owned).collect();
-    for loss in latest(p)
-        .omitted()
-        .into_iter()
-        .flatten()
-        .filter(|loss| loss.status() == OmittedStatus::Conflict)
-    {
-        labels.extend(loss.item().map(word));
-        labels.extend(
-            loss.existing()
-                .map(word)
-                .filter(|label| label.starts_with("schemas/")),
-        );
+/// A prefixed pull still offers targets whose bindings were left out. A
+/// preview leaves every target available, including any its plan selected.
+fn remaining_operations(p: &Pulled, mode: Mode, doc: &Document) -> Option<usize> {
+    let report = if mode.written() { latest(p) } else { &p.report };
+    let bindings = doc.value().get("bindings");
+    let mut operations = BTreeSet::new();
+    for entry in report.added() {
+        if mode.written()
+            && bindings
+                .and_then(|b| b.get(&word(entry.binding())))
+                .is_some()
+        {
+            continue;
+        }
+        // A reused operation may have been found by an alias. Its stored
+        // key does not tell us the key the source would give the new target.
+        if entry.reused() {
+            return None;
+        }
+        operations.insert(word(entry.operation()));
     }
-    let counts =
-        ["operations/", "schemas/"].map(|map| labels.iter().filter(|l| l.starts_with(map)).count());
-    let names = counts_text([counts[0], counts[1], 0]);
-    if names.is_empty() {
-        "no new operation or schema keys".into()
-    } else {
-        series(&names)
+    for loss in report.omitted().into_iter().flatten() {
+        // Only named operation conflicts tell us exactly what a fresh
+        // prefix releases. Other omissions can depend on the chosen keys.
+        if loss.status() != OmittedStatus::Conflict {
+            return None;
+        }
+        let item = word(loss.item()?);
+        operations.insert(item.strip_prefix("operations/")?.to_owned());
     }
+    report.exhaustive().then_some(operations.len())
 }
 
 /// The additions of the pull and of a pull run again after applying.
