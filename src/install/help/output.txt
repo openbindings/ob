@@ -44,8 +44,9 @@ interfaces' words. Absent, null, false and 0 stay distinct. Values
 copied from a document keep their exact spelling; numbers are never
 rounded. JSON carries every fact the text shows, though not words ob
 derives from members it holds whole, such as a pull row's summary of a
-proposal. Each stdout report's warnings array holds every warning: line it
-printed, its message and, indented below it in text, its details.
+proposal. Each stdout report's warnings array holds each warning's message
+and details in order. Text may group items under a shared sentence. JSON
+lists one detail per item in those groups.
 When a capped warning lists more than eleven like details, text shows the
 first ten and how many more there are. JSON lists every detail. hint:
 lines, progress lines and questions are not facts of the result and stay
