@@ -86,10 +86,10 @@ moved, or set server.baseUrl to the new base URL in context.
 Without --timeout, each HTTP request has a 30-second limit. With --timeout,
 the call's deadline replaces that per-request limit. Each request still has
 a 10-second connection limit (including TLS) and a 32 MiB response body
-limit, including after gzip removal. Calls and description fetches accept
-gzip and identity. A 406 report shows the Accept and Accept-Encoding sent.
-An unremoved Content-Encoding is named. ob removes gzip and x-gzip.
-If a gzip stream is invalid, the call diagnostic sets invalidGzip to true.
+limit, including after gzip removal. JSON responses can hold 1,000,000 values.
+Calls and description fetches accept gzip and identity. A 406 names the Accept
+and Accept-Encoding sent. ob names unremoved codings and removes gzip and
+x-gzip. An invalid gzip stream sets invalidGzip to true in the diagnostic.
 
 Responses and invocation diagnostics
 
@@ -133,7 +133,7 @@ a server or its variables), server-base-url (supply a base URL), rejected
 For credential-origin, the diagnostic names the scheme and the origins.
 On a call, contextRejected means the binding asked again after receiving
 context. The challenge schema describes the context still needed.
-limit names a setting that stopped the call. For a request deadline, limit
+limit names the bound that stopped the call. For a request deadline, limit
 is request-deadline and limitSeconds gives its duration. clientCause gives
 the client's code and message, and reason for a known native failure.
 

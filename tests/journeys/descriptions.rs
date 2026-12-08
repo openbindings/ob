@@ -86,7 +86,15 @@ fn admission_hints_distinguish_the_description_from_its_obi() {
     deep.says(&["128 levels deep", "reduce the nesting", "ob help openapi"]);
     assert!(!deep.err.contains("ob help documents"));
     assert!(!deep.err.contains("extract the operations"));
-    j.run(&["help", "openapi"], 0).says(&["128 levels deep"]);
+    let help = j.run(&["help", "openapi"], 0);
+    help.says(&[
+        "128 levels deep",
+        "32 MiB",
+        "1,000,000 values",
+        "limit names the bound that stopped the call",
+    ]);
+    assert!(help.out.lines().count() <= 150);
+    assert!(help.out.lines().all(|line| line.chars().count() <= 80));
     j.file(
         DOC,
         format!(r#"{{"openbindings":"0.2.0","x-nodes":[{nodes}0]}}"#),

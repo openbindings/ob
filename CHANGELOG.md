@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- OpenAPI help lists the 1,000,000-value JSON response limit beside the 32 MiB body limit and describes diagnostic.limit as a bound.
+
 - On Unix, SIGHUP during invoke now reports ERR_CANCELLED and exits 129. The invoke and exit-code help pages list the status.
 
 - The withheld-output hint gives pull's fresh comparison, including how to re-add a local copy, preserve its recorded location and keep stored context.
