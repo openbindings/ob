@@ -176,6 +176,7 @@ pub(super) fn report(
         let mut new_needs = 0;
         let mut lost = 0;
         let mut commands = BTreeSet::new();
+        let mut new_commands = BTreeSet::new();
         let mut details = Output::default();
         for ((binding, op, added), was) in bindings.into_iter().zip(prior) {
             let (was, without) = was.unzip();
@@ -214,6 +215,9 @@ pub(super) fn report(
                     };
                     if added {
                         new_needs += 1;
+                        if !preview(m) {
+                            new_commands.insert(command.clone());
+                        }
                     } else if let Some(ContextNeed::Required {
                         schema: old_schema, ..
                     }) = without.flatten()
@@ -273,20 +277,7 @@ pub(super) fn report(
                 "{noun} of source {} {verb} context according to preflight. ",
                 text::visible(source)
             )?;
-            let commands: Vec<_> = commands.into_iter().collect();
-            match commands.as_slice() {
-                [] => writeln!(io.err(), "-F json lists each binding and its command")?,
-                [command] => writeln!(io.err(), "Supply it with {command}")?,
-                _ => {
-                    writeln!(io.err(), "Supply it with these commands:")?;
-                    for line in
-                        crate::output::capped(&commands, |n| format!("and {n} more commands"))
-                            .iter()
-                    {
-                        writeln!(io.err(), "    {line}")?;
-                    }
-                }
-            }
+            supply(&mut io.err(), commands)?;
         }
         io.append(details);
         if new_needs > 0 {
@@ -302,15 +293,36 @@ pub(super) fn report(
             } else {
                 "need"
             };
-            writeln!(
+            write!(
                 io.err(),
-                "{new_needs} new {noun} of source {} {verb} context according to preflight. -F json lists each binding and its command",
+                "{new_needs} new {noun} of source {} {verb} context according to preflight. ",
                 text::visible(source)
             )?;
+            supply(&mut io.err(), new_commands)?;
         }
     }
     if !changes.is_empty() {
         result.fields.push(("contextChanges", Json::Array(changes)));
+    }
+    Ok(())
+}
+
+/// Ends a counted context line. A run that wrote names the commands that
+/// supply the context, since running it again reports no change; a preview
+/// collects none and points to its own JSON report.
+fn supply(err: &mut impl Write, commands: BTreeSet<String>) -> Result<()> {
+    let commands: Vec<_> = commands.into_iter().collect();
+    match commands.as_slice() {
+        [] => writeln!(err, "-F json lists each binding and its command")?,
+        [command] => writeln!(err, "Supply it with {command}")?,
+        _ => {
+            writeln!(err, "Supply it with these commands:")?;
+            for line in
+                crate::output::capped(&commands, |n| format!("and {n} more commands")).iter()
+            {
+                writeln!(err, "    {line}")?;
+            }
+        }
     }
     Ok(())
 }
