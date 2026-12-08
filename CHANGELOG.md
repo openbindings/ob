@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- An input member left out by pull under OA31-023 now gets the same explanation when its parameter is reached through a local reference outside components.
+
 - When a stored security choice is unavailable and the operation lacks a credential, invoke and preflight report the missing context. Replacement hints name stored credential entries outside the challenge.
 
 - Invoke checks each binding it offers at selection or after a failed attempt. It lists bindings the kind cannot call separately with the reason.

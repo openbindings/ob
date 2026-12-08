@@ -47,7 +47,8 @@ pub(super) fn omissions<T>(
             }
         }
     }
-    if may_have_omitted(binding, pointers) != Some(true) {
+    // An undescribed operation can hold a reference that the puller resolves.
+    if may_have_omitted(binding, pointers) == Some(false) {
         return omitted;
     }
     let request = PullRequest::new(binding.document().clone(), binding.source_key());

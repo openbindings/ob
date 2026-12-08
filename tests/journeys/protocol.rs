@@ -1276,6 +1276,10 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
             "/items/{id}":{"parameters":[{"$ref":"#/components/parameters/ids"}],"get":read}
         }),
     );
+    let mut legacy = empty("legacy");
+    legacy["parameters"] = json!([{"$ref":"#/parameters/legacy"}]);
+    spec["paths"]["/legacy"] = json!({"get":legacy});
+    spec["parameters"]["legacy"] = json!({"in":"query","name":"legacy"});
     spec["components"]["parameters"]["ids"] = json!({
         "in":"cookie","name":"ids","schema":{"type":"array","items":{"type":"string"}}
     });
@@ -1293,6 +1297,7 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
             "cookie parameter",
             "OA31-072",
         ),
+        ("legacy", r#"{"legacy":"x"}"#, "query parameter", "OA31-023"),
     ] {
         let report = call(&j, op, &["--input", input, "-Fjson"], 3);
         let error: serde_json::Value =
