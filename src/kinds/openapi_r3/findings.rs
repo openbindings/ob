@@ -122,7 +122,11 @@ pub(super) fn explain(
                 })
                 .collect();
             if data.is_some_and(|data| omitted_operation_ref(report, data)) {
-                let mut hint = bundle_hint("a bundled copy of the description, which a publisher may offer, may include these operations; add it", location, |opts| hints.readd(opts));
+                let mut hint = bundle_hint(
+                    "a bundled copy of the description, which a publisher may offer, may include these operations; add it",
+                    location,
+                    |opts| hints.readd(opts),
+                );
                 hint.push_str(hints.readd_note());
                 explained.hints.push(hint);
             }
@@ -159,26 +163,50 @@ pub(super) fn explain(
 }
 
 fn omitted_operation_ref(report: &PullReport, data: JsonRef<'_>) -> bool {
-    let Some(document) = data.get("document") else { return false };
+    let Some(document) = data.get("document") else {
+        return false;
+    };
     let parsed = std::cell::LazyCell::new(|| embedded(data));
-    let base = data.get("location").and_then(|v| fluent_uri::Uri::parse(v.as_str()?).ok());
+    let base = data
+        .get("location")
+        .and_then(|v| fluent_uri::Uri::parse(v.as_str()?).ok());
     let other_file = |raw: &str| {
-        let Ok(reference) = fluent_uri::UriRef::parse(raw) else { return false };
+        let Ok(reference) = fluent_uri::UriRef::parse(raw) else {
+            return false;
+        };
         let file = reference.strip_fragment();
-        !file.as_str().is_empty() && base.as_ref().is_none_or(|base| {
-            file.resolve_against(base).is_ok_and(|target| target != *base)
-        })
+        !file.as_str().is_empty()
+            && base.as_ref().is_none_or(|base| {
+                file.resolve_against(base)
+                    .is_ok_and(|target| target != *base)
+            })
     };
     report.omitted().into_iter().flatten().any(|entry| {
-        let Some(details) = entry.details() else { return false };
-        let Some(target) = details.get("target").and_then(JsonRef::as_str) else { return false };
-        let Some((path, method)) = target.strip_prefix("/paths/").and_then(|s| s.split_once('/')) else { return false };
-        if path.is_empty() || !METHODS.contains(&method) { return false }
+        let Some(details) = entry.details() else {
+            return false;
+        };
+        let Some(target) = details.get("target").and_then(JsonRef::as_str) else {
+            return false;
+        };
+        let Some((path, method)) = target
+            .strip_prefix("/paths/")
+            .and_then(|s| s.split_once('/'))
+        else {
+            return false;
+        };
+        if path.is_empty() || !METHODS.contains(&method) {
+            return false;
+        }
         if document.as_str().is_some() {
-            parsed.as_ref().and_then(|doc| doc.root().pointer(target).ok()?.get("$ref"))
+            parsed
+                .as_ref()
+                .and_then(|doc| doc.root().pointer(target).ok()?.get("$ref"))
                 .is_some_and(|v| v.as_str().is_some_and(other_file))
         } else {
-            document.at(target).and_then(|op| op.get("$ref")?.as_str()).is_some_and(other_file)
+            document
+                .at(target)
+                .and_then(|op| op.get("$ref")?.as_str())
+                .is_some_and(other_file)
         }
     })
 }

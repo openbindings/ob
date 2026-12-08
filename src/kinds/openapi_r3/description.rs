@@ -1124,10 +1124,18 @@ fn relative_reference(raw: &str) -> bool {
 /// location, where relative servers still resolve. The location is shown
 /// as a hint repeats a URL.
 pub(super) fn bundle(location: Option<&str>, add: impl FnOnce(&str) -> String) -> String {
-    bundle_hint("bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file", location, add)
+    bundle_hint(
+        "bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file",
+        location,
+        add,
+    )
 }
 
-pub(super) fn bundle_hint(instruction: &str, location: Option<&str>, add: impl FnOnce(&str) -> String) -> String {
+pub(super) fn bundle_hint(
+    instruction: &str,
+    location: Option<&str>,
+    add: impl FnOnce(&str) -> String,
+) -> String {
     let (same, location) = match location {
         Some(location) => (
             " with the same location",
@@ -1136,7 +1144,5 @@ pub(super) fn bundle_hint(instruction: &str, location: Option<&str>, add: impl F
         None => ("", String::new()),
     };
     let command = add(&format!(" --from '<file>'{location} --replace --pull"));
-    format!(
-        "{instruction}{same}:\n    {command}"
-    )
+    format!("{instruction}{same}:\n    {command}")
 }

@@ -438,8 +438,14 @@ fn dispatch(
         return Err(Error::usage("the document to change must be a path or -").hint(syntax(id)));
     }
     let loaded = document::read(arg).map_err(|problem| {
-        if id == SourceAdd && !arg.is_empty() && problem.unread == Some((obi::Unread::NotFound, None)) {
-            problem.hint(format!("ob init {} starts one; then run this command again", hint_document(arg)))
+        if id == SourceAdd
+            && !arg.is_empty()
+            && problem.unread == Some((obi::Unread::NotFound, None))
+        {
+            problem.hint(format!(
+                "ob init {} starts one; then run this command again",
+                hint_document(arg)
+            ))
         } else {
             problem
         }

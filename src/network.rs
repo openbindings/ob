@@ -274,11 +274,18 @@ impl Failure {
         let step = match (&self.reason, self.status) {
             (Reason::Other(Unread::Unreachable), _) => {
                 let url = url::Url::parse(url).ok()?;
-                format!("check that the service at {}:{} is running", url.host_str()?, url.port_or_known_default()?)
+                format!(
+                    "check that the service at {}:{} is running",
+                    url.host_str()?,
+                    url.port_or_known_default()?
+                )
             }
-            (Reason::Other(Unread::HttpStatus), Some(429 | 500..=599)) => "the server reported an error; try again later".into(),
+            (Reason::Other(Unread::HttpStatus), Some(429 | 500..=599)) => {
+                "the server reported an error; try again later".into()
+            }
             (Reason::TimedOut, _) => "try again later".into(),
-            (Reason::Other(Unread::NotFound), _) | (Reason::Other(Unread::HttpStatus), Some(400..=499)) => "check the URL".into(),
+            (Reason::Other(Unread::NotFound), _)
+            | (Reason::Other(Unread::HttpStatus), Some(400..=499)) => "check the URL".into(),
             _ => return None,
         };
         Some(format!("{step}, or {FILE}"))
@@ -655,7 +662,8 @@ where
                 ..Failure::timed_out(purpose, &hops.place(), limit)
             })
         }
-    }.map_err(|mut failure| {
+    }
+    .map_err(|mut failure| {
         if matches!(purpose, Purpose::Description(_)) {
             failure.hint = failure.description_hint(&hops.borrow().last);
         }
@@ -703,11 +711,20 @@ where
             continue;
         }
         check_status(&hops.borrow(), purpose, status).map_err(|mut failure| {
-            if matches!(purpose, Purpose::Description(_)) && matches!(status, 429 | 500..=599)
-                && let Some(header) = response.headers.iter().find(|h| h.name.eq_ignore_ascii_case("retry-after"))
-                && let Some(value) = retry_after(&header.value, prior.iter().chain([&current]))
+            if matches!(purpose, Purpose::Description(_))
+                && matches!(status, 429 | 500..=599)
+                && let Some(header) = response
+                    .headers
+                    .iter()
+                    .find(|h| h.name.eq_ignore_ascii_case("retry-after"))
+                && let Some(value) = retry_after(
+                    &header.value,
+                    prior.iter().map(String::as_str).chain([current.as_str()]),
+                )
             {
-                failure.message.push_str(&format!(", Retry-After: {}", text::visible(&value.line())));
+                failure
+                    .message
+                    .push_str(&format!(", Retry-After: {}", text::visible(&value.line())));
             }
             failure.answered(status)
         })?;
@@ -826,18 +843,27 @@ fn follow(
 }
 
 /// Mask a description request's query and proxy credentials on every hop.
-fn retry_after<'a>(value: &[u8], urls: impl Iterator<Item = &'a String>) -> Option<crate::kinds::Shown> {
-    use crate::kinds::{credential_parts, mask_forms, Shown, FIELD_SHOWN};
+fn retry_after<'a>(
+    value: &[u8],
+    urls: impl Iterator<Item = &'a str>,
+) -> Option<crate::kinds::Shown> {
+    use crate::kinds::{FIELD_SHOWN, Shown, credential_parts, mask_forms};
     let mut values = Vec::new();
+    let mut credentials = Vec::new();
     for url in urls {
         query_values(url, &mut values);
         if let Ok(Route::Proxy(endpoint)) = proxy::route(url)
-            && let Some(auth) = endpoint.auth.and_then(|a| a.to_str().ok().map(str::to_owned))
+            && let Some(auth) = endpoint.auth.as_ref().and_then(|a| a.to_str().ok())
         {
-            values.extend(credential_parts(&auth).into_iter().map(|v| v.into_owned()));
+            credentials.extend(credential_parts(auth).into_iter().map(|v| v.into_owned()));
         }
     }
-    let forms: Vec<_> = values.iter().flat_map(|s| mask_forms(s)).collect();
+    let forms: Vec<_> = values
+        .iter()
+        .filter(|v| v.chars().count() >= crate::kinds::SHORTEST_MASKED)
+        .chain(&credentials)
+        .flat_map(|s| mask_forms(s))
+        .collect();
     Shown::of(value, &forms, FIELD_SHOWN)
 }
 
@@ -1480,14 +1506,30 @@ mod tests {
     #[test]
     fn description_recovery_uses_the_deadline_and_the_services_default_port() {
         let purpose = Purpose::Description(description_policy());
-        for (url, want) in [("http://test/d", "test:80"), ("https://[::1]/d", "[::1]:443")] {
+        for (url, want) in [
+            ("http://test/d", "test:80"),
+            ("https://[::1]/d", "[::1]:443"),
+        ] {
             let refused = Failure::other(purpose, Unread::Unreachable, String::new());
-            assert_eq!(refused.description_hint(url).unwrap(), format!("check that the service at {want} is running, or give a file with --from FILE --location URL"));
+            assert_eq!(
+                refused.description_hint(url).unwrap(),
+                format!(
+                    "check that the service at {want} is running, or give a file with --from FILE --location URL"
+                )
+            );
         }
-        let timeout = runtime().block_on(timed("https://test/slow", purpose, Duration::from_millis(5), |_, _| {
-            std::future::pending::<Result<HttpResponse<Stalled>, RequestError>>()
-        })).unwrap_err();
-        assert_eq!(obi::Problem::from(timeout).hints, ["try again later, or give a file with --from FILE --location URL"]);
+        let timeout = runtime()
+            .block_on(timed(
+                "https://test/slow",
+                purpose,
+                Duration::from_millis(5),
+                |_, _| std::future::pending::<Result<HttpResponse<Stalled>, RequestError>>(),
+            ))
+            .unwrap_err();
+        assert_eq!(
+            obi::Problem::from(timeout).hints,
+            ["try again later, or give a file with --from FILE --location URL"]
+        );
     }
 
     #[test]
