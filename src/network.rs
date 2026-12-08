@@ -8,8 +8,8 @@
 //!   with `cannot read <url>: it did not answer within 30 seconds` (exit 2)
 //!   instead of holding the command;
 //! - no credentials of ob's own, `User-Agent: ob/<version>`, the `Accept` of
-//!   what is read, if it has one, and identity encoding: a coded body is
-//!   refused;
+//!   what is read, if it has one, and gzip or identity for a source
+//!   description, identity for other reads;
 //! - ob follows redirects itself, at most the SDK's ten, each `Location`
 //!   resolved as an RFC 3986 reference, never from https to http and never to
 //!   a URL ob would not fetch;
@@ -59,6 +59,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod coding;
 pub(crate) mod proxy;
 use proxy::Route;
 
@@ -388,7 +389,11 @@ impl Client {
                     (Ipv4Addr::LOCALHOST, 0).into(),
                     (Ipv6Addr::LOCALHOST, 0).into(),
                 ],
-            );
+            )
+            .no_gzip()
+            .no_brotli()
+            .no_deflate()
+            .no_zstd();
         if let Route::Proxy(endpoint) = &route {
             builder = builder.proxy(endpoint.proxy()?);
         }
@@ -419,7 +424,10 @@ pub(crate) async fn document(
     if std::env::var_os("OB_SERVICE_FIXTURE_HTTP").is_some() {
         return read_document(url, limit, |url, _| fixture::request(url)).await;
     }
-    read_document(url, limit, |url, accept| request(client, url, accept)).await
+    read_document(url, limit, |url, accept| {
+        request(client, url, accept, false)
+    })
+    .await
 }
 
 /// Fetch one resource as given, within `limit`.
@@ -445,7 +453,12 @@ async fn retrieve(
         return timed(uri, purpose, limit, |url, _| fixture::request(url)).await;
     }
     timed(uri, purpose, limit, |url, accept| {
-        request(client, url, accept)
+        request(
+            client,
+            url,
+            accept,
+            matches!(purpose, Purpose::Description(_)),
+        )
     })
     .await
 }
@@ -657,9 +670,34 @@ where
             .find(|h| h.name.eq_ignore_ascii_case("content-length"))
             .and_then(|h| std::str::from_utf8(&h.value).ok()?.trim().parse().ok());
         let place = hops.borrow().place();
+        let decode_error = |message| {
+            unreadable(
+                &place,
+                purpose,
+                limit,
+                &RequestError::new(ErrorKind::Decode, message),
+            )
+            .answered(status)
+        };
+        let layers = if matches!(purpose, Purpose::Description(_)) {
+            coding::gzip_layers(
+                response
+                    .headers
+                    .iter()
+                    .filter(|h| h.name.eq_ignore_ascii_case("content-encoding"))
+                    .map(|h| h.value.as_slice()),
+            )
+            .ok_or_else(|| decode_error(coding::UNSUPPORTED))?
+        } else {
+            0
+        };
         let bytes = body(&place, purpose, limit, &mut response.body)
             .await
             .map_err(|f| f.answered(status))?;
+        let bytes = coding::decode(bytes, layers, purpose.limit())
+            .map_err(|_| decode_error(coding::INVALID_GZIP))?;
+        // Content-Length on a coded response measures the wire bytes.
+        let length = if layers == 0 { length } else { None };
         return Ok(Retrieval {
             fetched: Fetched {
                 uri: served.unwrap_or(current),
@@ -974,13 +1012,15 @@ async fn request(
     client: &Client,
     url: String,
     accept: Option<&'static str>,
+    gzip: bool,
 ) -> Result<HttpResponse<Body>, RequestError> {
     let (client, route) = client
         .for_url(&url)
         .map_err(|cause| RequestError::new(ErrorKind::Other, cause))?;
-    let mut request = client
-        .get(&url)
-        .header(reqwest::header::ACCEPT_ENCODING, "identity");
+    let mut request = client.get(&url).header(
+        reqwest::header::ACCEPT_ENCODING,
+        if gzip { coding::ACCEPT } else { "identity" },
+    );
     if let Some(accept) = accept {
         request = request.header(reqwest::header::ACCEPT, accept);
     }
@@ -990,23 +1030,17 @@ async fn request(
         }
         Route::Direct => transport(error),
     })?;
-    if response.status().is_success()
-        && response
-            .headers()
-            .get_all(reqwest::header::CONTENT_ENCODING)
-            .iter()
-            .any(|value| {
-                value.to_str().map_or(true, |codings| {
-                    codings.split(',').map(str::trim).any(|coding| {
-                        !coding.is_empty() && !coding.eq_ignore_ascii_case("identity")
-                    })
-                })
-            })
+    if !gzip
+        && response.status().is_success()
+        && coding::gzip_layers(
+            response
+                .headers()
+                .get_all(reqwest::header::CONTENT_ENCODING)
+                .iter()
+                .map(|v| v.as_bytes()),
+        ) != Some(0)
     {
-        return Err(RequestError::new(
-            ErrorKind::Decode,
-            "the response has a content encoding ob does not decode",
-        ));
+        return Err(RequestError::new(ErrorKind::Decode, coding::UNSUPPORTED));
     }
     let headers = response
         .headers()

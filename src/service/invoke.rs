@@ -1187,26 +1187,36 @@ fn binding_rows(registry: &Registry, bindings: &[Binding]) -> Vec<String> {
 }
 
 /// As with the move offer, name a document only when exactly one qualifies.
-async fn unique_record_elsewhere(
-    key: store::Key,
-    qualifies: fn(context::Freshness<'_>) -> bool,
-) -> Result<Option<store::Key>> {
+async fn unique_record_elsewhere(key: store::Key, moved_only: bool) -> Result<Option<store::Key>> {
     read_on_worker(move || {
         let mut documents = std::collections::HashMap::new();
         let found = store::Store::configured()?.elsewhere(&key)?;
-        let mut matches = found
-            .into_iter()
-            .filter(|record| qualifies(context::freshness(record, &mut documents)));
-        Ok(matches.next().filter(|_| matches.next().is_none()))
+        let mut current = Vec::new();
+        let mut moved = Vec::new();
+        for record in found {
+            match context::freshness(&record, &mut documents) {
+                context::Freshness::Current { .. } if !moved_only => current.push(record),
+                context::Freshness::Stale => moved.push(record),
+                _ => {}
+            }
+        }
+        let records = if current.is_empty() {
+            &mut moved
+        } else {
+            &mut current
+        };
+        Ok(if records.len() == 1 {
+            records.pop()
+        } else {
+            None
+        })
     })
     .await
 }
 
 async fn stored_for_other_document(key: Option<store::Key>) -> Option<String> {
     // The sending notice is advisory even when a record cannot be checked.
-    let record = unique_record_elsewhere(key?, |f| matches!(f, context::Freshness::Current { .. }))
-        .await
-        .ok()??;
+    let record = unique_record_elsewhere(key?, false).await.ok()??;
     Some(context::as_typed(&record.document).into_owned())
 }
 
@@ -1381,16 +1391,19 @@ impl Call<'_> {
         let extras: Vec<_> = problems
             .iter_mut()
             .filter_map(|problem| {
-                if problem.keyword != "additionalProperties" {
+                let pointer = problem.pointer.as_str()?;
+                let at = if let Some(name) = &problem.forbidden_member {
+                    format!("{pointer}/{}", challenge::token(name))
+                } else if matches!(
+                    problem.keyword.as_str(),
+                    "properties" | "additionalProperties"
+                ) && problem.code == "falseSchema"
+                {
+                    pointer.to_owned()
+                } else {
                     return None;
-                }
-                let name = problem.pointer.as_str()?.strip_prefix('/')?;
-                (!name.contains('/')).then(|| {
-                    (
-                        name.replace("~1", "/").replace("~0", "~"),
-                        &mut problem.message,
-                    )
-                })
+                };
+                Some((at, &mut problem.message))
             })
             .collect();
         if extras.is_empty() {
@@ -1532,10 +1545,7 @@ impl Call<'_> {
         let Some(key) = &self.lookup_key else {
             return Ok(None);
         };
-        let Some(from) =
-            unique_record_elsewhere(key.clone(), |f| matches!(f, context::Freshness::Stale))
-                .await?
-        else {
+        let Some(from) = unique_record_elsewhere(key.clone(), true).await? else {
             return Ok(None);
         };
         let source = text::visible(&key.source);
@@ -1976,14 +1986,27 @@ impl Call<'_> {
         err
     }
     fn unasked(&self, ch: &ContextChallenge, held: &Held) -> Unasked {
-        held.unasked(
+        let answer = held.unasked(
             ch,
             &self.binding,
             self.provider,
             self.candidates.get(),
             self.opts.context.is_some(),
             |note| self.warnings.warn(note),
-        )
+        );
+        if matches!(answer, Unasked::Lacking)
+            && let Some(place) = held
+                .values
+                .as_ref()
+                .and_then(|c| self.provider.unaccepted_choice(ch, c.value().value()))
+        {
+            return if self.opts.may_ask() {
+                Unasked::Choose(place)
+            } else {
+                Unasked::Changes(place.into())
+            };
+        }
+        answer
     }
     /// Say once when an answer ob gives without asking replaces a choice
     /// this attempt carried. The kind names the choice.
@@ -2059,7 +2082,7 @@ impl Call<'_> {
         if let Some(moved) = self.moved(held).await? {
             return Ok(moved);
         }
-        let given = match self.unasked(ch, held) {
+        let (given, choice) = match self.unasked(ch, held) {
             Unasked::Next(answer) => {
                 self.say_replaced(ch, context, &answer, rejected.is_some());
                 return held.answered(answer);
@@ -2069,14 +2092,16 @@ impl Call<'_> {
                 err.details.insert(0, changes(&place));
                 return Err(err);
             }
-            Unasked::Given => true,
-            Unasked::Lacking => false,
+            Unasked::Given => (true, None),
+            Unasked::Choose(place) => (false, Some(changes(place))),
+            Unasked::Lacking => (false, None),
         };
+        let refused = refused || given || choice.is_some();
         if !self.opts.may_ask() {
-            return Err(self.missing(ch, context, rejected, rejection, refused || given));
+            return Err(self.missing(ch, context, rejected, rejection, refused));
         }
         if self.asked.get() >= ASKS {
-            let mut err = self.missing(ch, context, rejected, rejection, refused || given);
+            let mut err = self.missing(ch, context, rejected, rejection, refused);
             err.details.push(format!(
                 "ob asked {ASKS} times in this call and asks no more"
             ));
@@ -2086,7 +2111,7 @@ impl Call<'_> {
         let _asking = self.deadline.hold();
         let from = prompt::speaker(self.provider);
         let b = text::visible(self.binding.key());
-        let need = if refused || given {
+        let need = if refused {
             "different context"
         } else {
             "more context"
@@ -2099,8 +2124,8 @@ impl Call<'_> {
             )?,
             None => writeln!(crate::output::stderr(), "{b} needs {need}")?,
         }
-        if let Some(rejected) = &rejected {
-            writeln!(crate::output::stderr(), "  {rejected}")?;
+        for detail in choice.iter().chain(&rejected) {
+            writeln!(crate::output::stderr(), "  {detail}")?;
         }
         for line in &explanation.details {
             writeln!(crate::output::stderr(), "  {}", text::visible(line))?;
@@ -2120,7 +2145,7 @@ impl Call<'_> {
             // No value was given: nothing is sent or stored, and the call
             // stops with the challenge and how to supply it.
             Err(unanswered) if unanswered.code == prompt::UNANSWERED => {
-                let mut err = self.missing(ch, context, rejected, rejection, refused || given);
+                let mut err = self.missing(ch, context, rejected, rejection, refused);
                 err.details.insert(0, unanswered.message);
                 return Err(err);
             }
@@ -2337,7 +2362,7 @@ impl kinds::CallHints for Advice<'_> {
             crate::sources::readd_note(keep),
         )
     }
-    fn keep_binding(&self) -> String {
+    fn keep_entry(&self, schema: Option<&str>) -> String {
         let doc = self.call.opts.doc;
         let doc = if doc == "-" || obi::is_url(doc) {
             "'<file>'".into()
@@ -2347,7 +2372,10 @@ impl kinds::CallHints for Advice<'_> {
         format!(
             "ob source pull {doc} {} {}",
             text::shell(self.call.binding.source_key()),
-            text::shell(&format!("--keep=bindings/{}", self.call.binding.key()))
+            text::shell(&schema.map_or_else(
+                || format!("--keep=bindings/{}", self.call.binding.key()),
+                |key| format!("--keep=schemas/{key}")
+            ))
         )
     }
     fn check_source(&self) -> String {
@@ -2375,6 +2403,8 @@ enum Unasked {
     Next(prompt::Answer),
     /// One answer, which an attempt was given already.
     Given,
+    /// Multiple choices at a terminal, and the held value selects none.
+    Choose(&'static str),
     /// No answer, or more than one.
     Lacking,
     /// One answer, which changes the value the caller gave at this member,
@@ -2767,6 +2797,20 @@ fn invalid_value(
             .call
             .explain_input_omissions(&mut outcome, &CancellationToken::new());
     }
+    let mut schemas = std::collections::BTreeSet::new();
+    if failure.direction() == Direction::Output
+        && let crate::values::Outcome::Fails { problems, .. } = &outcome
+    {
+        schemas.extend(
+            problems
+                .iter()
+                .filter(|p| !p.secondary)
+                .map(|p| p.output_schema.clone()),
+        );
+    }
+    if schemas.is_empty() {
+        schemas.insert(None);
+    }
     let mut details = input::details(outcome, &mut error.report);
     match failure.direction() {
         Direction::Input => error.details = listed_input(opts, op, details),
@@ -2786,7 +2830,10 @@ fn invalid_value(
                 details.push(message.into());
             }
             let why = advice.call.provider.explain(
-                kinds::CallEnd::WithheldOutput { keep_context },
+                kinds::CallEnd::WithheldOutput {
+                    keep_context,
+                    schemas: &schemas,
+                },
                 Some(advice),
             );
             error.report.diagnostic = why.diagnostic;

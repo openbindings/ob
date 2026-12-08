@@ -59,6 +59,27 @@ const BASE_URL: &str = r#"its base URL as the context member server.baseUrl, suc
 /// Where that context holds the base URL (OA31-126).
 const BASE_URL_AT: &str = "/server/baseUrl";
 
+/// OA31-131 declares each selectable server URL as a single-value enum.
+fn unaccepted_server(
+    challenge: &openbindings_context::ContextChallenge,
+    context: &JsonValue,
+) -> Option<&'static str> {
+    let held = context.at("/server/url")?.as_str()?;
+    let schema = challenge.schema();
+    let server = schema.value().at("/properties/server")?;
+    let alternatives = server.get("oneOf").and_then(JsonRef::elements);
+    let mut urls = alternatives
+        .into_iter()
+        .flatten()
+        .chain(std::iter::once(server))
+        .filter_map(|branch| branch.at("/properties/url/enum")?.elements())
+        .flatten()
+        .filter_map(JsonRef::as_str)
+        .peekable();
+    urls.peek()?;
+    (!urls.any(|url| url == held)).then_some("server.url")
+}
+
 /// The scheme names or server selection safe to show in a context listing.
 /// An unrecognized shape falls back to masking the whole choice.
 fn public_choice(name: &str, value: JsonRef<'_>) -> Option<JsonValue> {
@@ -265,6 +286,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                 explanation::explain(&explain, end, hints)
             }))
             .with_choices(&["security", "server"])
+            .with_unaccepted_choice(unaccepted_server)
             .with_choice_display(public_choice)
             .with_replaced(Rc::new(|source, was, now| {
                 reelected(source, was, now, false)

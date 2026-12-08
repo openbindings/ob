@@ -407,6 +407,26 @@ and is not kept.
 
 ### Fixed
 
+- OAuth metadata and token responses use the same byte, nesting and node limits as other JSON input.
+
+- Failed OpenID discovery names the metadata URL and HTTP status and returns to the token prompt.
+
+- Invoke and preflight explain an unaccepted server.url when an OpenAPI operation offers several servers. At a terminal the reason appears above the server choices.
+
+- The sending notice for an unsafe OpenAPI call names the old document path when a moved source entry has one stored record there.
+
+- When an OpenAPI output fails in a named schema, invoke identifies the schema to edit and keep.
+
+- Withheld output shows the masked, bounded value that failed a type or const check, as it does for enum.
+
+- OpenAPI kind validation identifies the unusable input member map slot and gives the adapter's remedy.
+
+- OpenAPI input refusals match member disclosures by their full input pointer, including members inside a parameter or form body.
+
+- Source replacement warns when a kept OpenAPI server matched the old description and the replacement no longer offers it. The warning shows the declared URL or template.
+
+- Source description reads accept gzip and x-gzip and bound compressed and decoded bodies to the same byte limit.
+
 - Source add lists missing OpenAPI files and locates the references to them other than Path Items. JSON includes every such pointer.
 
 - A location-only replacement compares absolute OpenAPI server URLs the same way with or without a description location.

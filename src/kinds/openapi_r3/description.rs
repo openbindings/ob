@@ -28,6 +28,8 @@ use text::quoted;
 type Result<T> = std::result::Result<T, Error>;
 pub(super) struct Reader;
 
+mod kept_server;
+
 impl DescriptionReader for Reader {
     fn recognise(&self, text: DescriptionText<'_>) -> Option<Recognised> {
         let kind = match text {
@@ -125,6 +127,14 @@ impl DescriptionReader for Reader {
                     })
                 })
             })
+    }
+
+    fn kept_context_check<'a>(
+        &self,
+        old: JsonRef<'a>,
+        new: JsonRef<'a>,
+    ) -> Option<crate::kinds::KeptContextCheck<'a>> {
+        Some(kept_server::check(old, new))
     }
 
     fn may_require_credentials(&self, data: JsonRef<'_>) -> bool {
@@ -897,8 +907,18 @@ fn offers_relative(description: &OpenApi) -> bool {
 /// Whether a server's URL, its variables at their defaults, names no scheme:
 /// a relative reference, resolved against the description's base.
 fn relative_server(server: &ServerDescription) -> bool {
-    let mut expanded = server.url.clone();
-    let variables = server.variables.as_ref().and_then(|v| v.members());
+    let expanded = default_server_url(server.url.clone(), server.variables.as_ref());
+    let scheme = expanded.split_once(':').map(|(scheme, _)| scheme);
+    !scheme.is_some_and(|scheme| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
+}
+
+fn default_server_url(mut expanded: String, variables: Option<&Value>) -> String {
+    let variables = variables.and_then(Value::members);
     for (name, variable) in variables.into_iter().flatten() {
         if let Some(default) = variable
             .get("default")
@@ -907,13 +927,7 @@ fn relative_server(server: &ServerDescription) -> bool {
             expanded = expanded.replace(&format!("{{{name}}}"), &default);
         }
     }
-    let scheme = expanded.split_once(':').map(|(scheme, _)| scheme);
-    !scheme.is_some_and(|scheme| {
-        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-    })
+    expanded
 }
 
 /// The warning for the resources the description refers to that it does not

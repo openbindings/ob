@@ -40,6 +40,7 @@ pub enum CallEnd<'a> {
     },
     WithheldOutput {
         keep_context: bool,
+        schemas: &'a BTreeSet<Option<String>>,
     },
     Challenge(&'a ContextChallenge),
     Preflight(&'a BindingRequest, &'a CancellationToken),
@@ -53,7 +54,7 @@ pub trait CallHints {
     fn destination(&self) -> Option<String>;
     fn supplied_destination(&self) -> Option<String>;
     fn compare_source(&self, options: &str, keep_context: bool) -> (String, &'static str);
-    fn keep_binding(&self) -> String;
+    fn keep_entry(&self, schema: Option<&str>) -> String;
     fn check_source(&self) -> String;
     fn add_source(&self) -> Option<String>;
     fn source_location(&self, member: &str) -> Option<String>;
@@ -78,6 +79,7 @@ type Narrowed = Rc<
 type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
 type BindingDiagnostic = fn(JsonRef<'_>) -> Option<serde_json::Map<String, serde_json::Value>>;
 type PublicChoice = fn(&str, JsonRef<'_>) -> Option<JsonValue>;
+type UnacceptedChoice = fn(&ContextChallenge, &JsonValue) -> Option<&'static str>;
 type ContextWarnings = fn(&JsonValue) -> Vec<String>;
 type InputOmissions = Rc<
     dyn Fn(&openbindings::Binding, &BTreeSet<&str>, &CancellationToken) -> BTreeMap<String, String>,
@@ -266,6 +268,7 @@ pub struct Provider {
     replaced: Option<Replaced>,
     narrowed: Option<Narrowed>,
     choices: &'static [&'static str],
+    unaccepted_choice: Option<UnacceptedChoice>,
     show_choice: Option<PublicChoice>,
     context_warnings: Option<ContextWarnings>,
     input_omissions: Option<InputOmissions>,
@@ -381,6 +384,7 @@ impl Provider {
             replaced: None,
             narrowed: None,
             choices: &[],
+            unaccepted_choice: None,
             show_choice: None,
             context_warnings: None,
             input_omissions: None,
@@ -815,6 +819,19 @@ impl Provider {
     }
     pub fn origin(&self) -> &str {
         &self.origin
+    }
+
+    pub(super) fn with_unaccepted_choice(mut self, check: UnacceptedChoice) -> Self {
+        self.unaccepted_choice = Some(check);
+        self
+    }
+
+    pub fn unaccepted_choice(
+        &self,
+        challenge: &ContextChallenge,
+        context: &JsonValue,
+    ) -> Option<&'static str> {
+        (self.unaccepted_choice?)(challenge, context)
     }
 
     pub(super) fn with_context_warnings(mut self, warnings: ContextWarnings) -> Self {

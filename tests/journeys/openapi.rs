@@ -51,7 +51,7 @@ pub fn call(j: &Journey, operation: &str, args: &[&str], code: i32) -> Report {
     j.run(&command, code)
 }
 pub fn description_request(path: &str) -> Wire {
-    Wire::new("GET", path, "*/*").field("accept-encoding", "identity")
+    Wire::new("GET", path, "*/*").field("accept-encoding", "gzip, identity")
 }
 pub fn json_reply(value: &Value) -> Reply {
     Reply::new(200, value.to_string()).field("Content-Type", JSON)

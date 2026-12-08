@@ -797,7 +797,7 @@ fn exchange_failures() {
         Wire::new("GET", "/read", JSON).field("accept-encoding", "identity"),
         Reply::new(200, "example")
             .field("Content-Type", JSON)
-            .field("Content-Encoding", "gzip"),
+            .field("Content-Encoding", "br"),
     );
     call(&j, "read", &[], 1).says(&["status 200", "openbindings.openapi.response"]);
     host.expect(
@@ -863,6 +863,19 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         &format!("ob source pull {DOC} kiln --keep=bindings/read.kiln"),
     ]);
     assert!(!report.err.contains("--keep-context"));
+    let original = j.obi();
+    let mut doc = original.clone();
+    doc["schemas"] = json!({"Reading":{"type":"object","properties":{"count":{"type":"integer"}}}});
+    doc["operations"]["read"]["output"] = json!({"$ref":"#/schemas/Reading"});
+    j.file(DOC, doc.to_string());
+    start.expect(
+        Wire::new("GET", "/read", JSON),
+        json_reply(&json!({"count":"bad"})),
+    );
+    let named = call(&j, "read", &[], 1);
+    named.says(&["at /count", "Edit schema Reading", "--keep=schemas/Reading"]);
+    assert!(!named.err.contains("--keep=bindings/"));
+    j.file(DOC, original.to_string());
     let offline = report
         .err
         .find("differs from its embedded description")
@@ -1312,5 +1325,120 @@ fn a_completed_connection_failure_does_not_count_as_a_sent_write() {
             .as_str()
             .is_some_and(|reason| matches!(reason, "connection-or-tls" | "tls-establishment"))
     );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for gzip responses"]
+fn gzip_descriptions_are_bounded() {
+    use std::io::Write;
+    let gzip = |body: &[u8]| {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(body).unwrap();
+        encoder.finish().unwrap()
+    };
+    let reply = |coding, bytes| {
+        Reply::new(200, bytes)
+            .field("Content-Encoding", coding)
+            .field("Content-Type", JSON)
+    };
+    let j = Journey::new("read bounded gzip descriptions", 1);
+    let host = &j.servers[0];
+    let spec = api(
+        "3.1.2",
+        &host.url,
+        json!({"/read":{"get":output("read",JSON,json!({"type":"object"}))}}),
+    );
+    let limit = openbindings::JsonLimits::default().max_bytes;
+    let mut large = spec.to_string().into_bytes();
+    large.resize(limit, b' ');
+    let mut compressed = gzip(&large);
+    for (path, coding, bytes) in [
+        ("/spec", "gzip", compressed.clone()),
+        ("/alias", "x-gzip", gzip(spec.to_string().as_bytes())),
+    ] {
+        host.expect(description_request(path), reply(coding, bytes));
+        j.run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "kiln",
+                "--from",
+                &format!("{}{path}", host.url),
+                "--dry-run",
+            ],
+            0,
+        );
+    }
+    compressed.pop();
+    large.push(b' ');
+    for (path, body, reason) in [
+        ("/bomb", gzip(&large), "over the 33,554,432 bytes"),
+        ("/truncated", compressed, "invalid gzip response body"),
+        ("/zero", Vec::new(), "empty"),
+    ] {
+        host.expect(description_request(path), reply("gzip", body));
+        j.run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "broken",
+                "--from",
+                &format!("{}{path}", host.url),
+            ],
+            2,
+        )
+        .says(&[reason]);
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "replays input validation against a pulled OpenAPI source"]
+fn input_refusals_use_the_disclosures_for_their_own_members() {
+    let j = Journey::new("explain nested query and form members", 1);
+    let object = json!({"type":"object","properties":{
+        "t/~":{"type":"array","items":{"type":"string"}},"keep":{"type":"integer"}
+    }});
+    let style = json!({"style":"deepObject","explode":true});
+    let mut op = empty("write");
+    op["parameters"] =
+        json!([{"in":"query","name":"v","style":"deepObject","explode":true,"schema":object}]);
+    op["requestBody"] = json!({"content":{"application/x-www-form-urlencoded":{
+        "schema":{"type":"object","properties":{"v":object,"omit":{"type":"string"}}},
+        "encoding":{"v":style,"omit":style}
+    }}});
+    add(
+        &j,
+        &api("3.1.2", &j.servers[0].url, json!({"/write":{"post":op}})),
+    );
+    let report = j
+        .run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0)
+        .json();
+    let notices = report["sources"][0]["report"]["existing"][0]["notices"]
+        .as_array()
+        .unwrap();
+    for (pointer, value) in [
+        ("/v/t~1~0", json!({"v":{"t/~":["a"]}})),
+        ("/payload/v/t~1~0", json!({"payload":{"v":{"t/~":["a"]}}})),
+        ("/payload/omit", json!({"payload":{"omit":"s"}})),
+    ] {
+        let refused = call(&j, "write", &["--input", &value.to_string(), "-Fjson"], 3);
+        let error: serde_json::Value =
+            serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+        let message = error["problems"][0]["message"].as_str().unwrap();
+        // Older adapters disclose the reason without identifying its input
+        // member. Attribute it only when the pull report supplies the pointer.
+        let notice = notices
+            .iter()
+            .find(|n| n["details"]["inputPointer"] == pointer);
+        match notice {
+            Some(notice) => assert_eq!(message, notice["message"].as_str().unwrap()),
+            None => assert!(!message.contains("OA31-059")),
+        }
+        assert_eq!(error["mayHaveTakenEffect"], false);
+    }
     j.finish();
 }

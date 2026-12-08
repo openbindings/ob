@@ -484,6 +484,44 @@ fn elect_servers() {
     let challenge = pre.json()["challenge"].to_string();
     assert!(challenge.find("Primary kiln").unwrap() < challenge.find("Backup kiln").unwrap());
     assert!(challenge.contains("variables") && challenge.contains("blue"));
+    j.file(
+        "unmatched.json",
+        json!({"server":{"url":"absent"}}).to_string(),
+    );
+    call(
+        &j,
+        "read",
+        &["--context", "@unmatched.json", "--preflight"],
+        3,
+    )
+    .says(&[
+        "needs different context",
+        "the context gives a server.url the binding does not accept",
+    ]);
+    j.run(&["context", "set", DOC, "kiln", "@unmatched.json"], 0);
+    let detail = "the context gives a server.url the binding does not accept, and ob does not choose another in its place";
+    for options in [&[][..], &["--preflight"][..]] {
+        call(&j, "read", options, 3).says(&["needs different context", detail]);
+    }
+    #[cfg(unix)]
+    for preflight in [true, false] {
+        let mut args = vec!["invoke", DOC, "read"];
+        if preflight {
+            args.push("--preflight");
+        } else {
+            second.expect(Wire::new("GET", "/read", "*/*"), Reply::new(204, ""));
+        }
+        let prompted = j.terminal(&args, &[("> ", "2"), ("[Y/n] ", "n")], 0);
+        let (_, menu) = prompted
+            .err
+            .split_once(detail)
+            .expect("reason before the menu");
+        assert!(
+            menu.contains(&format!("server: 1) {url}   2) {}", second.url)),
+            "{menu}"
+        );
+    }
+    j.run(&["context", "remove", DOC, "kiln"], 0);
     for (context, code, parts) in [
         (
             json!({"server":{"url":url,"variables":{"batch":"white"}}}),
@@ -493,7 +531,12 @@ fn elect_servers() {
         (
             json!({"server":{"url":format!("{}/absent",host.url)}}),
             3,
-            vec!["server", "bad.json", "--preflight"],
+            vec![
+                "needs different context",
+                "the context gives a server.url the binding does not accept",
+                "bad.json",
+                "--preflight",
+            ],
         ),
     ] {
         j.file("bad.json", context.to_string());
@@ -600,6 +643,13 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
             .err
             .contains("sending POST")
     );
+    std::fs::rename(j.path(DOC), j.path("moved.obi.json")).unwrap();
+    declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+    j.run(&["invoke", "moved.obi.json", "write", "--no-input"], 0)
+        .says(&[&format!(
+            "{notice} Context for this entry is stored for {DOC}."
+        )]);
+    std::fs::rename(j.path("moved.obi.json"), j.path(DOC)).unwrap();
     j.file("second.obi.json", j.obi().to_string());
     j.input(
         &["context", "set", "second.obi.json", "kiln", "-"],
@@ -1199,5 +1249,112 @@ fn www_authenticate_keeps_public_scheme_names_and_masks_credentials() {
             json!([format!(r#"{scheme} realm="<masked>""#)])
         );
     }
+    j.finish();
+}
+
+#[test]
+#[ignore = "replays source replacement with a private context store"]
+fn replacement_checks_kept_source_and_operation_servers() {
+    let j = Journey::new("replace a source with stored server choices", 1);
+    let host = &j.servers[0];
+    let mut spec = api("3.0.3", &host.url, json!({"/seal":{"post":empty("seal")}}));
+    add(&j, &spec);
+    let set = ["context", "set", DOC, "kiln"];
+    j.file(
+        "base.json",
+        json!({"server":{"baseUrl":host.url}}).to_string(),
+    );
+    j.run(&[&set[..], &["@base.json"]].concat(), 0);
+    j.file(
+        "choice.json",
+        json!({"server":{"url":host.url}}).to_string(),
+    );
+    j.run(
+        &[&set[..], &["--operation", "seal", "@choice.json"]].concat(),
+        0,
+    );
+    let next = format!("{}/v2", host.url);
+    spec["servers"] = json!([{"url":next}]);
+    j.file("next.json", spec.to_string());
+    let replace = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "next.json",
+        "--replace",
+        "--keep-context",
+    ];
+    let mut no_paths = spec.clone();
+    no_paths["paths"] = json!({});
+    j.file("next.json", no_paths.to_string());
+    let preview_args = [&replace[..], &["--dry-run", "-Fjson"]].concat();
+    let empty = j.run(&preview_args, 0).json();
+    let warnings = empty["keptContextWarnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0]["message"].as_str().unwrap().contains(&next));
+    let mut still_offered = spec.clone();
+    still_offered["servers"] = json!([{"url":next},{"url":host.url}]);
+    j.file("next.json", still_offered.to_string());
+    assert!(
+        j.run(&preview_args, 0)
+            .json()
+            .get("keptContextWarnings")
+            .is_none()
+    );
+    j.file("next.json", spec.to_string());
+    let preview = j.run(&preview_args, 0).json();
+    let warnings = preview["keptContextWarnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings[0]["message"].as_str().unwrap().contains(&next));
+    assert!(
+        warnings[1]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("--operation seal")
+    );
+    j.run(&replace, 0).says(&[
+        "kept server.baseUrl",
+        "kept server.url",
+        &host.url,
+        &next,
+        "ob context set",
+    ]);
+    j.finish();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a terminal and loopback OpenID discovery"]
+fn failed_discovery_offers_the_token_prompt() {
+    let mut j = Journey::new("enter a token after OpenID discovery fails", 1);
+    j.protect(&[TOKEN]);
+    let host = &j.servers[0];
+    let path = "/missing/.well-known/openid-configuration";
+    let metadata = format!("{}{path}", host.url);
+    let mut op = empty("read");
+    op["security"] = json!([{"oidc":[]}]);
+    let mut spec = api("3.0.3", &host.url, json!({"/read":{"get":op}}));
+    spec["components"] =
+        json!({"securitySchemes":{"oidc":{"type":"openIdConnect","openIdConnectUrl":metadata}}});
+    add(&j, &spec);
+    host.expect(Wire::new("GET", path, "*/*"), Reply::new(404, ""));
+    host.expect(
+        Wire::new("GET", "/read", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+        Reply::new(204, ""),
+    );
+    j.terminal(
+        &["invoke", DOC, "read"],
+        &[
+            ("for oidc? [y/N] ", "y"),
+            ("not echoed):", TOKEN),
+            ("[Y/n] ", "n"),
+        ],
+        0,
+    )
+    .says(&[&format!(
+        "OAuth server metadata at {metadata} answered HTTP 404"
+    )]);
     j.finish();
 }

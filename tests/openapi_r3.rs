@@ -2900,7 +2900,7 @@ fn from_reads_a_description_by_url_as_the_kinds_retrieve_one() {
             "/specs/final.yaml" => Reply::new(200, yaml.clone()),
             "/partial" => Reply::new(206, yaml.clone()),
             "/empty" => Reply::new(204, vec![]),
-            "/coded" => Reply::new(200, yaml.clone()).field("Content-Encoding", "gzip"),
+            "/coded" => Reply::new(200, yaml.clone()).field("Content-Encoding", "br"),
             "/private.json" => Reply::new(401, vec![]),
             _ => Reply::new(404, vec![]),
         }
@@ -2923,7 +2923,7 @@ fn from_reads_a_description_by_url_as_the_kinds_retrieve_one() {
         request.field("accept").is_none_or(|accept| accept == "*/*"),
         "{request:?}"
     );
-    assert_eq!(request.field("accept-encoding"), Some("identity"));
+    assert_eq!(request.field("accept-encoding"), Some("gzip, identity"));
     assert_eq!(request.field("authorization"), None);
     // A location resolves the relative server: no warning.
     assert!(

@@ -694,6 +694,17 @@ impl Store {
         kind: &str,
         data: Option<openbindings::JsonRef<'_>>,
     ) -> Result<Option<Context>> {
+        Ok(self
+            .get_record(path, source, kind, data)?
+            .map(|record| record.context))
+    }
+    pub fn get_record(
+        &self,
+        path: &str,
+        source: &str,
+        kind: &str,
+        data: Option<openbindings::JsonRef<'_>>,
+    ) -> Result<Option<Found>> {
         let document = document_name(path)?;
         let snapshot = {
             let Some(_lock) = self.lock(false)? else {
@@ -705,7 +716,7 @@ impl Store {
             return Ok(None);
         };
         let key = Key::at(document, source, kind, data);
-        Ok(key.found(&record, &at)?.map(|found| found.context))
+        key.found(&record, &at)
     }
     pub fn lookup(&self, key: &Key) -> Result<Lookup> {
         let Some(_lock) = self.lock(false)? else {

@@ -107,6 +107,11 @@ impl DescriptionError {
     }
 }
 
+/// Compare a stored context with the replacement. Targets are absent for
+/// the source context and present for a choice stored for an operation.
+pub type KeptContextCheck<'a> =
+    Box<dyn Fn(JsonRef<'_>, Option<&[JsonRef<'_>]>) -> Option<String> + 'a>;
+
 /// A family can share one reader across its editions. The caller reads the
 /// input once. The reader returns None for a document outside its family.
 pub trait DescriptionReader {
@@ -128,6 +133,15 @@ pub trait DescriptionReader {
     /// Return true when the reader cannot rule out a challenge.
     fn may_require_context(&self, _data: JsonRef<'_>) -> bool {
         true
+    }
+    /// A kept source context, or a choice for the operation whose bindings
+    /// supply these targets, that the replacement description no longer offers.
+    fn kept_context_check<'a>(
+        &self,
+        _old: JsonRef<'a>,
+        _new: JsonRef<'a>,
+    ) -> Option<KeptContextCheck<'a>> {
+        None
     }
     /// Whether a replacement could require credentials when preflight cannot judge.
     fn may_require_credentials(&self, _data: JsonRef<'_>) -> bool {
