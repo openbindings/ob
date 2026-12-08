@@ -11,6 +11,7 @@ use openbindings::{JsonRef, JsonValue, Pointer};
 use std::{
     cell::{Cell, RefCell},
     future::Future,
+    ops::Range,
     rc::Rc,
     time::Duration,
 };
@@ -121,7 +122,7 @@ struct Record {
     /// from ([Carried::context]). Never part of the [Exchange] ob reads.
     held: RefCell<Option<JsonValue>>,
     unconfigured_source: RefCell<Option<UnconfiguredSource>>,
-    credential_location: Cell<&'static str>,
+    credential_location: Cell<Option<&'static str>>,
     /// What the call's requests carried as credentials beyond what the
     /// context held, such as a header's whole value. Never part of the
     /// [Exchange] ob reads.
@@ -143,11 +144,9 @@ impl Record {
     /// Every credential the call held or its requests carried: each string
     /// the held context has at `held`, where the kind keeps credentials, or
     /// where a request's credential came from, and what the requests
-    /// carried whole; and each value they sent in a header, cookie or
-    /// query parameter ([Exchange::sent]).
+    /// carried whole.
     fn credentials(&self, held: Option<&str>) -> Vec<String> {
         let mut values = self.withheld.borrow().clone();
-        values.extend(self.sent.borrow().iter().cloned());
         if let Some(context) = self.held.borrow().as_ref() {
             let exchange = self.exchange.borrow();
             let carried = (exchange.hops.iter())
@@ -166,8 +165,100 @@ impl Record {
     fn mask_forms(&self, held: Option<&str>) -> Vec<String> {
         self.credentials(held)
             .iter()
+            .chain(self.sent.borrow().iter())
             .flat_map(|value| diagnosed::forms(value))
             .collect()
+    }
+}
+
+/// Credentials apply throughout a sentence. Other sent values apply only
+/// inside the original byte ranges supplied by the provider.
+#[derive(Default)]
+pub(super) struct MessageMask {
+    credentials: Vec<String>,
+    sent: Vec<String>,
+}
+
+impl MessageMask {
+    pub(super) fn for_call(credentials: Option<JsonRef<'_>>) -> Self {
+        let mut values = Vec::new();
+        let mut sent = Vec::new();
+        let _ = CURRENT.try_with(|record| {
+            values = record.credentials(record.credential_location.get());
+            sent = record
+                .sent
+                .borrow()
+                .iter()
+                .flat_map(|v| diagnosed::forms(v))
+                .collect();
+        });
+        // Preflight can have context before the transport has seen it.
+        strings(credentials, &mut values);
+        values.sort();
+        values.dedup();
+        Self {
+            credentials: values.iter().flat_map(|v| diagnosed::forms(v)).collect(),
+            sent,
+        }
+    }
+
+    pub(super) fn words(&self, text: &str) -> String {
+        if self.credentials.is_empty() {
+            return text.to_owned();
+        }
+        Shown::of(text.as_bytes(), &self.credentials, text.len())
+            .expect("UTF-8")
+            .text
+    }
+
+    /// No ranges means no span information: search all bytes. An empty
+    /// slice denotes fixed wording. Compare both classes on the original
+    /// bytes, so replacements cannot split a credential across two spans.
+    pub(super) fn show(&self, text: &str, values: Option<&[Range<usize>]>, limit: usize) -> Shown {
+        let mut ranges = values.unwrap_or_default().iter().peekable();
+        let mut shown = String::new();
+        let mut end = 0;
+        let mut covered = 0;
+        for (at, c) in text.char_indices().take_while(|(at, _)| *at < limit) {
+            while ranges.peek().is_some_and(|range| range.end <= at) {
+                ranges.next();
+            }
+            let tail = &text[at..];
+            let value = match values {
+                None => tail,
+                Some(_) => ranges
+                    .peek()
+                    .filter(|range| range.start <= at)
+                    .map_or("", |range| &text[at..range.end]),
+            };
+            let longest = |forms: &[String], haystack: &str| {
+                forms
+                    .iter()
+                    .filter(|form| haystack.starts_with(form.as_str()))
+                    .map(String::len)
+                    .max()
+                    .unwrap_or(0)
+            };
+            let bytes = longest(&self.credentials, tail).max(longest(&self.sent, value));
+            if bytes > 0 {
+                if at >= covered {
+                    shown.push_str(diagnosed::MASK);
+                }
+                covered = covered.max(at + bytes);
+                end = covered;
+            } else if at >= covered {
+                if at + c.len_utf8() > limit {
+                    break;
+                }
+                shown.push(c);
+                end = at + c.len_utf8();
+            }
+        }
+        Shown {
+            text: shown,
+            bytes: text.len(),
+            shown: end,
+        }
     }
 }
 
@@ -329,7 +420,8 @@ pub struct Response<'a> {
     /// The canonical origin of the request it answered.
     pub origin: &'a str,
     pub status: u16,
-    pub reason: Option<&'a str>,
+    /// The kind's reason, masked at its marked value spans.
+    pub reason: Option<Shown>,
     /// Its `Retry-After` field value, when it has one.
     pub retry_after: Option<&'a str>,
     /// Its content, when it has some the kind could give.
@@ -413,7 +505,7 @@ impl Exchange {
     pub fn hold(context: Option<JsonValue>, credential_location: &'static str) {
         let _ = CURRENT.try_with(|record| {
             *record.held.borrow_mut() = context;
-            record.credential_location.set(credential_location);
+            record.credential_location.set(Some(credential_location));
         });
     }
 
@@ -454,9 +546,7 @@ impl Exchange {
                 Diagnosed {
                     origin: response.origin.to_owned(),
                     status: response.status,
-                    reason: response
-                        .reason
-                        .and_then(|s| shown(s.as_bytes(), CONTENT_SHOWN)),
+                    reason: response.reason,
                     retry_after: (response.retry_after)
                         .and_then(|value| shown(value.as_bytes(), FIELD_SHOWN)),
                     content: response.content.map(|content| {
@@ -483,7 +573,7 @@ impl Exchange {
         hints: Option<&dyn super::CallHints>,
     ) -> super::Explanation {
         let mut explanation = super::Explanation {
-            note: self.redirected_content(),
+            notes: self.redirected_content().into_iter().collect(),
             service_answered: self.answered(),
             ..Default::default()
         };
@@ -502,7 +592,7 @@ impl Exchange {
             explanation.rejected = Some(super::Rejected {
                 said: self.status_line(format!(
                     "the server at {} rejected the credentials for {names}, answering {}",
-                    hop.origin,
+                    self.shown_origin(&hop.origin, &MessageMask::for_call(None)),
                     hop.status.expect("answered")
                 )),
                 held: hop
@@ -553,7 +643,9 @@ impl Exchange {
 
     pub(super) fn field_display_with_limit(bound: usize) -> impl Fn(&str) -> String {
         let forms = CURRENT
-            .try_with(|record| record.mask_forms(Some(record.credential_location.get())))
+            .try_with(|record| {
+                record.mask_forms(Some(record.credential_location.get().unwrap_or("")))
+            })
             .unwrap_or_default();
         move |field| {
             Shown::of(field.as_bytes(), &forms, bound)
@@ -576,11 +668,18 @@ impl Exchange {
         CURRENT.try_with(|record| record.may_ask).unwrap_or(true)
     }
 
-    pub fn redirected_from(origin: &str) -> Option<String> {
+    /// Origins for notices about the next request. Compare the actual origins
+    /// before masking either one for display.
+    pub fn request_origins(origin: &str) -> (Option<String>, String) {
+        let mask = MessageMask::for_call(None);
         CURRENT.with(|record| {
             let exchange = record.exchange.borrow();
-            let previous = exchange.hops.last()?;
-            (previous.origin != origin).then(|| previous.origin.clone())
+            let Some(last) = exchange.hops.last() else {
+                return (None, mask.words(origin));
+            };
+            let previous =
+                (last.origin != origin).then(|| exchange.shown_origin(&last.origin, &mask));
+            (previous, mask.show(origin, None, origin.len()).text)
         })
     }
 
@@ -665,10 +764,26 @@ impl Exchange {
         })
     }
 
+    /// Only the initial request supplies its own origin. A later hop can
+    /// echo a sent value even if a redirect led back to the initial origin.
+    pub(super) fn shown_origin(&self, origin: &str, mask: &MessageMask) -> String {
+        if matches!(self.hops.as_slice(), [first] if first.origin == origin) {
+            mask.words(origin)
+        } else {
+            mask.show(origin, None, origin.len()).text
+        }
+    }
+
     fn redirect_source(&self, final_origin: &str) -> Option<String> {
         let first = &self.hops.first()?.origin;
-        (first != final_origin)
-            .then(|| format!(" from {final_origin}, where a redirect from {first} led"))
+        (first != final_origin).then(|| {
+            let mask = MessageMask::for_call(None);
+            format!(
+                " from {}, where a redirect from {} led",
+                self.shown_origin(final_origin, &mask),
+                mask.words(first)
+            )
+        })
     }
 
     pub fn redirected_content(&self) -> Option<String> {
@@ -711,23 +826,33 @@ impl Exchange {
     /// follows its status.
     pub fn said(&self) -> Option<String> {
         let last = self.hops.last()?;
+        let mask = MessageMask::for_call(None);
+        let origin = self.shown_origin(&last.origin, &mask);
         let through = match &last.proxy {
-            Some(proxy) if last.unconnected() => format!(" through the proxy {proxy}"),
+            Some(proxy) if last.unconnected() => {
+                format!(" through the proxy {}", mask.words(proxy))
+            }
             _ => String::new(),
         };
         let with_failure = |said: String| match (last.bound, &last.failure) {
             (Some(bound), _) => format!("{said}: {}", bound.words(last.status.is_some())),
-            (None, Some(failure)) => format!("{said}: {failure}"),
+            (None, Some(failure)) => {
+                let spans = self
+                    .stop_reason
+                    .or_else(|| last.failure_reason())
+                    .map(|_| [].as_slice());
+                let failure = mask.show(failure, spans, CONTENT_SHOWN).line();
+                format!("{said}: {failure}")
+            }
             (None, None) => said,
         };
         Some(self.status_line(match last.status {
             _ if self.unsent().is_some() => {
-                with_failure(format!("nothing was sent to {}{through}", last.origin))
+                with_failure(format!("nothing was sent to {origin}{through}"))
             }
             Some(status) => {
                 let mut answer = format!(
-                    "{} answered with status {status}{}",
-                    last.origin,
+                    "{origin} answered with status {status}{}",
                     self.retry_after()
                 );
                 if let Some(reason) = self.diagnosed.as_ref().and_then(|d| d.reason.as_ref()) {
@@ -737,16 +862,14 @@ impl Exchange {
                 with_failure(answer)
             }
             None if !last.dispatched => with_failure(format!(
-                "stopped before sending the request to {}{through}",
-                last.origin
+                "stopped before sending the request to {origin}{through}"
             )),
             None => match last.bound {
                 Some(Bound::Request(limit)) => format!(
-                    "the request to {} got no response within {}, ob's limit on a request",
-                    last.origin,
+                    "the request to {origin} got no response within {}, ob's limit on a request",
                     span(limit)
                 ),
-                _ => with_failure(format!("the request to {} got no response", last.origin)),
+                _ => with_failure(format!("the request to {origin} got no response")),
             },
         }))
     }
@@ -816,7 +939,9 @@ mod tests {
             Exchange::record(hop(origin, Some(307), true));
             tokio::task::yield_now().await;
             assert_eq!(
-                Exchange::redirected_from("https://elsewhere.test").as_deref(),
+                Exchange::request_origins("https://elsewhere.test")
+                    .0
+                    .as_deref(),
                 Some(origin)
             );
             assert_eq!(

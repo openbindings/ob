@@ -901,8 +901,8 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         // (choice 77).
         "JSON carries every fact the text shows, though not words ob derives from members it \
          holds whole, such as a pull row's summary of a proposal. Each stdout report's warnings array \
-         holds every warning: line it printed, its message and, indented below it in \
-         text, its details.",
+         holds each warning's message and details in order. Text may group items under a shared \
+         sentence. JSON lists one detail per item in those groups.",
         "When a capped warning lists more than eleven like details, text shows the first ten \
          and how many more there are. JSON lists every detail.",
         "hint: lines, progress lines and questions are not facts of the result and stay text.",
@@ -944,6 +944,14 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         (
             "openapi",
             r#"write "body": "*" in the binding's input map. Pull keeps this authored map."#,
+        ),
+        (
+            "openapi",
+            "A 406 report shows the Accept and Accept-Encoding sent.",
+        ),
+        (
+            "openapi",
+            "For credential-origin, the diagnostic names the scheme and the origins.",
         ),
         (
             "documents",

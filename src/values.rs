@@ -1735,9 +1735,9 @@ mod tests {
         );
     }
 
-    /// When the evaluator's detail is incomplete, ob says so: an anyOf
-    /// whose alternatives it could not keep says it gave none, and a
-    /// problem reached through alternatives that another may be closer.
+    /// A wide anyOf keeps evidence for 99 alternatives. When the evaluator
+    /// reaches its limit, another alternative may be closer, and some later
+    /// items may have no alternative details left.
     #[test]
     fn incomplete_detail_of_alternatives_is_said() {
         let wide = (0..1000)
@@ -1748,7 +1748,7 @@ mod tests {
         assert_eq!(
             at_hand,
             [
-                "at /: anyOf: the value satisfies none of the alternatives; the evaluator gave no detail of its alternatives within its limits"
+                "at /: const: the string is not the value the schema requires; in anyOf/0 at /, the closest of 99 failing alternatives; the evaluator's detail is incomplete, so another alternative may be closer"
             ]
         );
         // 34 items and two alternatives each pass the evaluator's 100

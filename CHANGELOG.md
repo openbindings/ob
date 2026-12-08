@@ -16,6 +16,18 @@ and is not kept.
 
 ### Added
 
+- Invoke and preflight show the credential origins as an indented detail before the terminal context question and on the unmet challenge. When input ends at the question, the origins appear only before the question. Invoke also renders the redirected 401 and content negotiation facts as escaped details. Their JSON fields are in the kind diagnostic. An error carrying a delegate call omits the carrier's text-only facts along with its diagnostic.
+
+- OpenAPI calls and description reads name unremoved response codings and the codings ob removes. An HTTP 406 names the Accept and Accept-Encoding values the request sent. When a binding maps a redirected 406, text shows this note on its own line after the redirect.
+
+- A final 401 after a credentialed request redirects to another origin reports that the final request carried no credential.
+
+- A missing OpenAPI credential supplied for another origin names the scheme, its configured origins and the origin the request needs.
+
+- When a range-only multipart member needs a concrete media choice, source pull explains how to author the binding, check its proposed input and output, and apply it.
+
+- A malformed JSON response points to the service for correction and explains how the content label governs decoding.
+
 - Withheld output gives the embedded check, fresh comparison and edit-and-keep route as three commands under one hint.
 
 - When a source description cannot be parsed, source add suggests correcting the file or a local copy. An empty response points back to the URL.
@@ -26,7 +38,7 @@ and is not kept.
 
 - Source add takes a stored source's kind and data from `--from FILE#/sources/KEY`. Merge help and source-conflict hints give this command.
 
-- When terminal input ends at a question, ob names the options that supply its answer.
+- When terminal input ends at a question, ob names the options that supply its answer. At the body-resend question, ob offers terminal confirmation, refreshing the source, or setting the new base URL in context.
 
 - When a binding times out before emitting a value and no attempt could have made a change, invoke offers the other available bindings.
 
@@ -153,6 +165,18 @@ and is not kept.
   on its own line, with no POSIX loop.
 
 ### Changed
+
+- The built-in OpenAPI kinds use the adapter from openapi#59. An empty response with a content coding follows the ordinary empty-body rules, including when the binding maps a failure status. An unmapped failure reports an empty diagnostic excerpt of length zero.
+
+- Invoke masks sent parameter values inside the adapter’s marked values and throughout unstructured client diagnostics. The initial request origin, proxy, negotiation defaults and recognized client failure labels remain readable when a parameter matches them. Origins taken from redirects mask echoed values. A credential still masks a matching word anywhere in the explanation.
+
+- Source pull groups omitted targets by status, code and rule. When the sentences differ, each distinct explanation gets a place under the heading before repeated targets fill the text display limit. In those groups, text counts unlabelled items that share a sentence.
+
+- A corrupt gzip response names the invalid stream and its Content-Encoding without listing the supported codings. The kind diagnostic sets `invalidGzip` and reports the received coding.
+
+- OpenAPI calls advertise `gzip, identity` and decode gzip and x-gzip responses. The 32 MiB limit applies to the wire body and each decoded layer.
+
+- The built-in OpenAPI kinds use the panel 11 adapter, client and SDK (openapi#57 and #58, openapi-client#111 and #112, sdk#140). Pull can offer an operation with an optional parameter that declares neither schema nor content and explains why its input leaves the parameter out.
 
 - Freshly pulled OpenAPI operations take request content in `payload` (previously `body`). Pull writes `"body": "payload"` in the binding's input map. Pull keeps an existing `"body": "body"` map as authored, so callers of that saved operation still pass `body`.
 
@@ -427,6 +451,10 @@ and is not kept.
 
 ### Fixed
 
+- If terminal input ends at the redirect body resend question, invoke keeps the prompt error and its recovery hint.
+
+- When a connection closes before a reply, invoke reports `connection-closed` as the client cause and gives repeat advice for the operation’s method.
+
 - OAuth metadata and token responses use the same byte, nesting and node limits as other JSON input.
 
 - Failed OpenID discovery names the metadata URL and HTTP status and returns to the token prompt.
@@ -478,7 +506,7 @@ and is not kept.
 
 - `ob validate --kinds` reports an unusable OpenAPI response media selector at the binding's `responseMedia` member and gives the OA31-105 refusal.
 
-- A supplied OpenAPI multipart body that produces no parts now refuses the call with `cannotBeSent` before sending. The [3.0](https://github.com/openbindings/spec/blob/e53e557ef79cc05f545862cb5af36b3019800c2f/binding-specs/openapi-3.0/openbindings.openapi-3.0.md) and [3.2](https://github.com/openbindings/spec/blob/e53e557ef79cc05f545862cb5af36b3019800c2f/binding-specs/openapi-3.2/openbindings.openapi-3.2.md) kind texts both incorporate the [3.1 multipart rule](https://github.com/openbindings/spec/blob/88c24c666a2c7aa6aa0c963963f08d8146466044/binding-specs/openapi-3.1/openbindings.openapi-3.1.md).
+- A supplied OpenAPI multipart body that produces no parts now refuses the call with `cannotBeSent` before sending. The [3.0](https://github.com/openbindings/spec/blob/b1056b395365d6a663e65452f77f2e85ac6b6b7f/binding-specs/openapi-3.0/openbindings.openapi-3.0.md) and [3.2](https://github.com/openbindings/spec/blob/b1056b395365d6a663e65452f77f2e85ac6b6b7f/binding-specs/openapi-3.2/openbindings.openapi-3.2.md) kind texts both incorporate the [3.1 multipart rule](https://github.com/openbindings/spec/blob/b1056b395365d6a663e65452f77f2e85ac6b6b7f/binding-specs/openapi-3.1/openbindings.openapi-3.1.md).
 
 - OpenAPI pull names the Path Item and missing file when it cannot read a mounted reference, including a relative reference with no recorded location.
 

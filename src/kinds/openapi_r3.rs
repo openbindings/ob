@@ -3,9 +3,9 @@ mod description;
 mod explanation;
 mod findings;
 mod input;
+use crate::negotiation;
 mod response;
 pub(super) use response::ResponseFacts;
-pub use response::observe_openapi_response;
 pub use response::{repeat_hint, safe_method};
 mod validation;
 

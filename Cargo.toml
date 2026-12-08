@@ -15,13 +15,13 @@ path = "src/main.rs"
 [dependencies]
 clap = {version="4.6.7",features=["string"]}
 clap_complete = "4.6.11"
-openbindings = { git = "https://github.com/openbindings/sdk", rev = "10ac6642dae8390a62bd458943d8c266b430ae35" }
-openbindings-schema-comparison = { git = "https://github.com/openbindings/sdk", rev = "10ac6642dae8390a62bd458943d8c266b430ae35" }
-openbindings-json-schema-evaluator = { git = "https://github.com/openbindings/sdk", rev = "10ac6642dae8390a62bd458943d8c266b430ae35" }
-openbindings-http-discovery = { git = "https://github.com/openbindings/sdk", rev = "10ac6642dae8390a62bd458943d8c266b430ae35" }
-openbindings-kind-description = { git = "https://github.com/openbindings/sdk", rev = "10ac6642dae8390a62bd458943d8c266b430ae35" }
-openbindings-source-pull = { git = "https://github.com/openbindings/sdk", rev = "10ac6642dae8390a62bd458943d8c266b430ae35" }
-openbindings-invocation = { git = "https://github.com/openbindings/sdk", rev = "10ac6642dae8390a62bd458943d8c266b430ae35" }
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "82fac725ab25110966aeb276e9274f1b09fcb4f2" }
+openbindings-schema-comparison = { git = "https://github.com/openbindings/sdk", rev = "82fac725ab25110966aeb276e9274f1b09fcb4f2" }
+openbindings-json-schema-evaluator = { git = "https://github.com/openbindings/sdk", rev = "82fac725ab25110966aeb276e9274f1b09fcb4f2" }
+openbindings-http-discovery = { git = "https://github.com/openbindings/sdk", rev = "82fac725ab25110966aeb276e9274f1b09fcb4f2" }
+openbindings-kind-description = { git = "https://github.com/openbindings/sdk", rev = "82fac725ab25110966aeb276e9274f1b09fcb4f2" }
+openbindings-source-pull = { git = "https://github.com/openbindings/sdk", rev = "82fac725ab25110966aeb276e9274f1b09fcb4f2" }
+openbindings-invocation = { git = "https://github.com/openbindings/sdk", rev = "82fac725ab25110966aeb276e9274f1b09fcb4f2" }
 percent-encoding = "2.3.2"
 url = "2.5.9"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "form"] }
@@ -40,10 +40,10 @@ same-file = "1.0.6"
 similar = { version = "2.1.0", default-features = false, features = ["text"] }
 tempfile = "3.27.0"
 
-openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "10ac6642dae8390a62bd458943d8c266b430ae35" }
-openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "cf6e326f316429a6e416fd36de106f51f49386c4" }
-dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "add4b6be47580bfbf7bcc558795462af05345eb0" }
-dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "add4b6be47580bfbf7bcc558795462af05345eb0" }
+openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "82fac725ab25110966aeb276e9274f1b09fcb4f2" }
+openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "b2db17aaf92d941fe8911c52dba8008daad11ab3" }
+dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "3b6da262c8e3ff312814c124069c928f72db24df" }
+dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "3b6da262c8e3ff312814c124069c928f72db24df" }
 serde = { version = "1", features = ["derive"] }
 
 fluent-uri = "0.4.1"
@@ -54,7 +54,7 @@ shlex = "2.0.1"
 base64 = "0.22"
 getrandom = "0.4"
 
-openbindings-internal-json = { git = "https://github.com/openbindings/sdk", rev = "10ac6642dae8390a62bd458943d8c266b430ae35" }
+openbindings-internal-json = { git = "https://github.com/openbindings/sdk", rev = "82fac725ab25110966aeb276e9274f1b09fcb4f2" }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 rustix = { version = "1.1.6", features = ["termios", "fs", "process"] }

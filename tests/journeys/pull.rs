@@ -6,6 +6,99 @@ use super::{
 use serde_json::{Value, json};
 
 #[test]
+fn exclusions_share_a_heading_and_keep_each_operations_reason() {
+    for (count, distinct) in [(11, true), (177, false)] {
+        let j = Journey::new("group omitted operations by cause", 0);
+        let mut paths = json!({});
+        for index in 0..count {
+            let reference = if distinct {
+                format!("resources/{index}.yaml")
+            } else {
+                "same.yaml".into()
+            };
+            paths[format!("/op{index}")] =
+                json!({"get":{"operationId":format!("op{index}"),"$ref":reference}});
+        }
+        let report = add(&j, &api("3.0.4", "https://example.test", paths));
+        let heading = format!("excluded {count} items under OA30-009");
+        assert_eq!(report.err.matches(&heading).count(), 1, "{}", report.err);
+        if distinct {
+            for index in 0..count {
+                let line = report
+                    .err
+                    .lines()
+                    .find(|line| line.contains(&format!("operations/op{index}:")))
+                    .unwrap();
+                assert!(line.contains(&format!("resources/{index}.yaml")), "{line}");
+            }
+        } else {
+            assert_eq!(report.err.matches("same.yaml").count(), 1);
+            report.says(&["and 167 more"]);
+        }
+        j.finish();
+    }
+}
+
+#[test]
+fn a_rare_omission_sentence_is_visible_before_repeated_targets_fill_the_cap() {
+    let j = Journey::new("show both omission sentences", 0);
+    let mut paths = json!({});
+    for i in 0..25 {
+        let reference = if i == 24 {
+            "different.yaml"
+        } else {
+            "same.yaml"
+        };
+        paths[format!("/op{i:02}")] =
+            json!({"get":{"operationId":format!("op{i:02}"),"$ref":reference}});
+    }
+    let report = add(&j, &api("3.0.4", "https://example.test", paths));
+    for needle in [
+        "excluded 25 items under OA30-009",
+        "same.yaml",
+        "different.yaml",
+        "operations/op24",
+    ] {
+        assert_eq!(report.err.matches(needle).count(), 1, "{}", report.err);
+    }
+    report.says(&["and 16 more"]);
+    let check = j
+        .run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0)
+        .json();
+    let warning = check["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["message"].as_str().unwrap().contains("excluded 25 items"))
+        .unwrap();
+    let details = warning["details"].as_array().unwrap();
+    assert_eq!(details.len(), 25);
+    for (index, detail) in details.iter().enumerate() {
+        let detail = detail.as_str().unwrap();
+        assert!(
+            detail.starts_with(&format!("operations/op{index:02}: ")),
+            "{detail}"
+        );
+        assert!(
+            detail.contains(if index == 24 {
+                "different.yaml"
+            } else {
+                "same.yaml"
+            }),
+            "{detail}"
+        );
+    }
+    assert_eq!(
+        check["sources"][0]["report"]["omitted"]
+            .as_array()
+            .unwrap()
+            .len(),
+        25
+    );
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket to call the usable part of a description"]
 fn explain_exclusions() {
     let j = Journey::new("pull the usable part of a publisher's catalogue", 1);
@@ -320,6 +413,55 @@ fn exclude_nonobject_form() {
         omitted[0]["reasonCode"],
         "openbindings.openapi.form-body-non-object"
     );
+    j.finish();
+}
+
+#[test]
+fn author_a_binding_for_a_range_only_part_then_apply_its_proposal() {
+    let j = Journey::new("author a concrete multipart choice", 0);
+    let mut upload = output("upload", JSON, json!({"type":"integer"}));
+    let media = "multipart/form-data";
+    body(
+        &mut upload,
+        media,
+        json!({"type":"object","required":["image"],"properties":{"image":{"type":"string","contentMediaType":"image/*"}}}),
+    );
+    upload["requestBody"]["content"][media]["encoding"] =
+        json!({"image":{"contentType":"image/*"}});
+    let report = add(
+        &j,
+        &api(
+            "3.1.1",
+            "https://example.test",
+            json!({"/image":{"put":upload}}),
+        ),
+    );
+    report.says(&[
+        "No binding is written",
+        "a matching concrete partMedia",
+        &format!("ob source pull {DOC} kiln --check"),
+        "--apply='bindings/<key>'",
+    ]);
+    let mut doc = j.obi();
+    doc["operations"]["upload"] = json!({});
+    doc["bindings"]["upload.kiln"] = json!({"operation":"upload","source":"kiln","data":{"path":"/image","method":"put","partMedia":{"image":"image/png"}}});
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 1)
+        .says(&["bindings/upload.kiln", "gains an input", "gains an output"]);
+    j.run(
+        &[
+            "source",
+            "pull",
+            DOC,
+            "kiln",
+            "--apply=bindings/upload.kiln",
+        ],
+        0,
+    );
+    let applied = j.obi();
+    assert!(applied["operations"]["upload"]["input"].is_object());
+    assert!(applied["operations"]["upload"]["output"].is_object());
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
     j.finish();
 }
 

@@ -295,6 +295,40 @@ fn redirected_operations() {
         );
         let bearer = |r: Wire| r.field("authorization", format!("Bearer {TOKEN}"));
         let moved = |status, target: String| Reply::new(status, "").field("Location", target);
+        // The destination echoes a value from the first request into its host.
+        let shown = other.url.replace("127.0.0.1", "<masked>");
+        for (status, format) in [(401, ""), (401, "-Fjson"), (403, "-Fjson")] {
+            start.expect(
+                bearer(Wire::new("GET", "/items", "*/*")).field("x-label", "127.0.0.1"),
+                moved(302, format!("{}/private", other.url)),
+            );
+            other.expect(Wire::new("GET", "/private", "*/*"), Reply::new(status, ""));
+            let mut args = vec!["--input", r#"{"X-Label":"127.0.0.1"}"#];
+            if !format.is_empty() {
+                args.push(format);
+            }
+            let result = call(&j, "read", &args, 1);
+            assert!(!result.err.contains(&other.url), "{}", result.err);
+            let line = format!(
+                "no credential was sent to {shown}: none is sent after a redirect to another origin (OA31-115)"
+            );
+            if format.is_empty() {
+                result.says(&[
+                    &format!("{shown} answered with status 401"),
+                    &format!("\n  {line}\n"),
+                ]);
+            } else {
+                let error: serde_json::Value =
+                    serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+                assert_eq!(error["code"], "openbindings.openapi.status");
+                assert_eq!(error["diagnostic"]["origin"], shown);
+                assert_eq!(
+                    error["diagnostic"]["credentialSent"].as_bool(),
+                    (status == 401).then_some(false)
+                );
+                assert!(!error["details"].to_string().contains("no credential"));
+            }
+        }
         for status in [301, 302, 303, 307, 308] {
             // Check the grant at the source, a same-origin hop, another origin
             // and a return to the original origin in a single call.
@@ -320,6 +354,20 @@ fn redirected_operations() {
             if matches!(status, 307 | 308) {
                 #[cfg(unix)]
                 if status == 307 {
+                    let ended = j.terminal(
+                        &["invoke", DOC, "write", "--input", r#"{"payload":8}"#],
+                        &[(" [y/N] ", "<Ctrl-D>")],
+                        1,
+                    );
+                    ended.says(&[
+                        "terminal input ended",
+                        "was already sent",
+                        "hint: answer at a terminal to resend the body, refresh the source, or set server.baseUrl to the new base URL in context",
+                    ]);
+                    start.expect(
+                        bearer(Wire::new("POST", "/items", "*/*").body(JSON, "8")),
+                        moved(status, format!("{}/new", other.url)),
+                    );
                     let cancelled = j.terminal(
                         &[
                             "invoke",

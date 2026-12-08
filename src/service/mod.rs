@@ -109,6 +109,7 @@ struct ErrorFrame {
 /// Local facts for ob's stderr report, independent of the portable frame.
 #[derive(Default)]
 struct ReportFacts {
+    text_details: Vec<String>,
     code: Option<&'static str>,
     binding: Option<String>,
     source: Option<String>,
@@ -286,6 +287,12 @@ impl Error {
             let line = serde_json::to_string(&report)?;
             writeln!(err, "{}", text::displayed(&line).0)?;
         } else if !self.message.is_empty() {
+            details.extend(
+                self.report
+                    .text_details
+                    .iter()
+                    .map(|line| text::visible(line).into_owned()),
+            );
             let line = output::error_line(&self.message, &self.code);
             output::message(&mut err, "error", line, &details, &self.hints)?;
         }

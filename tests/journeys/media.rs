@@ -304,7 +304,20 @@ fn malformed_response() {
     let get = || Wire::new("GET", "/samples", JSON);
     let malformed = || Reply::new(200, "{").field("Content-Type", JSON);
     host.expect(get(), malformed());
-    call(&j, "samples", &[], 1).says(&["status 200", "not well-formed JSON"]);
+    call(&j, "samples", &[], 1).says(&[
+        "status 200",
+        "is not well-formed JSON: it fails at line ",
+        "hint: the service labelled this content as JSON, but it is not well-formed JSON. The service needs to correct it.",
+        "including responseMedia",
+    ]);
+    host.expect(
+        get(),
+        Reply::new(200, "signed in").field("Content-Type", JSON),
+    );
+    call(&j, "samples", &[], 1).says(&[
+        "the service labelled this content as JSON",
+        "No binding member",
+    ]);
     host.expect(get(), malformed());
     let failed = call(&j, "samples", &["-Fjson"], 1);
     let error: serde_json::Value =

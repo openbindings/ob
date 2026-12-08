@@ -123,6 +123,8 @@ pub struct Explanation {
     /// A complete description when the kind knows how the call ended.
     pub outcome: Option<String>,
     pub details: Vec<String>,
+    /// Detail lines for the text report. The kind supplies their machine form in `diagnostic`.
+    pub text_details: Vec<String>,
     pub hints: Vec<String>,
     /// How to read a fresh description for the withheld-output comparison.
     pub compare_source_options: Option<String>,
@@ -135,7 +137,8 @@ pub struct Explanation {
     pub rejected: Option<Rejected>,
     /// The kind asked for a replacement for a value the context supplied.
     pub context_refused: bool,
-    pub note: Option<String>,
+    /// Lines the kind reports alongside a result. Each is escaped for display.
+    pub notes: Vec<String>,
     /// A successful outcome worth reporting with the kind's facts.
     pub success_note: Option<serde_json::Map<String, serde_json::Value>>,
     /// Kind-specific facts. The provider labels these with its kind.

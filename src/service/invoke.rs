@@ -559,10 +559,10 @@ tokio::task_local! {
 
 /// The transport's question is part of the same terminal wait as a
 /// context challenge. Delegate queries outside invoke have no such clock.
-pub(crate) async fn confirm_call(question: &str) -> Result<bool> {
+pub(crate) async fn confirm_call(question: &str, eof_hint: &str) -> Result<bool> {
     let deadline = INVOKE_DEADLINE.try_with(Rc::clone).ok();
     let _hold = deadline.as_deref().map(Deadline::hold);
-    prompt::confirm(question, false, prompt::TERMINAL_HINT).await
+    prompt::confirm(question, false, eof_hint).await
 }
 
 /// A synchronous store operation inside invoke shares the call's clock.
@@ -857,8 +857,10 @@ async fn execute(
                     let mut stderr = crate::output::stderr();
                     call.warnings.print(&mut stderr)?;
                     writeln!(stderr, "{line}")?;
-                } else if let Some(line) = explanation.note {
-                    writeln!(crate::output::stderr(), "{}", text::visible(&line))?;
+                } else {
+                    for line in explanation.notes {
+                        writeln!(crate::output::stderr(), "{}", text::visible(&line))?;
+                    }
                 }
                 return Ok(0);
             }
@@ -883,6 +885,7 @@ async fn execute(
                             e.report.context_rejected = context.is_some();
                             e.report.challenge = Some(challenge.value().value().clone());
                             e.report.diagnostic = explanation.diagnostic;
+                            e.report.text_details.extend(explanation.text_details);
                             e.hints.extend(explanation.hints);
                             e.details.extend(
                                 explanation
@@ -1843,6 +1846,7 @@ impl Call<'_> {
                                     .map_err(|mut error| {
                                         if error.code == "CONTEXT_REQUIRED" {
                                             error.report.diagnostic = why.diagnostic;
+                                            error.report.text_details.extend(why.text_details);
                                             error.report.challenge =
                                                 Some(ch.value().value().clone());
                                         }
@@ -1882,6 +1886,7 @@ impl Call<'_> {
                     let mut err = self.unmet(ch, context.as_ref(), refused);
                     err.report.challenge = Some(ch.value().value().clone());
                     err.report.diagnostic = why.diagnostic;
+                    err.report.text_details = why.text_details;
                     err.details.splice(0..0, unchosen);
                     return Err(err);
                 }
@@ -2173,7 +2178,7 @@ impl Call<'_> {
         for detail in choice.iter().chain(&rejected) {
             writeln!(crate::output::stderr(), "  {detail}")?;
         }
-        for line in &explanation.details {
+        for line in explanation.details.iter().chain(&explanation.text_details) {
             writeln!(crate::output::stderr(), "  {}", text::visible(line))?;
         }
         // A delegate gets the answer itself, and once (ob delegate --help).
@@ -2669,6 +2674,7 @@ fn terminal(
         && carrier.is_none()
     {
         error.report.diagnostic.clone_from(&why.diagnostic);
+        error.report.text_details.clone_from(&why.text_details);
         error.hints.extend(why.hints.iter().cloned());
     }
     error.report.may_have_taken_effect = Some(may_have_taken_effect);
@@ -2919,8 +2925,9 @@ fn invalid_value(
             let why = advice.withheld_output(&schemas, keep_context);
             error.report.diagnostic = why.diagnostic;
             error.details = details;
+            error.report.text_details = why.text_details;
             error.details.extend(why.details);
-            error.details.extend(why.note);
+            error.details.extend(why.notes);
             error.hints = why.hints;
             if error.hints.is_empty() {
                 error.hints.push("if the service no longer matches its description, compare its current description with the one used for this binding".into());

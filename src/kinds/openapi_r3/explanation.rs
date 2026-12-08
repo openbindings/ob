@@ -1,10 +1,11 @@
 use super::{qualified, response::RedirectLocation};
+use crate::kinds::{CONNECT_FAILED, CONTENT_SHOWN, Hop, exchange::MessageMask};
 use crate::kinds::{CallEnd, CallHints, Content, Exchange, Explanation, Response};
 use openbindings_openapi::{
     Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, Transport, diagnostics::Code,
 };
 use serde_json::{Map, json};
-use std::error::Error;
+use std::{error::Error, ops::Range};
 
 pub(super) fn binding_diagnostic(
     data: openbindings::JsonRef<'_>,
@@ -23,7 +24,12 @@ pub(super) fn explain<T: Transport>(
     end: CallEnd<'_>,
     hints: Option<&dyn CallHints>,
 ) -> Explanation {
-    match end {
+    let mask = MessageMask::for_call(
+        hints
+            .and_then(CallHints::context)
+            .and_then(|ctx| ctx.get("credentials")),
+    );
+    let mut explained = match end {
         CallEnd::Invocation {
             error,
             control,
@@ -33,17 +39,34 @@ pub(super) fn explain<T: Transport>(
             let diagnostic = diagnostic
                 .as_deref()
                 .and_then(|d| d.downcast_ref::<OpenApiDiagnostic>());
+            let mut facts = Exchange::response_facts();
             let mut exchange = Exchange::current().unwrap_or_default();
-            if let Some(response) = diagnostic.and_then(OpenApiDiagnostic::response) {
+            if let Some(diagnostic) = diagnostic
+                && let Some(response) = diagnostic.response()
+            {
                 let proxy = exchange
                     .hops
                     .last()
                     .filter(|_| response.status() == 407)
                     .and_then(|hop| hop.proxy.clone());
+                let invalid_body = error
+                    .is_some_and(|e| e.code() == openbindings_openapi::CODE_RESPONSE)
+                    && facts
+                        .unremoved_coding
+                        .as_ref()
+                        .is_some_and(|coding| coding.invalid_gzip);
                 exchange.diagnosed = Exchange::masked_response(Response {
                     origin: response.origin(),
                     status: response.status(),
-                    reason: diagnostic.map(ToString::to_string).as_deref(),
+                    // The native decoder explains this case more precisely below.
+                    reason: (!invalid_body).then(|| {
+                        masked_reason(
+                            &diagnostic.to_string(),
+                            diagnostic.message_spans(),
+                            &mask,
+                            CONTENT_SHOWN,
+                        )
+                    }),
                     retry_after: response.retry_after(),
                     content: response.content(),
                     proxy,
@@ -53,31 +76,29 @@ pub(super) fn explain<T: Transport>(
             }
             let unmapped = error.is_some_and(|e| e.code() == "openbindings.openapi.status");
             let mut explanation = exchange.explanation(error, unmapped, hints);
-            if completed_without_output {
-                let facts = Exchange::response_facts();
-                if let Some(note) = facts.empty_note {
-                    let sentence = exchange.status_line(note.sentence);
-                    let mut fields = Map::from_iter([
-                        ("note".into(), sentence.clone().into()),
-                        ("status".into(), note.status.into()),
-                        ("statusDeclared".into(), note.declared.into()),
-                        ("mediaType".into(), facts.media_type.into()),
-                    ]);
-                    let headers = authentication_details(facts.authenticate, &mut fields);
-                    explanation.note = Some(
-                        std::iter::once(sentence)
-                            .chain(headers)
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    );
-                    explanation.success_note = Some(fields);
-                }
+            if completed_without_output && let Some(note) = facts.empty_note.take() {
+                let sentence = exchange.status_line(note.sentence);
+                let mut fields = Map::from_iter([
+                    ("note".into(), mask.words(&sentence).into()),
+                    ("status".into(), note.status.into()),
+                    ("statusDeclared".into(), note.declared.into()),
+                    ("mediaType".into(), facts.media_type.take().into()),
+                ]);
+                let headers =
+                    authentication_details(std::mem::take(&mut facts.authenticate), &mut fields);
+                explanation.notes = vec![
+                    std::iter::once(sentence)
+                        .chain(headers)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ];
+                explanation.success_note = Some(fields);
             }
             if error.is_some() {
                 transport_hint(&exchange, hints, &mut explanation);
             }
             if let Some(d) = diagnostic {
-                describe(d, &exchange, hints, &mut explanation);
+                describe(d, &exchange, hints, &mask, &mut explanation);
             } else if explanation.rejected.is_some() {
                 explanation.diagnostic = Some(exchange_fields(&exchange));
             }
@@ -93,7 +114,12 @@ pub(super) fn explain<T: Transport>(
                         "rejected"
                     }
                 } else {
-                    challenge_reason(&challenge, hints.and_then(CallHints::context))
+                    challenge_reason(
+                        &challenge,
+                        hints.and_then(CallHints::context),
+                        &mask,
+                        &mut explanation,
+                    )
                 };
                 set_challenge_reason(&mut explanation, reason);
             }
@@ -106,10 +132,12 @@ pub(super) fn explain<T: Transport>(
                         hop.credentials.iter().map(|c| c.scheme.as_str()).collect(),
                     );
                 }
-                explanation.details.extend(explanation.note.clone());
+                explanation.details.extend_from_slice(&explanation.notes);
             }
             explain_scope(&mut explanation, &exchange, error.is_none());
+            explain_negotiation(&mut explanation, &exchange, facts, error.is_none());
             if error.is_some() {
+                explain_redirected_401(&mut explanation, &exchange);
                 explain_authentication(&mut explanation, &exchange);
                 if explanation.request_rejected {
                     explanation.details.extend(exchange.content());
@@ -121,7 +149,7 @@ pub(super) fn explain<T: Transport>(
             let exchange = Exchange::current().unwrap_or_default();
             let mut explanation = Explanation {
                 details: exchange.said().into_iter().collect(),
-                note: exchange.redirected_content(),
+                notes: exchange.redirected_content().into_iter().collect(),
                 diagnostic: exchange.hops.last().map(|_| exchange_fields(&exchange)),
                 ..Default::default()
             };
@@ -136,10 +164,13 @@ pub(super) fn explain<T: Transport>(
         }
         CallEnd::Challenge(challenge) => {
             let mut explanation = Explanation::default();
-            set_challenge_reason(
+            let reason = challenge_reason(
+                challenge,
+                hints.and_then(CallHints::context),
+                &mask,
                 &mut explanation,
-                challenge_reason(challenge, hints.and_then(CallHints::context)),
             );
+            set_challenge_reason(&mut explanation, reason);
             explanation
         }
         CallEnd::Preflight(request, control) => {
@@ -149,12 +180,60 @@ pub(super) fn explain<T: Transport>(
                     &reason.into(),
                     &Exchange::default(),
                     hints,
+                    &mask,
                     &mut explanation,
                 );
             }
             explanation
         }
+    };
+    // The host's own sentences can also contain a credential.
+    for line in explained
+        .words
+        .iter_mut()
+        .chain(&mut explained.outcome)
+        .chain(&mut explained.notes)
+        .chain(&mut explained.text_details)
+        .chain(&mut explained.details)
+        .chain(&mut explained.hints)
+        .chain(explained.rejected.as_mut().map(|r| &mut r.said))
+    {
+        *line = mask.words(line);
     }
+    explained
+}
+
+fn masked_reason(
+    text: &str,
+    spans: Option<&[openbindings_openapi::MessageSpan]>,
+    mask: &MessageMask,
+    limit: usize,
+) -> crate::kinds::Shown {
+    use openbindings_openapi::MessageSpan;
+    let ranges = spans.and_then(|spans| {
+        let mut ranges = Vec::<Range<usize>>::new();
+        let mut at = 0;
+        for span in spans {
+            match *span {
+                MessageSpan::Fixed(words) if text.get(at..)?.starts_with(words) => {
+                    at += words.len()
+                }
+                MessageSpan::Value { start, end }
+                    if start == at && text.get(start..end).is_some() =>
+                {
+                    if let Some(previous) = ranges.last_mut().filter(|r| r.end == start) {
+                        previous.end = end;
+                    } else {
+                        ranges.push(start..end);
+                    }
+                    at = end;
+                }
+                _ => return None,
+            }
+        }
+        (at == text.len()).then_some(ranges)
+    });
+    mask.show(text, ranges.as_deref(), limit)
 }
 
 fn set_challenge_reason(explanation: &mut Explanation, reason: &'static str) {
@@ -170,6 +249,8 @@ fn set_challenge_reason(explanation: &mut Explanation, reason: &'static str) {
 fn challenge_reason(
     challenge: &openbindings_context::ContextChallenge,
     context: Option<&openbindings::JsonValue>,
+    mask: &MessageMask,
+    explanation: &mut Explanation,
 ) -> &'static str {
     use openbindings::JsonRef;
     use std::collections::BTreeSet;
@@ -239,31 +320,71 @@ fn challenge_reason(
         if missing.peek().is_none() {
             satisfied += 1;
         } else {
-            missing_schemes.extend(missing);
+            missing_schemes.extend(missing.map(|name| (origin, name)));
         }
     }
     if selected.is_some() && !offered {
         "security-not-offered"
     } else if satisfied > 1 {
         "security-choice"
-    } else if !missing_schemes.is_empty()
-        && credentials
-            .and_then(JsonRef::members)
-            .into_iter()
-            .flatten()
-            .any(|origin| {
-                origin.value.members().into_iter().flatten().any(|scheme| {
-                    scheme
-                        .name
-                        .as_str()
-                        .is_some_and(|name| missing_schemes.contains(name))
-                })
-            })
-    {
-        // A missing scheme was supplied, but outside the elected origin.
-        "credential-origin"
     } else {
-        "missing"
+        let mut lines = Vec::new();
+        let mut origins = Vec::new();
+        for (needed, scheme) in missing_schemes {
+            let given: BTreeSet<_> = credentials
+                .and_then(JsonRef::members)
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry.value.get(scheme).is_some())
+                .filter_map(|entry| entry.name.as_str())
+                .filter(|key| {
+                    *key != needed
+                        && url::Url::parse(key).is_ok_and(|u| {
+                            u.origin().is_tuple() && u.origin().ascii_serialization() == *key
+                        })
+                })
+                .map(|key| mask.words(key))
+                .collect();
+            if !given.is_empty() {
+                let needed = mask.words(needed);
+                let scheme = mask.words(scheme);
+                lines.push(format!(
+                    "credentials for {scheme} are given for {}. This request needs {needed}",
+                    given.iter().cloned().collect::<Vec<_>>().join(", ")
+                ));
+                origins.push(json!({"scheme":scheme, "givenFor":given, "neededFor":needed}));
+            }
+        }
+        if lines.is_empty() {
+            return "missing";
+        }
+        explanation.text_details.push(format!(
+            "{}, and credentials apply to one origin",
+            lines.join(". ")
+        ));
+        explanation
+            .diagnostic
+            .get_or_insert_with(Map::new)
+            .insert("credentialOrigins".into(), origins.into());
+        "credential-origin"
+    }
+}
+
+impl Hop {
+    /// The companion's fixed failure labels. Other host details can contain echoed values.
+    pub(in crate::kinds) fn failure_reason(&self) -> Option<&'static str> {
+        match self.failure.as_deref() {
+            Some("request dispatch failed") => Some("request-dispatch-failed"),
+            Some("connection closed before a response was received") => Some("connection-closed"),
+            Some("DNS resolution failed") => Some("dns-resolution"),
+            Some("connection refused") => Some("connection-refused"),
+            Some("TLS establishment failed") => Some("tls-establishment"),
+            Some(CONNECT_FAILED) => Some("connection-or-tls"),
+            Some("request deadline exceeded") => Some("request-deadline"),
+            Some("response body deadline exceeded") => Some("response-body-deadline"),
+            Some("response body delivery failed") => Some("response-body-delivery"),
+            _ => None,
+        }
     }
 }
 
@@ -273,10 +394,12 @@ fn transport_hint(
     explanation: &mut Explanation,
 ) {
     let hint = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
-        Some("request dispatch failed") => Some(format!(
-            "no usable response arrived. {}",
-            Exchange::response_facts().repeat_hint
-        )),
+        Some("request dispatch failed" | "connection closed before a response was received") => {
+            Some(format!(
+                "no usable response arrived. {}",
+                Exchange::response_facts().repeat_hint
+            ))
+        }
         Some("response body delivery failed") => Some(format!(
             "the status arrived and reading the content failed. {}",
             Exchange::response_facts().repeat_hint
@@ -289,6 +412,9 @@ fn transport_hint(
         _ => None,
     };
     explanation.hints.extend(hint);
+    explanation
+        .hints
+        .extend(Exchange::response_facts().prompt_hints);
 }
 
 fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) {
@@ -323,6 +449,63 @@ fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) 
     }
     if explanation.rejected.is_none() {
         explanation.details.splice(0..0, exchange.said());
+    }
+}
+
+fn explain_negotiation(
+    explanation: &mut Explanation,
+    exchange: &Exchange,
+    facts: super::ResponseFacts,
+    success: bool,
+) {
+    if let Some((accept, encoding)) = facts.sent_accept {
+        let line = super::negotiation::sent_accept(Some(&accept), Some(&encoding));
+        let fields = if success {
+            // A binding can map a 406 through its failure member.
+            explanation.notes.push(line);
+            &mut explanation.success_note
+        } else {
+            explanation.text_details.push(line);
+            &mut explanation.diagnostic
+        }
+        .get_or_insert_with(|| exchange_fields(exchange));
+        fields.insert("sentAccept".into(), accept.into());
+        fields.insert("sentAcceptEncoding".into(), encoding.into());
+    }
+    if !success && let Some(encoding) = facts.unremoved_coding {
+        let fields = explanation
+            .diagnostic
+            .get_or_insert_with(|| exchange_fields(exchange));
+        let line = if encoding.invalid_gzip {
+            fields.insert("invalidGzip".into(), true.into());
+            format!(
+                "invalid gzip response body. response Content-Encoding: {}",
+                encoding.field
+            )
+        } else {
+            super::negotiation::unremoved(&encoding.field)
+        };
+        explanation.text_details.push(line);
+        fields.insert("contentEncoding".into(), encoding.field.into());
+    }
+}
+
+fn explain_redirected_401(explanation: &mut Explanation, exchange: &Exchange) {
+    let Some((last, earlier)) = exchange.hops.split_last() else {
+        return;
+    };
+    if last.status == Some(401)
+        && last.credentials.is_empty()
+        && earlier
+            .iter()
+            .any(|hop| hop.dispatched && !hop.credentials.is_empty() && hop.origin != last.origin)
+    {
+        let origin = exchange.shown_origin(&last.origin, &MessageMask::for_call(None));
+        explanation.text_details.push(format!("no credential was sent to {origin}: none is sent after a redirect to another origin (OA31-115)"));
+        explanation
+            .diagnostic
+            .get_or_insert_with(|| exchange_fields(exchange))
+            .insert("credentialSent".into(), false.into());
     }
 }
 
@@ -363,10 +546,10 @@ fn explain_scope(explanation: &mut Explanation, exchange: &Exchange, success: bo
         line.push_str(&format!(" (declared scopes: {})", names.join(", ")));
     }
     if success {
-        explanation.note = Some(match explanation.note.take() {
-            Some(note) => format!("{line} ({note})"),
-            None => line,
-        });
+        match explanation.notes.first_mut() {
+            Some(note) => *note = format!("{line} ({note})"),
+            None => explanation.notes.push(line),
+        }
     } else {
         explanation.details.push(line);
         let fields = explanation
@@ -379,19 +562,23 @@ fn explain_scope(explanation: &mut Explanation, exchange: &Exchange, success: bo
 
 fn exchange_fields(exchange: &Exchange) -> Map<String, serde_json::Value> {
     let mut fields = Map::new();
+    let mask = MessageMask::for_call(None);
     if let Some(hop) = exchange.hops.last() {
         if let Some(status) = hop.status {
             fields.insert("status".into(), status.into());
         }
-        fields.insert("origin".into(), hop.origin.clone().into());
+        fields.insert(
+            "origin".into(),
+            exchange.shown_origin(&hop.origin, &mask).into(),
+        );
         if let Some(request) = &exchange.request {
             fields.insert("request".into(), request.full.clone().into());
         }
         if let Some(proxy) = &hop.proxy {
-            fields.insert("proxy".into(), proxy.clone().into());
+            fields.insert("proxy".into(), mask.words(proxy).into());
         }
         if let Some(first) = exchange.hops.first().filter(|h| h.origin != hop.origin) {
-            fields.insert("redirectedFrom".into(), first.origin.clone().into());
+            fields.insert("redirectedFrom".into(), mask.words(&first.origin).into());
         }
         if let Some(bound) = hop.bound {
             if let crate::kinds::Bound::Request(deadline) = bound {
@@ -408,10 +595,12 @@ fn describe(
     diagnostic: &OpenApiDiagnostic,
     exchange: &Exchange,
     hints: Option<&dyn CallHints>,
+    mask: &MessageMask,
     explanation: &mut Explanation,
 ) {
     let mut fields = exchange_fields(exchange);
-    let message = diagnostic.to_string();
+    let raw_message = diagnostic.to_string();
+    let message = masked_reason(&raw_message, diagnostic.message_spans(), mask, usize::MAX).text;
     let mut words = message.clone();
     if let Some(refusal) = diagnostic.refusal() {
         let code = refusal.code();
@@ -478,37 +667,45 @@ fn describe(
         let code = format!("{:?}", cause.code());
         // The adapter words the client's code and structured reason for a
         // person, without raw host data.
-        let cause = diagnostic
-            .client_message()
-            .unwrap_or_else(|| cause.to_string());
+        let (raw_cause, cause) = match diagnostic.client_message() {
+            Some(raw) => {
+                let shown = mask.words(&raw);
+                (raw, shown)
+            }
+            None => {
+                let raw = cause.to_string();
+                let shown = mask.show(&raw, None, usize::MAX).text;
+                (raw, shown)
+            }
+        };
         let mut client = json!({"code": code, "message": cause});
         // The native client supplies these fixed categories beside its error.
         // Other host detail can contain arbitrary text.
-        let reason = match exchange.hops.last().and_then(|hop| hop.failure.as_deref()) {
-            Some("request dispatch failed") => Some("request-dispatch-failed"),
-            Some("DNS resolution failed") => Some("dns-resolution"),
-            Some("connection refused") => Some("connection-refused"),
-            Some("TLS establishment failed") => Some("tls-establishment"),
-            Some(crate::kinds::CONNECT_FAILED) => Some("connection-or-tls"),
-            Some("request deadline exceeded") => Some("request-deadline"),
-            Some("response body deadline exceeded") => Some("response-body-deadline"),
-            Some("response body delivery failed") => Some("response-body-delivery"),
-            _ => exchange.stop_reason,
-        };
+        let reason = exchange
+            .hops
+            .last()
+            .and_then(Hop::failure_reason)
+            .or(exchange.stop_reason);
         if let Some(reason) = reason {
             client["reason"] = reason.into();
         }
         fields.insert("clientCause".into(), client);
-        if !message.contains(&cause) {
+        if !raw_message.contains(&raw_cause) {
             explanation.details.push(format!("client cause: {cause}"));
         }
     }
     if let Some(response) = diagnostic.response() {
         if let Some(reason) = diagnostic.response_reason() {
             fields.insert("reason".into(), qualified(reason.code()).into());
+            if reason == openbindings_openapi::ResponseReason::MalformedJson {
+                explanation.hints.push("the service labelled this content as JSON, but it is not well-formed JSON. The service needs to correct it. No binding member, including responseMedia, changes how labelled content is read".into());
+            }
         }
         fields.insert("status".into(), response.status().into());
-        fields.insert("origin".into(), response.origin().into());
+        fields.insert(
+            "origin".into(),
+            exchange.shown_origin(response.origin(), mask).into(),
+        );
         let facts = Exchange::response_facts();
         match (
             client_cause.map(Diagnostic::code),
@@ -529,7 +726,8 @@ fn describe(
             _ => {}
         }
         if let Some(origin) = response.redirect_origin() {
-            fields.insert("redirectOrigin".into(), origin.into());
+            let origin = Exchange::field_display_with_limit(usize::MAX)(origin);
+            fields.insert("redirectOrigin".into(), origin.clone().into());
             explanation
                 .details
                 .push(format!("redirect destination: {origin}"));
@@ -573,8 +771,65 @@ pub fn embedding_hint(location: &str, add: impl FnOnce(&str) -> String) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kinds::{Bound, Hop};
+    use crate::kinds::Bound;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn adjacent_value_spans_can_echo_one_sent_value() {
+        use openbindings_openapi::MessageSpan::{Fixed, Value};
+        Exchange::observe(false, async {
+            Exchange::sent(["/payload/name".to_owned()]);
+            let spans = [
+                Fixed("/payload/name "),
+                Value { start: 14, end: 22 },
+                Value { start: 22, end: 27 },
+            ];
+            let shown = masked_reason(
+                "/payload/name /payload/name",
+                Some(&spans),
+                &MessageMask::for_call(None),
+                usize::MAX,
+            );
+            assert_eq!(shown.text, "/payload/name <masked>");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn route_origins_and_unrecognized_host_details_have_different_masking_rules() {
+        Exchange::observe(false, async {
+            let mut first = Hop {
+                origin: "https://first.example.test".into(),
+                status: Some(302),
+                dispatched: true,
+                failure: None,
+                bound: None,
+                credentials: vec![],
+                proxy: None,
+            };
+            let last = Hop {
+                origin: "https://next.example.test".into(),
+                proxy: Some("proxy.example.test:8080".into()),
+                status: None,
+                dispatched: false,
+                failure: Some("connection refused".into()),
+                ..first.clone()
+            };
+            let exchange = Exchange { hops: vec![first.clone(), last], ..Default::default() };
+            Exchange::sent(["example.test".into(), "connection".into()]);
+            Exchange::withhold(["first".into()]);
+            let fields = exchange_fields(&exchange);
+            assert_eq!(fields["redirectedFrom"], "https://<masked>.example.test");
+            assert_eq!(fields["proxy"], "proxy.example.test:8080");
+            assert_eq!(fields["origin"], "https://next.<masked>");
+            assert!(exchange.said().unwrap().contains("through the proxy proxy.example.test:8080: connection refused"));
+            assert_eq!(exchange.redirected_content().unwrap(), "content from https://next.<masked>, where a redirect from https://<masked>.example.test led");
+            first.failure = Some("connection refused at example.test".into());
+            let exchange = Exchange { hops: vec![first], ..Default::default() };
+            assert!(exchange.said().unwrap().ends_with("<masked> refused at <masked>"));
+        })
+        .await;
+    }
 
     #[test]
     fn only_a_request_deadline_sets_the_host_deadline_fields() {

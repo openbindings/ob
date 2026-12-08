@@ -13,8 +13,17 @@ pub(in crate::kinds) struct ResponseFacts {
     pub(super) media_type: Option<String>,
     pub(super) unauthorized: Option<Unauthorized>,
     pub(super) authenticate: Vec<String>,
+    pub(super) sent_accept: Option<(String, String)>,
+    pub(super) unremoved_coding: Option<UnremovedCoding>,
+    pub(super) prompt_hints: Vec<String>,
     pub(super) repeat_hint: &'static str,
     pub(super) redirect_location: Option<RedirectLocation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct UnremovedCoding {
+    pub field: String,
+    pub invalid_gzip: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,31 +45,116 @@ pub(super) struct Unauthorized {
     pub(super) invalid_token: bool,
 }
 
-pub fn observe_openapi_response(request: &PreparedRequest, outcome: &Outcome) {
-    let mut types = outcome
-        .headers()
-        .into_iter()
-        .flatten()
-        .filter(|h| h.name().eq_ignore_ascii_case("content-type"));
-    let media_type = types
-        .next()
-        .filter(|_| types.next().is_none())
-        .and_then(|h| std::str::from_utf8(h.value()).ok())
-        .map(|media| Exchange::field_display()(media));
-    let shown = Exchange::field_display_with_limit(CONTENT_SHOWN);
-    Exchange::set_response(ResponseFacts {
-        authenticate: authenticate(outcome)
-            .map(|value| shown(&String::from_utf8_lossy(value)))
-            .collect(),
-        repeat_hint: repeat_hint(request),
-        redirect_location: redirect_location(request, outcome),
-        media_type,
-        empty_note: empty_note(request, outcome),
-        insufficient_scope: (outcome.status() == Some(403)
-            && bearer_error(authenticate(outcome), b"insufficient_scope"))
-        .then(|| declared_scopes(request)),
-        unauthorized: unauthorized(outcome),
-    });
+impl Exchange {
+    /// The native companion's defaults are known, as is any failed resend prompt.
+    pub fn observe_native_openapi_response(
+        request: &PreparedRequest,
+        outcome: &Outcome,
+        prompt_hints: Vec<String>,
+    ) {
+        let mut types = outcome
+            .headers()
+            .into_iter()
+            .flatten()
+            .filter(|h| h.name().eq_ignore_ascii_case("content-type"));
+        let media_type = types
+            .next()
+            .filter(|_| types.next().is_none())
+            .and_then(|h| std::str::from_utf8(h.value()).ok())
+            .map(|media| Exchange::field_display()(media));
+        let shown = Exchange::field_display_with_limit(CONTENT_SHOWN);
+        let values = |name: &'static str| {
+            outcome
+                .headers()
+                .into_iter()
+                .flatten()
+                .filter(move |h| h.name().eq_ignore_ascii_case(name))
+                .map(|h| h.value())
+        };
+        let sent_accept = (outcome.status() == Some(406)).then(|| sent_negotiation(request));
+        let unremoved_coding = (outcome.provenance()
+            == Some(dynamic_openapi_client::transport::Provenance::Wire)
+            && outcome.body_state() == Some(BodyState::Complete)
+            && outcome.raw().is_some_and(|body| !body.is_empty())
+            && super::negotiation::gzip_layers(values("content-encoding")) != Some(0))
+        .then(|| {
+            // The native decoder attempts a complete response with gzip layers only.
+            // A mixed or unknown coding stays on the wire without a decode attempt.
+            let invalid_gzip = outcome.header_delivery() == Some(HeaderDelivery::Complete)
+                && request.method().as_str() != "HEAD"
+                && !matches!(outcome.status(), Some(204 | 304))
+                && values("content-encoding")
+                    .flat_map(|field| field.split(|&b| b == b','))
+                    .map(<[u8]>::trim_ascii)
+                    .filter(|coding| !coding.is_empty())
+                    .all(|coding| {
+                        coding.eq_ignore_ascii_case(b"gzip")
+                            || coding.eq_ignore_ascii_case(b"x-gzip")
+                    });
+            UnremovedCoding {
+                field: shown(
+                    &values("content-encoding")
+                        .map(String::from_utf8_lossy)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+                invalid_gzip,
+            }
+        });
+        Exchange::set_response(ResponseFacts {
+            sent_accept,
+            unremoved_coding,
+            prompt_hints,
+            authenticate: authenticate(outcome)
+                .map(|value| shown(&String::from_utf8_lossy(value)))
+                .collect(),
+            repeat_hint: repeat_hint(request),
+            redirect_location: redirect_location(request, outcome),
+            media_type,
+            empty_note: empty_note(request, outcome),
+            insufficient_scope: (outcome.status() == Some(403)
+                && bearer_error(authenticate(outcome), b"insufficient_scope"))
+            .then(|| declared_scopes(request)),
+            unauthorized: unauthorized(outcome),
+        });
+    }
+}
+
+fn sent_negotiation(request: &PreparedRequest) -> (String, String) {
+    // The companion preserves prepared fields. It supplies Accept-Encoding
+    // when missing, and the underlying HTTP client defaults Accept to */*.
+    let mask = crate::kinds::exchange::MessageMask::for_call(None);
+    let sent = |name: &str, fallback: &str| {
+        let values: Vec<_> = request
+            .headers()
+            .iter()
+            .filter(|h| h.name().eq_ignore_ascii_case(name))
+            .map(|h| String::from_utf8_lossy(h.value()))
+            .collect();
+        if values.is_empty() {
+            return mask.words(fallback);
+        }
+        let value = values.join(", ");
+        let parameter = name == "accept-encoding"
+            && request
+                .operation()
+                .parameters()
+                .into_iter()
+                .flatten()
+                .any(|p| {
+                    p.location() == dynamic_openapi_client::ParameterLocation::Header
+                        && p.name().eq_ignore_ascii_case(name)
+                });
+        if parameter {
+            Exchange::field_display_with_limit(CONTENT_SHOWN)(&value)
+        } else {
+            mask.show(&value, Some(&[]), CONTENT_SHOWN).line()
+        }
+    };
+    (
+        sent("accept", super::negotiation::DEFAULT_ACCEPT),
+        sent("accept-encoding", super::negotiation::ACCEPT),
+    )
 }
 
 /// Read the one complete Location to which OA31-113 applies. Keep only
@@ -263,6 +357,31 @@ fn declared_scopes(request: &PreparedRequest) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn a_prepared_encoding_header_parameter_uses_sent_value_masking() {
+        use dynamic_openapi_client::{Document, ParameterLocation};
+        let doc = Document::parse(
+            br#"{"openapi":"3.1.2","info":{"title":"test","version":"1"} ,"servers":[{"url":"https://api.test"}],
+            "paths":{"/":{"get":{"operationId":"read",
+            "parameters":[{"in":"header","name":"Accept-Encoding","schema":{"type":"string"}}],
+            "responses":{"204":{"description":"done"}}}}}}"#, None, Default::default()).unwrap();
+        let request = doc
+            .operation_id("read")
+            .unwrap()
+            .request()
+            .parameter(
+                ParameterLocation::Header,
+                "Accept-Encoding",
+                &"sample-coding",
+            )
+            .prepare()
+            .unwrap();
+        Exchange::observe(false, async {
+            Exchange::sent(["sample-coding".into()]);
+            assert_eq!(sent_negotiation(&request).1, "<masked>");
+        })
+        .await;
+    }
     #[test]
     fn the_error_belongs_to_its_authentication_scheme() {
         for (fields, matched) in [

@@ -111,7 +111,7 @@
             "minLength": 1
           },
           "details": {
-            "description": "Each detail line below it, without its indent.",
+            "description": "The warning's details. Text may group items under a shared sentence. JSON lists one detail per item in those groups.",
             "type": "array",
             "items": {
               "type": "string"

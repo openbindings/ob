@@ -94,7 +94,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             "needs different context",
         ),
         (
-            json!({"credentials":{"https://elsewhere.test":{"key":SECRET}}}),
+            json!({"credentials":{"https://elsewhere.test":{"key":SECRET},"https://another.test":{"key":SECRET},"https://unrelated.test":{"other":SECRET}}}),
             "credential-origin",
             "needs more context",
         ),
@@ -114,7 +114,92 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             );
             assert!(report["message"].as_str().unwrap().contains(lead));
             assert!(report["challenge"].get("reason").is_none());
+            if reason == "credential-origin" {
+                assert_eq!(
+                    report["diagnostic"]["credentialOrigins"],
+                    json!([{
+                        "scheme":"key","givenFor":["https://another.test","https://elsewhere.test"],"neededFor":host.url
+                    }])
+                );
+                assert!(!report["details"].to_string().contains("elsewhere.test"));
+                assert_eq!(
+                    report.get("contextRejected"),
+                    (!preflight).then_some(&json!(true))
+                );
+                let args = if preflight {
+                    &["--context", "@other", "--preflight"][..]
+                } else {
+                    &["--context", "@other"][..]
+                };
+                let text = call(&j, "read", args, 3);
+                let line = format!(
+                    "  credentials for key are given for https://another.test, https://elsewhere.test. This request needs {}, and credentials apply to one origin",
+                    host.url
+                );
+                assert_eq!(
+                    text.err.lines().filter(|s| *s == line).count(),
+                    1,
+                    "{}",
+                    text.err
+                );
+                assert!(!result.err.contains("credentials apply to one origin"));
+            }
         }
+    }
+    #[cfg(unix)]
+    for preflight in [false, true] {
+        let mut args = vec!["invoke", DOC, "read", "--context", "@other"];
+        if preflight {
+            args.push("--preflight");
+        }
+        let line = format!(
+            "  credentials for key are given for https://another.test, https://elsewhere.test. This request needs {}, and credentials apply to one origin",
+            host.url
+        );
+        for (key, code, message) in [
+            ("<Ctrl-C>", 130, "error: cancelled; nothing was sent"),
+            ("<Ctrl-D>", 3, "error: terminal input ended"),
+        ] {
+            let stopped = j.terminal(&args, &[("key (not echoed):", key)], code);
+            let (before, after) = stopped.err.split_once("key (not echoed):").unwrap();
+            assert_eq!(
+                before.lines().filter(|&s| s == line).count(),
+                1,
+                "{}",
+                stopped.err
+            );
+            assert!(after.contains(message), "{after}");
+            assert!(!after.contains("credentials for key"), "{after}");
+        }
+
+        let blanks = [("key (not echoed):", ""), ("key (not echoed):", "")];
+        let unmet = j.terminal(&args, &blanks, 3);
+        let (asking, error) = unmet.err.split_once("error: ").unwrap();
+        assert_eq!(asking.lines().filter(|&s| s == line).count(), 1, "{asking}");
+        assert_eq!(error.lines().filter(|&s| s == line).count(), 1, "{error}");
+
+        args.push("-Fjson");
+        let cancelled = j.terminal(&args, &[("key (not echoed):", "<Ctrl-C>")], 130);
+        let report: serde_json::Value =
+            serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "ERR_CANCELLED");
+        assert_eq!(report["diagnostic"], json!({"kind":KIND31,"method":"GET"}));
+
+        let ended = j.terminal(&args, &[("key (not echoed):", "<Ctrl-D>")], 3);
+        let report: serde_json::Value =
+            serde_json::from_str(ended.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "ERR_REFUSED");
+        assert_eq!(report["message"], "terminal input ended");
+        assert!(report["diagnostic"].get("credentialOrigins").is_none());
+
+        let unmet = j.terminal(&args, &blanks, 3);
+        let report: serde_json::Value =
+            serde_json::from_str(unmet.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "CONTEXT_REQUIRED");
+        assert_eq!(
+            report["diagnostic"]["credentialOrigins"][0]["neededFor"],
+            host.url
+        );
     }
     let expired = || {
         Reply::new(401, format!("expired {SECRET}"))
@@ -240,14 +325,28 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         error["message"]
             .as_str()
             .unwrap()
-            .contains("got no response: request dispatch failed")
+            .contains("got no response: connection closed before a response was received")
     );
+    assert_eq!(
+        error["diagnostic"]["clientCause"]["reason"],
+        "connection-closed"
+    );
+    assert_eq!(error["mayHaveTakenEffect"], false);
+    assert!(!dropped.err.contains("may have taken effect"));
+
+    // The companion also uses its generic dispatch label when it cannot parse the headers.
+    let mut excessive = Reply::new(200, "{}");
+    for _ in 0..257 {
+        excessive = excessive.field("X-Count", "1");
+    }
+    host.expect(wire(), excessive);
+    let failed = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(failed.err.lines().last().unwrap()).unwrap();
     assert_eq!(
         error["diagnostic"]["clientCause"]["reason"],
         "request-dispatch-failed"
     );
-    assert_eq!(error["mayHaveTakenEffect"], false);
-    assert!(!dropped.err.contains("may have taken effect"));
 
     host.expect(wire(), Reply::new(200, "{}").advertised_length(20));
     let cut = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
@@ -378,6 +477,234 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         "context member /server/baseUrl in the store",
         &format!("ob context list {DOC} kiln shows what is stored"),
     ]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for adapter and native diagnostics"]
+fn mask_sent_values_where_diagnostics_can_echo_them() {
+    let j = Journey::new("keep fixed redirect wording and mask echoes", 1);
+    let host = &j.servers[0];
+    let mut read = empty("read");
+    read["parameters"] = json!([{"in":"query","name":"to","schema":{"type":"string"}}]);
+    let mut spec = api("3.1.2", &host.url, json!({"/r":{"get":read}}));
+    spec["components"] =
+        json!({"securitySchemes":{"k":{"type":"apiKey","in":"header","name":"X-Key"}}});
+    spec["security"] = json!([{"k":[]}]);
+    add(&j, &spec);
+    for (value, location, key, expected) in [
+        (
+            "userinfo",
+            "http://name@example.test",
+            "fixture-key",
+            "Location contains userinfo",
+        ),
+        (
+            "backslash",
+            r"http://example.test/a\b",
+            "fixture-key",
+            "Location contains a backslash",
+        ),
+        (
+            "echoscheme",
+            "echoscheme://example.test",
+            "fixture-key",
+            "Location uses the <masked> scheme",
+        ),
+        (
+            "userinfo",
+            "http://name@example.test",
+            "userinfo",
+            "Location contains <masked>",
+        ),
+        (
+            "ordinary",
+            "http://name@example.test",
+            "answered",
+            "<masked> with status 302",
+        ),
+    ] {
+        j.file(
+            "ctx",
+            json!({"credentials":{(&host.url):{"k":key}}}).to_string(),
+        );
+        host.expect(
+            Wire::new("GET", format!("/r?to={value}"), "*/*").field("x-key", key),
+            Reply::new(302, value).field("Location", location),
+        );
+        let report = call(
+            &j,
+            "read",
+            &[
+                "--context",
+                "@ctx",
+                "--input",
+                &json!({"to":value}).to_string(),
+                "-Fjson",
+            ],
+            1,
+        );
+        report.says(&[expected, "GET /r?to=<masked>"]);
+        assert!(!report.err.contains(key), "{}", report.err);
+        assert!(!report.err.contains("echoscheme"), "{}", report.err);
+        let error: serde_json::Value =
+            serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+        assert_eq!(error["diagnostic"]["content"], "<masked>");
+    }
+    let value = "connection";
+    host.expect(
+        Wire::new("GET", "/r?to=connection", "*/*").field("x-key", "answered"),
+        Reply::disconnect(),
+    );
+    call(
+        &j,
+        "read",
+        &[
+            "--context",
+            "@ctx",
+            "--input",
+            &json!({"to":value}).to_string(),
+        ],
+        1,
+    )
+    .says(&["connection closed before a response was received"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for request and response diagnostics"]
+fn request_origins_and_client_wording_survive_matching_query_values() {
+    let j = Journey::new("report the request origin and the transport cause", 1);
+    let host = &j.servers[0];
+    let mut read = empty("read");
+    read["parameters"] = json!([{"in":"query","name":"to","schema":{"type":"string"}}]);
+    add(&j, &api("3.1.2", &host.url, json!({"/r":{"get":read}})));
+
+    for args in [&[][..], &["-Fjson"][..]] {
+        host.expect(
+            Wire::new("GET", "/r?to=127.0.0.1", "*/*"),
+            Reply::new(500, "127.0.0.1"),
+        );
+        let mut options = vec!["--input", r#"{"to":"127.0.0.1"}"#];
+        options.extend(args);
+        let result = call(&j, "read", &options, 1);
+        result.says(&[
+            &format!("{} answered with status 500", host.url),
+            "GET /r?to=<masked>",
+        ]);
+        if !args.is_empty() {
+            let error: serde_json::Value =
+                serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+            assert_eq!(error["diagnostic"]["origin"], host.url);
+            assert_eq!(error["diagnostic"]["content"], "<masked>");
+        }
+    }
+
+    host.expect(
+        Wire::new("GET", "/r?to=transport", "*/*"),
+        Reply::disconnect(),
+    );
+    let result = call(
+        &j,
+        "read",
+        &["--input", r#"{"to":"transport"}"#, "-Fjson"],
+        1,
+    );
+    let error: serde_json::Value =
+        serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        error["diagnostic"]["clientCause"]["message"],
+        "the HTTP transport failed"
+    );
+    assert!(!result.err.contains("client cause:"), "{}", result.err);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for request negotiation"]
+fn a_406_keeps_negotiation_defaults_that_match_a_query_value() {
+    let j = Journey::new("show negotiation defaults echoed by a query value", 1);
+    let host = &j.servers[0];
+    let mut read = output("read", JSON, json!({}));
+    read["parameters"] = json!([
+        {"in":"query","name":"to","schema":{"type":"string"}},
+        {"in":"header","name":"Accept-Encoding","schema":{"type":"string"}}
+    ]);
+    add(&j, &api("3.1.2", &host.url, json!({"/r":{"get":read}})));
+    for (value, target) in [
+        (JSON, "/r?to=application%2Fjson"),
+        ("gzip, identity", "/r?to=gzip%2C%20identity"),
+    ] {
+        let input = json!({"to":value});
+        host.expect(
+            Wire::new("GET", target, JSON).field("accept-encoding", "gzip, identity"),
+            Reply::new(406, ""),
+        );
+        let result = call(&j, "read", &["--input", &input.to_string(), "-Fjson"], 1);
+        let error: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(error["diagnostic"]["sentAccept"], JSON);
+        assert_eq!(error["diagnostic"]["sentAcceptEncoding"], "gzip, identity");
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for a mapped 406"]
+fn a_mapped_406_reports_the_negotiation_fields_on_success() {
+    let j = Journey::new("read a 406 mapped by the binding", 2);
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            &host.url,
+            json!({"/r":{"get":output("read", JSON, json!({}))}}),
+        ),
+    );
+    let mut doc = j.obi();
+    doc["bindings"]["read.kiln"]["data"]["failure"] = json!(["406"]);
+    j.file(DOC, doc.to_string());
+    let other = &j.servers[1];
+    for redirected in [false, true] {
+        for args in [&[][..], &["-Fjson"][..]] {
+            let (server, path) = if redirected {
+                host.expect(
+                    Wire::new("GET", "/r", JSON),
+                    Reply::new(302, "").field("Location", format!("{}/final", other.url)),
+                );
+                (other, "/final")
+            } else {
+                (host, "/r")
+            };
+            server.expect(
+                Wire::new("GET", path, JSON).field("accept-encoding", "gzip, identity"),
+                Reply::new(406, ""),
+            );
+            let result = call(&j, "read", args, 0);
+            assert!(result.out.is_empty());
+            if args.is_empty() {
+                let negotiation =
+                    "request sent Accept: application/json, Accept-Encoding: gzip, identity";
+                let mut lines = result.err.lines().rev();
+                assert_eq!(lines.next(), Some(negotiation), "{}", result.err);
+                if redirected {
+                    assert_eq!(
+                        lines.next().unwrap(),
+                        format!(
+                            "content from {}, where a redirect from {} led",
+                            other.url, host.url
+                        )
+                    );
+                }
+            } else {
+                let note: serde_json::Value =
+                    serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+                assert_eq!(note["diagnostic"]["sentAccept"], JSON);
+                assert_eq!(note["diagnostic"]["sentAcceptEncoding"], "gzip, identity");
+            }
+        }
+    }
     j.finish();
 }
 
@@ -859,12 +1186,34 @@ fn exchange_failures() {
             .contains("more than 20 redirects")
     );
     host.expect(
-        Wire::new("GET", "/read", JSON).field("accept-encoding", "identity"),
+        Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
         Reply::new(200, "example")
             .field("Content-Type", JSON)
-            .field("Content-Encoding", "br"),
+            .field("Content-Encoding", "\u{009b}31mbr"),
     );
-    call(&j, "read", &[], 1).says(&["status 200", "openbindings.openapi.response"]);
+    call(&j, "read", &[], 1).says(&[
+        "status 200",
+        "openbindings.openapi.response",
+        "\n  response Content-Encoding: \\u009b31mbr. ob removes gzip and x-gzip\n",
+    ]);
+    for args in [&[][..], &["-Fjson"][..]] {
+        host.expect(
+            Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
+            Reply::new(406, ""),
+        );
+        let result = call(&j, "read", args, 1);
+        if args.is_empty() {
+            result.says(&[
+                "\n  request sent Accept: application/json, Accept-Encoding: gzip, identity\n",
+            ]);
+        } else {
+            let report: serde_json::Value =
+                serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+            assert_eq!(report["diagnostic"]["sentAccept"], JSON);
+            assert_eq!(report["diagnostic"]["sentAcceptEncoding"], "gzip, identity");
+            assert!(!report["details"].to_string().contains("Accept-Encoding"));
+        }
+    }
     host.expect(
         Wire::new("GET", "/read", JSON),
         Reply::new(200, "<p>clay</p>").field("Content-Type", "text/html"),
@@ -1413,6 +1762,43 @@ fn a_completed_connection_failure_does_not_count_as_a_sent_write() {
 }
 
 #[test]
+#[ignore = "requires a loopback socket for empty gzip-labelled responses"]
+fn empty_gzip_labelled_200() {
+    let j = Journey::new("read an empty gzip-labelled success", 1);
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            &host.url,
+            json!({"/read":{"get":output("read", JSON, json!({}))}}),
+        ),
+    );
+    let wire = || Wire::new("GET", "/read", JSON);
+    let empty = |status| {
+        Reply::new(status, "")
+            .field("Content-Encoding", "gzip")
+            .field("Content-Type", JSON)
+    };
+    host.expect(wire(), empty(200));
+    call(&j, "read", &[], 0).says(&["status 200 returned no content"]);
+
+    let mut doc = j.obi();
+    doc["bindings"]["read.kiln"]["data"]["failure"] = json!(["404"]);
+    j.file(DOC, doc.to_string());
+    host.expect(wire(), empty(404));
+    assert!(call(&j, "read", &[], 0).out.is_empty());
+
+    host.expect(wire(), empty(503));
+    let report = call(&j, "read", &["-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["diagnostic"]["content"], "");
+    assert_eq!(error["diagnostic"]["contentLength"], 0);
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for gzip responses"]
 fn gzip_descriptions_are_bounded() {
     use std::io::Write;
@@ -1455,8 +1841,92 @@ fn gzip_descriptions_are_bounded() {
             0,
         );
     }
+    add(&j, &spec);
+    let read = || Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity");
+    host.expect(read(), reply("gzip", gzip(br#"{"clay":"red"}"#)));
+    assert_eq!(call(&j, "read", &[], 0).json(), json!({"clay":"red"}));
+    host.expect(
+        read(),
+        Reply::new(302, "")
+            .field("Content-Encoding", "gzip")
+            .field("Location", "/final"),
+    );
+    host.expect(Wire::new("GET", "/final", JSON), json_reply(&json!({})));
+    call(&j, "read", &[], 0);
+    host.expect(
+        read(),
+        Reply::new(401, "").field("Content-Encoding", "gzip"),
+    );
+    let empty = call(&j, "read", &[], 1);
+    empty.says(&["status 401", "openbindings.openapi.status"]);
+    assert!(!empty.err.contains("invalid gzip"));
+    for (status, coding, code) in [
+        (200, "x-gzip, gzip", "openbindings.openapi.response"),
+        (401, "gzip", "openbindings.openapi.status"),
+    ] {
+        for args in [&[][..], &["-Fjson"][..]] {
+            host.expect(
+                read(),
+                Reply::new(status, "invalid gzip")
+                    .field("Content-Encoding", coding)
+                    .field("Content-Type", JSON),
+            );
+            let corrupt = call(&j, "read", args, 1);
+            assert!(
+                !corrupt.err.contains("host did not remove"),
+                "{}",
+                corrupt.err
+            );
+            if args.is_empty() {
+                assert!(!corrupt.err.contains("ob removes"), "{}", corrupt.err);
+                corrupt.says(&[
+                    "invalid gzip response body",
+                    &format!("response Content-Encoding: {coding}"),
+                    code,
+                ]);
+            } else {
+                let error: serde_json::Value =
+                    serde_json::from_str(corrupt.err.lines().last().unwrap()).unwrap();
+                assert_eq!(error["diagnostic"]["contentEncoding"], coding);
+                assert_eq!(error["diagnostic"]["invalidGzip"], true);
+                assert_eq!(error["diagnostic"]["status"], status);
+                assert_eq!(error["code"], code);
+                assert!(!error["details"].to_string().contains("Content-Encoding"));
+            }
+        }
+    }
+    host.expect(read(), reply("gzip, identity", gzip(b"{}")));
+    let mixed = call(&j, "read", &[], 1);
+    mixed.says(&["response Content-Encoding: gzip, identity"]);
+    assert!(!mixed.err.contains("invalid gzip"));
+    for (response, line) in [
+        (
+            Reply::new(406, ""),
+            "request sent Accept: */*, Accept-Encoding: gzip, identity",
+        ),
+        (
+            reply("gzip, br", vec![1]),
+            "response Content-Encoding: gzip, br. ob removes gzip and x-gzip",
+        ),
+    ] {
+        host.expect(description_request("/negotiation"), response);
+        j.run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "broken",
+                "--from",
+                &format!("{}/negotiation", host.url),
+            ],
+            2,
+        )
+        .says(&[line]);
+    }
     compressed.pop();
     large.push(b' ');
+    host.expect(read(), reply("gzip", gzip(&large)));
+    call(&j, "read", &[], 1).says(&["exceeds 32 MiB, ob's limit on a response body"]);
     for (path, body, reason) in [
         ("/bomb", gzip(&large), "over the 33,554,432 bytes"),
         ("/truncated", compressed, "invalid gzip response body"),

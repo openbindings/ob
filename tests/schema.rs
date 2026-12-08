@@ -888,7 +888,7 @@ mod http {
         let shown = String::from_utf8(terminal.stdout).unwrap();
         assert!(
             shown.starts_with(&format!(
-                "fetching {0}/a.json\r\nfetching {0}/b.json\r\n--- d.obi.json\r\n",
+                "fetching {0}/a.json\r\nfetching {0}/b.json\r\n{would}\r\n--- d.obi.json\r\n",
                 server.url
             )),
             "{shown}"

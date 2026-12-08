@@ -1,9 +1,8 @@
 The built-in OpenAPI kinds
 
 local.openapi-3.1.r3 and local.openapi-3.0.r3 call HTTP APIs described
-by OpenAPI 3.1 and 3.0 respectively.
-
-The OpenAPI client reads descriptions nested at most 128 levels deep.
+by OpenAPI 3.1 and 3.0 respectively. The OpenAPI client reads descriptions
+nested at most 128 levels deep.
 
 Credentials
 
@@ -31,15 +30,10 @@ for the exact authorization endpoint and the same token server origin.
 Press Enter to accept it or type another ID. ob context remove leaves these
 client IDs in place.
 
-For a bearer scheme named bearerAuth at https://api.example.com, this is
-the shape of the object. Replace the example string with your token:
+For bearerAuth at https://api.example.com, replace example-token below:
 
-  {
-    "security": ["bearerAuth"],
-    "credentials": {
-      "https://api.example.com": {"bearerAuth": "example-token"}
-    }
-  }
+  {"security":["bearerAuth"],"credentials":{
+    "https://api.example.com":{"bearerAuth":"example-token"}}}
 
 Use ob context set <obi> <source> @FILE to store the object. To use it
 for one call, pass --context @FILE to ob invoke. When the record matches
@@ -73,14 +67,15 @@ These kinds take at most one input value and return at most one output
 value. The binding can take path, query, header, cookie and body from
 the input or map other input members to those parts.
 
-When ob pulls an operation that declares a request body, the body becomes
-the input member named payload. Here createTask takes a task with a title.
+Pull maps a declared request body to the input member payload. For example,
 
   ob invoke tasks.obi.json createTask \
     --input '{"payload":{"title":"Plan the release"}}'
 
 To use a required object payload's own members as the operation's input,
 write "body": "*" in the binding's input map. Pull keeps this authored map.
+For a range-only multipart part, author its concrete partMedia in a binding.
+Pull --check proposes input and output where the description supplies them.
 
 The built-in kinds use the loopback, proxy and TLS rules in
 'ob help documents'. A redirect that resends a body to another origin
@@ -91,7 +86,10 @@ moved, or set server.baseUrl to the new base URL in context.
 Without --timeout, each HTTP request has a 30-second limit. With --timeout,
 the call's deadline replaces that per-request limit. Each request still has
 a 10-second connection limit (including TLS) and a 32 MiB response body
-limit. ob names the request limit it detects in the error.
+limit, including after gzip removal. Calls and description fetches accept
+gzip and identity. A 406 report shows the Accept and Accept-Encoding sent.
+An unremoved Content-Encoding is named. ob removes gzip and x-gzip.
+If a gzip stream is invalid, the call diagnostic sets invalidGzip to true.
 
 Responses and invocation diagnostics
 
@@ -114,12 +112,12 @@ openbindings.openapi.status. When a 403 carries a Bearer challenge with
 error="insufficient_scope", ob names the scopes declared for the selected
 alternative. The JSON diagnostic gives bearerError and scopes.
 
-When available after a failure, ob shows the final status, the Retry-After
-value and a masked content excerpt. ob makes no retry and does not wait
-on Retry-After.
-It masks credentials the call held or sent at any length. It masks header,
-cookie and query parameter values of at least eight characters, including
-their decoded forms where applicable.
+On failure, ob shows available status, Retry-After and masked content.
+It makes no retry and does not wait on Retry-After. It masks credentials
+everywhere and sent header, cookie and query values of eight or more
+characters in exchanges and in values quoted by the adapter. This includes
+their decoded forms. A redirected 401 can show where ob sent no credential.
+Malformed JSON is for the service to correct, including a truncated body.
 
 With ob invoke -F json, the diagnostic block's kind field names the kind
 that carried the call. On refusal, reason is the qualified reason code and
@@ -132,7 +130,9 @@ under another origin), security-choice (choose among satisfied alternatives),
 security-not-offered (the supplied set is unavailable), server-choice (choose
 a server or its variables), server-base-url (supply a base URL), rejected
 (the service refused credentials) or anonymous-unauthorized (an anonymous 401).
-The challenge schema describes the context to supply.
+For credential-origin, the diagnostic names the scheme and the origins.
+On a call, contextRejected means the binding asked again after receiving
+context. The challenge schema describes the context still needed.
 limit names a setting that stopped the call. For a request deadline, limit
 is request-deadline and limitSeconds gives its duration. clientCause gives
 the client's code and message, and reason for a known native failure.
