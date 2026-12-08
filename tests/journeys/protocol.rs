@@ -1118,18 +1118,22 @@ fn respond_to_a_call() {
     doc["bindings"]["unsupported"] = doc["bindings"]["read.kiln"].clone();
     doc["bindings"]["unsupported"]["data"]["input"] = json!("$");
     j.file(DOC, doc.to_string());
-    for selector in [&[][..], &["--binding", "kiln"][..]] {
-        let args = [selector, &["--frames", "-Fjson"]].concat();
-        let choice = call(&j, "read", &args, 3);
+    let selection = "using binding read.kiln; this ob cannot call unsupported (adaptation-unimplemented)";
+    let preflight = call(&j, "read", &["--preflight"], 0);
+    preflight.says(&[selection]);
+    service.expect(get(), json_reply(&json!({"level":1})));
+    let used = call(&j, "read", &[], 0);
+    assert_eq!(used.json(), json!({"level":1}));
+    used.says(&[selection]);
+    {
+        let choice = call(&j, "read", &["--binding", "kiln", "--frames", "-Fjson"], 3);
         choice.says(&[
             "1 binding this ob can invoke",
             "select it with --binding",
             "unsupported",
             "adaptation-unimplemented",
         ]);
-        if !selector.is_empty() {
-            choice.says(&["this ob can invoke through source kiln"]);
-        }
+        choice.says(&["this ob can invoke through source kiln"]);
         let report: serde_json::Value =
             serde_json::from_str(choice.err.lines().last().unwrap()).unwrap();
         assert_eq!(report["candidates"], json!(["read.kiln"]));

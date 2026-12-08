@@ -302,7 +302,8 @@ async fn call(
     loop {
         let op = identify(opts, &proof)?;
         references::check(&op, opts.doc)?;
-        let mut wanted: Vec<_> = ordered_bindings(&op)
+        let bindings = ordered_bindings(&op);
+        let mut wanted: Vec<_> = bindings
             .iter()
             .map(|b| b.source().kind().to_owned())
             .collect();
@@ -315,7 +316,7 @@ async fn call(
             ExternalSchemas::default(),
         )
         .with_validation_detail(Detail::Explain);
-        let mut call = select(opts, &op, &registry, &invoker, deadline, warnings)?;
+        let mut call = select(opts, &op, bindings, &registry, &invoker, deadline, warnings)?;
         inputs = input::prepare(&opts.inputs, &op, inputs, |outcome| {
             call.explain_input_omissions(outcome, control);
         })
@@ -347,16 +348,13 @@ async fn call(
                 let key = text::visible(call.binding.key());
                 warnings.warn(format!("binding {key} is deprecated"));
             }
-            // Every call names the binding that carries it, so a script knows
-            // where to store what it acquires; preflight names it in its value.
-            if announced.as_deref() != Some(call.binding.key()) {
-                writeln!(
-                    crate::output::stderr(),
-                    "using binding {}",
-                    text::visible(call.binding.key())
-                )?;
-                announced = Some(call.binding.key().to_owned());
-            }
+        }
+        if (!opts.preflight || !call.passed_over.is_empty())
+            && announced.as_deref() != Some(call.binding.key()) {
+            writeln!(crate::output::stderr(), "using binding {}{}", text::visible(call.binding.key()), call.passed_over)?;
+            announced = Some(call.binding.key().to_owned());
+        }
+        if !opts.preflight {
             call.confirm(control).await?;
         }
         if opts.context.is_none() {
@@ -698,14 +696,26 @@ type Invoker<'a> = DefaultOperationInvoker<&'a Registry, Evaluator>;
 fn select<'a>(
     opts: &'a Options<'a>,
     op: &Operation,
+    bindings: Vec<Binding>,
     registry: &'a Registry,
     invoker: &Invoker<'_>,
     deadline: &'a Deadline,
     warnings: &'a Warnings,
 ) -> Result<Call<'a>> {
     let named = named_bindings(registry, op, opts)?;
-    let binding = invoker
-        .select(
+    let mut passed_over = String::new();
+    let binding = if named.is_empty() && bindings.len() > 1 {
+        let mut candidates = Candidates::of(registry, bindings);
+        if candidates.callable.len() != 1 {
+            return Err(candidates.selection(registry, op, opts, None));
+        }
+        for reason in candidates.unavailable.into_iter().map(|r| r.describe(true)).chain(candidates.unsupported) {
+            passed_over.push_str("; ");
+            passed_over.push_str(&reason);
+        }
+        candidates.callable.pop().expect("one callable binding")
+    } else {
+        invoker.select(
             op.document(),
             &OperationAddress::Operation {
                 name: op.key().into(),
@@ -718,7 +728,8 @@ fn select<'a>(
                 error.frame.data = e.data().cloned();
             }
             error
-        })?;
+        })?
+    };
     let provider = registry.for_invoke(binding.source().kind());
     opts.selected_binding.set(Some(SelectedBinding {
         key: binding.key().to_owned(),
@@ -742,6 +753,7 @@ fn select<'a>(
         opts,
         operation: op.key().to_owned(),
         binding,
+        passed_over,
         provider,
         deadline,
         warnings,
@@ -1163,8 +1175,23 @@ fn binding_count(count: usize) -> String {
 #[derive(Default)]
 struct Candidates {
     callable: Vec<Binding>,
-    unavailable: Vec<String>,
+    unavailable: Vec<Unavailable>,
     unsupported: Vec<String>,
+}
+
+enum Unavailable {
+    Uncallable(String, kinds::Uncallable),
+    Problem(String),
+}
+
+impl Unavailable {
+    fn describe(self, selecting: bool) -> String {
+        match self {
+            Self::Uncallable(key, why) if selecting => format!("this ob cannot call {key} ({})", why.reason),
+            Self::Uncallable(key, why) => why.sentence(&format!("binding {key}'s data")),
+            Self::Problem(message) => message,
+        }
+    }
 }
 
 impl Candidates {
@@ -1186,11 +1213,11 @@ impl Candidates {
             match provider.check_binding(binding.document(), binding.key()) {
                 kinds::BindingCheck::Uncallable(why) => result
                     .unavailable
-                    .push(why.sentence(&format!("binding {key}'s data"))),
-                kinds::BindingCheck::Problem(problem) => result.unavailable.push(format!(
+                    .push(Unavailable::Uncallable(key.into_owned(), why)),
+                kinds::BindingCheck::Problem(problem) => result.unavailable.push(Unavailable::Problem(format!(
                     "this ob cannot invoke {key}: {}",
                     text::visible(&problem.message)
-                )),
+                ))),
                 _ => result.callable.push(binding),
             }
         }
@@ -1214,7 +1241,7 @@ impl Candidates {
                 "ERR_BINDING_NOT_FOUND",
                 format!("{key} has no binding this ob can invoke{through}"),
             );
-            err.details = self.unavailable;
+            err.details = self.unavailable.into_iter().map(|r| r.describe(false)).collect();
             err.details.extend(self.unsupported);
             if let Some(source) = source {
                 let others = ordered_bindings(op)
@@ -1250,13 +1277,13 @@ impl Candidates {
             }
         }
         err.details = binding_rows(registry, &self.callable);
-        err.details.extend(self.unavailable);
+        err.details.extend(self.unavailable.into_iter().map(|r| r.describe(false)));
         err.hints = self.callable.iter().map(|b| opts.retry(b)).collect();
         err
     }
 
     fn offer(self, err: &mut Error, opts: &Options<'_>, named: &[Binding]) {
-        err.details.extend(self.unavailable);
+        err.details.extend(self.unavailable.into_iter().map(|r| r.describe(false)));
         for b in self.callable {
             err.report.candidates.push(b.key().to_owned());
             err.hints
@@ -1380,6 +1407,7 @@ struct Call<'a> {
     /// among the alternatives the kind elects between is stored.
     operation: String,
     binding: Binding,
+    passed_over: String,
     provider: &'a Provider,
     deadline: &'a Deadline,
     warnings: &'a Warnings,

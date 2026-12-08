@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Without --binding, invoke selects the only callable binding and explains why the others were passed over.
+
 - When an omitted Operation Object refers to another file, pull suggests a publisher’s bundled copy once per source and gives the command to add it.
 
 - After a writing pull, a shared context challenge gives the source-wide command once. A choice that can be stored per operation also gives the first operation as an example.
@@ -794,6 +796,8 @@ and is not kept.
 ## 0.1.0 — 2026-04-15
 
 ### Added
+
+- Without --binding, invoke selects the only callable binding and explains why the others were passed over.
 
 - When an omitted Operation Object refers to another file, pull suggests a publisher’s bundled copy once per source and gives the command to add it.
 
