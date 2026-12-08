@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- A final 401 after a credentialed request redirects to another origin reports that the final request carried no credential.
+
 - A missing OpenAPI credential supplied for another origin names the scheme, its configured origins and the origin the request needs.
 
 - When a range-only multipart member needs a concrete media choice, source pull explains how to author the binding, check its proposed input and output, and apply it.

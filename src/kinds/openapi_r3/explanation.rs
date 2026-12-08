@@ -121,6 +121,7 @@ pub(super) fn explain<T: Transport>(
             }
             explain_scope(&mut explanation, &exchange, error.is_none());
             if error.is_some() {
+                explain_redirected_401(&mut explanation, &exchange);
                 explain_authentication(&mut explanation, &exchange);
                 if explanation.request_rejected {
                     explanation.details.extend(exchange.content());
@@ -409,6 +410,25 @@ fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) 
     }
     if explanation.rejected.is_none() {
         explanation.details.splice(0..0, exchange.said());
+    }
+}
+
+fn explain_redirected_401(explanation: &mut Explanation, exchange: &Exchange) {
+    let Some((last, earlier)) = exchange.hops.split_last() else {
+        return;
+    };
+    if last.status == Some(401)
+        && last.credentials.is_empty()
+        && earlier
+            .iter()
+            .any(|hop| hop.dispatched && !hop.credentials.is_empty() && hop.origin != last.origin)
+    {
+        let origin = Exchange::field_display_with_limit(usize::MAX)(&last.origin);
+        explanation.hints.push(format!("no credential was sent to {origin}: none is sent after a redirect to another origin (OA31-115)"));
+        explanation
+            .diagnostic
+            .get_or_insert_with(|| exchange_fields(exchange))
+            .insert("credentialSent".into(), false.into());
     }
 }
 

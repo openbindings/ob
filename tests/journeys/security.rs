@@ -295,6 +295,31 @@ fn redirected_operations() {
         );
         let bearer = |r: Wire| r.field("authorization", format!("Bearer {TOKEN}"));
         let moved = |status, target: String| Reply::new(status, "").field("Location", target);
+        for (status, format) in [(401, ""), (401, "-Fjson"), (403, "-Fjson")] {
+            start.expect(
+                bearer(Wire::new("GET", "/items", "*/*")),
+                moved(302, format!("{}/private", other.url)),
+            );
+            other.expect(Wire::new("GET", "/private", "*/*"), Reply::new(status, ""));
+            let args = [format];
+            let result = call(&j, "read", if format.is_empty() { &[] } else { &args }, 1);
+            let line = format!(
+                "no credential was sent to {}: none is sent after a redirect to another origin (OA31-115)",
+                other.url
+            );
+            if format.is_empty() {
+                result.says(&[&line]);
+            } else {
+                let error: serde_json::Value =
+                    serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+                assert_eq!(error["code"], "openbindings.openapi.status");
+                assert_eq!(
+                    error["diagnostic"]["credentialSent"].as_bool(),
+                    (status == 401).then_some(false)
+                );
+                assert!(!error["details"].to_string().contains("no credential"));
+            }
+        }
         for status in [301, 302, 303, 307, 308] {
             // Check the grant at the source, a same-origin hop, another origin
             // and a return to the original origin in a single call.
