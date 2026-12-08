@@ -161,6 +161,12 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
                 })
                 .collect();
             assert_eq!(operations, ["choose", "moved", "read"]);
+            let summary = report.stderr.find("would replace source").unwrap();
+            let warning = report.stderr.find("would be removed").unwrap();
+            let keep = report.stderr.find("hint: --keep-context").unwrap();
+            let count = report.stderr.find("3 bindings of source api would newly need context").unwrap();
+            assert!(summary < warning && warning < keep && keep < count);
+            assert!(!report.stderr.contains("Supply it with"));
         }
     }
     s.ob(&["invoke", "doc", "read", "--preflight"]).code(0);

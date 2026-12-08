@@ -916,6 +916,12 @@ fn move_and_refresh_context() {
         "--replace",
         "--keep-context",
     ];
+    let dry = [&replace[..replace.len() - 1], &["--dry-run"]].concat();
+    let preview = j.merged(&dry, 0);
+    let warning = preview.find("would be removed").unwrap();
+    let hint = preview.find("hint: --keep-context").unwrap();
+    let count = preview.find("1 binding of source kiln would newly need context").unwrap();
+    assert!(preview.starts_with("would replace source kiln") && warning < hint && hint < count);
     #[cfg(unix)]
     j.terminal(
         &replace[..replace.len() - 1],

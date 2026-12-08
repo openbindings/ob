@@ -64,6 +64,7 @@ impl<'a> Snapshot<'a> {
         key: &str,
         source: &str,
         operation: &str,
+        record: Option<&Found>,
     ) -> Option<ContextNeed> {
         let binding = self.doc.binding(key)?;
         if binding.source_key() != source || binding.operation_key() != operation {
@@ -72,7 +73,7 @@ impl<'a> Snapshot<'a> {
         let provider = registry
             .for_invoke(binding.source().kind())
             .filter(|p| p.preflight_sends_nothing())?;
-        rt.block_on(refresh_preflight(provider, &binding, self.stored.as_ref()))
+        rt.block_on(refresh_preflight(provider, &binding, record))
     }
 }
 
@@ -144,12 +145,22 @@ pub(super) fn report(
             .flatten();
         // Process one version at a time so the adapter can reuse its analysis
         // of the source across every binding.
+        let removed = pair.as_ref().and_then(|(old, new)| {
+            (result.forgotten.iter().any(|key| key == source)
+                && new.stored.is_none() && provider.is_some_and(Provider::credentials_stay_bound)
+                && old.doc.source(source)?.kind() == new.doc.source(source)?.kind())
+                .then_some(old.stored.as_ref()).flatten()
+        });
         let prior: Vec<_> = bindings
             .iter()
-            .map(|(key, op, _)| {
-                pair.as_ref()?
-                    .0
-                    .prediction(registry, rt.as_ref()?, key, source, op)
+            .map(|(key, op, added)| {
+                let (old, _) = pair.as_ref()?;
+                let rt = rt.as_ref()?;
+                let was = old.prediction(registry, rt, key, source, op, old.stored.as_ref())?;
+                let without = if !added && removed.is_some() && was == ContextNeed::NoChallenge {
+                    old.prediction(registry, rt, key, source, op, None)
+                } else { None };
+                Some((was, without))
             })
             .collect();
         let command = format!(
@@ -158,10 +169,12 @@ pub(super) fn report(
             text::shell(source)
         );
         let mut new_needs = 0;
+        let mut lost = 0;
         for ((binding, op, added), was) in bindings.into_iter().zip(prior) {
+            let (was, without) = was.unzip();
             let now = pair
                 .as_ref()
-                .and_then(|(_, new)| new.prediction(registry, rt.as_ref()?, binding, source, op));
+                .and_then(|(_, new)| new.prediction(registry, rt.as_ref()?, binding, source, op, new.stored.as_ref()));
             let mut fields = vec![
                 ("source", Json::string(source)),
                 ("binding", Json::string(binding)),
@@ -184,6 +197,10 @@ pub(super) fn report(
                     };
                     if added {
                         new_needs += 1;
+                    } else if without.flatten() == Some(need)
+                        && pair.as_ref().and_then(|(_, new)| new.prediction(registry, rt.as_ref()?, binding, source, op, removed)) == Some(ContextNeed::NoChallenge)
+                    {
+                        lost += 1;
                     } else {
                         writeln!(
                             io.err(),
@@ -213,6 +230,11 @@ pub(super) fn report(
                 _ => continue,
             }
             changes.push(Json::Object(fields));
+        }
+        if lost > 0 {
+            let noun = crate::documents::count(lost, "binding");
+            let verb = if preview(m) { "would newly need" } else if lost == 1 { "newly needs" } else { "newly need" };
+            writeln!(io.err(), "{noun} of source {} {verb} context according to preflight. -F json lists each binding and its command", text::visible(source))?;
         }
         if new_needs > 0 {
             let noun = if new_needs == 1 {
