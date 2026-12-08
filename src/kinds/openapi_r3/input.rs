@@ -69,9 +69,35 @@ pub(super) fn omissions<T>(
             && let Some(message) = notice.message().as_str()
         {
             add(&mut omitted, &at, message);
+            if notice.code().as_str() == Some("openbindings.openapi.style-member-not-sendable")
+                && let Some(step) = nested_member_step(binding, &at)
+            {
+                add(&mut omitted, &at, &step);
+            }
         }
     }
     omitted
+}
+
+/// A native slot has a location and a name. A mapped parameter or residual
+/// form field starts at the root. A named body also has its input member.
+fn nested_member_step(binding: &Binding, at: &str) -> Option<String> {
+    let input = binding.value().at("/data/input");
+    let tokens: Vec<_> = at.strip_prefix('/')?.split('/').collect();
+    let decode = |t: &str| t.replace("~1", "/").replace("~0", "~");
+    let body = input.and_then(|m| m.get("body")?.as_str());
+    let location =
+        input.is_none() || body.is_some_and(|name| name != "*" && name == decode(tokens[0]));
+    let members = tokens.get(usize::from(location)..)?;
+    let [parent, child] = members else {
+        return None;
+    };
+    let name = |token| crate::text::quoted(&decode(token));
+    Some(format!(
+        "If the operation's input allows it, leave {} out of {} to send the remaining members.",
+        name(child),
+        name(parent)
+    ))
 }
 
 fn disclosure_pointer(notice: &openbindings_source_pull::PullNotice) -> Option<String> {

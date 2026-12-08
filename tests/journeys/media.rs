@@ -166,6 +166,10 @@ fn query_shapes() {
     page["parameters"] = json!([{"in":"query","name":"pageable","style":"form","explode":true,
         "required":true,"schema":{"type":"object","properties":{
             "page":{"type":"integer"},"sort":{"type":"array","items":{"type":"string"}}}}}]);
+    let mut deep = page.clone();
+    deep["operationId"] = json!("deep");
+    deep["parameters"][0]["style"] = json!("deepObject");
+    paths["/deep"] = json!({"get":deep});
     paths["/page"] = json!({"get":page});
     add(&j, &api("3.1.1", &host.url, paths));
     call(
@@ -175,6 +179,16 @@ fn query_shapes() {
         3,
     )
     .says(&[r#"leave "sort" out of "pageable" to send the remaining members"#]);
+    call(
+        &j,
+        "deep",
+        &["--input", r#"{"pageable":{"page":1,"sort":["name"]}}"#],
+        3,
+    )
+    .says(&[
+        "OA31-059",
+        r#"leave "sort" out of "pageable" to send the remaining members"#,
+    ]);
     for (id, input, target) in [
         (
             "filter",
