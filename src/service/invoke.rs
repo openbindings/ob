@@ -220,7 +220,7 @@ pub(super) fn run(
                     };
                     let mut error = Error::new(status, "ERR_CANCELLED", message);
                     error.report.diagnostic = deadline.reprompt_diagnostic.take();
-                    deadline.describe_in_flight(&mut error, false);
+                    deadline.describe_in_flight(&mut error, None);
                     Err(error)
                 }
                 _ = deadline.passed() => {
@@ -308,9 +308,9 @@ async fn call(
             .collect();
         wanted.sort();
         wanted.dedup();
-        let registry = kinds(wanted).await?;
+        let registry = Rc::new(kinds(wanted).await?);
         let invoker = DefaultOperationInvoker::new(
-            &registry,
+            registry.as_ref(),
             Evaluator::new(&op, opts.output_problems.clone()),
             ExternalSchemas::default(),
         )
@@ -532,7 +532,7 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
         "ERR_CANCELLED",
         format!("the {given}deadline for the call passed{effect}"),
     );
-    deadline.describe_in_flight(&mut error, true);
+    deadline.describe_in_flight(&mut error, Some(opts));
     error
 }
 fn context_locked(deadline: &Deadline, given: &str) -> Error {
@@ -606,14 +606,14 @@ struct Deadline {
     waiting_for_lock: Cell<bool>,
     kind: RefCell<Option<String>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
-    // Available to the outer timeout only while an attempt has emitted no value.
-    alternatives: Cell<OtherBindings>,
+    // The outer deadline checks other bindings only if it can offer another call.
+    selected: Cell<Option<(Binding, Rc<Registry>)>>,
     emitted: Cell<bool>,
     /// Requests the operation dispatched or whose transport is still running.
     dispatches: kinds::Dispatches,
 }
 impl Deadline {
-    fn describe_in_flight(&self, error: &mut Error, timed_out: bool) {
+    fn describe_in_flight(&self, error: &mut Error, timed_out: Option<&Options<'_>>) {
         let kind = self.kind.borrow();
         let (Some(kind), Some(flight)) = (kind.as_ref(), self.dispatches.in_flight()) else {
             return;
@@ -628,13 +628,16 @@ impl Deadline {
             ("origin".into(), origin.into()),
             ("request".into(), request.full.into()),
         ]));
-        if timed_out {
+        if let Some(opts) = timed_out {
             error
                 .hints
                 .push("a longer --timeout gives the service more time".into());
             error.hints.extend(flight.repeat_hint.map(str::to_owned));
-            if !self.emitted.get() && !self.dispatches.may_have_taken_effect() {
-                self.alternatives.take().report(error);
+            if !self.emitted.get()
+                && !self.dispatches.may_have_taken_effect()
+                && let Some((binding, registry)) = self.selected.take()
+            {
+                other_bindings(error, opts, &binding, &registry);
             }
         }
     }
@@ -649,7 +652,7 @@ impl Deadline {
             waiting_for_lock: Cell::new(false),
             kind: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
-            alternatives: Cell::default(),
+            selected: Cell::default(),
             emitted: Cell::new(false),
             dispatches: Default::default(),
         }
@@ -764,7 +767,7 @@ fn select<'a>(
 async fn execute(
     call: &Call<'_>,
     op: &Operation,
-    registry: &Registry,
+    registry: &Rc<Registry>,
     invoker: &Invoker<'_>,
     mut inputs: Vec<input::Input>,
     mut context: Option<Context>,
@@ -785,6 +788,11 @@ async fn execute(
             return Ok(status);
         }
     }
+    if opts.timeout.is_some() {
+        call.deadline
+            .selected
+            .set(Some((call.binding.clone(), registry.clone())));
+    }
     loop {
         held.carry(context.as_ref());
         let request = call.request(context.clone());
@@ -800,11 +808,6 @@ async fn execute(
         .map_err(|e| Error::usage(e.to_string()))?;
         let sent = input::Sent::new();
         let observed = invocation.control();
-        if opts.timeout.is_some() && !call.deadline.emitted.get() {
-            call.deadline
-                .alternatives
-                .set(call.other_bindings(op, registry));
-        }
         let (outcome, mut explanation) = kinds::observe_call(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
@@ -959,7 +962,7 @@ async fn execute(
                             && !call.deadline.emitted.get()
                             && err.report.may_have_taken_effect == Some(false)
                     {
-                        call.other_bindings(op, registry).report(&mut err);
+                        other_bindings(&mut err, opts, &call.binding, registry);
                     }
                     return Err(err);
                 }
@@ -1555,19 +1558,20 @@ impl Held {
         Ok(answer.value)
     }
 }
-#[derive(Default)]
-struct OtherBindings {
-    calls: Vec<(String, String)>,
-    unavailable: Vec<String>,
-}
-
-impl OtherBindings {
-    fn report(self, err: &mut Error) {
-        err.details.extend(self.unavailable);
-        for (key, hint) in self.calls {
-            err.report.candidates.push(key);
-            err.hints.push(hint);
-        }
+/// Offer another call after a failed attempt. Keep supplied context only for the same source.
+fn other_bindings(err: &mut Error, opts: &Options<'_>, used: &Binding, registry: &Registry) {
+    let others = ordered_bindings(&used.operation())
+        .into_iter()
+        .filter(|b| b.key() != used.key());
+    let candidates = Candidates::of(registry, others);
+    err.details.extend(candidates.unavailable);
+    for b in candidates.callable {
+        err.report.candidates.push(b.key().to_owned());
+        err.hints.push(format!(
+            "{} calls it through source {}",
+            opts.retry_after(&b, std::iter::once(used.source_key())),
+            text::visible(b.source_key())
+        ));
     }
 }
 
@@ -1609,33 +1613,6 @@ impl Call<'_> {
             if let Some(explanation) = omitted.get(&name) {
                 message.clone_from(explanation);
             }
-        }
-    }
-    /// The commands a caller can choose after a failed attempt. A command
-    /// through another source leaves out the context supplied for this one.
-    fn other_bindings(&self, op: &Operation, registry: &Registry) -> OtherBindings {
-        let used = self.binding.source_key();
-        let others = ordered_bindings(op)
-            .into_iter()
-            .filter(|b| b.key() != self.binding.key());
-        let candidates = Candidates::of(registry, others);
-        let calls = candidates
-            .callable
-            .iter()
-            .map(|b| {
-                (
-                    b.key().to_owned(),
-                    format!(
-                        "{} calls it through source {}",
-                        self.opts.retry_after(b, std::iter::once(used)),
-                        text::visible(b.source_key())
-                    ),
-                )
-            })
-            .collect();
-        OtherBindings {
-            calls,
-            unavailable: candidates.unavailable,
         }
     }
     /// How the caller can supply the kind's destination setting.
