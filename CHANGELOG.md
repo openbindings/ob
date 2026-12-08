@@ -170,7 +170,7 @@ and is not kept.
 
 - Invoke masks sent parameter values inside the adapter’s marked values and throughout unstructured client diagnostics. The initial request origin, proxy, negotiation defaults and recognized client failure labels remain readable when a parameter matches them. Origins taken from redirects mask echoed values. A credential still masks a matching word anywhere in the explanation.
 
-- Source pull groups omitted targets by status, code and rule. When the sentences differ, each distinct explanation gets a place under the heading before repeated targets fill the text display limit. JSON lists each omitted item with its own sentence, in source order.
+- Source pull groups omitted targets by status, code and rule. When the sentences differ, each distinct explanation gets a place under the heading before repeated targets fill the text display limit. In those groups, text counts unlabelled items that share a sentence.
 
 - A corrupt gzip response names the invalid stream and its Content-Encoding without listing the supported codings. The kind diagnostic sets `invalidGzip` and reports the received coding.
 

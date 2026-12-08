@@ -7,15 +7,6 @@ use serde_json::{Value, json};
 /// Checks the report a run printed, if it printed one, against its standard
 /// error, and returns the message of each warning printed.
 pub fn check(stdout: &[u8], stderr: &[u8]) -> Vec<String> {
-    check_with_details(stdout, stderr, &[])
-}
-
-/// Warnings with a separate text layout supply their expected JSON details here.
-pub fn check_with_details(
-    stdout: &[u8],
-    stderr: &[u8],
-    expected: &[(&str, &[&str])],
-) -> Vec<String> {
     let stderr = std::str::from_utf8(stderr).unwrap();
     let mut printed: Vec<(&str, Vec<&str>)> = Vec::new();
     let mut within = false;
@@ -35,13 +26,7 @@ pub fn check_with_details(
         assert_eq!(last.name.as_str(), Some("warnings"), "{}", report.text());
         let entries: Vec<Value> = printed
             .iter()
-            .map(|(message, lines)| {
-                let details = expected
-                    .iter()
-                    .find(|(m, _)| m == message)
-                    .map_or(lines.as_slice(), |(_, details)| *details);
-                json!({"message": message, "details": details})
-            })
+            .map(|(message, details)| json!({"message": message, "details": details}))
             .collect();
         assert_eq!(
             serde_json::from_str::<Vec<Value>>(last.value.text()).unwrap(),

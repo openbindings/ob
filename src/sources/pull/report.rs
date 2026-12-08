@@ -2140,6 +2140,17 @@ fn warnings(
             continue;
         }
         let heading = format!("{key}: {status} {} items{rule}", items.len());
+        let message = &items[0].2;
+        if items.iter().all(|(_, _, other)| other == message) {
+            notes.warn(alike(
+                format!("{heading}: {message}"),
+                items
+                    .into_iter()
+                    .filter_map(|(_, label, _)| label)
+                    .collect(),
+            ));
+            continue;
+        }
         let details = items
             .iter()
             .map(|(_, label, message)| match label {
@@ -2147,47 +2158,50 @@ fn warnings(
                 None => message.clone(),
             })
             .collect();
-        let message = &items[0].2;
-        if items.iter().all(|(_, _, other)| other == message) {
-            let warning = alike(format!("{heading}: {message}"), details);
-            let labels = items
-                .into_iter()
-                .filter_map(|(_, label, _)| label)
-                .collect();
-            notes.warn(warning.with_text_details(labels));
+        let mut groups = BTreeMap::<_, (usize, Vec<_>)>::new();
+        for (_, label, sentence) in &items {
+            let (count, labels) = groups.entry(sentence.as_str()).or_default();
+            *count += 1;
+            labels.extend(label.as_deref());
+        }
+        // Give each distinct sentence a line before repeated targets fill the text cap.
+        let target_lines: usize = groups
+            .values()
+            .filter(|(count, _)| *count > 1)
+            .map(|(_, labels)| labels.len())
+            .sum();
+        let mut extra = if groups.len() + target_lines > crate::output::SHOWN + 1 {
+            crate::output::SHOWN.saturating_sub(groups.len())
         } else {
-            let mut groups = BTreeMap::<_, Vec<_>>::new();
-            for (_, label, sentence) in &items {
-                groups.entry(sentence.as_str()).or_default().extend(label);
-            }
-            // Give each distinct sentence a line before repeated targets fill the text cap.
-            let target_lines: usize = groups.values().map(Vec::len).filter(|&n| n > 1).sum();
-            let mut extra = if groups.len() + target_lines > crate::output::SHOWN + 1 {
-                crate::output::SHOWN.saturating_sub(groups.len())
-            } else {
-                target_lines
+            target_lines
+        };
+        let mut lines = Vec::new();
+        let mut overflow = Vec::new();
+        for (_, _, sentence) in &items {
+            let Some((count, labels)) = groups.remove(sentence.as_str()) else {
+                continue;
             };
-            let mut lines = Vec::new();
-            let mut overflow = Vec::new();
-            for (_, _, sentence) in &items {
-                let Some(labels) = groups.remove(sentence.as_str()) else {
-                    continue;
-                };
-                match labels.as_slice() {
-                    [] => lines.push(sentence.clone()),
-                    [only] => lines.push(format!("{only}: {sentence}")),
-                    labels => {
-                        lines.push(sentence.clone());
-                        let (shown, hidden) = labels.split_at(extra.min(labels.len()));
-                        extra -= shown.len();
-                        lines.extend(shown.iter().map(|label| format!("  {label}")));
-                        overflow.extend(hidden.iter().map(|label| format!("  {label}")));
-                    }
+            match (labels.as_slice(), count - labels.len()) {
+                ([only], 0) => lines.push(format!("{only}: {sentence}")),
+                ([], 1) => lines.push(sentence.clone()),
+                (labels, unlabelled) => {
+                    lines.push(if unlabelled == 0 {
+                        sentence.clone()
+                    } else {
+                        format!(
+                            "{sentence} ({})",
+                            crate::documents::count(unlabelled, "item")
+                        )
+                    });
+                    let (shown, hidden) = labels.split_at(extra.min(labels.len()));
+                    extra -= shown.len();
+                    lines.extend(shown.iter().map(|label| format!("  {label}")));
+                    overflow.extend(hidden.iter().map(|label| format!("  {label}")));
                 }
             }
-            lines.extend(overflow);
-            notes.warn(alike(heading, details).with_text_details(lines));
         }
+        lines.extend(overflow);
+        notes.warn(alike(heading, details).with_text_details(lines));
     }
     if let Some(warning) = warning {
         notes.warn(Warning::from(warning).capped());
