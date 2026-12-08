@@ -463,6 +463,10 @@ fn consumers(op: &Operation) -> Vec<String> {
 /// The operation's bindings in document order (STYLE S12), as ob show lists
 /// them; the SDK keeps them by key.
 fn ordered_bindings(op: &Operation) -> Vec<Binding> {
+    let bindings = op.bindings();
+    if bindings.len() < 2 {
+        return bindings;
+    }
     let root = op.document().document().value().view();
     root.get("bindings")
         .and_then(|bindings| bindings.members())
@@ -708,7 +712,7 @@ fn select<'a>(
     deadline: &'a Deadline,
     warnings: &'a Warnings,
 ) -> Result<Call<'a>> {
-    let named = named_bindings(registry, op, opts)?;
+    let named = named_bindings(registry, op, &bindings, opts)?;
     let mut passed_over = String::new();
     let binding = if named.is_empty()
         && bindings.len() > 1
@@ -1040,11 +1044,12 @@ fn input_hint(opts: &Options<'_>, op: &Operation) -> Option<String> {
 /// (exit 3) with each of them listed, since a source's key never makes ob
 /// choose among bindings. Any other name is left for the selection, whose
 /// error says what it names.
-fn named_bindings(registry: &Registry, op: &Operation, opts: &Options<'_>) -> Result<Vec<String>> {
-    if opts.bindings.is_empty() {
-        return Ok(Vec::new());
-    }
-    let all = ordered_bindings(op);
+fn named_bindings(
+    registry: &Registry,
+    op: &Operation,
+    all: &[Binding],
+    opts: &Options<'_>,
+) -> Result<Vec<String>> {
     let mut named = Vec::with_capacity(opts.bindings.len());
     for name in &opts.bindings {
         let through: Vec<_> = all.iter().filter(|b| b.source_key() == name).collect();
