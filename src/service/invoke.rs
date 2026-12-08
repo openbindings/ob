@@ -8,9 +8,9 @@ use crate::{
 use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, JsonValue, Operation};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
-    BindingRequest, CancellationToken, DefaultOperationInvoker, Direction, Invocation,
-    InvocationError, OperationAddress, OperationRequest, OutputEvent, ValidationEvidence,
-    ValidationFailure,
+    BindingRequest, CanActOnKind, CancellationToken, DefaultOperationInvoker, Direction,
+    Invocation, InvocationError, OperationAddress, OperationRequest, OutputEvent,
+    ValidationEvidence, ValidationFailure,
 };
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
@@ -1025,21 +1025,8 @@ fn named_bindings(registry: &Registry, op: &Operation, opts: &Options<'_>) -> Re
         match through[..] {
             [one] if !binding => named.push(one.key().to_owned()),
             [_, _, ..] if !binding => {
-                let key = text::visible(op.key());
-                let total = through.len();
                 let candidates = Candidates::of(registry, through.into_iter().cloned());
-                let count = candidates.callable.len();
-                let qualifier = if count == total {
-                    ""
-                } else {
-                    " this ob can invoke"
-                };
-                let source = text::visible(name);
-                let message = format!(
-                    "{key} has {}{qualifier} through source {source}",
-                    binding_count(count)
-                );
-                return Err(candidates.selection(registry, opts, message));
+                return Err(candidates.selection(registry, op, opts, Some(name)));
             }
             _ => named.push(name.clone()),
         }
@@ -1168,13 +1155,7 @@ fn selection_error(
         }
         return err;
     }
-    let candidates = Candidates::of(registry, all);
-    let count = binding_count(candidates.callable.len());
-    candidates.selection(
-        registry,
-        opts,
-        format!("{key} has {count} this ob can invoke"),
-    )
+    Candidates::of(registry, all).selection(registry, op, opts, None)
 }
 
 fn binding_count(count: usize) -> String {
@@ -1192,13 +1173,18 @@ impl Candidates {
     fn of(registry: &Registry, bindings: impl IntoIterator<Item = Binding>) -> Self {
         let mut result = Self::default();
         for binding in bindings {
-            let Some(provider) = registry.for_invoke(binding.source().kind()) else {
+            let key = text::visible(binding.key());
+            let source = binding.source();
+            let Some(provider) = registry
+                .for_invoke(source.kind())
+                .filter(|p| p.invoker().is_some())
+            else {
+                result.unavailable.push(format!(
+                    "this ob cannot invoke {key}, whose kind is {}",
+                    text::visible(source.kind())
+                ));
                 continue;
             };
-            if provider.invoker().is_none() {
-                continue;
-            }
-            let key = text::visible(binding.key());
             match provider.check_binding(binding.document(), binding.key()) {
                 kinds::BindingCheck::Uncallable(why) => result
                     .unavailable
@@ -1213,12 +1199,45 @@ impl Candidates {
         result
     }
 
-    fn selection(self, registry: &Registry, opts: &Options<'_>, mut message: String) -> Error {
-        match self.callable.len() {
-            0 => {}
-            1 => message.push_str("; select it with --binding"),
-            _ => message.push_str("; choose one with --binding"),
+    fn selection(
+        self,
+        registry: &Registry,
+        op: &Operation,
+        opts: &Options<'_>,
+        source: Option<&str>,
+    ) -> Error {
+        let key = text::visible(op.key());
+        let through = source
+            .map(|s| format!(" through source {}", text::visible(s)))
+            .unwrap_or_default();
+        if self.callable.is_empty() {
+            let mut err = Error::new(
+                NO_BINDING,
+                "ERR_BINDING_NOT_FOUND",
+                format!("{key} has no binding this ob can invoke{through}"),
+            );
+            err.details = self.unavailable;
+            if let Some(source) = source {
+                let others = ordered_bindings(op)
+                    .into_iter()
+                    .filter(|b| b.source_key() != source);
+                Candidates::of(registry, others).offer(&mut err, opts, &[]);
+            }
+            no_call_hint(&mut err, registry, op, opts);
+            return err;
         }
+        let count = binding_count(self.callable.len());
+        let qualifier = if source.is_some() && self.unavailable.is_empty() {
+            ""
+        } else {
+            " this ob can invoke"
+        };
+        let choice = if self.callable.len() == 1 {
+            "select it"
+        } else {
+            "choose one"
+        };
+        let message = format!("{key} has {count}{qualifier}{through}; {choice} with --binding");
         let mut err = Error::new(3, "ERR_BINDING_SELECTION_REQUIRED", message);
         err.report.candidates = self.callable.iter().map(|b| b.key().to_owned()).collect();
         if opts.frames {
@@ -1236,6 +1255,15 @@ impl Candidates {
         err.hints = self.callable.iter().map(|b| opts.retry(b)).collect();
         err
     }
+
+    fn offer(self, err: &mut Error, opts: &Options<'_>, named: &[Binding]) {
+        err.details.extend(self.unavailable);
+        for b in self.callable {
+            err.report.candidates.push(b.key().to_owned());
+            err.hints
+                .push(opts.retry_after(&b, named.iter().map(Binding::source_key)));
+        }
+    }
 }
 /// The next step after naming no binding this ob can invoke: the call
 /// again through each of the operation's bindings it can invoke (STYLE S6),
@@ -1252,16 +1280,27 @@ fn next_calls(
         .iter()
         .filter_map(|name| op.document().binding(name))
         .collect();
-    let candidates = Candidates::of(registry, all.iter().cloned());
-    err.details.extend(candidates.unavailable);
-    for b in &candidates.callable {
-        err.report.candidates.push(b.key().to_owned());
-        err.hints
-            .push(opts.retry_after(b, named.iter().map(Binding::source_key)));
-    }
+    // Selection has already described the named bindings whose kind has no invoker.
+    let supported = all
+        .iter()
+        .filter(|b| registry.can_act_on(b.source().kind()));
+    Candidates::of(registry, supported.cloned()).offer(err, opts, &named);
+    no_call_hint(err, registry, op, opts);
+}
+
+fn no_call_hint(err: &mut Error, registry: &Registry, op: &Operation, opts: &Options<'_>) {
     if err.hints.is_empty() {
-        err.hints
-            .push("ob kind shows the kinds this ob supports, and for what".into());
+        let unsupported = ordered_bindings(op)
+            .iter()
+            .any(|b| !registry.can_act_on(b.source().kind()));
+        err.hints.push(if unsupported {
+            "ob kind shows the kinds this ob supports, and for what".into()
+        } else {
+            format!(
+                "ob validate {} --kinds checks the binding data",
+                copyable(opts.doc)
+            )
+        });
     }
 }
 /// One detail row per binding: its key, source and kind, and what is

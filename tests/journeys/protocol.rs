@@ -7,6 +7,63 @@ use serde_json::json;
 use std::time::Duration;
 
 #[test]
+fn selection_explains_why_no_binding_can_be_called() {
+    let j = Journey::new("inspect the bindings that cannot be called", 0);
+    let spec = api(
+        "3.1.2",
+        "https://kiln.example.test",
+        json!({
+            "/read":{"get":empty("read")}, "/other":{"get":empty("other")}
+        }),
+    );
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["bindings"]["read.kiln"]["data"]["input"] = json!("$");
+    doc["bindings"]["second"] = doc["bindings"]["read.kiln"].clone();
+    j.file(DOC, doc.to_string());
+    for (selector, suffix) in [
+        (&[][..], ""),
+        (&["--binding", "kiln"][..], " through source kiln"),
+    ] {
+        let args = [selector, &["--frames", "-Fjson"]].concat();
+        let result = call(&j, "read", &args, 2);
+        let report: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            report["message"],
+            format!("read has no binding this ob can invoke{suffix}")
+        );
+        assert_eq!(report["code"], "ERR_BINDING_NOT_FOUND");
+        assert_eq!(result.json()["error"]["code"], report["code"]);
+        assert!(report.get("candidates").is_none());
+        for key in ["read.kiln", "second"] {
+            assert!(report["details"].as_array().unwrap().iter().any(|line| {
+                let line = line.as_str().unwrap();
+                line.contains(key) && line.contains("adaptation-unimplemented")
+            }));
+        }
+        result.says(&[&format!("ob validate {DOC} --kinds")]);
+    }
+    let wrong = call(&j, "read", &["--binding", "other.kiln"], 2);
+    wrong.says(&[&format!("ob validate {DOC} --kinds")]);
+    assert!(!wrong.err.contains("ob kind "));
+
+    doc["sources"]["unknown"] = json!({"kind":"example.unknown"});
+    for key in ["first.unknown", "second.unknown"] {
+        doc["bindings"][key] = json!({"operation":"read", "source":"unknown"});
+    }
+    j.file(DOC, doc.to_string());
+    let through = call(&j, "read", &["--binding", "unknown"], 2);
+    through.says(&[
+        "read has no binding this ob can invoke through source unknown",
+        "this ob cannot invoke first.unknown, whose kind is example.unknown",
+        "this ob cannot invoke second.unknown, whose kind is example.unknown",
+        "ob kind shows the kinds this ob supports",
+    ]);
+    j.finish();
+}
+
+#[test]
 fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
     const ORIGIN: &str = "https://kiln.example.test";
     const SECRET: &str = "private-credential-value";
