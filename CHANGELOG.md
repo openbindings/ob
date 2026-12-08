@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Withheld output gives the embedded check, fresh comparison and edit-and-keep route as three commands under one hint.
+
 - When a source description cannot be parsed, source add suggests correcting the file or a local copy. An empty response points back to the URL.
 
 - A pull key-conflict hint counts the operations and schemas its report names and explains how to preview and select prefixed additions.

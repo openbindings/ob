@@ -815,6 +815,7 @@ async fn execute(
                     call,
                     context: context.as_ref(),
                     initial_context: initial_context.as_ref(),
+                    comparison: None,
                 };
                 let result = crate::install::answer::run(
                     answer,
@@ -1799,6 +1800,7 @@ impl Call<'_> {
                                     call: self,
                                     context: context.as_ref(),
                                     initial_context: None,
+                                    comparison: None,
                                 }),
                             ))
                         } else {
@@ -1897,6 +1899,7 @@ impl Call<'_> {
                 call: self,
                 context,
                 initial_context: None,
+                comparison: None,
             }),
         )
     }
@@ -2341,9 +2344,76 @@ struct Advice<'a> {
     call: &'a Call<'a>,
     context: Option<&'a Context>,
     initial_context: Option<&'a Context>,
+    // The kind chooses the options for comparing its description. Keep the
+    // rendered command when ob is laying out the three withheld-output checks.
+    comparison: Option<&'a Cell<Option<String>>>,
 }
 
 impl Advice<'_> {
+    fn pull_command(&self) -> String {
+        let doc = self.call.opts.doc;
+        let doc = if doc == "-" || obi::is_url(doc) {
+            "'<file>'".into()
+        } else {
+            text::hint_document(doc)
+        };
+        format!(
+            "ob source pull {doc} {}",
+            text::shell(self.call.binding.source_key())
+        )
+    }
+
+    fn keep_option(&self, schema: Option<&str>) -> String {
+        let entry = match schema {
+            Some(key) => format!("schemas/{key}"),
+            None => format!("bindings/{}", self.call.binding.key()),
+        };
+        text::shell(&format!("--keep={entry}")).into_owned()
+    }
+
+    fn withheld_output(
+        &self,
+        schemas: &std::collections::BTreeSet<Option<String>>,
+        keep_context: bool,
+    ) -> kinds::Explanation {
+        let comparison = Cell::default();
+        let mut why = self.call.provider.explain(
+            kinds::CallEnd::WithheldOutput {
+                keep_context,
+                schemas,
+            },
+            Some(&Advice {
+                comparison: Some(&comparison),
+                ..*self
+            }),
+        );
+        if let Some(compare) = comparison.take() {
+            let pull = self.pull_command();
+            let options: Vec<_> = schemas
+                .iter()
+                .map(|s| self.keep_option(s.as_deref()))
+                .collect();
+            let edits: Vec<_> = schemas
+                .iter()
+                .map(|s| match s {
+                    Some(key) => format!("schema {}", text::visible(key)),
+                    None => "the operation's output".into(),
+                })
+                .collect();
+            let keep = if keep_context {
+                ", keeping stored context"
+            } else {
+                ""
+            };
+            why.hints = vec![format!(
+                "check the withheld output in order:\n    {pull} --check  # compare the operation with the embedded description\n    {compare}  # compare a fresh description with the embedded copy{keep}\n    {pull} {}  # if both checks find no change, edit {} first to correct the publisher's description",
+                options.join(" "),
+                text::series(&edits, "and")
+            )];
+        }
+        why
+    }
+
     async fn stored_for_readd(&self) -> bool {
         if !self.call.provider.credentials_stay_bound() {
             return false;
@@ -2399,26 +2469,15 @@ impl kinds::CallHints for Advice<'_> {
                 text::shell(self.call.binding.source_key())
             )
         });
-        (
-            crate::sources::readd_command(&add, &format!("{options} --replace --dry-run"), keep),
-            crate::sources::readd_note(keep),
-        )
+        let command =
+            crate::sources::readd_command(&add, &format!("{options} --replace --dry-run"), keep);
+        if let Some(comparison) = self.comparison {
+            comparison.set(Some(command.clone()));
+        }
+        (command, crate::sources::readd_note(keep))
     }
     fn keep_entry(&self, schema: Option<&str>) -> String {
-        let doc = self.call.opts.doc;
-        let doc = if doc == "-" || obi::is_url(doc) {
-            "'<file>'".into()
-        } else {
-            text::hint_document(doc)
-        };
-        format!(
-            "ob source pull {doc} {} {}",
-            text::shell(self.call.binding.source_key()),
-            text::shell(&schema.map_or_else(
-                || format!("--keep=bindings/{}", self.call.binding.key()),
-                |key| format!("--keep=schemas/{key}")
-            ))
-        )
+        format!("{} {}", self.pull_command(), self.keep_option(schema))
     }
     fn check_source(&self) -> String {
         crate::sources::check_source_hint(self.call.opts.doc, self.call.binding.source_key())
@@ -2872,13 +2931,7 @@ fn invalid_value(
                 };
                 details.push(message.into());
             }
-            let why = advice.call.provider.explain(
-                kinds::CallEnd::WithheldOutput {
-                    keep_context,
-                    schemas: &schemas,
-                },
-                Some(advice),
-            );
+            let why = advice.withheld_output(&schemas, keep_context);
             error.report.diagnostic = why.diagnostic;
             error.details = details;
             error.details.extend(why.details);

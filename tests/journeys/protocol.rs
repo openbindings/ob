@@ -903,22 +903,39 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         json_reply(&json!({"count":"bad"})),
     );
     let named = call(&j, "read", &[], 1);
-    named.says(&["at /count", "Edit schema Reading", "--keep=schemas/Reading"]);
+    named.says(&[
+        "at /count",
+        "edit schema Reading first",
+        "--keep=schemas/Reading",
+    ]);
     assert!(!named.err.contains("--keep=bindings/"));
     j.file(DOC, original.to_string());
     let offline = report
         .err
-        .find("differs from its embedded description")
+        .find("compare the operation with the embedded description")
         .unwrap();
     let live = report
         .err
-        .find("the description at the location may have changed")
+        .find("compare a fresh description with the embedded copy")
         .unwrap();
-    let publisher = report
-        .err
-        .find("the publisher's description may be wrong")
-        .unwrap();
+    let publisher = report.err.find("if both checks find no change").unwrap();
     assert!(offline < live && live < publisher);
+    assert_eq!(
+        report
+            .err
+            .lines()
+            .filter(|line| line.starts_with("hint:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        report
+            .err
+            .lines()
+            .filter(|line| line.starts_with("    ob source "))
+            .count(),
+        3
+    );
     let error: serde_json::Value =
         serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
     let d = &error["diagnostic"];
@@ -956,7 +973,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
         call(&j, "read", options, 1).says(&[
             "--from '<url>' --location '<url>' --replace --dry-run --keep-context",
-            "--keep-context carries the stored context to the new source entry",
+            "keeping stored context",
         ]);
     }
     j.finish();
