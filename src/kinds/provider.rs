@@ -130,6 +130,8 @@ pub struct Explanation {
     pub details: Vec<String>,
     pub hints: Vec<String>,
     pub unreached: bool,
+    /// The binding attempt reached its own time limit.
+    pub attempt_timed_out: bool,
     pub service_answered: bool,
     /// The kind established that the request was rejected before this challenge.
     pub request_rejected: bool,

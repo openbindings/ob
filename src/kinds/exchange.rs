@@ -512,6 +512,7 @@ impl Exchange {
                     .collect(),
             });
         }
+        explanation.attempt_timed_out = matches!(self.bound(), Some(Bound::Request(_)));
         let unsent = self.unsent();
         explanation.unreached = unsent.is_some()
             && !matches!(
@@ -533,7 +534,7 @@ impl Exchange {
             }
         }
         if let Some(hints) = hints {
-            if matches!(self.bound(), Some(Bound::Request(_))) {
+            if explanation.attempt_timed_out {
                 explanation.hints.push("--timeout gives the call a deadline of its own, such as --timeout 2m, in place of ob's limit on a request".into());
             }
             if unsent.is_some_and(|h| h.unconnected() && h.proxy.is_none()) {

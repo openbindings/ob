@@ -4009,6 +4009,20 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
         ),
     );
 }
+#[test]
+fn a_timeout_reported_by_the_provider_offers_the_other_binding() {
+    let d = Dir::new();
+    fs::write(d.path("two"), r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.echo"}},"bindings":{"first":{"operation":"echo","source":"api","data":"attempt-timeout"},"second":{"operation":"echo","source":"api"}}}"#).unwrap();
+    let result = d.run(
+        &["invoke", "two", "echo", "--binding", "first", "-Fjson"],
+        "",
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["mayHaveTakenEffect"], false);
+    assert_eq!(report["candidates"], serde_json::json!(["second"]));
+}
+
 /// A hint that gives the call again with a binding chosen keeps every other
 /// option, so a preflight never becomes a call (STYLE S6; panel g9, S1). A
 /// selection refusal keeps the context and the confirmation; a hint through

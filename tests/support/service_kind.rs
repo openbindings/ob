@@ -392,6 +392,16 @@ impl BindingInvoker for Fixture {
                     self.record(vec![hop("https://api.test", None, &[])]);
                     return Err(InvocationError::execution_failed());
                 }
+                "attempt-timeout" => {
+                    let mut attempt = hop("https://api.test", None, &[]);
+                    attempt.dispatched = true;
+                    attempt.failure = None;
+                    attempt.bound = Some(crate::kinds::Bound::Request(
+                        std::time::Duration::from_secs(1),
+                    ));
+                    self.record(vec![attempt]);
+                    return Err(InvocationError::cancelled());
+                }
                 "answered" => {
                     self.record(vec![hop("https://api.test", Some(404), &[])]);
                     return Err(InvocationError::new("fixture.status", None).unwrap());

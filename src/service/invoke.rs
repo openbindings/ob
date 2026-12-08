@@ -800,7 +800,7 @@ async fn execute(
                 .alternatives
                 .set(call.other_bindings(op, registry));
         }
-        let (outcome, explanation, request_timed_out) = kinds::observe_call(
+        let (outcome, explanation) = kinds::observe_call(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
             async {
@@ -841,13 +841,7 @@ async fn execute(
                     control: &observed,
                 };
                 let explanation = call.provider.explain(end, Some(&advice));
-                let request_timed_out = outcome.is_some()
-                    && !call.deadline.emitted.get()
-                    && matches!(
-                        kinds::Exchange::current().and_then(|exchange| exchange.bound()),
-                        Some(kinds::Bound::Request(_))
-                    );
-                Ok::<_, Error>((outcome, explanation, request_timed_out))
+                Ok::<_, Error>((outcome, explanation))
             },
         )
         .await?;
@@ -901,7 +895,6 @@ async fn execute(
                         e
                     })?);
                 } else {
-                    let unsent = explanation.unreached;
                     let mut err = terminal(
                         &error,
                         false,
@@ -922,8 +915,10 @@ async fn execute(
                     {
                         err.hints.extend(input_hint(opts, op));
                     }
-                    if unsent
-                        || request_timed_out && err.report.may_have_taken_effect == Some(false)
+                    if explanation.unreached
+                        || explanation.attempt_timed_out
+                            && !call.deadline.emitted.get()
+                            && err.report.may_have_taken_effect == Some(false)
                     {
                         for (key, hint) in call.other_bindings(op, registry) {
                             err.report.candidates.push(key);
