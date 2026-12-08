@@ -1,5 +1,5 @@
 use openbindings::{ConformantDocument, JsonRef, JsonValue};
-use openbindings_context::ContextChallenge;
+use openbindings_context::{Context, ContextChallenge};
 use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CanActOnKind, InvocationError, ProviderIo,
@@ -78,6 +78,15 @@ type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
 type BindingDiagnostic = fn(JsonRef<'_>) -> Option<serde_json::Map<String, serde_json::Value>>;
 type PublicChoice = fn(&str, JsonRef<'_>) -> Option<JsonValue>;
 type UnacceptedChoice = fn(&ContextChallenge, &JsonValue) -> Option<&'static str>;
+type StoredChallenge = Rc<
+    dyn Fn(
+        &openbindings::Binding,
+        &ContextChallenge,
+        &Context,
+        &CancellationToken,
+    ) -> Option<(ContextChallenge, Context)>,
+>;
+type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
 type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<String>;
 type InputOmissions = Rc<
     dyn Fn(&openbindings::Binding, &BTreeSet<&str>, &CancellationToken) -> BTreeMap<String, String>,
@@ -275,6 +284,8 @@ pub struct Provider {
     choices: &'static [&'static str],
     unaccepted_choice: Option<UnacceptedChoice>,
     show_choice: Option<PublicChoice>,
+    stored_challenge: Option<StoredChallenge>,
+    stored_entries: Option<StoredEntries>,
     context_warnings: Option<ContextWarnings>,
     input_omissions: Option<InputOmissions>,
     preview: bool,
@@ -391,6 +402,8 @@ impl Provider {
             choices: &[],
             unaccepted_choice: None,
             show_choice: None,
+            stored_challenge: None,
+            stored_entries: None,
             context_warnings: None,
             input_omissions: None,
             preview: false,
@@ -837,6 +850,32 @@ impl Provider {
         context: &JsonValue,
     ) -> Option<&'static str> {
         (self.unaccepted_choice?)(challenge, context)
+    }
+
+    pub(super) fn with_stored_challenge(
+        mut self,
+        check: StoredChallenge,
+        entries: StoredEntries,
+    ) -> Self {
+        self.stored_challenge = Some(check);
+        self.stored_entries = Some(entries);
+        self
+    }
+
+    /// What the kind still needs when a stored choice can adapt but its credentials are missing.
+    pub fn stored_challenge(
+        &self,
+        binding: &openbindings::Binding,
+        challenge: &ContextChallenge,
+        stored: &Context,
+        control: &CancellationToken,
+    ) -> Option<(ContextChallenge, Context)> {
+        self.stored_challenge.as_ref()?(binding, challenge, stored, control)
+    }
+
+    pub fn stored_entries(&self, challenge: &ContextChallenge, stored: &JsonValue) -> Vec<String> {
+        self.stored_entries
+            .map_or_else(Vec::new, |entries| entries(challenge, stored))
     }
 
     pub(super) fn with_context_warnings(mut self, warnings: ContextWarnings) -> Self {

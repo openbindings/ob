@@ -890,6 +890,15 @@ async fn execute(
                         challenge = Some(original);
                     }
                 }
+                if !explanation.service_answered
+                    && let Some((missing, effective)) = challenge
+                        .as_ref()
+                        .and_then(|ch| call.stored_challenge(ch, context.as_ref(), control))
+                {
+                    explanation = call.explain_challenge(&missing, Some(&effective));
+                    context = Some(effective);
+                    challenge = Some(missing);
+                }
                 if let Some(challenge) = challenge {
                     if explanation.request_rejected {
                         call.deadline.dispatches.rejected_last();
@@ -1737,7 +1746,7 @@ impl Call<'_> {
         if self.opts.context.is_some() {
             return None;
         }
-        Replaced::of(self.stored.get()?, ch)
+        Replaced::of(self.stored.get()?, ch, self.provider)
     }
     fn choice_set(&self) -> String {
         format!(
@@ -1909,7 +1918,14 @@ impl Call<'_> {
                     ));
                 }
             };
-            let challenge = prediction.challenge;
+            let mut challenge = prediction.challenge;
+            if let Some((missing, effective)) = challenge
+                .as_ref()
+                .and_then(|ch| self.stored_challenge(ch, context.as_ref(), control))
+            {
+                *context = Some(effective);
+                challenge = Some(missing);
+            }
             let mut unchosen = None;
             if let Some(ch) = &challenge {
                 // What ob holds answers it, so the binding is asked again
@@ -1982,6 +1998,18 @@ impl Call<'_> {
             }
             return Ok(None);
         }
+    }
+    fn stored_challenge(
+        &self,
+        ch: &ContextChallenge,
+        context: Option<&Context>,
+        control: &CancellationToken,
+    ) -> Option<(ContextChallenge, Context)> {
+        if self.opts.context.is_some() || self.stored.get().is_none() || self.asked.get() != 0 {
+            return None;
+        }
+        self.provider
+            .stored_challenge(&self.binding, ch, context?, control)
     }
     fn explain_challenge(
         &self,
@@ -2453,7 +2481,12 @@ impl Call<'_> {
         let hint = if only_choice {
             format!("{} stores the choice", self.choice_set())
         } else {
-            self.set_stores(stored.as_ref().and_then(|s| Replaced::of(s, ch)), false)
+            self.set_stores(
+                stored
+                    .as_ref()
+                    .and_then(|s| Replaced::of(s, ch, self.provider)),
+                false,
+            )
         };
         let warning = Warning::new(format!(
             "the answer for source {} was not stored, so the next call needs it again",
@@ -2729,10 +2762,12 @@ struct Replaced {
     /// nothing, so `unasked` holds every member and is not said to be
     /// outside what the challenge asks for.
     decided: bool,
+    entries: Vec<String>,
 }
 impl Replaced {
     /// Nothing when `stored` has no members to drop.
-    fn of(stored: &Context, ch: &ContextChallenge) -> Option<Self> {
+    fn of(stored: &Context, ch: &ContextChallenge, provider: &Provider) -> Option<Self> {
+        let entries = provider.stored_entries(ch, stored.value().value());
         let stored = context::members(stored);
         if stored.is_empty() {
             return None;
@@ -2749,6 +2784,7 @@ impl Replaced {
                 .map(|(name, _)| shown(name))
                 .collect(),
             decided: !described.is_empty(),
+            entries,
         })
     }
     /// What a hint says after "the stored object": `, which lacks key, and
@@ -2775,10 +2811,17 @@ impl Replaced {
                 (true, _) => format!("holds {names}, members this challenge does not ask for"),
             });
         }
-        if clauses.is_empty() {
-            return String::new();
+        if !self.entries.is_empty() {
+            clauses.push(format!(
+                "has entries to carry forward: {}",
+                text::series(&self.entries, "and")
+            ));
         }
-        format!(", which {}", clauses.join(", and "))
+        if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(", which {}", clauses.join(", and "))
+        }
     }
 }
 

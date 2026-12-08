@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- When a stored security choice is unavailable and the operation lacks a credential, invoke and preflight report the missing context. Replacement hints name stored credential entries outside the challenge.
+
 - Invoke checks each binding it offers at selection or after a failed attempt. It lists bindings the kind cannot call separately with the reason.
 
 - OpenAPI context challenges name unused credential schemes for the requested origin and the schemes the operation declares. `ob context set` warns about a credential scheme that no operation of the source declares.

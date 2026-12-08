@@ -334,6 +334,84 @@ fn unused_credential_schemes(
     );
 }
 
+/// Ask the adapter what this operation needs without a stored, unoffered choice.
+pub(super) fn stored_challenge<T>(
+    api: &OpenApi<T>,
+    binding: &openbindings::Binding,
+    challenge: &openbindings_context::ContextChallenge,
+    stored: &openbindings_context::Context,
+    control: &openbindings_invocation::CancellationToken,
+) -> Option<(
+    openbindings_context::ContextChallenge,
+    openbindings_context::Context,
+)> {
+    let value = stored.value().value();
+    value.get("security")?;
+    let mask = MessageMask::for_call(value.get("credentials"));
+    let reason = |ch, ctx| challenge_reason(ch, Some(ctx), &mask, &mut Explanation::default());
+    if reason(challenge, value) != "security-not-offered" {
+        return None;
+    }
+    let members = value
+        .view()
+        .members()?
+        .filter(|m| m.name.as_str() != Some("security"))
+        .map(|m| format!("{}:{}", m.name.text(), m.value.text()))
+        .collect::<Vec<_>>();
+    let value = openbindings::JsonValue::parse(format!("{{{}}}", members.join(","))).ok()?;
+    let context = openbindings_context::Context::try_from(value).ok()?;
+    let mut request =
+        openbindings_invocation::BindingRequest::new(binding.document().clone(), binding.key());
+    request.context = Some(context.clone());
+    let Preflight::Challenge(ch) = api.preflight_details(&request, control).ok()? else {
+        return None;
+    };
+    matches!(
+        reason(&ch, context.value().value()),
+        "missing" | "credential-origin"
+    )
+    .then_some((ch, context))
+}
+
+/// Stored credential entries outside the challenge. Name only origins and scheme names.
+pub(super) fn stored_entries(
+    ch: &openbindings_context::ContextChallenge,
+    stored: &openbindings::JsonValue,
+) -> Vec<String> {
+    use openbindings::JsonRef;
+    let schema = ch.schema();
+    let required: Vec<_> = branches(schema.value().view())
+        .filter_map(|b| b.at("/properties/credentials/properties"))
+        .collect();
+    if required.is_empty() {
+        return Vec::new();
+    }
+    let credentials = stored.get("credentials");
+    let mask = MessageMask::for_call(credentials);
+    let mut entries = Vec::new();
+    for origin in credentials.and_then(JsonRef::members).into_iter().flatten() {
+        let Some(key) = origin.name.as_str() else {
+            continue;
+        };
+        for scheme in origin.value.members().into_iter().flatten() {
+            let Some(name) = scheme.name.as_str() else {
+                continue;
+            };
+            if !required.iter().any(|map| {
+                map.get(key)
+                    .and_then(|s| s.get("properties")?.get(name))
+                    .is_some()
+            }) {
+                let origin = mask.words(&crate::text::public_url(key));
+                let name = crate::text::quoted(&super::public_scheme(name, &mask));
+                entries.push(format!("{name} for {}", crate::text::quoted(&origin)));
+            }
+        }
+    }
+    entries.sort();
+    entries
+}
+
 /// The pinned adapter offers either a server or usable security sets. Its
 /// credential schemas key the required schemes by the elected origin.
 fn challenge_reason(

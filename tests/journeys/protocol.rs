@@ -49,7 +49,7 @@ fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
             text.err
         );
         assert!(!text.err.contains(typo));
-        assert!(!text.err.contains("elsewhereOnly"));
+        text.says(&["entries to carry forward", "elsewhereOnly"]);
         let mut args = args;
         args.push("-Fjson");
         let machine = call(&j, "read", &args, 3);
@@ -77,6 +77,29 @@ fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
     assert!(!saved.err.contains("otherKey"));
     assert!(!saved.err.contains("cert"));
     assert!(!saved.err.contains(typo));
+    let mut unavailable = context.clone();
+    unavailable["security"] = json!(["otherKey"]);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&unavailable.to_string()),
+        0,
+    );
+    for args in [vec!["-Fjson"], vec!["-Fjson", "--preflight"]] {
+        let result = call(&j, "read", &args, 3);
+        let report: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            report["diagnostic"]["reason"],
+            "openbindings.openapi.missing"
+        );
+        result.says(&[
+            "needs more context",
+            "Supply the credentials",
+            "entries to carry forward",
+            "otherKey",
+        ]);
+        assert!(!result.err.contains("names none"));
+    }
     let copied = format!("{SECRET}-copy");
     let private_url = "https://url-user:url-password@kiln.example.test/path";
     j.protect(&["url-user", "url-password"]);
