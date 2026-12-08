@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- A pull key-conflict hint counts the operations and schemas its report names and explains how to preview and select prefixed additions.
+
 - When a replacement removes stored context, the removal and keep hint precede a count of the affected bindings. JSON lists each binding and its command.
 
 - Source add takes a stored source’s kind and data from `--from FILE#/sources/KEY`. Merge help and source-conflict hints give this command.

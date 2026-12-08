@@ -340,8 +340,9 @@ pub(super) fn render(
             }
             if key_collision {
                 let command = hints.pull(" --prefix '<prefix>'");
+                let named = prefix_counts(p);
                 notes.hint(format!(
-                    "use --prefix to give source {key}'s new operations and schemas their own keys:\n    {command}"
+                    "{key}'s additions and key conflicts name {named}. A plain pull with --prefix writes every addition:\n    {command}\n    --prefix P --dry-run lists the prefixed keys. Use --add KEY with those keys to take only some."
                 ));
             }
             let shared: BTreeSet<_> = p
@@ -922,6 +923,20 @@ pub(super) fn completeness(report: &PullReport, through: &str, sentence: Option<
     let why = text::visible(sentence.unwrap_or(&message));
     format!("read in part{through}: {why}")
 }
+/// Count what this pull actually names. Resolving a conflict under a
+/// prefix can uncover further schemas that the original report never listed.
+fn prefix_counts(p: &Pulled) -> String {
+    let additions = p.after.as_ref().map_or(&p.additions, |a| &a.additions);
+    let mut labels: BTreeSet<String> = additions.labels().map(str::to_owned).collect();
+    for loss in latest(p).omitted().into_iter().flatten().filter(|loss| loss.status() == OmittedStatus::Conflict) {
+        labels.extend(loss.item().map(word));
+        labels.extend(loss.existing().map(word).filter(|label| label.starts_with("schemas/")));
+    }
+    let counts = ["operations/", "schemas/"].map(|map| labels.iter().filter(|l| l.starts_with(map)).count());
+    let names = counts_text([counts[0], counts[1], 0]);
+    if names.is_empty() { "no new operation or schema keys".into() } else { series(&names) }
+}
+
 /// The additions of the pull and of a pull run again after applying.
 fn additions(p: &Pulled) -> impl Iterator<Item = &Additions> {
     std::iter::once(&p.additions).chain(p.after.iter().map(|a| &a.additions))

@@ -711,3 +711,28 @@ fn copy_a_source_from_another_document() {
     j.run(&["source","add",copy,"literal","--from",literal], 0);
     j.finish();
 }
+
+#[test]
+#[ignore = "replays a curated pull with a schema key conflict"]
+fn preview_then_select_prefixed_additions() {
+    let j = Journey::new("take one prefixed binding after a conflict", 0);
+    let mut doc = j.obi();
+    doc["schemas"] = json!({"Rate":{"type":"integer"}});
+    j.file(DOC, doc.to_string());
+    let mut spec = api("3.1.0", "https://rates.example", json!({
+        "/rate": {"get":output("rate", JSON, json!({"$ref":"#/components/schemas/Rate"}))},
+        "/alive": {"get":empty("alive")}
+    }));
+    spec["components"] = json!({"schemas":{"Rate":{"type":"string"}}});
+    j.file("rates.json", spec.to_string());
+    j.run(&["source","add",DOC,"rates","--from","rates.json"], 0);
+    let pull = ["source","pull",DOC,"rates"];
+    let check = j.run(&[pull.as_slice(), &["--check"]].concat(), 0);
+    check.says(&["2 operations and 1 schema", "writes every addition:", "--prefix P --dry-run", "--add KEY"]);
+    assert!(check.err.find("writes every addition").unwrap() < check.err.find("--prefix '<prefix>'").unwrap());
+    j.run(&[pull.as_slice(), &["--prefix","r.","--dry-run"]].concat(), 0).says(&["r.rate.rates","r.alive.rates"]);
+    j.run(&[pull.as_slice(), &["--prefix","r.","--add","r.rate.rates"]].concat(), 0);
+    assert!(j.obi()["bindings"].get("r.alive.rates").is_none());
+    assert_eq!(j.obi()["sources"]["rates"]["x-ob-pull"]["prefix"], "r.");
+    j.finish();
+}
