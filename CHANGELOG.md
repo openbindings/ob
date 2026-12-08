@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Source add takes a stored source’s kind and data from `--from FILE#/sources/KEY`. Merge help and source-conflict hints give this command.
+
 - When terminal input ends at a question, ob names the options that supply its answer.
 
 - When a binding times out before emitting a value and no attempt could have made a change, invoke offers the other available bindings.

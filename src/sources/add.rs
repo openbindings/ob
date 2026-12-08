@@ -27,7 +27,7 @@ pub(super) fn run(
     let from = arg(m, "from")
         .map(|from| from::ingest(m, from, warnings, &crate::installed_kinds::builtins()))
         .transpose()?;
-    let named = from.as_ref().map(|from| from.kind).or(arg(m, "kind"));
+    let named = from.as_ref().map(|from| from.kind.as_str()).or(arg(m, "kind"));
     let registry = &installed(named.map(|kind| vec![kind.to_owned()]).as_deref())?;
     let rt = runtime()?;
     let provider = select(m, named, registry, &rt)?;
@@ -48,12 +48,16 @@ pub(super) fn run(
     let (data, noted) = match from {
         Some(from) => {
             let schema = desc.source_data();
-            if let Some(schema) = &schema {
-                let prepared = prompt::prepare(provider, schema)?;
-                prompt::validate(provider, &prepared, &from.data, None)?;
+            match (&schema, &from.data) {
+                (Some(schema), Some(data)) => {
+                    let prepared = prompt::prepare(provider, schema)?;
+                    prompt::validate(provider, &prepared, data, None)?;
+                }
+                (None, Some(_)) => return Err(Error::usage("this kind's sources carry no data")),
+                _ => {}
             }
             (
-                Some(from.data),
+                from.data,
                 from.warnings
                     .into_iter()
                     .map(|note| Warning::from(note).capped())
