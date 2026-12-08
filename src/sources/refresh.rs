@@ -159,11 +159,12 @@ pub(super) fn report(
                 let (old, _) = pair.as_ref()?;
                 let rt = rt.as_ref()?;
                 let was = old.prediction(registry, rt, key, source, op, old.stored.as_ref())?;
-                let without = if !added && removed.is_some() && was == ContextNeed::NoChallenge {
-                    old.prediction(registry, rt, key, source, op, None)
-                } else {
-                    None
-                };
+                let without =
+                    if !added && removed.is_some() && matches!(was, ContextNeed::NoChallenge) {
+                        old.prediction(registry, rt, key, source, op, None)
+                    } else {
+                        None
+                    };
                 Some((was, without))
             })
             .collect();
@@ -174,6 +175,7 @@ pub(super) fn report(
         );
         let mut new_needs = 0;
         let mut lost = 0;
+        let mut details = Output::default();
         for ((binding, op, added), was) in bindings.into_iter().zip(prior) {
             let (was, without) = was.unzip();
             let now = pair.as_ref().and_then(|(_, new)| {
@@ -194,9 +196,12 @@ pub(super) fn report(
             match (was, now) {
                 (
                     prior @ (None | Some(ContextNeed::NoChallenge)),
-                    Some(need @ (ContextNeed::OperationChoice | ContextNeed::Source)),
+                    Some(ContextNeed::Required {
+                        operation_choice,
+                        schema,
+                    }),
                 ) if added || prior.is_some() => {
-                    let command = if need == ContextNeed::OperationChoice {
+                    let command = if operation_choice {
                         format!("{command} --operation {} -", text::shell(op))
                     } else {
                         format!("{command} -")
@@ -208,15 +213,21 @@ pub(super) fn report(
                     };
                     if added {
                         new_needs += 1;
-                    } else if without.flatten() == Some(need)
-                        && pair.as_ref().and_then(|(_, new)| {
-                            new.prediction(registry, rt.as_ref()?, binding, source, op, removed)
-                        }) == Some(ContextNeed::NoChallenge)
+                    } else if let Some(ContextNeed::Required {
+                        schema: old_schema, ..
+                    }) = without.flatten()
+                        && old_schema.value().semantic_eq(schema.value()) == Some(true)
+                        && matches!(
+                            pair.as_ref().and_then(|(_, new)| {
+                                new.prediction(registry, rt.as_ref()?, binding, source, op, removed)
+                            }),
+                            Some(ContextNeed::NoChallenge)
+                        )
                     {
                         lost += 1;
                     } else {
                         writeln!(
-                            io.err(),
+                            details.err(),
                             "{} through {} {verb} context according to preflight. Supply it with {command}",
                             text::visible(op),
                             text::visible(binding)
@@ -232,7 +243,7 @@ pub(super) fn report(
                 (None, _) | (_, None) => {
                     if !added && *report_unknown {
                         writeln!(
-                            io.err(),
+                            details.err(),
                             "preflight for {} through {}: unknown whether context is newly required",
                             text::visible(op),
                             text::visible(binding)
@@ -259,6 +270,7 @@ pub(super) fn report(
                 text::visible(source)
             )?;
         }
+        io.append(details);
         if new_needs > 0 {
             let noun = if new_needs == 1 {
                 "binding"

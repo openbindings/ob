@@ -2279,11 +2279,12 @@ impl Call<'_> {
     }
 }
 /// The unresolved challenge after using every answer a call can give unasked.
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ContextNeed {
     NoChallenge,
-    OperationChoice,
-    Source,
+    Required {
+        operation_choice: bool,
+        schema: openbindings::JsonObject,
+    },
 }
 
 /// Used only when the invoker declares that preflight sends nothing.
@@ -2335,10 +2336,9 @@ pub(crate) async fn refresh_preflight(
                     binding.document(),
                     provider.choices(),
                 );
-                return Some(if choice {
-                    ContextNeed::OperationChoice
-                } else {
-                    ContextNeed::Source
+                return Some(ContextNeed::Required {
+                    operation_choice: choice,
+                    schema: challenge.schema(),
                 });
             }
         }
