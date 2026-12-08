@@ -412,7 +412,8 @@ async fn confirm_redirect(previous: &str, origin: &str, hints: &mut Vec<String>)
     let question = format!(
         "The earlier request to {previous} was already sent. Resend its body to {origin}? [y/N] "
     );
-    match service::confirm_call(&question).await {
+    let eof_hint = "answer at a terminal to resend the body, refresh the source, or set server.baseUrl to the new base URL in context";
+    match service::confirm_call(&question, eof_hint).await {
         Ok(true) => None,
         Ok(false) => {
             Exchange::stopped("body-resend-declined");
@@ -420,12 +421,7 @@ async fn confirm_redirect(previous: &str, origin: &str, hints: &mut Vec<String>)
         }
         Err(error) => {
             Exchange::stopped("body-resend-confirmation-unreadable");
-            // EOF refuses the confirmation. Only a terminal can authorize this resend.
-            if error.code == "ERR_REFUSED" {
-                hints.push("answer at a terminal to resend the body, refresh the source, or set server.baseUrl to the new base URL in context".into());
-            } else {
-                *hints = error.hints;
-            }
+            *hints = error.hints;
             Some(format!("{}; {sent}", error.message))
         }
     }

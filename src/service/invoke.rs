@@ -559,10 +559,10 @@ tokio::task_local! {
 
 /// The transport's question is part of the same terminal wait as a
 /// context challenge. Delegate queries outside invoke have no such clock.
-pub(crate) async fn confirm_call(question: &str) -> Result<bool> {
+pub(crate) async fn confirm_call(question: &str, eof_hint: &str) -> Result<bool> {
     let deadline = INVOKE_DEADLINE.try_with(Rc::clone).ok();
     let _hold = deadline.as_deref().map(Deadline::hold);
-    prompt::confirm(question, false, prompt::TERMINAL_HINT).await
+    prompt::confirm(question, false, eof_hint).await
 }
 
 /// A synchronous store operation inside invoke shares the call's clock.
