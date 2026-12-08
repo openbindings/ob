@@ -1376,7 +1376,7 @@ fn gzip_descriptions_are_bounded() {
     for (path, body, reason) in [
         ("/bomb", gzip(&large), "over the 33,554,432 bytes"),
         ("/truncated", compressed, "invalid gzip response body"),
-        ("/empty", Vec::new(), "empty"),
+        ("/zero", Vec::new(), "empty"),
     ] {
         host.expect(description_request(path), reply("gzip", body));
         j.run(

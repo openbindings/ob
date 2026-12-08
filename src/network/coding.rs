@@ -25,8 +25,11 @@ pub(crate) fn gzip_layers<'a>(fields: impl Iterator<Item = &'a [u8]>) -> Option<
 /// Keep at most one byte past the limit, so reaching it exactly still
 /// checks the gzip trailer and distinguishes a complete representation.
 pub(crate) fn decode(mut bytes: Vec<u8>, layers: usize, limit: usize) -> io::Result<Vec<u8>> {
+    if bytes.is_empty() {
+        return Ok(bytes);
+    }
     for _ in 0..layers {
-        if bytes.is_empty() || bytes.len() > limit {
+        if bytes.len() > limit {
             break;
         }
         let cap = limit.saturating_add(1);
