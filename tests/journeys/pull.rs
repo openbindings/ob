@@ -14,8 +14,13 @@ fn current_rows_are_capped_in_text_and_complete_in_json() {
         paths[format!("/{op}")] = json!({"get":empty(&op)});
     }
     add(&j, &api("3.0.3", "https://example.org", paths));
-    j.run(&["help", "pulling-sources"], 0)
-        .says(&["ten current entries per source", "prefixProposals"]);
+    j.run(&["help", "pulling-sources"], 0).says(&[
+        "ten current entries per source",
+        "prefixProposals",
+        "reportAfterApply (the pull after --apply)",
+        "--apply=schemas/<prefix><name>",
+        "reasons for partial reads",
+    ]);
     let args = ["source", "pull", DOC, "kiln", "--check"];
     let text = j.run(&args, 0);
     assert_eq!(

@@ -455,19 +455,21 @@ and is not kept.
 
 - Pull shows the first ten current entries per source in text and counts the rest. JSON still lists every entry.
 
-- Source replacement warns when kept credentials name an origin absent from the new server choices.
+- Source replacement warns when kept credentials name an origin the replacement removed, taking the kept server into account.
+
 - Kept-context warnings name the stored members to include when replacing the source context or an operation choice.
 
 - Replacement from a file names relative schema resources and their reference sites when the schema has only a private base.
+
 - An incomplete JSON description reports that its value ends early, with the position and file correction hint.
 
 - For an unsupported OpenAPI operation declaration, pull and prune print its JSON Pointer when the adapter identifies it.
 
-- After a late prefix leaves private operations using another source’s shared schema, pull offers a named proposal to use the prefixed schema for those operations.
+- After a late prefix leaves a source's operations using a shared schema, pull offers a named proposal to copy the schema and move their references. JSON lists the choices in `prefixProposals`. A pull can apply several together.
 
-- A named pull addition that a source already binds under its old key identifies that binding and gives the command to pull the prefixed key after removal.
+- A named pull addition that a source already binds under its old key identifies that binding and gives the command to pull the prefixed key after removal, with the other requested names and options.
 
-- Pull excludes schema proposals outside their source’s bindings from contests and their prefix and split hints.
+- Pull excludes schema proposals outside their source's bindings from contests and their prefix and split hints.
 
 - OpenAPI context challenges name unused credential schemes for the requested origin and the schemes the operation declares. `ob context set` warns about a credential scheme that no operation of the source declares.
 

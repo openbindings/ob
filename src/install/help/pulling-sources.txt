@@ -10,9 +10,9 @@ If a source named by <key> cannot be pulled, the run stops. With no
 source exits 4 unless another result has a more serious exit status.
 
 Use --prefix with one source key to store a prefix for the keys that
-source offers. Later pulls and checks use the stored prefix. If its prefixed
-operations still use a shared schema, pull can offer --apply=schemas/<key>
-at the prefixed key to move their references and keep the shared schema.
+source offers. Later pulls and checks use it. For a shared schema, pull can
+offer --apply=schemas/<prefix><name>, which copies the source's shape there
+and moves its prefixed operations' references.
 
 What pull writes, and what it leaves to you:
 
@@ -70,7 +70,7 @@ omissions. Otherwise ob refuses (exit 3) and reports the limitation or
 omissions. Unassessed entries stay in place and allow pruning to proceed.
 
 The report goes to standard error, or to standard output with --check.
-It lists each source's kind, delegate, completeness and entries, then totals.
+It lists kinds, delegates, entries and reasons for partial reads, then totals.
 Text shows ten current entries per source. JSON lists them all. A pull can
 exit 0 with a "read in part" warning. In JSON, .sources[].report.exhaustive
 is false for a partial read. A proposal's row says what changed, then the kind's
@@ -137,8 +137,8 @@ a document, it changes <obi> in place, or filters - to standard output (see
 'ob help documents'). With -F json, the report holds the patch applied and,
 per source, the kind's report exactly as returned (added, existing, omitted,
 exhaustive, limitation) and ob's members: provider (built-in or a delegate's
-ID), appliedProposals, appliedAdditions, pruned, affected, contested,
-prefixProposals, compatibility, differs, reportAfterApply (the second pull),
+ID), appliedProposals, appliedAdditions, prefixProposals, pruned, affected,
+contested, compatibility, differs, reportAfterApply (the pull after --apply),
 droppedAnnotations and skipped, with its code; --check has no change or patch.
 
 Pull and --check show each notice by entry and count repeated omissions.
