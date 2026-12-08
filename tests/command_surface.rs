@@ -946,6 +946,14 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
             r#"write "body": "*" in the binding's input map. Pull keeps this authored map."#,
         ),
         (
+            "openapi",
+            "A 406 report shows the Accept and Accept-Encoding sent.",
+        ),
+        (
+            "openapi",
+            "For credential-origin, the diagnostic names the scheme and the origins.",
+        ),
+        (
             "documents",
             "A document that another host or port served after a redirect gets a warning \
              naming the URL that answered; an upgrade from http to https on the same host does \
