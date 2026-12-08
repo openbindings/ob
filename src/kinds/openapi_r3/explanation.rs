@@ -117,10 +117,7 @@ pub(super) fn explain<T: Transport>(
             }
             explanation
         }
-        CallEnd::WithheldOutput {
-            keep_context,
-            schemas,
-        } => {
+        CallEnd::WithheldOutput => {
             let exchange = Exchange::current().unwrap_or_default();
             let mut explanation = Explanation {
                 details: exchange.said().into_iter().collect(),
@@ -130,35 +127,11 @@ pub(super) fn explain<T: Transport>(
             };
             explain_scope(&mut explanation, &exchange, false);
             explain_authentication(&mut explanation, &exchange);
-            if let Some(hints) = hints {
-                let (description, options) = match hints.source_location("location") {
-                    Some(url) => (
-                        "the description at the location",
-                        format!(" --from {url} --location {url}"),
-                    ),
-                    None => ("the description file", " --from '<file>'".into()),
-                };
-                let (compare, note) = hints.compare_source(&options, keep_context);
-                explanation.hints.extend([
-                    format!("if the operation in the OBI differs from its embedded description, {}", hints.check_source()),
-                    format!("if {description} may have changed, {compare} compares a fresh description with the embedded copy{note}"),
-                ]);
-                let edits: Vec<_> = schemas
-                    .iter()
-                    .map(|schema| match schema {
-                        Some(key) => format!(
-                            "Edit schema {} and run {} to keep the schema",
-                            crate::text::visible(key),
-                            hints.keep_entry(Some(key))
-                        ),
-                        None => format!(
-                            "Edit the operation's output and run {} to keep the binding",
-                            hints.keep_entry(None)
-                        ),
-                    })
-                    .collect();
-                explanation.hints.push(format!("if both checks find no change, the publisher's description may be wrong. {}. See ob help pulling-sources", edits.join(". ")));
-            }
+            explanation.compare_source_options =
+                Some(match hints.and_then(|h| h.source_location("location")) {
+                    Some(url) => format!(" --from {url} --location {url}"),
+                    None => " --from '<file>'".into(),
+                });
             explanation
         }
         CallEnd::Challenge(challenge) => {

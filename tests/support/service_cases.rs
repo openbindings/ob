@@ -2668,6 +2668,26 @@ fn a_rejected_output_names_its_masked_value_and_bounds_the_enum() {
     }
 }
 
+#[test]
+fn withheld_output_keeps_the_kinds_own_hint_alongside_the_checks() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.located", r#""output":{"type":"integer"}"#);
+    let result = d.run(&["invoke", "echo", "echo", "--input", "false"], "");
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("hint: check the fixture's recorded value"),
+        "{}",
+        result.err
+    );
+    assert!(
+        result.err.contains("    ob source pull echo s --check"),
+        "{}",
+        result.err
+    );
+}
+
 /// AL-006, AL-042: an output that fails its schema is still withheld, and
 /// where it fails a failed anyOf the error names the deepest failing
 /// location, in the alternative that came closest, with the masked value. The frame carries the code alone.

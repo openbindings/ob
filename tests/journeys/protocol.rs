@@ -938,11 +938,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         json_reply(&json!({"count":"bad"})),
     );
     let named = call(&j, "read", &[], 1);
-    named.says(&[
-        "at /count",
-        "Edit schema Reading first",
-        "--keep=schemas/Reading",
-    ]);
+    named.says(&["at /count", "edit schema Reading", "--keep=schemas/Reading"]);
     assert!(!named.err.contains("--keep=bindings/"));
     j.file(DOC, original.to_string());
     let offline = report
@@ -953,7 +949,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         .err
         .find("compare a fresh description with the embedded copy")
         .unwrap();
-    let publisher = report.err.find("if both checks find no change").unwrap();
+    let publisher = report.err.find("If neither changed").unwrap();
     assert!(offline < live && live < publisher);
     assert_eq!(
         report
@@ -968,8 +964,14 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
             .err
             .lines()
             .filter(|line| line.starts_with("    ob source "))
-            .count(),
-        3
+            .collect::<Vec<_>>(),
+        [
+            format!("    ob source pull {DOC} kiln --check"),
+            format!(
+                "    ob source add {DOC} kiln --from {location} --location {location} --replace --dry-run"
+            ),
+            format!("    ob source pull {DOC} kiln --keep=bindings/read.kiln"),
+        ]
     );
     let error: serde_json::Value =
         serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
