@@ -2592,14 +2592,14 @@ impl Advice<'_> {
         text::shell(&format!("--keep={entry}")).into_owned()
     }
 
-    fn compare_source(&self, options: &str, keep: bool) -> String {
+    fn readd_source(&self, options: &str, keep: bool) -> String {
         let add = self.add_source().unwrap_or_else(|| {
             format!(
                 "ob source add '<file>' {}",
                 text::shell(self.call.binding.source_key())
             )
         });
-        crate::sources::readd_command(&add, &format!("{options} --replace --dry-run"), keep)
+        crate::sources::readd_command(&add, options, keep)
     }
 
     fn withheld_output(
@@ -2607,12 +2607,14 @@ impl Advice<'_> {
         schemas: &std::collections::BTreeSet<Option<String>>,
         keep_context: bool,
     ) -> kinds::Explanation {
-        let mut why = self
-            .call
-            .provider
-            .explain(kinds::CallEnd::WithheldOutput, Some(self));
-        if let Some(options) = why.compare_source_options.take() {
-            let compare = self.compare_source(&options, keep_context);
+        let mut why = self.call.provider.explain(
+            kinds::CallEnd::WithheldOutput {
+                readd: &|options| self.readd_source(options, keep_context),
+                note: crate::sources::readd_note(keep_context),
+            },
+            Some(self),
+        );
+        if let Some(compare) = why.compare_source.take() {
             let pull = self.pull_command();
             let options: Vec<_> = schemas
                 .iter()
@@ -2625,14 +2627,9 @@ impl Advice<'_> {
                     None => "the operation's output".into(),
                 })
                 .collect();
-            let keep = if keep_context {
-                ", keeping stored context"
-            } else {
-                ""
-            };
             let target = text::series(&edits, "and");
             why.hints.push(format!(
-                "check the withheld output in order: compare the operation with the embedded description, then compare a fresh description with the embedded copy{keep}. If neither changed, the publisher's description may be wrong, so edit {target} and keep the change:\n    {pull} --check\n    {compare}\n    {pull} {}",
+                "check the withheld output in order: compare the operation with the embedded description:\n    {pull} --check\n  {compare}\n  If neither changed, the publisher's description may be wrong, so edit {target} and keep the change:\n    {pull} {}",
                 options.join(" ")
             ));
         }

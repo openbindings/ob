@@ -38,7 +38,10 @@ pub enum CallEnd<'a> {
         error: Option<&'a InvocationError>,
         control: &'a openbindings_invocation::InvocationControl,
     },
-    WithheldOutput,
+    WithheldOutput {
+        readd: &'a dyn Fn(&str) -> String,
+        note: &'a str,
+    },
     Challenge(&'a ContextChallenge),
     Preflight(&'a BindingRequest, &'a CancellationToken),
 }
@@ -139,7 +142,7 @@ pub struct Explanation {
     pub text_details: Vec<String>,
     pub hints: Vec<String>,
     /// How to read a fresh description for the withheld-output comparison.
-    pub compare_source_options: Option<String>,
+    pub compare_source: Option<String>,
     pub unreached: bool,
     /// The binding attempt reached its own time limit.
     pub attempt_timed_out: bool,

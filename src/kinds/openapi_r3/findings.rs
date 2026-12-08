@@ -89,7 +89,12 @@ pub(super) fn explain(
         }
         SourceFinding::ReAdd { check } => {
             if data.and_then(|d| d.get("document")).is_some() {
-                explained.hints.extend(readd(location, check, hints));
+                explained.hints.extend(readd(
+                    location,
+                    check,
+                    &|options| hints.readd(options),
+                    hints.readd_note(),
+                ));
             }
         }
         SourceFinding::Pull { report, can_add } => {
@@ -152,11 +157,14 @@ fn webhook_name(details: JsonValue) -> Option<String> {
     Some(name.replace("~1", "/").replace("~0", "~"))
 }
 
-fn readd(location: Option<&str>, check: bool, hints: &dyn SourceHints) -> Option<String> {
+pub(super) fn readd(
+    location: Option<&str>,
+    check: bool,
+    command: &dyn Fn(&str) -> String,
+    note: &str,
+) -> Option<String> {
     let option = if check { "--dry-run" } else { "--pull" };
-    let add =
-        |from: &str, base: &str| hints.readd(&format!(" --from {from}{base} --replace {option}"));
-    let note = hints.readd_note();
+    let add = |from: &str, base: &str| command(&format!(" --from {from}{base} --replace {option}"));
     let purpose = if check {
         "compare a newer copy of the description"
     } else {

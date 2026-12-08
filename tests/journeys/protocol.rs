@@ -1512,6 +1512,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         ),
         &format!("ob source pull {DOC} kiln --keep=bindings/read.kiln"),
     ]);
+    report.says(&["If you added a local copy, the location may hold a different description. Re-add the file instead:"]);
     assert!(!report.err.contains("--keep-context"));
     let original = j.obi();
     let mut doc = original.clone();
@@ -1532,7 +1533,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         .unwrap();
     let live = report
         .err
-        .find("compare a fresh description with the embedded copy")
+        .find("to compare a newer copy of the description")
         .unwrap();
     let publisher = report.err.find("If neither changed").unwrap();
     assert!(offline < live && live < publisher);
@@ -1554,6 +1555,9 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
             format!("    ob source pull {DOC} kiln --check"),
             format!(
                 "    ob source add {DOC} kiln --from {location} --location {location} --replace --dry-run"
+            ),
+            format!(
+                "    ob source add {DOC} kiln --from '<file>' --location {location} --replace --dry-run"
             ),
             format!("    ob source pull {DOC} kiln --keep=bindings/read.kiln"),
         ]
@@ -1586,7 +1590,13 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     j.file(DOC, doc.to_string());
     start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
     let hidden = call(&j, "read", &[], 1);
-    hidden.says(&["--from '<url>' --location '<url>' --replace --dry-run"]);
+    let (from, base) = if cfg!(windows) {
+        (r#""$env:DESCRIPTION_URL""#, r#""$env:LOCATION""#)
+    } else {
+        (r#""$DESCRIPTION_URL""#, r#""$LOCATION""#)
+    };
+    let compare = format!("--from {from} --location {base} --replace --dry-run");
+    hidden.says(&["set DESCRIPTION_URL", &compare]);
     assert!(!hidden.err.contains("fixture-location-query"));
     let stored = json!({"credentials":{(&start.url):{"key":"fixture-stored-key"}}}).to_string();
     j.input(&["context", "set", DOC, "kiln", "-"], Some(&stored), 0);
@@ -1594,8 +1604,8 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     for options in [&[][..], &["--context", "@explicit.json"][..]] {
         start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
         call(&j, "read", options, 1).says(&[
-            "--from '<url>' --location '<url>' --replace --dry-run --keep-context",
-            "keeping stored context",
+            &format!("{compare} --keep-context"),
+            "--keep-context carries the stored context",
         ]);
     }
     j.finish();

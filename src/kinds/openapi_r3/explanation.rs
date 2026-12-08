@@ -146,7 +146,7 @@ pub(super) fn explain<T: Transport>(
             }
             explanation
         }
-        CallEnd::WithheldOutput => {
+        CallEnd::WithheldOutput { readd, note } => {
             let exchange = Exchange::current().unwrap_or_default();
             let mut explanation = Explanation {
                 details: exchange.said().into_iter().collect(),
@@ -156,11 +156,11 @@ pub(super) fn explain<T: Transport>(
             };
             explain_scope(&mut explanation, &exchange, false);
             explain_authentication(&mut explanation, &exchange);
-            explanation.compare_source_options =
-                Some(match hints.and_then(|h| h.source_location("location")) {
-                    Some(url) => format!(" --from {url} --location {url}"),
-                    None => " --from '<file>'".into(),
-                });
+            let data = hints
+                .and_then(CallHints::binding)
+                .and_then(|b| b.source().data());
+            let location = data.as_ref().and_then(|d| d.get("location")?.as_str());
+            explanation.compare_source = super::findings::readd(location, true, readd, note);
             explanation
         }
         CallEnd::Challenge(challenge) => {
