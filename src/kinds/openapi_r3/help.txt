@@ -87,9 +87,9 @@ Without --timeout, each HTTP request has a 30-second limit. With --timeout,
 the call's deadline replaces that per-request limit. Each request still has
 a 10-second connection limit (including TLS) and a 32 MiB response body
 limit, including after gzip removal. JSON responses can hold 1,000,000 values.
-Calls and description fetches accept gzip and identity. A 406 names the Accept
-and Accept-Encoding sent. ob names unremoved codings and removes gzip and
-x-gzip. An invalid gzip stream sets invalidGzip to true in the diagnostic.
+Calls and description fetches accept gzip and identity. A 406 report shows the
+Accept and Accept-Encoding sent. ob names unremoved codings and removes gzip
+and x-gzip. An invalid gzip stream sets invalidGzip to true in the diagnostic.
 
 Responses and invocation diagnostics
 

@@ -3309,12 +3309,14 @@ mod tests {
     /// each is named without either (choice 75; panel g16 Opus 3).
     #[test]
     fn a_hint_names_what_the_stored_object_lacks_and_what_the_challenge_does_not_ask_for() {
+        let registry = crate::installed_kinds::builtins();
+        let provider = registry.iter().next().unwrap();
         let which = |schema: &str, stored: &str| {
             let value = |text: &str| JsonValue::parse(text).unwrap();
             let challenge = format!(r#"{{"message":"m","schema":{schema}}}"#);
             let challenge = ContextChallenge::try_from(value(&challenge)).unwrap();
             let stored = Context::try_from(value(stored)).unwrap();
-            Replaced::of(&stored, &challenge).map(|replaced| replaced.which())
+            Replaced::of(&stored, &challenge, provider).map(|replaced| replaced.which())
         };
         let both = r#"{"token":1,"zone":2}"#;
         let zone = || Some(", which holds zone, a member this challenge does not ask for".into());
