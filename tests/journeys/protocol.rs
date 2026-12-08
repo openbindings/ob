@@ -77,10 +77,10 @@ fn selection_explains_why_no_binding_can_be_called() {
 }
 
 #[test]
-fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
+fn undeclared_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
     const ORIGIN: &str = "https://kiln.example.test";
     const SECRET: &str = "private-credential-value";
-    let mut j = Journey::new("explain unused credential scheme names", 0);
+    let mut j = Journey::new("explain undeclared credential scheme names", 0);
     j.protect(&[SECRET]);
     let mut other = empty("other");
     other["security"] = json!([{"otherKey":[]}]);
@@ -111,7 +111,7 @@ fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
     );
     for args in [vec![], vec!["--preflight"]] {
         let text = call(&j, "read", &args, 3);
-        let detail = r#"  unused credential scheme names for this origin: "old\u202eKey", "otherKey", "parkedKey". This operation declares "bearKey", "cert""#;
+        let detail = r#"  stored credential scheme names for this origin that this operation does not declare: "old\u202eKey", "otherKey", "parkedKey". This operation declares "bearKey", "cert""#;
         assert_eq!(
             text.err.lines().filter(|s| *s == detail).count(),
             1,
@@ -129,11 +129,11 @@ fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
         assert_eq!(
             report["diagnostic"]["credentialSchemes"],
             json!({
-                "unused":[typo,"otherKey","parkedKey"],"declared":["bearKey","cert"]
+                "undeclared":[typo,"otherKey","parkedKey"],"declared":["bearKey","cert"]
             })
         );
         assert!(report.get("credentialSchemes").is_none());
-        assert!(!machine.err.contains("unused credential scheme names"));
+        assert!(!machine.err.contains("stored credential scheme names for this origin"));
     }
     for name in [r#""old\u202eKey""#, r#""parkedKey""#, r#""elsewhereOnly""#] {
         assert!(
@@ -220,7 +220,7 @@ fn unused_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
     let report: serde_json::Value =
         serde_json::from_str(machine.err.lines().last().unwrap()).unwrap();
     assert_eq!(
-        report["diagnostic"]["credentialSchemes"]["unused"],
+        report["diagnostic"]["credentialSchemes"]["undeclared"],
         json!([
             "<masked>-copy",
             "https://kiln.example.test [userinfo removed]"

@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Credential challenges name stored schemes the operation does not declare. Their JSON lists them in diagnostic.credentialSchemes.undeclared.
+
 - At equal depth, a failing union alternative whose fixed member matches the value ranks ahead of alternatives with fewer problems.
 
 - At a terminal, invoke warns before the first context question when exactly one other document holds the entry’s context.
@@ -782,6 +784,8 @@ and is not kept.
 ## 0.1.0 — 2026-04-15
 
 ### Added
+
+- Credential challenges name stored schemes the operation does not declare. Their JSON lists them in diagnostic.credentialSchemes.undeclared.
 
 - At equal depth, a failing union alternative whose fixed member matches the value ranks ahead of alternatives with fewer problems.
 
