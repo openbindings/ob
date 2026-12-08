@@ -164,6 +164,8 @@ and is not kept.
 
 ### Changed
 
+- The built-in OpenAPI kinds use the adapter from openapi#59. An empty response with a content coding follows the ordinary empty-body rules, including when the binding maps a failure status. An unmapped failure reports an empty diagnostic excerpt of length zero.
+
 - Invoke masks sent parameter values inside the adapter’s marked values and throughout unstructured client diagnostics. A credential still masks a matching word anywhere in the explanation.
 
 - Source pull groups omitted targets by status, code and rule. When the sentences differ, each listed target carries its own explanation.

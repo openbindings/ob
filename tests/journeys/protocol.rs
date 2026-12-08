@@ -1551,8 +1551,8 @@ fn a_completed_connection_failure_does_not_count_as_a_sent_write() {
 }
 
 #[test]
-#[ignore = "the pinned adapter checks coding before recognizing zero wire octets"]
-fn known_failure_empty_gzip_labelled_200() {
+#[ignore = "requires a loopback socket for empty gzip-labelled responses"]
+fn empty_gzip_labelled_200() {
     let j = Journey::new("read an empty gzip-labelled success", 1);
     let host = &j.servers[0];
     add(
@@ -1563,13 +1563,27 @@ fn known_failure_empty_gzip_labelled_200() {
             json!({"/read":{"get":output("read", JSON, json!({}))}}),
         ),
     );
-    host.expect(
-        Wire::new("GET", "/read", JSON),
-        Reply::new(200, "")
+    let wire = || Wire::new("GET", "/read", JSON);
+    let empty = |status| {
+        Reply::new(status, "")
             .field("Content-Encoding", "gzip")
-            .field("Content-Type", JSON),
-    );
+            .field("Content-Type", JSON)
+    };
+    host.expect(wire(), empty(200));
     call(&j, "read", &[], 0).says(&["status 200 returned no content"]);
+
+    let mut doc = j.obi();
+    doc["bindings"]["read.kiln"]["data"]["failure"] = json!(["404"]);
+    j.file(DOC, doc.to_string());
+    host.expect(wire(), empty(404));
+    assert!(call(&j, "read", &[], 0).out.is_empty());
+
+    host.expect(wire(), empty(503));
+    let report = call(&j, "read", &["-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["diagnostic"]["content"], "");
+    assert_eq!(error["diagnostic"]["contentLength"], 0);
     j.finish();
 }
 
