@@ -1612,7 +1612,11 @@ impl Call<'_> {
         );
         let moved = {
             let _asking = self.deadline.hold();
-            prompt::confirm(&question, false, prompt::TERMINAL_HINT).await?
+            prompt::confirm(
+                &question,
+                false,
+                "answer at a terminal to move it, or supply context with --context @FILE or ob context set",
+            ).await?
         };
         if !moved {
             return Ok(None);

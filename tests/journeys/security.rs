@@ -895,6 +895,12 @@ fn move_and_refresh_context() {
         assert_eq!(stale["contexts"][0]["stale"], true);
         j.run(&["invoke", "moved.obi", "seal", "--no-input"], 3)
             .says(&["CONTEXT_REQUIRED"]);
+        j.terminal(
+            &["invoke", "moved.obi", "seal"],
+            &[("Move it to moved.obi? [y/N] ", "<Ctrl-D>")],
+            3,
+        )
+        .says(&["terminal input ended", "answer at a terminal to move it, or supply context with --context @FILE or ob context set"]);
         host.expect(wire(), Reply::new(204, ""));
         j.terminal(
             &["invoke", "moved.obi", "seal"],
