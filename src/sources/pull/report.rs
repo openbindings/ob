@@ -237,6 +237,23 @@ pub(super) fn render(
                     notes.hint(hint);
                 }
             }
+            for proposal in &p.proposals {
+                if let Some(split) = &proposal.split {
+                    steps
+                        .contested
+                        .schemas
+                        .retain(|label| label != &proposal.label);
+                    if !p.applied.contains(&split.label) {
+                        notes.hint(format!(
+                            "to keep {} for the other source bindings, run {} to use {} for {}",
+                            proposal.label,
+                            hints.pull(&format!(" --apply={}", text::shell(&split.label))),
+                            split.label,
+                            few(&split.operations)
+                        ));
+                    }
+                }
+            }
             warnings(&mut notes, row, p, explained.warning, &mut contests, m);
             for hint in rename_hints(doc, row, p, m, mode, None) {
                 notes.hint(hint);
@@ -858,6 +875,21 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
         ("droppedAnnotations", Json::Array(dropped)),
         ("differs", Json::Array(differs.collect())),
     ];
+    let splits: Vec<_> = p
+        .proposals
+        .iter()
+        .filter_map(|proposal| {
+            let split = proposal.split.as_ref()?;
+            Some(Json::Object(vec![
+                ("entry", Json::string(&split.label)),
+                ("shared", Json::string(&proposal.label)),
+                ("operations", strings(&split.operations)),
+            ]))
+        })
+        .collect();
+    if !splits.is_empty() {
+        fields.push(("prefixProposals", Json::Array(splits)));
+    }
     if mode == Mode::Check {
         let passed: Vec<_> = p
             .report
@@ -1082,6 +1114,13 @@ fn entries(
                 }
                 detail
             })
+            .or_else(|| {
+                p.proposals
+                    .iter()
+                    .filter_map(|q| q.split.as_ref())
+                    .find(|s| s.label == *label)
+                    .map(|s| format!(" for {}", few(&s.operations)))
+            })
             .unwrap_or_default();
         rows.push((verb, format!("{label}{detail}")));
     }
@@ -1266,6 +1305,11 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
         return Some(("current", label));
     }
     let proposal = p.proposals.iter().find(|p| p.label == label);
+    if let Some(split) = proposal.and_then(|q| q.split.as_ref())
+        && p.applied.contains(&split.label)
+    {
+        return None;
+    }
     let mut detail = format!("{label}{}", what_changed(p, e, &label));
     if let Some(judged) = judgment(e, proposal) {
         detail.push_str(&format!(" (proposal, {judged}"));
@@ -1879,7 +1923,12 @@ impl Steps {
         // --apply then speaks of the other proposals.
         let mut left = false;
         for item in &p.proposals {
-            if !item.contested.is_empty() {
+            if !item.contested.is_empty()
+                || item
+                    .split
+                    .as_ref()
+                    .is_some_and(|s| p.applied.contains(&s.label))
+            {
                 continue;
             }
             if p.outside(&item.label) {

@@ -29,6 +29,7 @@ pub(super) struct ProposalEdit {
     pub contested: BTreeSet<String>,
     /// An unreachable schema proposal must also yield to overlapping writes.
     pub outside_conflict: bool,
+    pub split: Option<prefix_split::Split>,
     /// What the proposal changes, in one line, for an entry the kind gives
     /// no message.
     pub carries: String,
@@ -239,6 +240,7 @@ impl ProposalEdit {
             change: entry.change(),
             contested: BTreeSet::new(),
             outside_conflict: false,
+            split: None,
             carries: String::new(),
             compatibility: vec![],
         };
@@ -1117,6 +1119,7 @@ mod tests {
             change: Some(Change::Breaking),
             contested: BTreeSet::new(),
             outside_conflict: false,
+            split: None,
             carries: String::new(),
             compatibility: vec![],
         };

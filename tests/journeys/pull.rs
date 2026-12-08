@@ -873,6 +873,78 @@ fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
 }
 
 #[test]
+#[ignore = "calls both sources after repairing inherited references"]
+fn apply_the_prefixed_schema_after_the_hinted_repull() {
+    let j = Journey::new(
+        "apply the prefixed schema for direct and nested responses",
+        2,
+    );
+    let item = json!({"$ref":"#/components/schemas/Item"});
+    for (i, source, shape) in [(0, "catalog", "string"), (1, "desk", "number")] {
+        let mut paths = json!({"/item":{"get":output("getItem",JSON,item.clone())}});
+        if i == 1 {
+            paths["/list"] =
+                json!({"get":output("list", JSON, json!({"$ref":"#/components/schemas/Page"}))});
+        }
+        let mut spec = api("3.1.1", &j.servers[i].url, paths);
+        spec["components"]["schemas"]["Item"] = json!({"type":shape});
+        if i == 1 {
+            spec["components"]["schemas"]["Page"] = json!({"type":"array", "items":item});
+        }
+        j.file("service.json", spec.to_string());
+        j.run(&["source", "add", DOC, source, "--from", "service.json"], 0);
+        j.run(
+            &[
+                "source",
+                "pull",
+                DOC,
+                source,
+                "--add",
+                &format!("getItem.{source}"),
+            ],
+            0,
+        );
+    }
+    j.run(&["source", "pull", DOC, "desk", "--prefix", "desk."], 0);
+    let check = ["source", "pull", DOC, "--check"];
+    let before = j.run(&check, 1);
+    before.says(&["remove bindings/getItem.desk"]);
+    assert!(!before.err.contains("--apply=schemas/desk.Item"));
+    let mut doc = j.obi();
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("getItem.desk");
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "desk"], 0);
+    let before = j.obi();
+    let command = format!("ob source pull {DOC} desk --apply=schemas/desk.Item");
+    j.run(&check, 1)
+        .says(&[&command, "desk.getItem", "desk.list"]);
+    let args: Vec<_> = command.split_whitespace().skip(1).collect();
+    j.run(&[&args[..], &["--dry-run"]].concat(), 0);
+    assert_eq!(j.obi(), before);
+    j.run(&args, 0);
+    j.run(&check, 0);
+    j.run(&["validate", DOC, "--kinds"], 0);
+    let mut expected = before;
+    expected["schemas"]["desk.Item"] = json!({"type":"number"});
+    expected["operations"]["desk.getItem"]["output"]["$ref"] = json!("#/schemas/desk.Item");
+    expected["schemas"]["desk.Page"]["items"]["$ref"] = json!("#/schemas/desk.Item");
+    assert_eq!(j.obi(), expected);
+    for (i, op, value) in [
+        (0, "getItem", json!("catalog")),
+        (1, "desk.getItem", json!(10)),
+        (1, "desk.list", json!([20])),
+    ] {
+        let path = if op == "desk.list" { "/list" } else { "/item" };
+        j.servers[i].expect(Wire::new("GET", path, JSON), json_reply(&value));
+        assert_eq!(call(&j, op, &[], 0).json(), value);
+    }
+    j.finish();
+}
+
+#[test]
 fn retarget_a_moved_binding_and_keep_its_authored_input() {
     let j = Journey::new(
         "keep the public input when the path and operationId change",

@@ -10,7 +10,9 @@ If a source named by <key> cannot be pulled, the run stops. With no
 source exits 4 unless another result has a more serious exit status.
 
 Use --prefix with one source key to store a prefix for the keys that
-source offers. Later pulls and checks use the stored prefix.
+source offers. Later pulls and checks use the stored prefix. If its prefixed
+operations still use a shared schema, pull can offer --apply=schemas/<key>
+at the prefixed key to move their references and keep the shared schema.
 
 What pull writes, and what it leaves to you:
 

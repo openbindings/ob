@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- After a late prefix leaves private operations using another source’s shared schema, pull offers a named proposal to use the prefixed schema for those operations.
+
 - A named pull addition that a source already binds under its old key identifies that binding and gives the command to pull the prefixed key after removal.
 
 - Pull excludes schema proposals outside their source’s bindings from contests and their prefix and split hints.

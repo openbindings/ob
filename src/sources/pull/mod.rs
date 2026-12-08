@@ -12,6 +12,7 @@ mod additions;
 mod data;
 mod describe;
 mod kept;
+mod prefix_split;
 mod proposal;
 mod report;
 mod unreferenced;
@@ -512,6 +513,28 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         for p in &mut pull.proposals {
             p.find_affected(&plan.doc, graph, &row.key, &binds, &mut remaining)?;
             p.judge(&plan.doc, &pulled);
+            if !pull.kept.contains_key(&p.label)
+                && row
+                    .provider
+                    .is_some_and(|provider| provider.origin() == "built-in")
+                && let Some(prefix) = report::stored_prefix(&plan.doc, &row.key)
+                && let Some(split) = prefix_split::offer(&plan.doc, graph, p, prefix, &row.key)
+            {
+                // A name correspondence is only a candidate until the puller
+                // recognizes the moved references and its prefixed schema.
+                if let Some(candidate) = split.candidate(&plan.doc)
+                    && let Ok(read) = command.observe(
+                        &row.kind,
+                        &row.key,
+                        &candidate,
+                        Run::Again(pull.used.as_ref()),
+                    )
+                    && split.confirmed(&pull.report, &read.result.report(), &p.label)
+                {
+                    reserve(&mut remaining, split.bytes())?;
+                    p.split = Some(split);
+                }
+            }
         }
     }
     proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
@@ -1676,7 +1699,10 @@ fn apply(
     let offered: Vec<&str> = rows
         .iter()
         .filter_map(|r| r.pulled.as_ref())
-        .flat_map(|p| p.proposals.iter().map(|e| e.label.as_str()))
+        .flat_map(|p| &p.proposals)
+        .flat_map(|e| {
+            std::iter::once(e.label.as_str()).chain(e.split.as_ref().map(|s| s.label.as_str()))
+        })
         .filter(|label| seen.insert(*label))
         .collect();
     // An entry a pulled source's report finds current is as the source offers
@@ -1742,6 +1768,19 @@ fn apply(
     for row in rows {
         let Some(p) = &mut row.pulled else { continue };
         for proposal in &p.proposals {
+            if let Some(split) = &proposal.split
+                && flags.contains(&split.label.as_str())
+            {
+                if flags.contains(&proposal.label.as_str()) {
+                    return Err(Error::usage(format!(
+                        "choose either --apply={} or --apply={}",
+                        proposal.label, split.label
+                    )));
+                }
+                split.apply(plan)?;
+                p.applied.push(split.label.clone());
+                continue;
+            }
             if !proposal.selected(&flags, &p.kept) {
                 continue;
             }
