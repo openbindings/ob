@@ -121,12 +121,16 @@ pub trait DescriptionReader {
         &self,
         _data: JsonRef<'_>,
         _hints: &dyn super::SourceHints,
-    ) -> Option<SourceNote> {
-        None
+    ) -> Vec<SourceNote> {
+        Vec::new()
     }
     /// Whether a call through this description could require context, including a choice.
     /// Return true when the reader cannot rule out a challenge.
     fn may_require_context(&self, _data: JsonRef<'_>) -> bool {
+        true
+    }
+    /// Whether a replacement could require credentials when preflight cannot judge.
+    fn may_require_credentials(&self, _data: JsonRef<'_>) -> bool {
         true
     }
     fn replacement_note(

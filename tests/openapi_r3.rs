@@ -1440,7 +1440,7 @@ fn operation_and_schema_collisions_hint_at_prefix_in_both_modes() {
         for (flags, is_check) in [(&[][..], false), (&["--check"][..], true)] {
             let output = work.run(
                 &[&["source", "pull", "doc.obi", "api"][..], flags].concat(),
-                i32::from(is_check && schema_collision),
+                0,
             );
             let text = if is_check {
                 std::str::from_utf8(&output.stdout).unwrap()

@@ -332,6 +332,49 @@ fn description_url_serves_html() {
 }
 
 #[test]
+fn changing_only_the_location_does_not_move_an_absolute_server() {
+    let j = Journey::new("move the description while comparing its server", 0);
+    let args = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "service.json",
+        "--replace",
+        "-Fjson",
+    ];
+    let located = [
+        &args[..],
+        &["--location", "https://example.org/api/openapi.json"],
+    ]
+    .concat();
+    for (server, moves) in [("https://service.example", false), ("../service", true)] {
+        j.file(
+            "service.json",
+            api("3.1.0", server, json!({"/read":{"get":empty("read")}})).to_string(),
+        );
+        j.run(&located, 0);
+        for command in [&args[..], &located[..]] {
+            let report = j.run(command, 0);
+            assert_eq!(
+                report.err.contains("server changed from"),
+                moves,
+                "{}",
+                report.err
+            );
+            assert_eq!(
+                report.json()["replacementNotes"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty()),
+                moves
+            );
+        }
+    }
+    j.finish();
+}
+
+#[test]
 fn replacement_compares_path_and_operation_servers() {
     let j = Journey::new("replace a description with operation and path servers", 0);
     let mut spec = api(
@@ -397,6 +440,28 @@ fn unreadable_descriptions_name_the_yaml_cause() {
         assert!(!report.err.contains("neither JSON nor valid YAML"));
         assert_eq!(j.obi(), before);
     }
+    j.finish();
+}
+
+#[test]
+fn prune_caps_its_missing_files_and_omissions_separately() {
+    let j = Journey::new("prune a source with many unread Path Items", 0);
+    let mut paths = json!({});
+    for i in 0..30 {
+        paths[format!("/part{i:02}")] = json!({"$ref":format!("part{i:02}.yaml")});
+    }
+    add(&j, &api("3.1.0", "https://example.org", paths));
+    let before = j.obi();
+    let refused = j.run(&["source", "pull", DOC, "kiln", "--prune"], 3);
+    assert_eq!(
+        refused.err.matches("and 20 more").count(),
+        2,
+        "{}",
+        refused.err
+    );
+    refused.says(&["part09.yaml", "redocly bundle"]);
+    assert!(!refused.err.contains("part10.yaml"));
+    assert_eq!(j.obi(), before);
     j.finish();
 }
 
@@ -813,7 +878,11 @@ fn split_inventory_and_schema_loss() {
             &location,
         ],
         0,
-    );
+    )
+    .says(&[
+        "1 reference names a resource the description does not hold",
+        "/paths/~1status/get/responses/200/content/application~1json/schema/$ref",
+    ]);
     j.run(&["source", "pull", DOC, "kiln", "--dry-run"], 0)
         .says(&[
             "the description refers to 2 files ob was not given",
@@ -978,6 +1047,61 @@ fn same_origin_redirect_and_split_replacement() {
 }
 
 #[test]
+fn replacement_lists_each_missing_reference_even_when_the_file_is_shared() {
+    let j = Journey::new("locate missing references in a replacement", 0);
+    let mut spec = api(
+        "3.1.0",
+        "https://example.org",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    add(&j, &spec);
+    spec["paths"]["/other"] = json!({"$ref":"other.json"});
+    spec["components"]["schemas"]["Page"] = json!({"type":"object","properties":{
+        "hits":{"type":"array","items":{"$ref":"shared.json#/$defs/Hit"}},
+        "paging":{"$ref":"shared.json#/$defs/Paging"}}});
+    spec["x-example"] = json!({"$ref":"example.json"});
+    j.file("service.json", spec.to_string());
+    let location = "https://example.org/service.json";
+    let data = json!({"document":spec, "location":location}).to_string();
+    for input in [
+        vec!["--from", "service.json", "--location", location],
+        vec!["--kind", KIND31, "--data", &data],
+    ] {
+        let args = [
+            &[
+                "source",
+                "add",
+                DOC,
+                "kiln",
+                "--replace",
+                "--dry-run",
+                "-Fjson",
+            ][..],
+            &input,
+        ]
+        .concat();
+        let report = j.run(&args, 0);
+        let expected = json!([
+            "/components/schemas/Page/properties/hits/items/$ref",
+            "/components/schemas/Page/properties/paging/$ref"
+        ]);
+        assert!(
+            report.json()["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["details"] == expected),
+            "{}",
+            report.err
+        );
+        report.says(&["2 references name resources", "other.json", "shared.json"]);
+        assert!(!report.err.contains("example.json"));
+        assert!(!report.err.contains("/paths/~1other/$ref"));
+    }
+    j.finish();
+}
+
+#[test]
 fn source_add_caps_missing_files_only_in_text() {
     let j = Journey::new("report every missing path file in JSON", 0);
     let mut paths = json!({});
@@ -1001,7 +1125,9 @@ fn source_add_caps_missing_files_only_in_text() {
     ];
     let text = j.run(&args, 0);
     text.says(&["and 3 more; -F json lists them all"]);
+    assert!(!text.err.contains("/paths/~1"), "{}", text.err);
     let report = j.run(&[&args[..], &["-F", "json"]].concat(), 0).json();
+    assert!(!report["warnings"].to_string().contains("/paths/~1"));
     assert!(
         report["warnings"]
             .as_array()

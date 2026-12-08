@@ -125,22 +125,24 @@ impl Records {
         }
         Ok(records)
     }
+}
 
+impl Row<'_> {
     /// Compare the projection as returned, before applying any document edits.
-    pub fn compare(
+    pub(super) fn compare_kept(
         &mut self,
-        source: &str,
         pending: &mut Requests,
-        report: &PullReport,
-        proposals: &[ProposalEdit],
+        pull: &Pulled,
         full: &Document,
-        keep_problems: &BTreeMap<String, KeepProblem>,
+        m: &ArgMatches,
     ) -> Result<BTreeMap<String, Comparison>> {
+        let report = &pull.report;
+        let proposals = &pull.proposals;
         let mut kept = BTreeMap::new();
         if pending.bindings.is_empty()
             && pending.schemas.is_empty()
-            && self.bindings.is_empty()
-            && self.schemas.is_empty()
+            && self.records.bindings.is_empty()
+            && self.records.schemas.is_empty()
         {
             return Ok(kept);
         }
@@ -159,24 +161,35 @@ impl Records {
                 ),
                 _ => continue,
             };
-            let saved = self.saved(entry);
+            let saved = self.records.saved(entry);
             if !requested && !saved.contains_key(&name) {
                 continue;
             }
             let label = format!("{map}/{name}");
             let keep_for = || match entry {
                 Entry::Binding => label.clone(),
-                Entry::Schema => format!("{label} for source {}", text::visible(source)),
+                Entry::Schema => format!("{label} for source {}", text::visible(&self.key)),
             };
-            if let Some(problem) = keep_problems.get(&label) {
+            if let Some(problem) = pull.keep_problems.get(&label) {
                 if requested {
-                    return Err(problem.refusal(&label));
+                    let mut error = problem.refusal(&label);
+                    if problem.missing_target() && e.status() == ExistingStatus::Unmatched {
+                        error.hints.extend(report::rename_hints(
+                            full,
+                            self,
+                            pull,
+                            m,
+                            report::Mode::Check,
+                            Some(&name),
+                        ));
+                    }
+                    return Err(error);
                 }
                 continue;
             }
             if e.status() == ExistingStatus::Current {
                 if saved.contains_key(&name) {
-                    self.current.push((entry, name));
+                    self.records.current.push((entry, name));
                 }
                 continue;
             }
@@ -200,12 +213,38 @@ impl Records {
                     continue;
                 }
                 if requested {
-                    return Err(Error::usage(format!(
+                    let mut error = Error::usage(format!(
                         "--keep cannot keep {}: the {} is {}",
                         keep_for(),
                         entry.noun(),
                         e.status().as_str()
-                    )));
+                    ));
+                    if matches!(entry, Entry::Binding)
+                        && e.status() == ExistingStatus::Unmatched
+                        && !report.is_complete()
+                    {
+                        let commands = SourceCommands {
+                            keep_context: pull.keep_context,
+                            ..SourceCommands::new(one(m, "obi"), &self.key)
+                        };
+                        error
+                            .hints
+                            .extend(report::retarget_hints(self, &name, &commands));
+                        let explained = self.explain(
+                            SourceFinding::Pull {
+                                report,
+                                can_add: pull.re_add,
+                            },
+                            &commands,
+                        );
+                        if let Some(warning) = explained.warning {
+                            error.hints.extend(warning.hints);
+                        }
+                        error
+                            .hints
+                            .push("or remove the binding in your editor".into());
+                    }
+                    return Err(error);
                 }
                 continue;
             };
@@ -270,7 +309,9 @@ impl Records {
         }
         Ok(kept)
     }
+}
 
+impl Records {
     /// An incomplete pull may be unable to account for a schema it reached
     /// before. A complete pull's missing schema row ends that source's keep.
     pub fn clear_unreported(&mut self, report: &PullReport) {

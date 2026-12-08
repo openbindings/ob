@@ -39,6 +39,13 @@
                       "type": "string"
                     }
                   },
+                  "outsideBindings": {
+                    "description": "On --check, JSON Pointers relative to this source object identify stale schema and conflict rows passed because this source's bindings do not reach them. Omitted when empty.",
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {"type": "string", "pattern": "^/report/(existing|omitted)/(0|[1-9][0-9]*)$"}
+                  },
                   "missingTargets": {
                     "description": "Bindings whose targets the kind found absent, even if its pull found a possible replacement.",
                     "type": "array",

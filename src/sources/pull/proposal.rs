@@ -881,6 +881,37 @@ impl Reach {
     /// output, at or within the written place, with those of its slots.
     pub fn operations(&self, written: &[&str]) -> Vec<(String, Vec<String>)> {
         let mut operations: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        self.walk(written, |referrer, _| {
+            if let Referrer::Slot(operation, slot) = referrer {
+                operations
+                    .entry(operation.clone())
+                    .or_default()
+                    .insert(slot.clone());
+            }
+            false
+        });
+        operations
+            .into_iter()
+            .map(|(operation, slots)| (operation, slots.into_iter().collect()))
+            .collect()
+    }
+
+    /// Does an existing binding reach this entry, through its operation or
+    /// a reference the puller read from its binding data?
+    pub fn bound(
+        &self,
+        at: &str,
+        operations: &HashSet<&str>,
+        references: &HashSet<String>,
+    ) -> bool {
+        references.contains(at)
+            || self.walk(&[at], |referrer, pointer| {
+                references.contains(pointer)
+                    || matches!(referrer, Referrer::Slot(op, _) if operations.contains(op.as_str()))
+            })
+    }
+
+    fn walk(&self, written: &[&str], mut visit: impl FnMut(&Referrer, &str) -> bool) -> bool {
         let mut seen: BTreeSet<String> = written.iter().map(|w| (*w).to_owned()).collect();
         let mut queue: Vec<String> = seen.iter().cloned().collect();
         while let Some(at) = queue.pop() {
@@ -889,20 +920,16 @@ impl Reach {
                 if !overlaps(target, &at) {
                     continue;
                 }
-                if let Referrer::Slot(operation, slot) = referrer {
-                    let slots = operations.entry(operation.clone()).or_default();
-                    slots.insert(slot.clone());
-                }
                 let next = referrer.pointer();
+                if visit(referrer, &next) {
+                    return true;
+                }
                 if seen.insert(next.clone()) {
                     queue.push(next);
                 }
             }
         }
-        operations
-            .into_iter()
-            .map(|(operation, slots)| (operation, slots.into_iter().collect()))
-            .collect()
+        false
     }
 }
 
