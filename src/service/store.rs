@@ -1011,7 +1011,10 @@ impl Store {
                     .renewed_from
                     .get(place)
                     .is_some_and(|digest| *digest == credential_digest(sent));
-            (reuse || record.renewals.contains_key(place)).then_some((place, access, reuse))
+            // Renew only the credential the service rejected. One stored since this
+            // call's request went out, by hand or by another sign-in, is not this call's.
+            let claim = access == sent && record.renewals.contains_key(place);
+            (reuse || claim).then_some((place, access, reuse))
         }) else {
             return Ok(None);
         };

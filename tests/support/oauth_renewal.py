@@ -262,25 +262,27 @@ def exercise(binary, stack, scenario):
         ob(*invoke, "--no-input")
         state.saw("Bearer access-two", "refresh", "Bearer access-three")
 
-        # Across two renewals, only the most recent predecessor may be reused.
+        # Across two renewals, only the most recent predecessor may be reused,
+        # and a call two renewals behind spends nothing.
         ob("context", "remove", doc, "api")
         sign_in()
         state.accepted = "access-two"
-        with delayed_rejection(warns=True):
+        with delayed_rejection():
             for sent, current in [("access-one", "access-two"), ("access-two", "access-three")]:
                 state.accepted = current
                 state.response = (200, {"access_token": current})
                 ob(*invoke, "--no-input")
                 state.saw("Bearer " + sent, "refresh", "Bearer " + current)
             state.response = (400, {})
-        state.saw("refresh")
+        state.saw()
+        listed(True)
         return
     if scenario == "hand_set_during_call":
         def hand_set(access, *flags):
             context = {"credentials": {api: {"login": access}}}
             return ob("context", "set", doc, "api", "-", *flags, stdin=json.dumps(context).encode())
 
-        with delayed_rejection(warns=True):
+        with delayed_rejection():
             # Even writing the same renewed value by hand clears its provenance.
             ob(*invoke, "--no-input")
             state.saw("Bearer access-one", "refresh", "Bearer access-two")
@@ -288,11 +290,13 @@ def exercise(binary, stack, scenario):
             _, preview = hand_set("access-two", "--dry-run")
             assert "would store" in preview and record() == before
             hand_set("access-two")
-            # The equal access value retains its renewal. The ordinary exchange
-            # refuses it, so the late caller must never send the hand-set value.
+            # The equal access value retains its renewal. The late caller sent
+            # another credential, so it neither sends the hand-set value nor
+            # spends the renewal token kept beside it.
             state.expected = state.rotated
             state.response = (400, {})
-        state.saw("refresh")
+        state.saw()
+        listed(True)
 
         ob("context", "remove", doc, "api")
         sign_in()
@@ -303,7 +307,7 @@ def exercise(binary, stack, scenario):
         listed(False)
         return
     if scenario == "sign_in_during_call":
-        with delayed_rejection(warns=True):
+        with delayed_rejection():
             ob(*invoke, "--no-input")
             state.saw("Bearer access-one", "refresh", "Bearer access-two")
             # Sign in again over the existing record. Even if the issuer
@@ -315,8 +319,9 @@ def exercise(binary, stack, scenario):
             protected.append(state.first.encode())
             sign_in(extra=("--context", "@empty.json"))
             state.response = (400, {})
-        state.saw("refresh")
-        listed(False)
+        # The late caller neither spends nor removes the new sign-in's renewal token.
+        state.saw()
+        listed(True)
         return
     if scenario in ("timeout_during_renewal", "interrupt_during_renewal"):
         arrived, release = threading.Event(), threading.Event()
