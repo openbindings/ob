@@ -97,6 +97,9 @@ impl Additions {
             }
         }
         if let Some(key) = selected.iter().find(|k| !after && !found.contains(**k)) {
+            if let Some(error) = prefixed_add(m, full, &report, key, &found) {
+                return Err(error);
+            }
             let rows: Vec<_> = report
                 .added()
                 .map(|a| (word(a.binding()), word(a.operation())))
@@ -414,6 +417,93 @@ fn held_back(
         })
         .collect()
 }
+/// A prefix names additions. Identify the old binding only when the source
+/// still reports it and its operation accounts for the generated name.
+fn prefixed_add(
+    m: &ArgMatches,
+    full: &Document,
+    report: &PullReport,
+    key: &str,
+    found: &BTreeSet<String>,
+) -> Option<Error> {
+    let keys = many(m, "key");
+    let [source] = keys.as_slice() else {
+        return None;
+    };
+    let prefix = arg(m, "prefix").or_else(|| report::stored_prefix(full, source))?;
+    let existing: BTreeSet<_> = report
+        .existing()
+        .into_iter()
+        .flatten()
+        .filter(|e| matches!(e.status(), ExistingStatus::Current | ExistingStatus::Stale))
+        .filter_map(|e| {
+            let (map, key) = proposal::target(&e);
+            (map == "bindings").then_some(key)
+        })
+        .collect();
+    let held: BTreeSet<_> = binding_operations(full, source)
+        .filter(|(binding, operation)| {
+            existing.contains(*binding) && *binding == format!("{operation}.{source}")
+        })
+        .map(|(binding, _)| binding)
+        .collect();
+    if !held.contains(key.strip_prefix(prefix)?) {
+        return None;
+    }
+    let mut old = Vec::new();
+    let mut new = Vec::new();
+    let mut options = String::new();
+    if arg(m, "prefix").is_some() {
+        options.push_str(&format!(" --prefix {}", text::shell(prefix)));
+    }
+    for typed in many(m, "add") {
+        options.push_str(&format!(" --add {}", text::shell(typed)));
+        let name = typed.strip_prefix("bindings/").unwrap_or(typed);
+        if !found.contains(name)
+            && let Some(prior) = name.strip_prefix(prefix).filter(|s| held.contains(s))
+        {
+            let label = format!("bindings/{prior}");
+            if !old.contains(&label) {
+                old.push(label);
+                new.push(format!("bindings/{name}"));
+            }
+        }
+    }
+    for option in ["apply", "keep"] {
+        for name in many(m, option) {
+            options.push_str(&format!(" --{option}"));
+            if !name.is_empty() {
+                options.push('=');
+                options.push_str(&text::shell(name));
+            }
+        }
+    }
+    for option in ["prune", "check", "dry-run", "yes", "quiet"] {
+        if flag(m, option) {
+            options.push_str(&format!(" --{option}"));
+        }
+    }
+    if let Some(context) = arg(m, "context") {
+        options.push_str(&format!(" --context {}", text::shell(context)));
+    }
+    if m.value_source("format") == Some(clap::parser::ValueSource::CommandLine) {
+        options.push_str(&format!(" -F {}", one(m, "format")));
+    }
+    let keys = if old.len() == 1 {
+        "its unprefixed key"
+    } else {
+        "their unprefixed keys"
+    };
+    let old = edit::series(&old);
+    let new = edit::series(&new);
+    let command = SourceCommands::new(one(m, "obi"), source).pull(&options);
+    Some(
+        unnamed(format!("source {source} already holds {old} under {keys}")).hint(format!(
+            "to add {new}, remove {old} in your editor and run {command}"
+        )),
+    )
+}
+
 /// The added bindings --add names, by key or by the label the report shows
 /// (`bindings/<key>`); a binding key holds no `/` (OBI-04).
 pub(super) fn added_names(m: &ArgMatches) -> Vec<&str> {

@@ -1019,27 +1019,49 @@ fn kept_context_warnings(
         }
     }
     let mut notes = Vec::new();
-    let mut warn = |message: String, select: String| {
-        let hint = format!(
-            "ob context set {} {}{select} - updates the stored context",
-            hint_document(path),
-            text::shell(key)
-        );
-        notes.push(Json::Object(vec![
-            ("message", Json::string(&message)),
-            ("hint", Json::string(&hint)),
-        ]));
-        result
-            .warnings
-            .push(Warning::new(message).hints(vec![hint]));
-    };
-    if let Some(message) = check(record.context.value().value().view(), None) {
-        warn(message, String::new());
-    }
-    for (op, bindings) in targets {
-        if let Some(message) = check(record.choices[op].value().value().view(), Some(&bindings)) {
-            warn(message, format!(" --operation {}", text::shell(op)));
+    let mut warn = |messages: Vec<String>, select: &str, context: JsonRef<'_>| {
+        if messages.is_empty() {
+            return;
         }
+        let mut members: Vec<_> = context
+            .members()
+            .into_iter()
+            .flatten()
+            .map(|m| {
+                let name = m.name.as_str().unwrap_or(m.name.text());
+                text::member_without_userinfo(name)
+                    .unwrap_or_else(|| text::visible(name).into_owned())
+            })
+            .collect();
+        members.sort();
+        let hint = format!(
+            "ob context set {} {}{select} - replaces the stored object, which holds {} (include the members you want to keep)",
+            hint_document(path),
+            text::shell(key),
+            text::series(&members, "and")
+        );
+        let mut messages = messages.into_iter().peekable();
+        while let Some(message) = messages.next() {
+            notes.push(Json::Object(vec![
+                ("message", Json::string(&message)),
+                ("hint", Json::string(&hint)),
+            ]));
+            let mut warning = Warning::new(message);
+            if messages.peek().is_none() {
+                warning = warning.hints(vec![hint.clone()]);
+            }
+            result.warnings.push(warning);
+        }
+    };
+    let context = record.context.value().value().view();
+    warn(check(context, None), "", context);
+    for (op, bindings) in targets {
+        let context = record.choices[op].value().value().view();
+        warn(
+            check(context, Some(&bindings)),
+            &format!(" --operation {}", text::shell(op)),
+            context,
+        );
     }
     if !notes.is_empty() {
         result

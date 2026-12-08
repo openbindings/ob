@@ -27,6 +27,9 @@ pub(super) struct ProposalEdit {
     /// The kind's class for the change, as the report labels it.
     pub change: Option<Change>,
     pub contested: BTreeSet<String>,
+    /// An unreachable schema proposal must also yield to overlapping writes.
+    pub outside_conflict: bool,
+    pub split: Option<prefix_split::Split>,
     /// What the proposal changes, in one line, for an entry the kind gives
     /// no message.
     pub carries: String,
@@ -236,6 +239,8 @@ impl ProposalEdit {
             affected: vec![],
             change: entry.change(),
             contested: BTreeSet::new(),
+            outside_conflict: false,
+            split: None,
             carries: String::new(),
             compatibility: vec![],
         };
@@ -574,7 +579,8 @@ impl ProposalEdit {
         Some((risk, operations))
     }
     pub fn selected(&self, flags: &[&str], kept: &BTreeMap<String, Comparison>) -> bool {
-        self.contested.is_empty()
+        !self.outside_conflict
+            && self.contested.is_empty()
             && (flags.contains(&self.label.as_str())
                 || flags.contains(&"") && !kept.contains_key(&self.label) && self.held().is_none())
     }
@@ -835,7 +841,7 @@ impl Referrer {
     }
 }
 /// The entry a pointer lies in, `/<map>/<key>`, when it lies in one.
-fn entry_of(pointer: &str) -> Option<&str> {
+pub(super) fn entry_of(pointer: &str) -> Option<&str> {
     let mut slashes = pointer.match_indices('/').map(|(i, _)| i);
     if slashes.next() != Some(0) {
         return None;
@@ -844,7 +850,7 @@ fn entry_of(pointer: &str) -> Option<&str> {
     Some(slashes.next().map_or(pointer, |end| &pointer[..end]))
 }
 /// Whether one pointer lies within the other, or they are the same.
-fn overlaps(a: &str, b: &str) -> bool {
+pub(super) fn overlaps(a: &str, b: &str) -> bool {
     let within = |a: &str, b: &str| {
         a.strip_prefix(b)
             .is_some_and(|r| r.is_empty() || r.starts_with('/'))
@@ -1022,30 +1028,50 @@ pub(super) fn contests(rows: &mut [Row], doc: &Document, remaining: &mut usize) 
         }
     }
     let mut contests: Vec<((usize, usize), BTreeSet<String>)> = Vec::new();
+    let mut outside = Vec::new();
     for (path, at) in owners {
         if at.len() < 2 {
             continue;
         }
-        let values: Vec<_> = at
-            .iter()
-            .filter_map(|&(i, j)| {
-                let p = &rows[i].pulled.as_ref()?.proposals[j];
-                Some((i, p.writes.iter().find(|(key, _)| key == &path)?.1.clone()))
+        let mut writes: Vec<_> = at
+            .into_iter()
+            .filter_map(|(i, j)| {
+                let p = rows[i].pulled.as_ref()?;
+                let value = &p.proposals[j]
+                    .writes
+                    .iter()
+                    .find(|(key, _)| key == &path)?
+                    .1;
+                Some((i, j, value.as_ref().map(JsonValue::view)))
             })
             .collect();
-        let Some((_, first)) = values.first() else {
-            continue;
+        let differ = |writes: &[(usize, usize, Option<JsonRef<'_>>)]| {
+            writes.split_first().is_some_and(|(first, rest)| {
+                rest.iter().any(|(_, _, v)| !context::same(first.2, *v))
+            })
         };
-        if values.iter().all(|(_, v)| {
-            context::same(
-                first.as_ref().map(JsonValue::view),
-                v.as_ref().map(JsonValue::view),
-            )
-        }) {
+        if !differ(&writes) {
             continue;
         }
-        let sources: BTreeSet<_> = values.iter().map(|(i, _)| rows[*i].key.clone()).collect();
-        contests.extend(at.into_iter().map(|at| (at, sources.clone())));
+        writes.retain(|&(i, j, _)| {
+            let p = rows[i].pulled.as_ref().unwrap();
+            if p.outside(&p.proposals[j].label) {
+                outside.push((i, j));
+                return false;
+            }
+            true
+        });
+        if differ(&writes) {
+            let sources: BTreeSet<_> = writes
+                .iter()
+                .map(|(i, _, _)| rows[*i].key.clone())
+                .collect();
+            contests.extend(
+                writes
+                    .into_iter()
+                    .map(|(i, j, _)| ((i, j), sources.clone())),
+            );
+        }
     }
     let stands: Vec<_> = rows
         .iter()
@@ -1063,11 +1089,18 @@ pub(super) fn contests(rows: &mut [Row], doc: &Document, remaining: &mut usize) 
                 .map(|(k, _)| rows[k].key.clone())
                 .collect();
             if !others.is_empty() {
+                if p.outside(&proposal.label) {
+                    outside.push((i, j));
+                    continue;
+                }
                 let mut sources = others;
                 sources.insert(row.key.clone());
                 contests.push(((i, j), sources));
             }
         }
+    }
+    for (i, j) in outside {
+        rows[i].pulled.as_mut().unwrap().proposals[j].outside_conflict = true;
     }
     for ((i, j), sources) in contests {
         let per_entry = sources
@@ -1096,6 +1129,8 @@ mod tests {
             affected: vec![Affected::new("op", vec!["input".into()])],
             change: Some(Change::Breaking),
             contested: BTreeSet::new(),
+            outside_conflict: false,
+            split: None,
             carries: String::new(),
             compatibility: vec![],
         };

@@ -43,6 +43,8 @@ pub struct FindingExplanation {
     pub counted_binding_notice: Option<&'static str>,
     /// The part named by a grouped omission when it has no operation or schema key.
     pub omission_label: Option<String>,
+    /// The location the kind identified for the cause of an omission.
+    pub omission_at: Option<String>,
     pub hints: Vec<String>,
     pub warning: Option<SourceNote>,
     /// An earlier ingestion warning included in the pull warning.

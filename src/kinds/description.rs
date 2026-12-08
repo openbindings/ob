@@ -110,7 +110,7 @@ impl DescriptionError {
 /// Compare a stored context with the replacement. Targets are absent for
 /// the source context and present for a choice stored for an operation.
 pub type KeptContextCheck<'a> =
-    Box<dyn Fn(JsonRef<'_>, Option<&[JsonRef<'_>]>) -> Option<String> + 'a>;
+    Box<dyn Fn(JsonRef<'_>, Option<&[JsonRef<'_>]>) -> Vec<String> + 'a>;
 
 /// A family can share one reader across its editions. The caller reads the
 /// input once. The reader returns None for a document outside its family.

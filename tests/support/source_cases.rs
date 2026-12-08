@@ -2,6 +2,8 @@
 use crate::{command_id, commands, sources, syntax, task_fixture};
 #[path = "kinds.rs"]
 mod kinds;
+#[path = "prefix_splits.rs"]
+mod prefix_splits;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -1651,8 +1653,8 @@ fn shared_breaking_proposal_and_source_data_removal() {
 #[test]
 fn contention_refuses_both_writes_but_keeps_other_proposals() {
     let s = Session::new();
-    let source = |value: Value| json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[{"schema":"Item","status":"stale","change":"dangerous","proposal":{"schema":value}}]}}}});
-    let doc = json!({"openbindings":"0.2.0","operations":{},"schemas":{"Item":{"type":"integer"}},"sources":{"a":source(json!(true)),"b":source(json!(false))}});
+    let source = |binding: &str, value: Value| json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[{"binding":binding,"status":"current","references":["schemas/Item"]},{"schema":"Item","status":"stale","change":"dangerous","proposal":{"schema":value}}]}}}});
+    let doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"bindings":{"ba":{"source":"a","operation":"op"},"bb":{"source":"b","operation":"op"}},"schemas":{"Item":{"type":"integer"}},"sources":{"a":source("ba", json!(true)),"b":source("bb", json!(false))}});
     s.put("doc", &doc.to_string());
     let j = s
         .cmd(&["pull", "doc", "--apply", "-F", "json"])
@@ -1668,6 +1670,20 @@ fn contention_refuses_both_writes_but_keeps_other_proposals() {
     }
     s.cmd(&["pull", "doc", "b", "--apply=schemas/Item"]).code(0);
     assert_eq!(s.doc()["schemas"]["Item"], false);
+
+    let mut outside = doc;
+    outside.as_object_mut().unwrap().remove("bindings");
+    for source in ["a", "b"] {
+        outside["sources"][source]["data"]["result"]["report"]["existing"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+    }
+    s.put("doc", &outside.to_string());
+    let result = s.cmd(&["pull", "doc", "--apply=schemas/Item"]).code(0);
+    assert!(result.stderr.contains("schemas/Item was left as it is because the proposals from a and b are outside what the document binds"), "{}",result.stderr);
+    assert!(!result.stderr.contains("is contested"));
+    assert_eq!(s.doc(), outside);
 }
 #[test]
 fn later_failure_cannot_publish_earlier_additions() {
@@ -2360,7 +2376,7 @@ fn a_proposal_against_what_another_source_stands_behind_is_contested() {
         json!([{"binding":"bz2","operation":"opz"}]),
     );
     let a = result(
-        json!([stale[0].clone(), {"binding":"ba","status":"current"}]),
+        json!([stale[0].clone(), {"binding":"ba","status":"current","references":["schemas/Item"]}]),
         json!({}),
         json!([]),
     );
@@ -2392,6 +2408,16 @@ fn a_proposal_against_what_another_source_stands_behind_is_contested() {
         "sources":{"a":same("ba"),"z":same("bz")},
         "bindings":{"ba":{"source":"a","operation":"op"},"bz":{"source":"z","operation":"op"}}});
     s.put("doc", &agreeing.to_string());
+    let j = s
+        .cmd(&["pull", "doc", "--apply=schemas/Item", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["sources"][0]["contested"], json!([]));
+    assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"string"}));
+    let mut outside = agreeing.clone();
+    outside["operations"]["other"] = json!({});
+    outside["bindings"]["bz"]["operation"] = json!("other");
+    s.put("doc", &outside.to_string());
     let j = s
         .cmd(&["pull", "doc", "--apply=schemas/Item", "-F", "json"])
         .code(0)
@@ -5133,15 +5159,27 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     let mut three = doc.clone();
     three["sources"]["c"] = source("null", "bc");
     three["sources"]["c"]["data"]["result"]["report"]["existing"][1] =
-        json!({"binding":"bc","status":"current"});
+        json!({"binding":"bc","status":"current","references":["schemas/Item"]});
     three["bindings"]["bc"] = json!({"source":"c","operation":"op"});
     s.put("doc", &three.to_string());
     let r = s.cmd(&["pull", "doc"]).code(0);
     assert!(
-        r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull a or b with --apply=schemas/Item, which leaves each that differs stale\nhint: if you adapted the binding by hand, ob source pull doc a --keep=bindings/ba keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc a --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc b --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc c --keep=schemas/Item keeps it as it is\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\n"),
+        r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull a or b or c with --apply=schemas/Item, which leaves each that differs stale\nhint: if you adapted the binding by hand, ob source pull doc a --keep=bindings/ba keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc a --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc b --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc c --keep=schemas/Item keeps it as it is\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\n"),
         "{}",
         r.stderr
     );
+    three["sources"]["c"]["data"]["result"]["report"]["existing"][1] =
+        json!({"binding":"bc","status":"current"});
+    s.put("doc", &three.to_string());
+    let r = s.cmd(&["pull", "doc", "--apply=schemas/Item"]).code(0);
+    assert!(
+        r.stderr
+            .contains("schemas/Item is contested by a, b; pull a or b with --apply=schemas/Item"),
+        "{}",
+        r.stderr
+    );
+    assert!(!r.stderr.contains("pull doc c --keep=schemas/Item"));
+    assert_eq!(s.doc(), three);
     // Two proposals of one source leave no source to choose.
     let mut own = doc.clone();
     own["sources"].as_object_mut().unwrap().remove("b");
@@ -5627,9 +5665,20 @@ fn the_contested_hint_names_the_operations_to_split() {
     }
     // An operation bound through one of them has nothing to split.
     let mut apart = doc.clone();
-    apart["bindings"]["lb"]["operation"] = json!("getUser");
+    apart["operations"]["listB"] = json!({"output":to("Order")});
+    apart["bindings"]["lb"]["operation"] = json!("listB");
     let stderr = said(&apart, &["--check"], 1);
     assert!(stderr.contains(&hint("schemas/Order", "")), "{stderr}");
+    apart["bindings"]["lb"]["operation"] = json!("getUser");
+    let stderr = said(&apart, &["--check"], 1);
+    assert!(
+        !stderr.contains("is contested") && !stderr.contains("to settle"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("ob source pull doc a --apply=schemas/Order"),
+        "{stderr}"
+    );
     // More than two sources, and more than one schema, in one hint.
     doc["sources"]["c"] = source(&["Order", "Item"], "null", &["ic"], &[]);
     doc["sources"]["a"]["data"]["result"]["report"]["existing"]

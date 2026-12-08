@@ -475,6 +475,24 @@ and is not kept.
 
 - Invoke checks each binding it offers at selection or after a failed attempt. It lists bindings the kind cannot call separately with the reason. When none can be called, invoke exits 2 with ERR_BINDING_NOT_FOUND and points to the kind or binding-data check.
 
+- Pull shows the first ten current entries per source in text and counts the rest. JSON still lists every entry.
+
+- Source replacement warns when kept credentials name an origin the replacement removed, taking the kept server into account.
+
+- Kept-context warnings name the stored members to include when replacing the source context or an operation choice.
+
+- Replacement from a file names relative schema resources and their reference sites when the schema has only a private base.
+
+- An incomplete JSON description reports that its value ends early, with the position and file correction hint.
+
+- For an unsupported OpenAPI operation declaration, pull and prune print its JSON Pointer when the adapter identifies it.
+
+- After a late prefix leaves a source's operations using a shared schema, pull offers a named proposal to copy the source's shape to the prefixed key and move its operations' references. JSON lists the choices in `prefixProposals`. A pull can apply proposals confirmed together.
+
+- A named pull addition that a source already binds under its old key identifies that binding and gives the command to pull the prefixed key after removal, with the other requested names and options.
+
+- Pull excludes schema proposals outside their source's bindings from contests and their prefix and split hints.
+
 - OpenAPI context challenges name unused credential schemes for the requested origin and the schemes the operation declares. `ob context set` warns about a credential scheme that no operation of the source declares.
 
 - `ob context list` wraps long member lists under MEMBERS at the terminal width.

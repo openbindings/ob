@@ -15,37 +15,151 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
         })
     });
     Box::new(move |context, targets| {
-        let server = context.get("server")?;
-        let (field, held) = ["baseUrl", "url"]
+        let mut warnings = Vec::new();
+        if context.get("server").is_none() && context.get("credentials").is_none() {
+            return warnings;
+        }
+        let Some(after) = after.as_ref() else {
+            return warnings;
+        };
+        if let Some(note) = removed_server(context, targets, before.as_ref(), after) {
+            warnings.push(note);
+        }
+        let kept = context.get("server").and_then(kept_url);
+        for member in context
+            .get("credentials")
+            .and_then(JsonRef::members)
             .into_iter()
-            .find_map(|field| Some((field, server.get(field)?.as_str()?)))?;
-        let offers = |(description, base): &(OpenApi, Option<reqwest::Url>)| {
-            server_offers(description, targets, |url, vars| {
-                if field == "url" {
-                    Some(
-                        without_slash(url) == without_slash(held)
-                            && admits_variables(vars, server.get("variables")),
-                    )
-                } else {
-                    matches_base(url, vars, base.as_ref(), held)
-                }
-            })
-        };
-        if !matches!(offers(before.as_ref()?)?, Offer::Matches) {
-            return None;
+            .flatten()
+        {
+            let Some(origin) = member.name.as_str() else {
+                continue;
+            };
+            // OA31-129 compares the exact canonical origin. Other member
+            // names cannot establish a destination and may contain userinfo.
+            if !url::Url::parse(origin).is_ok_and(|u| {
+                matches!(u.scheme(), "http" | "https") && u.origin().ascii_serialization() == origin
+            }) {
+                continue;
+            }
+            let kept_matches = |servers: &Servers| {
+                kept.as_ref().is_some_and(|url| {
+                    matches_origin(url, None, servers.1.as_ref(), origin) == Some(true)
+                })
+            };
+            if kept_matches(after) {
+                continue;
+            }
+            let offers = |(description, base): &Servers| {
+                server_offers(description, targets, |url, vars| {
+                    matches_origin(url, vars, base.as_ref(), origin)
+                })
+            };
+            if let Some(Offer::Others(choices)) = offers(after)
+                && !choices.is_empty()
+                && (before.as_ref().is_some_and(kept_matches)
+                    || matches!(before.as_ref().and_then(offers), Some(Offer::Matches)))
+            {
+                warnings.push(format!("the kept credentials name the origin {origin}, but the new description offers {}", choices.into_iter().collect::<Vec<_>>().join(" or ")));
+            }
         }
-        let Offer::Others(choices) = offers(after.as_ref()?)? else {
-            return None;
-        };
-        if choices.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "the kept server.{field} is {}, but the new description offers {}",
-            text::public_url(held),
-            choices.into_iter().collect::<Vec<_>>().join(" or ")
-        ))
+        warnings
     })
+}
+
+type Servers = (OpenApi, Option<reqwest::Url>);
+
+/// Fill supplied variables once. A variable left in the path does not
+/// prevent an absolute authority from identifying the credential origin.
+fn kept_url(server: JsonRef<'_>) -> Option<String> {
+    if let Some(base) = server.get("baseUrl") {
+        return Some(reqwest::Url::parse(base.as_str()?).ok()?.to_string());
+    }
+    let mut rest = server.get("url")?.as_str()?;
+    let mut expanded = String::new();
+    while let Some((literal, tail)) = rest.split_once('{') {
+        let (name, after) = tail.split_once('}')?;
+        expanded.push_str(literal);
+        if let Some(value) = server.get("variables").and_then(|vars| vars.get(name)) {
+            expanded.push_str(value.as_str()?);
+        } else {
+            expanded.push('{');
+            expanded.push_str(name);
+            expanded.push('}');
+        }
+        rest = after;
+    }
+    expanded.push_str(rest);
+    Some(expanded)
+}
+
+fn removed_server(
+    context: JsonRef<'_>,
+    targets: Option<&[JsonRef<'_>]>,
+    before: Option<&Servers>,
+    after: &Servers,
+) -> Option<String> {
+    let server = context.get("server")?;
+    let (field, held) = ["baseUrl", "url"]
+        .into_iter()
+        .find_map(|field| Some((field, server.get(field)?.as_str()?)))?;
+    let offers = |(description, base): &Servers| {
+        server_offers(description, targets, |url, vars| {
+            if field == "url" {
+                Some(
+                    without_slash(url) == without_slash(held)
+                        && admits_variables(vars, server.get("variables")),
+                )
+            } else {
+                matches_base(url, vars, base.as_ref(), held)
+            }
+        })
+    };
+    if !matches!(offers(before?)?, Offer::Matches) {
+        return None;
+    }
+    let Offer::Others(choices) = offers(after)? else {
+        return None;
+    };
+    if choices.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the kept server.{field} is {}, but the new description offers {}",
+        text::public_url(held),
+        choices.into_iter().collect::<Vec<_>>().join(" or ")
+    ))
+}
+
+fn matches_origin(
+    url: &str,
+    variables: Option<&Value>,
+    base: Option<&reqwest::Url>,
+    held: &str,
+) -> Option<bool> {
+    // Paths and their template variables do not change an origin.
+    if !url.contains('{') {
+        let resolved = reqwest::Url::options().base_url(base).parse(url).ok()?;
+        return Some(resolved.origin().ascii_serialization() == held);
+    }
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next()?;
+        return matches_base(&format!("{scheme}://{authority}"), variables, None, held);
+    }
+    if let Some(rest) = url.strip_prefix("//") {
+        let authority = rest.split(['/', '?', '#']).next()?;
+        return matches_base(
+            &format!("{}://{authority}", base?.scheme()),
+            variables,
+            None,
+            held,
+        );
+    }
+    // A variable at the beginning could expand to an absolute URL.
+    if url.starts_with('{') {
+        return None;
+    }
+    Some(base?.origin().ascii_serialization() == held)
 }
 
 enum Offer {
@@ -284,6 +398,8 @@ fn kept_server_warns_only_for_a_choice_the_replacement_removed() {
         Reader
             .kept_context_check(before.view(), after.view())
             .unwrap()(context.view(), None)
+        .into_iter()
+        .next()
     };
     let url = |value| json!({"url":value});
     let api = url("https://api.example/v1");

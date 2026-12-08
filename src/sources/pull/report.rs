@@ -114,6 +114,34 @@ pub(super) fn render(
     let mut notes = Notes::default();
     let mut sources = Vec::new();
     let mut totals = Totals::default();
+    for label in many(m, "apply")
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<BTreeSet<_>>()
+    {
+        let writers: Vec<_> = rows
+            .iter()
+            .filter_map(|r| {
+                let proposal = r
+                    .pulled
+                    .as_ref()?
+                    .proposals
+                    .iter()
+                    .find(|p| p.label == label)?;
+                Some((&r.key, proposal.outside_conflict))
+            })
+            .collect();
+        if !writers.is_empty() && writers.iter().all(|(_, outside)| *outside) {
+            let names: Vec<_> = writers.into_iter().map(|(key, _)| key).collect();
+            let why = match names.as_slice() {
+                [source] => format!("the proposal from {source} is"),
+                _ => format!("the proposals from {} are", text::series(&names, "and")),
+            };
+            notes.warn(format!(
+                "{label} was left as it is because {why} outside what the document binds"
+            ));
+        }
+    }
     let mut contests = contests(rows);
     let mut steps = Steps {
         contested: Contested::find(rows, &contests, doc),
@@ -237,6 +265,24 @@ pub(super) fn render(
                     notes.hint(hint);
                 }
             }
+            for proposal in &p.proposals {
+                if let Some(split) = &proposal.split
+                    && !p.applied.contains(&split.label)
+                {
+                    let schema = if split.operations.len() == 1 {
+                        "a schema of its own"
+                    } else {
+                        "a schema of their own"
+                    };
+                    notes.hint(format!(
+                        "to keep {} for {} and give {} {schema}, run {}",
+                        proposal.label,
+                        other_bindings(proposal),
+                        few(&split.operations),
+                        hints.pull(&format!(" --apply={}", text::shell(&split.label))),
+                    ));
+                }
+            }
             warnings(&mut notes, row, p, explained.warning, &mut contests, m);
             for hint in rename_hints(doc, row, p, m, mode, None) {
                 notes.hint(hint);
@@ -331,6 +377,10 @@ pub(super) fn render(
                     notes.hint(hint);
                 }
                 key_collision |= loss.status() == OmittedStatus::Conflict
+                    && !p
+                        .proposals
+                        .iter()
+                        .any(|q| q.outside_conflict && resolves(&loss, q))
                     && loss
                         .existing()
                         .and_then(|name| name.as_str())
@@ -591,7 +641,7 @@ fn rename_hint(
     )
 }
 
-fn stored_prefix<'a>(doc: &'a Document, key: &str) -> Option<&'a str> {
+pub(super) fn stored_prefix<'a>(doc: &'a Document, key: &str) -> Option<&'a str> {
     doc.value()
         .get("sources")?
         .get(key)?
@@ -724,23 +774,37 @@ fn shared_prefix_hints(
     Ok(())
 }
 
+fn other_bindings(proposal: &ProposalEdit) -> String {
+    let owners: BTreeSet<_> = proposal.affected.iter().flat_map(|a| &a.through).collect();
+    let owners: Vec<_> = owners.into_iter().collect();
+    match owners.as_slice() {
+        [owner] => format!("{owner}'s bindings"),
+        _ => format!("the bindings of {}", text::series(&owners, "and")),
+    }
+}
+
 #[derive(Default)]
 struct Contest {
     sources: BTreeSet<String>,
     /// Sources with an actionable proposal for this label. A source that
     /// vouches for the current shape has no proposal to apply.
     apply: BTreeSet<String>,
+    split_remedy: Option<String>,
 }
 
 impl Contest {
     fn warning(self, label: &str) -> String {
         let sources: Vec<_> = self.sources.into_iter().collect();
-        if let [source] = sources.as_slice() {
-            return format!(
-                "{label} is contested by another proposal of {source}; make the change you choose in your editor"
-            );
+        let mut warning = match sources.as_slice() {
+            [source] => format!("{label} is contested by another proposal of {source}"),
+            _ => format!("{label} is contested by {}", sources.join(", ")),
+        };
+        if let Some(remedy) = self.split_remedy {
+            return format!("{warning}. {remedy}");
         }
-        let mut warning = format!("{label} is contested by {}", sources.join(", "));
+        if sources.len() == 1 {
+            return format!("{warning}; make the change you choose in your editor");
+        }
         let route = if label.starts_with("schemas/") {
             if self.apply.is_empty() {
                 return warning;
@@ -776,6 +840,14 @@ fn contests(rows: &[Row]) -> BTreeMap<String, Contest> {
             contest.sources.extend(item.contested.iter().cloned());
             if item.label.starts_with("schemas/") && !p.outside(&item.label) {
                 contest.apply.insert(row.key.clone());
+                if let Some(split) = &item.split {
+                    contest.split_remedy.get_or_insert_with(|| {
+                        let source = text::shell(&row.key);
+                        let shared = &item.label;
+                        format!("Pull {source} with --apply={} to keep {shared} for {}. Pulling {source} with --apply={} would change the schema those bindings use",
+                            text::shell(&split.label), other_bindings(item), text::shell(shared))
+                    });
+                }
             }
         }
     }
@@ -854,6 +926,21 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
         ("droppedAnnotations", Json::Array(dropped)),
         ("differs", Json::Array(differs.collect())),
     ];
+    let splits: Vec<_> = p
+        .proposals
+        .iter()
+        .filter_map(|proposal| {
+            let split = proposal.split.as_ref()?;
+            Some(Json::Object(vec![
+                ("entry", Json::string(&split.label)),
+                ("shared", Json::string(&proposal.label)),
+                ("operations", strings(&split.operations)),
+            ]))
+        })
+        .collect();
+    if !splits.is_empty() {
+        fields.push(("prefixProposals", Json::Array(splits)));
+    }
     if mode == Mode::Check {
         let passed: Vec<_> = p
             .report
@@ -1078,9 +1165,17 @@ fn entries(
                 }
                 detail
             })
+            .or_else(|| {
+                p.proposals
+                    .iter()
+                    .filter_map(|q| q.split.as_ref())
+                    .find(|s| s.label == *label)
+                    .map(|s| format!(" for {}", few(&s.operations)))
+            })
             .unwrap_or_default();
         rows.push((verb, format!("{label}{detail}")));
     }
+    let mut current = 0usize;
     for status in [
         ExistingStatus::Stale,
         ExistingStatus::Unmatched,
@@ -1111,7 +1206,12 @@ fn entries(
             let Some(row) = existing_entry(p, entry, mode, bare_apply) else {
                 continue;
             };
-            rows.push(row);
+            if row.0 == "current" {
+                current += 1;
+            }
+            if row.0 != "current" || current <= crate::output::SHOWN {
+                rows.push(row);
+            }
             entry_notices(
                 &mut rows,
                 entry,
@@ -1119,6 +1219,10 @@ fn entries(
                 grouped.as_ref().map(|(code, _)| *code),
             );
         }
+    }
+    if current > crate::output::SHOWN {
+        let more = current - crate::output::SHOWN;
+        rows.push(("", format!("and {more} more; -F json lists them all")));
     }
     if let Some((_, notices)) = grouped {
         rows.extend(notices);
@@ -1262,6 +1366,11 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
         return Some(("current", label));
     }
     let proposal = p.proposals.iter().find(|p| p.label == label);
+    if let Some(split) = proposal.and_then(|q| q.split.as_ref())
+        && p.applied.contains(&split.label)
+    {
+        return None;
+    }
     let mut detail = format!("{label}{}", what_changed(p, e, &label));
     if let Some(judged) = judgment(e, proposal) {
         detail.push_str(&format!(" (proposal, {judged}"));
@@ -1755,7 +1864,7 @@ impl Contested {
         };
         let contested: Vec<_> = pulls()
             .flat_map(|(_, p)| &p.proposals)
-            .filter(|item| item.label.starts_with("schemas/"))
+            .filter(|item| !item.contested.is_empty() && item.label.starts_with("schemas/"))
             .filter_map(|item| Some((item, &contests.get(&item.label)?.sources)))
             .collect();
         if contested.is_empty() {
@@ -1778,7 +1887,17 @@ impl Contested {
                 bound.entry(operation).or_default().insert(&row.key);
             }
         }
+        // A named split can settle a two-source contest. With more sources
+        // the remaining participants can still disagree after it is applied.
+        let settled: BTreeSet<_> = contested
+            .iter()
+            .filter(|(item, sources)| item.split.is_some() && sources.len() == 2)
+            .map(|(item, _)| item.label.as_str())
+            .collect();
         for (item, sources) in contested {
+            if settled.contains(item.label.as_str()) {
+                continue;
+            }
             if !found.schemas.contains(&item.label) {
                 found.schemas.push(item.label.clone());
             }
@@ -1875,7 +1994,12 @@ impl Steps {
         // --apply then speaks of the other proposals.
         let mut left = false;
         for item in &p.proposals {
-            if !item.contested.is_empty() {
+            if !item.contested.is_empty()
+                || item
+                    .split
+                    .as_ref()
+                    .is_some_and(|s| p.applied.contains(&s.label))
+            {
                 continue;
             }
             if p.outside(&item.label) {
@@ -2125,10 +2249,13 @@ pub(super) fn latest(p: &Pulled) -> &PullReport {
 /// An item the pull left out, other than as a conflict: what it is, and the
 /// kind's message. The rule comes before the message: a final parenthesis
 /// would hold only a code (STYLE S4).
-pub(super) fn omitted(loss: &openbindings_source_pull::OmittedEntry) -> String {
+pub(super) fn omitted(loss: &openbindings_source_pull::OmittedEntry, at: Option<&str>) -> String {
     let mut what = loss.status().as_str().to_owned();
     if let Some(item) = loss.item() {
         what.push_str(&format!(" {}", word(item)));
+    }
+    if let Some(at) = at {
+        what.push_str(&format!(" at {at}"));
     }
     if let Some(rule) = loss.rule() {
         what.push_str(&format!(" under {}", word(rule)));
@@ -2171,11 +2298,17 @@ fn warnings(
             .or(explained.omission_label)
             .map(|label| text::visible(&label).into_owned());
         let cause = (loss.status().as_str(), word(loss.reason_code()), rule);
-        omissions.add(cause, (loss, item, message));
+        let at = explained.omission_at.as_deref();
+        let item = match (item, at) {
+            (Some(label), Some(at)) => Some(format!("{label} at {}", text::visible(at))),
+            (None, Some(at)) => Some(text::visible(at).into_owned()),
+            (item, None) => item,
+        };
+        omissions.add(cause, ((loss, explained.omission_at), item, message));
     }
     for ((status, _, rule), items) in omissions.0 {
-        if let [(loss, _, _)] = items.as_slice() {
-            notes.warn(format!("{key}: {}", omitted(loss)));
+        if let [((loss, at), _, _)] = items.as_slice() {
+            notes.warn(format!("{key}: {}", omitted(loss, at.as_deref())));
             continue;
         }
         let heading = format!("{key}: {status} {} items{rule}", items.len());

@@ -6,6 +6,68 @@ use super::{
 use serde_json::{Value, json};
 
 #[test]
+fn current_rows_are_capped_in_text_and_complete_in_json() {
+    let j = Journey::new("check twelve current bindings", 0);
+    let mut paths = json!({});
+    for i in 0..12 {
+        let op = format!("op{i:02}");
+        paths[format!("/{op}")] = json!({"get":empty(&op)});
+    }
+    add(&j, &api("3.0.3", "https://example.org", paths));
+    j.run(&["help", "pulling-sources"], 0).says(&[
+        "For a schema another source also uses",
+        "ten current entries per source",
+        "prefixProposals",
+        "reportAfterApply (the pull after --apply)",
+        "--apply=schemas/<prefix><name>",
+        "reasons for partial reads",
+    ]);
+    let args = ["source", "pull", DOC, "kiln", "--check"];
+    let text = j.run(&args, 0);
+    assert_eq!(
+        text.out
+            .lines()
+            .filter(|l| l.trim_start().starts_with("current "))
+            .count(),
+        10
+    );
+    text.says(&["and 2 more; -F json lists them all"]);
+    let json = j.run(&[&args[..], &["-Fjson"]].concat(), 0).json();
+    assert_eq!(
+        json["sources"][0]["report"]["existing"]
+            .as_array()
+            .unwrap()
+            .len(),
+        12
+    );
+    j.finish();
+}
+
+#[test]
+fn unsupported_declaration_names_its_location_in_pull_and_prune() {
+    let j = Journey::new("locate an unsupported form declaration", 0);
+    let mut paths = json!({});
+    for name in ["first", "second"] {
+        let mut op = empty(name);
+        body(
+            &mut op,
+            "multipart/form-data",
+            json!({"type":"object","properties":["v"]}),
+        );
+        paths[format!("/{name}")] = json!({"post":op});
+    }
+    let report = add(&j, &api("3.1.1", "https://example.org", paths));
+    let pointers = [
+        "/paths/~1first/post/requestBody/content/multipart~1form-data/schema/properties",
+        "/paths/~1second/post/requestBody/content/multipart~1form-data/schema/properties",
+    ];
+    report.says(&pointers);
+    j.run(&["source", "pull", DOC, "kiln", "--prune"], 3)
+        .says(&pointers);
+    j.finish();
+}
+
+#[test]
 fn exclusions_share_a_heading_and_keep_each_operations_reason() {
     for (count, distinct) in [(11, true), (177, false)] {
         let j = Journey::new("group omitted operations by cause", 0);
@@ -690,10 +752,16 @@ fn a_contested_schema_names_the_source_that_can_apply_it() {
     let pull = ["source", "pull", DOC];
     // Only nws proposes a change. Carrier already has its shape.
     let check = j.run(&[&pull[..], &["--check"]].concat(), 0);
-    check.says(&["schemas/Zone is contested by carrier, nws"]);
+    assert!(!check.err.contains("contested"), "{}", check.err);
+    assert!(!check.err.contains("--prefix"), "{}", check.err);
     assert!(!check.err.contains("--apply=schemas/Zone"), "{}", check.err);
 
-    let mut doc = j.obi();
+    let before = j.obi();
+    j.run(&[&pull[..], &["--apply=schemas/Zone"]].concat(), 0)
+        .says(&["schemas/Zone was left as it is because the proposal from nws is outside what the document binds"]);
+    assert_eq!(j.obi(), before);
+
+    let mut doc = before;
     doc["sources"]["carrier"]["data"]["document"]["components"]["schemas"]["Zone"] =
         json!({"type":"boolean"});
     let mut outside = doc.clone();
@@ -707,11 +775,18 @@ fn a_contested_schema_names_the_source_that_can_apply_it() {
         .remove("track");
     j.file(DOC, outside.to_string());
     let check = j.run(&[&pull[..], &["--check"]].concat(), 0);
-    check.says(&[
-        "schemas/Zone is contested by carrier, nws",
-        "2 stale schemas outside",
-    ]);
+    check.says(&["2 stale schemas outside"]);
+    assert!(
+        !check.err.contains("to settle schemas/Zone"),
+        "{}",
+        check.err
+    );
+    assert!(!check.err.contains("contested"), "{}", check.err);
     assert!(!check.err.contains("--apply=schemas/Zone"), "{}", check.err);
+
+    let refused = j.run(&[&pull[..], &["--apply=schemas/Zone"]].concat(), 0);
+    refused.says(&["schemas/Zone was left as it is because the proposals from carrier and nws are outside what the document binds"]);
+    assert_eq!(j.obi(), outside);
 
     j.file(DOC, doc.to_string());
     for (flags, status) in [
@@ -719,9 +794,9 @@ fn a_contested_schema_names_the_source_that_can_apply_it() {
         (&["--dry-run"], 0),
         (&[], 0),
     ] {
-        j.run(&[&pull[..], flags].concat(), status).says(&[
-            "schemas/Zone is contested by carrier, nws; pull carrier with --apply=schemas/Zone",
-        ]);
+        let report = j.run(&[&pull[..], flags].concat(), status);
+        report.says(&["schemas/Zone"]);
+        assert!(!report.err.contains("is contested"), "{}", report.err);
     }
     j.run(
         &[&pull[..], &["carrier", "--apply=schemas/Zone"]].concat(),
@@ -793,6 +868,26 @@ fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
                 0,
             );
         }
+        let before = j.obi();
+        j.run(
+            &[
+                "source",
+                "pull",
+                DOC,
+                "orders",
+                "--prefix",
+                "orders.",
+                "--add",
+                "orders.getItem.orders",
+            ],
+            2,
+        )
+        .says(&[
+            "already holds bindings/getItem.orders",
+            "remove bindings/getItem.orders",
+            &format!("ob source pull {DOC} orders --prefix orders. --add orders.getItem.orders"),
+        ]);
+        assert_eq!(j.obi(), before);
         j.run(&["source", "pull", DOC, "orders", "--prefix", "orders."], 0);
         if twin {
             let mut doc = j.obi();
@@ -846,6 +941,363 @@ fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
         );
         j.finish();
     }
+}
+
+#[test]
+fn recover_two_named_additions_with_the_stored_prefix() {
+    let j = Journey::new("move two bindings under the stored prefix", 0);
+    let paths = json!({"/one":{"get":empty("one")}, "/two":{"get":empty("two")}, "/three":{"get":empty("three")}});
+    add(&j, &api("3.1.1", "https://example.org", paths));
+    j.run(&["source", "pull", DOC, "kiln", "--prefix", "next."], 0);
+    let args = [
+        "source",
+        "pull",
+        DOC,
+        "kiln",
+        "--add",
+        "next.one.kiln",
+        "--add",
+        "bindings/next.two.kiln",
+    ];
+    let command = format!("ob {}", args.join(" "));
+    j.run(&args, 2)
+        .says(&["remove bindings/one.kiln and bindings/two.kiln", &command]);
+    j.file("run context.json", "{}");
+    let more = [
+        &args[..],
+        &[
+            "--add",
+            "three.kiln",
+            "--apply=bindings/three.kiln",
+            "--dry-run",
+            "--yes",
+            "--context",
+            "@run context.json",
+            "-F",
+            "text",
+        ],
+    ]
+    .concat();
+    let report = j.run(&more, 2);
+    let retry = report
+        .err
+        .lines()
+        .find(|l| l.contains("and run ob source pull"))
+        .unwrap();
+    for option in [
+        "--add three.kiln",
+        "--apply=bindings/three.kiln",
+        "--dry-run",
+        "--yes",
+        "--context '@run context.json'",
+        "-F text",
+    ] {
+        assert!(retry.contains(option), "{retry}");
+    }
+    let mut doc = j.obi();
+    for name in ["one.kiln", "two.kiln"] {
+        doc["bindings"].as_object_mut().unwrap().remove(name);
+    }
+    j.file(DOC, doc.to_string());
+    j.run(&more, 0);
+    assert_eq!(j.obi(), doc);
+    j.run(&args, 0);
+    let doc = j.obi();
+    for op in ["next.one", "next.two"] {
+        assert_eq!(doc["bindings"][format!("{op}.kiln")]["operation"], op);
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "calls both sources after repairing inherited references"]
+fn apply_the_prefixed_schema_after_the_hinted_repull() {
+    let j = Journey::new(
+        "apply the prefixed schema for direct and nested responses",
+        2,
+    );
+    let item = json!({"$ref":"#/components/schemas/Item"});
+    for (i, source, shape) in [(0, "catalog", "string"), (1, "desk", "number")] {
+        let mut paths = json!({"/item":{"get":output("getItem",JSON,item.clone())}});
+        if i == 1 {
+            paths["/list"] =
+                json!({"get":output("list", JSON, json!({"$ref":"#/components/schemas/Page"}))});
+        }
+        let mut spec = api("3.1.1", &j.servers[i].url, paths);
+        spec["components"]["schemas"]["Item"] = json!({"type":shape});
+        if i == 1 {
+            spec["components"]["schemas"]["Page"] = json!({"type":"array", "items":item});
+        }
+        j.file("service.json", spec.to_string());
+        j.run(&["source", "add", DOC, source, "--from", "service.json"], 0);
+        j.run(
+            &[
+                "source",
+                "pull",
+                DOC,
+                source,
+                "--add",
+                &format!("getItem.{source}"),
+            ],
+            0,
+        );
+    }
+    j.run(&["source", "pull", DOC, "desk", "--prefix", "desk."], 0);
+    let check = ["source", "pull", DOC, "--check"];
+    let before = j.run(&check, 1);
+    before.says(&["remove bindings/getItem.desk"]);
+    assert!(!before.err.contains("--apply=schemas/desk.Item"));
+    let mut doc = j.obi();
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("getItem.desk");
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "desk"], 0);
+    let before = j.obi();
+    let mut reached = before.clone();
+    reached["operations"]["getItem"]["output"] = json!({"$ref":"#/operations/desk.getItem/output"});
+    j.file(DOC, reached.to_string());
+    let held = j.run(&["source", "pull", DOC, "desk", "--check"], 1);
+    assert!(
+        !held.err.contains("--apply=schemas/desk.Item"),
+        "{}",
+        held.err
+    );
+    j.file(DOC, before.to_string());
+    let command = format!("ob source pull {DOC} desk --apply=schemas/desk.Item");
+    j.run(&check, 1)
+        .says(&[&command, "desk.getItem", "desk.list"]);
+    let args: Vec<_> = command.split_whitespace().skip(1).collect();
+    let preview = j
+        .run(&[&args[..], &["--dry-run", "-Fjson"]].concat(), 0)
+        .json();
+    let source = &preview["sources"][0];
+    assert_eq!(
+        source["prefixProposals"],
+        json!([{"entry":"schemas/desk.Item", "shared":"schemas/Item", "operations":["desk.getItem","desk.list"]}])
+    );
+    assert_eq!(source["appliedProposals"], json!(["schemas/desk.Item"]));
+    assert_eq!(j.obi(), before);
+    j.run(&args, 0);
+    j.run(&check, 0);
+    j.run(&["validate", DOC, "--kinds"], 0);
+    let mut expected = before;
+    expected["schemas"]["desk.Item"] = json!({"type":"number"});
+    expected["operations"]["desk.getItem"]["output"]["$ref"] = json!("#/schemas/desk.Item");
+    expected["schemas"]["desk.Page"]["items"]["$ref"] = json!("#/schemas/desk.Item");
+    assert_eq!(j.obi(), expected);
+    for (i, op, value) in [
+        (0, "getItem", json!("catalog")),
+        (1, "desk.getItem", json!(10)),
+        (1, "desk.list", json!([20])),
+    ] {
+        let path = if op == "desk.list" { "/list" } else { "/item" };
+        j.servers[i].expect(Wire::new("GET", path, JSON), json_reply(&value));
+        assert_eq!(call(&j, op, &[], 0).json(), value);
+    }
+    j.finish();
+}
+
+#[test]
+fn apply_two_prefixed_schemas_through_one_page() {
+    let j = Journey::new("move both references in a shared page", 0);
+    let mut doc = j.obi();
+    for (key, prefix, shape) in [("catalog", "", "string"), ("desk", "desk.", "integer")] {
+        let reference = |name: &str| json!({"$ref":format!("#/components/schemas/{name}")});
+        let paths = json!({"/page":{"get":output("page", JSON, reference("Page"))}});
+        let mut spec = api("3.1.1", "https://example.org", paths);
+        spec["components"]["schemas"] = json!({
+            "Page":{"type":"object","properties":{"a":reference("A"),"b":reference("B")}},
+            "A":{"type":shape}, "B":{"type":shape}
+        });
+        doc["sources"][key] = json!({"kind":KIND31,"data":{"document":spec}});
+        let op = format!("{prefix}page");
+        doc["operations"][&op] = json!({"input":{"type":"object","properties":{},"additionalProperties":false},"output":{"$ref":"#/schemas/Page"}});
+        doc["bindings"][format!("{op}.{key}")] = json!({"source":key,"operation":op,"data":{"path":"/page","method":"get","responseMedia":JSON,"input":{}}});
+    }
+    doc["sources"]["desk"]["x-ob-pull"] = json!({"prefix":"desk."});
+    doc["schemas"] = json!({"Page":{"type":"object","properties":{"a":{"$ref":"#/schemas/A"},"b":{"$ref":"#/schemas/B"}}},"A":{"type":"string"},"B":{"type":"string"}});
+    j.file(DOC, doc.to_string());
+    let args = [
+        "source",
+        "pull",
+        DOC,
+        "desk",
+        "--apply=schemas/desk.A",
+        "--apply=schemas/desk.B",
+    ];
+    // The binding proposal comes before the split in report order. A proposal
+    // for the prefixed intermediate schema comes after it.
+    for (entry, path) in [
+        (
+            "bindings/desk.page.desk",
+            "/operations/desk.page/output/items/$ref",
+        ),
+        ("schemas/desk.Page", "/schemas/desk.Page/properties/a/$ref"),
+    ] {
+        let mut overlap = doc.clone();
+        if entry.starts_with("bindings/") {
+            overlap["sources"]["desk"]["data"]["document"]["paths"]["/other"] =
+                json!({"get":output("other", JSON, json!({"$ref":"#/components/schemas/Page"}))});
+            overlap["operations"]["desk.other"] = doc["operations"]["desk.page"].clone();
+            overlap["bindings"]["desk.other.desk"] = doc["bindings"]["desk.page.desk"].clone();
+            overlap["bindings"]["desk.other.desk"]["operation"] = json!("desk.other");
+            overlap["bindings"]["desk.other.desk"]["data"]["path"] = json!("/other");
+            overlap["operations"]["desk.page"]["output"] =
+                json!({"type":"array","items":{"$ref":"#/schemas/Page"}});
+        } else {
+            overlap["schemas"]["desk.Page"] = doc["schemas"]["Page"].clone();
+            overlap["schemas"]["desk.Page"]["required"] = json!(["a"]);
+            overlap["operations"]["desk.page"]["output"]["$ref"] = json!("#/schemas/desk.Page");
+        }
+        j.file(DOC, overlap.to_string());
+        j.run(
+            &[
+                "source",
+                "pull",
+                DOC,
+                "desk",
+                "--apply=schemas/desk.A",
+                &format!("--apply={entry}"),
+            ],
+            3,
+        )
+        .says(&[&format!(
+            "another selected change writes {path}; pull this proposal separately"
+        )]);
+        assert_eq!(j.obi(), overlap);
+    }
+    j.file(DOC, doc.to_string());
+    let check = j.run(&["source", "pull", DOC, "--check"], 1);
+    check.says(&[
+        "warning: schemas/A is contested by catalog, desk. Pull desk with --apply=schemas/desk.A to keep schemas/A for catalog's bindings. Pulling desk with --apply=schemas/A would change the schema those bindings use",
+        "to keep schemas/A for catalog's bindings and give desk.page a schema of its own",
+        "--apply=schemas/desk.B",
+    ]);
+    let mut several = doc.clone();
+    several["sources"]["shop"] = doc["sources"]["catalog"].clone();
+    several["bindings"]["page.shop"] = doc["bindings"]["page.catalog"].clone();
+    several["bindings"]["page.shop"]["source"] = json!("shop");
+    j.file(DOC, several.to_string());
+    j.run(&["source", "pull", DOC, "--check"], 1).says(&[
+        "to keep schemas/A for the bindings of catalog and shop and give desk.page a schema of its own",
+        "Pull desk with --apply=schemas/desk.A to keep schemas/A for the bindings of catalog and shop",
+    ]);
+    j.file(DOC, doc.to_string());
+    j.run(
+        &["source", "pull", DOC, "desk", "--apply=schemas/Unknown"],
+        2,
+    )
+    .says(&[
+        "the pull has 4 proposals",
+        "schemas/desk.A",
+        "schemas/desk.B",
+    ]);
+    j.run(
+        &[
+            "source",
+            "pull",
+            DOC,
+            "desk",
+            "--apply=schemas/A",
+            "--apply=schemas/desk.A",
+        ],
+        2,
+    )
+    .says(&["choose either --apply=schemas/A or --apply=schemas/desk.A"]);
+    assert_eq!(j.obi(), doc);
+    j.run(&args[..5], 0);
+    assert_eq!(
+        j.obi()["schemas"]["desk.Page"]["properties"]["b"]["$ref"],
+        "#/schemas/B"
+    );
+    assert!(j.obi()["schemas"].get("desk.B").is_none());
+    j.file(DOC, doc.to_string());
+    let report = j
+        .run(&[&args[..], &["--dry-run", "-Fjson"]].concat(), 0)
+        .json();
+    assert_eq!(
+        report["sources"][0]["appliedProposals"],
+        json!(["schemas/desk.A", "schemas/desk.B"])
+    );
+    assert_eq!(j.obi(), doc);
+    j.run(&args, 0);
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    validate(&j);
+    let after = j.obi();
+    assert_eq!(after["schemas"]["Page"], doc["schemas"]["Page"]);
+    for (slot, name) in [("a", "A"), ("b", "B")] {
+        assert_eq!(
+            after["schemas"]["desk.Page"]["properties"][slot]["$ref"],
+            format!("#/schemas/desk.{name}")
+        );
+    }
+    j.finish();
+}
+
+#[test]
+fn a_conflicting_intermediate_copy_keeps_the_unaffected_splits_together() {
+    let j = Journey::new("confirm changes that copy different versions of desk.A", 0);
+    let mut doc = j.obi();
+    for (source, prefix, shape) in [("catalog", "", "string"), ("desk", "desk.", "integer")] {
+        let mut spec = api("3.1.1", "https://example.org", json!({}));
+        for name in ["A", "B", "C", "D"] {
+            let op = format!("read{name}");
+            let path = format!("/{op}");
+            let reference = |root: &str| json!({"$ref":format!("#/{root}schemas/{name}")});
+            spec["paths"][&path] = json!({"get":output(&op,JSON,reference("components/"))});
+            let schema = |root: &str| {
+                if name == "A" {
+                    json!({"type":"object","properties":{"child":{"$ref":format!("#/{root}schemas/C")},"value":{"type":shape}}})
+                } else {
+                    json!({"type":shape})
+                }
+            };
+            spec["components"]["schemas"][name] = schema("components/");
+            if source == "catalog" {
+                doc["schemas"][name] = schema("");
+            }
+            let op = format!("{prefix}{op}");
+            doc["operations"][&op] = json!({"input":{"type":"object","properties":{},"additionalProperties":false},"output":reference("")});
+            doc["bindings"][format!("{op}.{source}")] = json!({"operation":op,"source":source,"data":{"path":path,"method":"get","responseMedia":JSON,"input":{}}});
+        }
+        doc["sources"][source] = json!({"kind":KIND31,"data":{"document":spec}});
+    }
+    doc["sources"]["desk"]["x-ob-pull"] = json!({"prefix":"desk."});
+    j.file(DOC, doc.to_string());
+    let pull = ["source", "pull", DOC, "desk"];
+    let r = j
+        .run(&[&pull[..], &["--check", "-Fjson"]].concat(), 1)
+        .json();
+    // C would copy the authored A, while the split for A copies desk's shape.
+    let names: Vec<_> = r["sources"][0]["prefixProposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["entry"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["schemas/desk.A", "schemas/desk.B", "schemas/desk.D"]
+    );
+    let bd = ["--apply=schemas/desk.B", "--apply=schemas/desk.D"];
+    j.run(&[&pull[..], &bd, &["--apply=schemas/desk.A"]].concat(), 3)
+        .says(&[
+            &format!("ob source pull {DOC} desk --apply=schemas/desk.B --apply=schemas/desk.D"),
+            &format!("ob source pull {DOC} desk --apply=schemas/desk.A"),
+        ]);
+    assert_eq!(j.obi(), doc);
+    j.run(&[&pull[..], &bd].concat(), 0);
+    let after = j.obi();
+    for name in ["B", "D"] {
+        assert_eq!(
+            after["operations"][format!("desk.read{name}")]["output"]["$ref"],
+            format!("#/schemas/desk.{name}")
+        );
+    }
+    assert_eq!(after["schemas"]["A"], doc["schemas"]["A"]);
+    j.finish();
 }
 
 #[test]
