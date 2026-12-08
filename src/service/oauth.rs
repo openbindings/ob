@@ -351,7 +351,7 @@ async fn exchange(
             .form(form)
             .send()
             .await
-            .map_err(|_| refused("cannot exchange the OAuth authorization code"))?;
+            .map_err(|error| refused(&crate::network::transport(error).message))?;
         response_json(response).await
     })
     .await?;

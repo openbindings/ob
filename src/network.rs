@@ -1108,7 +1108,7 @@ impl ResponseBody for Body {
 /// (STYLE S4: `cannot read <url>: the connection was refused`), otherwise
 /// the innermost cause's own reason, never the client's own text, which
 /// repeats the URL with its query.
-fn transport(error: reqwest::Error) -> RequestError {
+pub(crate) fn transport(error: reqwest::Error) -> RequestError {
     let mut innermost = None;
     let mut plain = None;
     let mut source = std::error::Error::source(&error);
