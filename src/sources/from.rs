@@ -29,6 +29,33 @@ struct Bytes {
     redirected: Option<String>,
 }
 
+impl Bytes {
+    fn parse_hint(&self, from: &str) -> String {
+        if let Some(url) = self.served.as_deref() {
+            let body = self
+                .bytes
+                .strip_prefix(b"\xef\xbb\xbf")
+                .unwrap_or(&self.bytes);
+            if body.trim_ascii().is_empty() {
+                return format!(
+                    "check that {} serves the source description",
+                    text::public_url(url)
+                );
+            }
+            return format!(
+                "correct a copy of the description and add it with --from FILE --location {}",
+                text::hint_url(url)
+            );
+        }
+        if from == "-" {
+            "correct the text, or save a corrected copy and add it with --from FILE --location URL"
+                .into()
+        } else {
+            "correct the description file and add it again".into()
+        }
+    }
+}
+
 pub(super) struct Source {
     pub kind: String,
     pub data: Option<JsonValue>,
@@ -226,18 +253,12 @@ pub(super) fn ingest(
                     // Keep the reader's more specific remedies, such as reducing a
                     // description that exceeded its limits. Read and fetch failures
                     // before ingestion already have their own recovery paths.
-                    if error.status == Status::Trouble && error.code.is_empty()
-                        && error.hints.is_empty() && from != "-"
+                    if error.status == Status::Trouble
+                        && error.code.is_empty()
+                        && error.hints.is_empty()
                         && error.message.starts_with(&format!("cannot read {shown}: "))
                     {
-                        let hint = if served.is_none() {
-                            "correct the description file and add it again"
-                        } else if bytes.bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes.bytes).trim_ascii().is_empty() {
-                            "check that the URL serves the source description"
-                        } else {
-                            "correct a copy of the description and add it with --from FILE --location URL"
-                        };
-                        error.hints.push(hint.into());
+                        error.hints.push(bytes.parse_hint(from));
                     }
                     error
                 });
