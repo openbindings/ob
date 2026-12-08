@@ -8,9 +8,9 @@ use crate::{
 use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, JsonValue, Operation};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
-    BindingRequest, CanActOnKind, CancellationToken, DefaultOperationInvoker, Direction,
-    Invocation, InvocationError, OperationAddress, OperationRequest, OutputEvent,
-    ValidationEvidence, ValidationFailure,
+    BindingRequest, CancellationToken, DefaultOperationInvoker, Direction, Invocation,
+    InvocationError, OperationAddress, OperationRequest, OutputEvent, ValidationEvidence,
+    ValidationFailure,
 };
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
@@ -600,7 +600,7 @@ struct Deadline {
     kind: RefCell<Option<String>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
     // Available to the outer timeout only while an attempt has emitted no value.
-    alternatives: Cell<Vec<(String, String)>>,
+    alternatives: Cell<OtherBindings>,
     emitted: Cell<bool>,
     /// Requests the operation dispatched or whose transport is still running.
     dispatches: kinds::Dispatches,
@@ -627,10 +627,7 @@ impl Deadline {
                 .push("a longer --timeout gives the service more time".into());
             error.hints.extend(flight.repeat_hint.map(str::to_owned));
             if !self.emitted.get() && !self.dispatches.may_have_taken_effect() {
-                for (key, hint) in self.alternatives.take() {
-                    error.report.candidates.push(key);
-                    error.hints.push(hint);
-                }
+                self.alternatives.take().report(error);
             }
         }
     }
@@ -713,7 +710,7 @@ fn select<'a>(
         )
         .map_err(|e| {
             let mut error = selection_error(registry, op, opts, &named, e.code());
-            if opts.frames {
+            if opts.frames && error.frame.data.is_none() {
                 error.frame.data = e.data().cloned();
             }
             error
@@ -946,10 +943,7 @@ async fn execute(
                             && !call.deadline.emitted.get()
                             && err.report.may_have_taken_effect == Some(false)
                     {
-                        for (key, hint) in call.other_bindings(op, registry) {
-                            err.report.candidates.push(key);
-                            err.hints.push(hint);
-                        }
+                        call.other_bindings(op, registry).report(&mut err);
                     }
                     return Err(err);
                 }
@@ -1013,30 +1007,11 @@ fn named_bindings(registry: &Registry, op: &Operation, opts: &Options<'_>) -> Re
             [one] if !binding => named.push(one.key().to_owned()),
             [_, _, ..] if !binding => {
                 let key = text::visible(op.key());
-                let mut err = Error::new(
-                    3,
-                    "ERR_BINDING_SELECTION_REQUIRED",
-                    format!(
-                        "{key} has {} bindings through source {}; choose one with --binding",
-                        through.len(),
-                        text::visible(name)
-                    ),
-                );
-                let through: Vec<Binding> = through.into_iter().cloned().collect();
-                err.report.candidates = through.iter().map(|b| b.key().to_owned()).collect();
-                if opts.frames {
-                    let keys = &err.report.candidates;
-                    err.frame.data = Some(
-                        JsonValue::from_serializable(&std::collections::BTreeMap::from([(
-                            "candidates",
-                            keys,
-                        )]))
-                        .map_err(|e| Error::usage(e.to_string()))?,
-                    );
-                }
-                err.details = binding_rows(registry, &through);
-                err.hints = through.iter().map(|b| opts.retry(b)).collect();
-                return Err(err);
+                let candidates = Candidates::of(registry, through.into_iter().cloned());
+                let count = candidates.callable.len();
+                let source = text::visible(name);
+                let message = format!("{key} has {} through source {source}", binding_count(count));
+                return Err(candidates.selection(registry, opts, message));
             }
             _ => named.push(name.clone()),
         }
@@ -1165,22 +1140,69 @@ fn selection_error(
         }
         return err;
     }
-    let candidates: Vec<_> = all
-        .into_iter()
-        .filter(|b| registry.can_act_on(b.source().kind()))
-        .collect();
-    let mut err = Error::new(
-        3,
-        code,
-        format!(
-            "{key} has {} bindings this ob can invoke; choose one with --binding",
-            candidates.len()
-        ),
-    );
-    err.report.candidates = candidates.iter().map(|b| b.key().to_owned()).collect();
-    err.details = binding_rows(registry, &candidates);
-    err.hints = candidates.iter().map(|b| opts.retry(b)).collect();
-    err
+    let candidates = Candidates::of(registry, all);
+    let count = binding_count(candidates.callable.len());
+    candidates.selection(
+        registry,
+        opts,
+        format!("{key} has {count} this ob can invoke"),
+    )
+}
+
+fn binding_count(count: usize) -> String {
+    let noun = if count == 1 { "binding" } else { "bindings" };
+    format!("{count} {noun}")
+}
+
+#[derive(Default)]
+struct Candidates {
+    callable: Vec<Binding>,
+    unavailable: Vec<String>,
+}
+
+impl Candidates {
+    fn of(registry: &Registry, bindings: impl IntoIterator<Item = Binding>) -> Self {
+        let mut result = Self::default();
+        for binding in bindings {
+            let Some(provider) = registry.for_invoke(binding.source().kind()) else {
+                continue;
+            };
+            if provider.invoker().is_none() {
+                continue;
+            }
+            let key = text::visible(binding.key());
+            match provider.check_binding(binding.document(), binding.key()) {
+                kinds::BindingCheck::Uncallable(why) => result
+                    .unavailable
+                    .push(why.sentence(&format!("binding {key}'s data"))),
+                kinds::BindingCheck::Problem(problem) => result.unavailable.push(format!(
+                    "this ob cannot invoke {key}: {}",
+                    text::visible(&problem.message)
+                )),
+                _ => result.callable.push(binding),
+            }
+        }
+        result
+    }
+
+    fn selection(self, registry: &Registry, opts: &Options<'_>, mut message: String) -> Error {
+        if !self.callable.is_empty() {
+            message.push_str("; choose one with --binding");
+        }
+        let mut err = Error::new(3, "ERR_BINDING_SELECTION_REQUIRED", message);
+        err.report.candidates = self.callable.iter().map(|b| b.key().to_owned()).collect();
+        if opts.frames {
+            err.frame.data = JsonValue::from_serializable(&std::collections::BTreeMap::from([(
+                "candidates",
+                &err.report.candidates,
+            )]))
+            .ok();
+        }
+        err.details = binding_rows(registry, &self.callable);
+        err.details.extend(self.unavailable);
+        err.hints = self.callable.iter().map(|b| opts.retry(b)).collect();
+        err
+    }
 }
 /// The next step after naming no binding this ob can invoke: the call
 /// again through each of the operation's bindings it can invoke (STYLE S6),
@@ -1197,10 +1219,9 @@ fn next_calls(
         .iter()
         .filter_map(|name| op.document().binding(name))
         .collect();
-    for b in all
-        .iter()
-        .filter(|b| registry.can_act_on(b.source().kind()))
-    {
+    let candidates = Candidates::of(registry, all.iter().cloned());
+    err.details.extend(candidates.unavailable);
+    for b in &candidates.callable {
         err.report.candidates.push(b.key().to_owned());
         err.hints
             .push(opts.retry_after(b, named.iter().map(Binding::source_key)));
@@ -1462,6 +1483,22 @@ impl Held {
         Ok(answer.value)
     }
 }
+#[derive(Default)]
+struct OtherBindings {
+    calls: Vec<(String, String)>,
+    unavailable: Vec<String>,
+}
+
+impl OtherBindings {
+    fn report(self, err: &mut Error) {
+        err.details.extend(self.unavailable);
+        for (key, hint) in self.calls {
+            err.report.candidates.push(key);
+            err.hints.push(hint);
+        }
+    }
+}
+
 impl Call<'_> {
     fn explain_input_omissions(
         &self,
@@ -1504,11 +1541,15 @@ impl Call<'_> {
     }
     /// The commands a caller can choose after a failed attempt. A command
     /// through another source leaves out the context supplied for this one.
-    fn other_bindings(&self, op: &Operation, registry: &Registry) -> Vec<(String, String)> {
+    fn other_bindings(&self, op: &Operation, registry: &Registry) -> OtherBindings {
         let used = self.binding.source_key();
-        ordered_bindings(op)
+        let others = ordered_bindings(op)
+            .into_iter()
+            .filter(|b| b.key() != self.binding.key());
+        let candidates = Candidates::of(registry, others);
+        let calls = candidates
+            .callable
             .iter()
-            .filter(|b| b.key() != self.binding.key() && registry.can_act_on(b.source().kind()))
             .map(|b| {
                 (
                     b.key().to_owned(),
@@ -1519,7 +1560,11 @@ impl Call<'_> {
                     ),
                 )
             })
-            .collect()
+            .collect();
+        OtherBindings {
+            calls,
+            unavailable: candidates.unavailable,
+        }
     }
     /// How the caller can supply the kind's destination setting.
     fn elsewhere(&self, context: Option<&Context>) -> Option<String> {

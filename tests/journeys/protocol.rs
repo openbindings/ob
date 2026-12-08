@@ -967,14 +967,33 @@ fn respond_to_a_call() {
         Reply::new(200, vec![b'a'; 32 * 1024 * 1024 + 1]).field("Content-Type", "text/plain"),
     );
     call(&j, "export", &[], 1).says(&["32 MiB"]);
+    let input = json!({"label":MARK}).to_string();
+    let mut doc = j.obi();
+    doc["bindings"]["unsupported"] = doc["bindings"]["read.kiln"].clone();
+    doc["bindings"]["unsupported"]["data"]["input"] = json!("$");
+    j.file(DOC, doc.to_string());
+    for selector in [&[][..], &["--binding", "kiln"][..]] {
+        let args = [selector, &["--frames", "-Fjson"]].concat();
+        let choice = call(&j, "read", &args, 3);
+        choice.says(&["1 binding", "unsupported", "adaptation-unimplemented"]);
+        let report: serde_json::Value =
+            serde_json::from_str(choice.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["candidates"], json!(["read.kiln"]));
+        assert_eq!(
+            choice.json()["error"]["data"]["candidates"],
+            report["candidates"]
+        );
+        assert!(!choice.err.contains("--binding unsupported"));
+    }
+    let other = call(&j, "read", &["--binding", "head.kiln", "-Fjson"], 2);
+    other.says(&["adaptation-unimplemented", "--binding read.kiln"]);
+    assert!(!other.err.contains("--binding unsupported"));
+    doc["bindings"]["fallback"] = doc["bindings"]["read.kiln"].clone();
+    j.file(DOC, doc.to_string());
     service.expect(
         Wire::new("GET", format!("/kiln?label={MARK}"), JSON),
         json_reply(&json!(null)).delayed(Duration::from_secs(2)),
     );
-    let input = json!({"label":MARK}).to_string();
-    let mut doc = j.obi();
-    doc["bindings"]["fallback"] = doc["bindings"]["read.kiln"].clone();
-    j.file(DOC, doc.to_string());
     let timed = call(
         &j,
         "read",
@@ -997,7 +1016,7 @@ fn respond_to_a_call() {
     assert_eq!(error["mayHaveTakenEffect"], false);
     assert!(!timed.err.contains("may have taken effect"));
     assert_eq!(error["candidates"], json!(["fallback"]));
-    timed.says(&["--binding fallback"]);
+    timed.says(&["--binding fallback", "adaptation-unimplemented"]);
     timed.says(&[
         "nothing took effect",
         "a longer --timeout",

@@ -453,6 +453,8 @@ and is not kept.
 
 ### Fixed
 
+- Invoke checks each binding it offers at selection or after a failed attempt. It lists bindings the kind cannot call separately with the reason.
+
 - OpenAPI context challenges name unused credential schemes for the requested origin and the schemes the operation declares. `ob context set` warns about a credential scheme that no operation of the source declares.
 
 - `ob context list` wraps long member lists under MEMBERS at the terminal width.
