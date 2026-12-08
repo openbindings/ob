@@ -358,6 +358,55 @@ fn exclude_nonobject_form() {
 }
 
 #[test]
+fn author_a_binding_for_a_range_only_part_then_apply_its_proposal() {
+    let j = Journey::new("author a concrete multipart choice", 0);
+    let mut upload = output("upload", JSON, json!({"type":"integer"}));
+    let media = "multipart/form-data";
+    body(
+        &mut upload,
+        media,
+        json!({"type":"object","required":["image"],"properties":{"image":{"type":"string","contentMediaType":"image/*"}}}),
+    );
+    upload["requestBody"]["content"][media]["encoding"] =
+        json!({"image":{"contentType":"image/*"}});
+    let report = add(
+        &j,
+        &api(
+            "3.1.1",
+            "https://example.test",
+            json!({"/image":{"put":upload}}),
+        ),
+    );
+    report.says(&[
+        "No binding is written",
+        "a matching concrete partMedia",
+        &format!("ob source pull {DOC} kiln --check"),
+        "--apply='bindings/<key>'",
+    ]);
+    let mut doc = j.obi();
+    doc["operations"]["upload"] = json!({});
+    doc["bindings"]["upload.kiln"] = json!({"operation":"upload","source":"kiln","data":{"path":"/image","method":"put","partMedia":{"image":"image/png"}}});
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 1)
+        .says(&["bindings/upload.kiln", "gains an input", "gains an output"]);
+    j.run(
+        &[
+            "source",
+            "pull",
+            DOC,
+            "kiln",
+            "--apply=bindings/upload.kiln",
+        ],
+        0,
+    );
+    let applied = j.obi();
+    assert!(applied["operations"]["upload"]["input"].is_object());
+    assert!(applied["operations"]["upload"]["output"].is_object());
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
+    j.finish();
+}
+
+#[test]
 fn an_applied_binding_drops_the_notice_for_its_old_map() {
     let j = Journey::new("apply a moved stock binding", 0);
     let spec = |path: &str, parameter: &str| {

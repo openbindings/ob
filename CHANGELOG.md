@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- When a range-only multipart member needs a concrete media choice, source pull explains how to author the binding, check its proposed input and output, and apply it.
+
 - A malformed JSON response points to the service for correction and explains how the content label governs decoding.
 
 - Withheld output gives the embedded check, fresh comparison and edit-and-keep route as three commands under one hint.
