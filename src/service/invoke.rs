@@ -2669,7 +2669,7 @@ impl Advice<'_> {
                 .collect();
             let target = text::series(&edits, "and");
             why.hints.push(format!(
-                "check the withheld output in order: compare the operation with the embedded description:\n    {pull} --check\n  {compare}\n  If neither changed, the publisher's description may be wrong, so edit {target} and keep the change:\n    {pull} {}",
+                "First compare the operation with the embedded description.\n    {pull} --check\n  {compare}\n  If neither changed, the publisher's description may be wrong, so edit {target} and keep the change.\n    {pull} {}",
                 options.join(" ")
             ));
         }
@@ -2950,9 +2950,12 @@ fn terminal(
     error.frame.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     if let Some(why) = explanation {
+        let details = why.details.iter();
+        // A carrier's outcome may be hidden by the delegate's error.
+        let extra = (call.opts.json || carrier.is_some()).then_some(&why.json_details);
         error.details.extend(
-            why.details
-                .iter()
+            details
+                .chain(extra.into_iter().flatten())
                 .map(|line| text::visible(line).into_owned()),
         );
     }

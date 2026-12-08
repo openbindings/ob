@@ -160,7 +160,12 @@ pub(super) fn explain<T: Transport>(
                 .and_then(CallHints::binding)
                 .and_then(|b| b.source().data());
             let location = data.as_ref().and_then(|d| d.get("location")?.as_str());
-            explanation.compare_source = super::findings::readd(location, true, readd, note);
+            explanation.compare_source = super::findings::readd(
+                location,
+                super::findings::Readd::WithheldOutput,
+                readd,
+                note,
+            );
             explanation
         }
         CallEnd::Challenge(challenge) => {
@@ -196,6 +201,7 @@ pub(super) fn explain<T: Transport>(
         .chain(&mut explained.outcome)
         .chain(&mut explained.notes)
         .chain(&mut explained.text_details)
+        .chain(&mut explained.json_details)
         .chain(&mut explained.details)
         .chain(&mut explained.hints)
         .chain(explained.rejected.as_mut().map(|r| &mut r.said))
@@ -631,14 +637,16 @@ fn explain_negotiation(
         if encoding.invalid_gzip {
             fields.insert("invalidGzip".into(), true.into());
             let cause = "invalid gzip response body";
+            let coding = format!("response Content-Encoding: {}", encoding.field);
+            let detail = format!("{cause}. {coding}");
             if let Some(message) = explanation.outcome.as_mut().or(explanation.words.as_mut()) {
                 message.push_str(": ");
                 message.push_str(cause);
+                explanation.text_details.push(coding);
+                explanation.json_details.push(detail);
+            } else {
+                explanation.details.push(detail);
             }
-            explanation.details.push(format!(
-                "{cause}. response Content-Encoding: {}",
-                encoding.field
-            ));
         } else {
             explanation
                 .text_details

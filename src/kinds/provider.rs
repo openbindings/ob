@@ -138,6 +138,8 @@ pub struct Explanation {
     /// A complete description when the kind knows how the call ended.
     pub outcome: Option<String>,
     pub details: Vec<String>,
+    /// Details for the JSON report whose cause is already in the text message.
+    pub json_details: Vec<String>,
     /// Detail lines for the text report. The kind supplies their machine form in `diagnostic`.
     pub text_details: Vec<String>,
     pub hints: Vec<String>,

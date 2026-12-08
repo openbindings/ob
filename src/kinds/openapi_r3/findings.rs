@@ -91,7 +91,7 @@ pub(super) fn explain(
             if data.and_then(|d| d.get("document")).is_some() {
                 explained.hints.extend(readd(
                     location,
-                    check,
+                    if check { Readd::Check } else { Readd::Refresh },
                     &|options| hints.readd(options),
                     hints.readd_note(),
                 ));
@@ -157,12 +157,20 @@ fn webhook_name(details: JsonValue) -> Option<String> {
     Some(name.replace("~1", "/").replace("~0", "~"))
 }
 
+pub(super) enum Readd {
+    Check,
+    Refresh,
+    WithheldOutput,
+}
+
 pub(super) fn readd(
     location: Option<&str>,
-    check: bool,
+    step: Readd,
     command: &dyn Fn(&str) -> String,
     note: &str,
 ) -> Option<String> {
+    let check = !matches!(step, Readd::Refresh);
+    let withheld = matches!(step, Readd::WithheldOutput);
     let option = if check { "--dry-run" } else { "--pull" };
     let add = |from: &str, base: &str| command(&format!(" --from {from}{base} --replace {option}"));
     let purpose = if check {
@@ -182,26 +190,40 @@ pub(super) fn readd(
                 ),
                 None => (String::new(), ""),
             };
-            format!(
-                "to {purpose}, {setup}re-add it from its file with {option}:\n    {}{note}",
-                add("'<file>'", &base)
-            )
+            let instruction = if withheld {
+                let setup = if setup.is_empty() {
+                    ""
+                } else {
+                    " Set LOCATION to the stored location first."
+                };
+                format!("Then {purpose} from its file with {option}.{setup}")
+            } else {
+                format!("to {purpose}, {setup}re-add it from its file with {option}:")
+            };
+            format!("{instruction}\n    {}{note}", add("'<file>'", &base))
         });
     };
     if text::public_url(url) != url {
         let from = shell_variable("DESCRIPTION_URL");
         let base = format!(" --location {}", shell_variable("LOCATION"));
-        return Some(format!(
-            "set DESCRIPTION_URL to a fresh URL for the description and LOCATION to a URL without a query, then run:\n    {}{note}",
-            add(&from, &base)
-        ));
+        let instruction = if withheld {
+            "Then set DESCRIPTION_URL to a fresh URL for the description and LOCATION to a URL without a query. Run the comparison with --dry-run."
+        } else {
+            "set DESCRIPTION_URL to a fresh URL for the description and LOCATION to a URL without a query, then run:"
+        };
+        return Some(format!("{instruction}\n    {}{note}", add(&from, &base)));
     }
     let url = text::shell(url);
     let base = format!(" --location {url}");
     let command = add(&url, &base);
     let file = add("'<file>'", &base);
+    let instruction = if withheld {
+        format!("Then {purpose} with {option}.")
+    } else {
+        format!("to {purpose} with {option}:")
+    };
     Some(format!(
-        "to {purpose} with {option}:\n    {command}\n    If you added a local copy, the location may hold a different description. Re-add the file instead:\n    {file}{note}"
+        "{instruction}\n    {command}\n    If you added a local copy, the location may hold a different description. Re-add the file instead:\n    {file}{note}"
     ))
 }
 

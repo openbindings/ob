@@ -1627,11 +1627,11 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     j.file(DOC, original.to_string());
     let offline = report
         .err
-        .find("compare the operation with the embedded description")
+        .find("First compare the operation with the embedded description.")
         .unwrap();
     let live = report
         .err
-        .find("to compare a newer copy of the description")
+        .find("Then compare a newer copy of the description with --dry-run.")
         .unwrap();
     let publisher = report.err.find("If neither changed").unwrap();
     assert!(offline < live && live < publisher);
@@ -1680,9 +1680,10 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         .remove("location");
     j.file(DOC, doc.to_string());
     start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
-    call(&j, "read", &[], 1).says(&[&format!(
-        "ob source add {DOC} kiln --from '<file>' --replace --dry-run"
-    )]);
+    call(&j, "read", &[], 1).says(&[
+        "Then compare a newer copy of the description from its file with --dry-run.",
+        &format!("ob source add {DOC} kiln --from '<file>' --replace --dry-run"),
+    ]);
     doc["sources"]["kiln"]["data"]["location"] =
         json!(format!("{location}?secret=fixture-location-query"));
     j.file(DOC, doc.to_string());
@@ -1694,7 +1695,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         (r#""$DESCRIPTION_URL""#, r#""$LOCATION""#)
     };
     let compare = format!("--from {from} --location {base} --replace --dry-run");
-    hidden.says(&["set DESCRIPTION_URL", &compare]);
+    hidden.says(&["Then set DESCRIPTION_URL", &compare]);
     assert!(!hidden.err.contains("fixture-location-query"));
     let stored = json!({"credentials":{(&start.url):{"key":"fixture-stored-key"}}}).to_string();
     j.input(&["context", "set", DOC, "kiln", "-"], Some(&stored), 0);
@@ -2258,6 +2259,12 @@ fn gzip_descriptions_are_bounded() {
                 corrupt.err
             );
             if args.is_empty() {
+                assert_eq!(
+                    corrupt.err.matches("invalid gzip response body").count(),
+                    1,
+                    "{}",
+                    corrupt.err
+                );
                 assert!(!corrupt.err.contains("ob removes"), "{}", corrupt.err);
                 corrupt.says(&[
                     "invalid gzip response body",
