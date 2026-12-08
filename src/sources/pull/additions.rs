@@ -457,6 +457,7 @@ fn prefixed_add(
         options.push_str(&format!(" --prefix {}", text::shell(prefix)));
     }
     for typed in many(m, "add") {
+        options.push_str(&format!(" --add {}", text::shell(typed)));
         let name = typed.strip_prefix("bindings/").unwrap_or(typed);
         if !found.contains(name)
             && let Some(prior) = name.strip_prefix(prefix).filter(|s| held.contains(s))
@@ -465,9 +466,28 @@ fn prefixed_add(
             if !old.contains(&label) {
                 old.push(label);
                 new.push(format!("bindings/{name}"));
-                options.push_str(&format!(" --add {}", text::shell(typed)));
             }
         }
+    }
+    for option in ["apply", "keep"] {
+        for name in many(m, option) {
+            options.push_str(&format!(" --{option}"));
+            if !name.is_empty() {
+                options.push('=');
+                options.push_str(&text::shell(name));
+            }
+        }
+    }
+    for option in ["prune", "check", "dry-run", "yes", "quiet"] {
+        if flag(m, option) {
+            options.push_str(&format!(" --{option}"));
+        }
+    }
+    if let Some(context) = arg(m, "context") {
+        options.push_str(&format!(" --context {}", text::shell(context)));
+    }
+    if m.value_source("format") == Some(clap::parser::ValueSource::CommandLine) {
+        options.push_str(&format!(" -F {}", one(m, "format")));
     }
     let keys = if old.len() == 1 {
         "its unprefixed key"

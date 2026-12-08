@@ -931,7 +931,7 @@ fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
 #[test]
 fn recover_two_named_additions_with_the_stored_prefix() {
     let j = Journey::new("move two bindings under the stored prefix", 0);
-    let paths = json!({"/one":{"get":empty("one")}, "/two":{"get":empty("two")}});
+    let paths = json!({"/one":{"get":empty("one")}, "/two":{"get":empty("two")}, "/three":{"get":empty("three")}});
     add(&j, &api("3.1.1", "https://example.org", paths));
     j.run(&["source", "pull", DOC, "kiln", "--prefix", "next."], 0);
     let args = [
@@ -947,11 +947,45 @@ fn recover_two_named_additions_with_the_stored_prefix() {
     let command = format!("ob {}", args.join(" "));
     j.run(&args, 2)
         .says(&["remove bindings/one.kiln and bindings/two.kiln", &command]);
+    j.file("run context.json", "{}");
+    let more = [
+        &args[..],
+        &[
+            "--add",
+            "three.kiln",
+            "--apply=bindings/three.kiln",
+            "--dry-run",
+            "--yes",
+            "--context",
+            "@run context.json",
+            "-F",
+            "text",
+        ],
+    ]
+    .concat();
+    let report = j.run(&more, 2);
+    let retry = report
+        .err
+        .lines()
+        .find(|l| l.contains("and run ob source pull"))
+        .unwrap();
+    for option in [
+        "--add three.kiln",
+        "--apply=bindings/three.kiln",
+        "--dry-run",
+        "--yes",
+        "--context '@run context.json'",
+        "-F text",
+    ] {
+        assert!(retry.contains(option), "{retry}");
+    }
     let mut doc = j.obi();
     for name in ["one.kiln", "two.kiln"] {
         doc["bindings"].as_object_mut().unwrap().remove(name);
     }
     j.file(DOC, doc.to_string());
+    j.run(&more, 0);
+    assert_eq!(j.obi(), doc);
     j.run(&args, 0);
     let doc = j.obi();
     for op in ["next.one", "next.two"] {
