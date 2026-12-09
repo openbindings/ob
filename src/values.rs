@@ -66,7 +66,12 @@ pub(crate) fn referenced(argument: &str, option: &str) -> Result<Option<Vec<u8>>
     let mut text = Vec::new();
     if argument == "-" {
         let read = io::stdin().lock().take(limit).read_to_end(&mut text);
-        read.map_err(|error| format!("cannot read standard input: {}", obi::reason(&error)))?;
+        read.map_err(|error| {
+            format!(
+                "cannot read standard input: {}. Supply a readable stream or a JSON file",
+                obi::reason(&error)
+            )
+        })?;
     } else if let Some(path) = file(argument) {
         let read = obi::open(path).and_then(|file| file.take(limit).read_to_end(&mut text));
         read.map_err(|error| unreadable(option, path, &error))?;
@@ -109,8 +114,13 @@ pub(crate) fn file(argument: &str) -> Option<&str> {
 pub(crate) fn unreadable(option: &str, path: &str, error: &io::Error) -> String {
     let path = crate::text::visible(path);
     match error.kind() {
-        io::ErrorKind::NotFound => format!("{option} file {path} does not exist"),
-        _ => format!("cannot read {path}: {}", obi::reason(error)),
+        io::ErrorKind::NotFound => {
+            format!("{option} file {path} does not exist. Give the path of an existing file")
+        }
+        _ => format!(
+            "cannot read {path}: {}. Give the path of a readable file",
+            obi::reason(error)
+        ),
     }
 }
 
@@ -146,7 +156,7 @@ pub(crate) fn not_json(label: &str, error: &InputError, start: usize) -> String 
         Some(what) => format!("{what} at byte {}", start + error.byte_offset()),
         None => reason,
     };
-    format!("{label} is not JSON: {reason}")
+    format!("{label} is not JSON: {reason}. Correct the JSON at the reported byte")
 }
 
 /// A value past an admission limit, in the words a document past it is
@@ -215,7 +225,12 @@ fn hint(option: &str, argument: &str, takes: Takes) -> Option<String> {
 /// value that is not JSON, whose byte counts from the start of the text.
 fn sequence(mut reader: impl Read, source: &str, label: &str) -> Result<Vec<JsonValue>, String> {
     let limit = JsonLimits::default().max_bytes;
-    let read_error = |error| format!("cannot read {source}: {}", obi::reason(&error));
+    let step = if source == "standard input" {
+        "Supply a readable stream or a JSON file"
+    } else {
+        "Give the path of a readable file"
+    };
+    let read_error = |error| format!("cannot read {source}: {}. {step}", obi::reason(&error));
     let mut buffer = Vec::new();
     let mut values = Vec::new();
     // The bytes of the text dropped from the front of the buffer.
@@ -1565,7 +1580,7 @@ mod tests {
         assert_eq!(
             unread("t1"),
             (
-                "--input 2 is not JSON: expected true, false or null at byte 1".to_owned(),
+                "--input 2 is not JSON: expected true, false or null at byte 1. Correct the JSON at the reported byte".to_owned(),
                 Some(r#"--input '"<text>"' gives a JSON string"#.to_owned())
             )
         );
@@ -1596,11 +1611,15 @@ mod tests {
         for (text, message) in [
             (
                 "{} {",
-                format!("{label} is not JSON: expected a quoted object member name at byte 4"),
+                format!(
+                    "{label} is not JSON: expected a quoted object member name at byte 4. Correct the JSON at the reported byte"
+                ),
             ),
             (
                 "1 [2,,3]",
-                format!("{label} is not JSON: expected a JSON value at byte 5"),
+                format!(
+                    "{label} is not JSON: expected a JSON value at byte 5. Correct the JSON at the reported byte"
+                ),
             ),
             (
                 "[1][2]",
@@ -1615,7 +1634,7 @@ mod tests {
         let error = sequence(&b"1 2 {x"[..], "standard input", "--input 3").unwrap_err();
         assert_eq!(
             error,
-            "--input 3 is not JSON: expected a quoted object member name at byte 5"
+            "--input 3 is not JSON: expected a quoted object member name at byte 5. Correct the JSON at the reported byte"
         );
     }
 
@@ -1624,7 +1643,7 @@ mod tests {
         let error = sequence(FirstChunk(Some(b"1 \n}")), "pipe", "--input 1").unwrap_err();
         assert_eq!(
             error,
-            "--input 1 is not JSON: expected a JSON value at byte 3"
+            "--input 1 is not JSON: expected a JSON value at byte 3. Correct the JSON at the reported byte"
         );
     }
 

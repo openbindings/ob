@@ -25,7 +25,7 @@ fn object(value: JsonValue, label: &str) -> Result<Context> {
     Context::try_from(value).map_err(|e| {
         Error::usage(match e.kind() {
             openbindings_context::CarrierErrorKind::ExpectedObject => {
-                format!("{label} is not a JSON object")
+                format!("{label} is not a JSON object. Supply the context members in one object")
             }
             _ => format!("{label} repeats a member name in one object"),
         })
@@ -435,10 +435,12 @@ pub(super) fn run(
             let registry = registry();
             let loaded = read(doc, warnings)?;
             let entry = entry(doc, &loaded, source, true)?;
-            let kind = entry
-                .get("kind")
-                .and_then(JsonRef::as_str)
-                .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
+            let kind = entry.get("kind").and_then(JsonRef::as_str).ok_or_else(|| {
+                Error::usage(format!(
+                    "source {} has no readable kind. Set its kind to a name listed by ob kind",
+                    text::visible(source)
+                ))
+            })?;
             let data = entry.get("data");
             let key = Key::new(doc, source, kind, data)?;
             let provider = registry.get(kind);
@@ -447,7 +449,7 @@ pub(super) fn run(
                 let choices = provider.map(Provider::choices).unwrap_or_default();
                 if choices.is_empty() {
                     return Err(Error::usage(format!(
-                        "kind {} of source {} names no choice ob stores for an operation, so --operation stores nothing for it",
+                        "kind {} of source {} names no choice ob stores for an operation, so --operation stores nothing for it. Omit --operation to set source context",
                         text::visible(kind),
                         text::visible(source)
                     )));
@@ -458,7 +460,7 @@ pub(super) fn run(
             };
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
-                    signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","cancelled")) },
+                    signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","context set was interrupted while reading the value. Nothing was stored. Run ob context set again with @FILE")) },
                     value = supplied(arg(m,"value"), "<value>") => value,
                 }
             })?;
@@ -637,7 +639,7 @@ fn operation(doc: &str, loaded: &Loaded, name: &str, source: &str) -> Result<Str
         });
     if !bound {
         return Err(Error::usage(format!(
-            "operation {} has no binding to source {} in {}, so no call uses a choice stored for it",
+            "operation {} has no binding to source {} in {}, so no call uses a choice stored for it. Choose an operation bound through that source or omit --operation",
             text::visible(key),
             text::visible(source),
             obi::label(doc)
