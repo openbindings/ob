@@ -4985,9 +4985,9 @@ fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_s
     assert!(r.stderr.contains("\napplied 1 proposal\n"), "{}", r.stderr);
 }
 
-/// The chosen addition binds exchange, so its stale output schema fails the check.
+/// Only the writing plan adds the binding that reaches the stale output schema.
 #[test]
-fn a_chosen_binding_counts_as_bound_and_its_stale_schema_fails_the_check() {
+fn an_offered_binding_counts_as_bound_only_in_the_writing_plan() {
     let s = Session::new();
     let doc = json!({"openbindings":"0.2.0",
         "operations":{"exchange":{"output":{"$ref":"#/schemas/Token"}}},
@@ -5001,8 +5001,10 @@ fn a_chosen_binding_counts_as_bound_and_its_stale_schema_fails_the_check() {
         json!([{"entry":"schemas/Token","operation":"exchange","bindings":[],"dependencies":[]}]);
     let r = s
         .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
-        .code(1);
-    assert_eq!(r.json()["sources"][0]["affected"], affected);
+        .code(0);
+    let mut outside = affected.clone();
+    outside[0]["bound"] = json!(false);
+    assert_eq!(r.json()["sources"][0]["affected"], outside);
     let r = s
         .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
         .code(0);
@@ -5661,11 +5663,29 @@ fn the_contested_hint_names_the_operations_to_split() {
         "schemas/Order",
         ", and split getOrder and listOrders, which both bind. Use --prefix when first pulling a source to keep its names separate",
     );
-    let offered = both.replace("separate\n", "separate. Offered additions: bindings/gb would reuse operations/getOrder\n");
-    for (args, code, hint) in [(&["--check"][..], 1, &offered), (&["--dry-run"], 0, &offered), (&[], 0, &split)] {
+    let offered = both.replace(
+        "separate\n",
+        "separate. Offered additions: bindings/gb would reuse operations/getOrder\n",
+    );
+    for (args, code, hint) in [
+        (&["--check"][..], 1, &offered),
+        (&["--dry-run"], 0, &offered),
+        (&[], 0, &split),
+    ] {
         let stderr = said(&reused, args, code);
         assert!(stderr.contains(hint), "{stderr}");
     }
+    // A source can report the held schema current while its only binding
+    // that would reach the schema is still an offer.
+    let mut current_offer = reused.clone();
+    current_offer["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("lb");
+    current_offer["sources"]["b"]["data"]["result"]["report"]["existing"] =
+        json!([{"schema":"Order","status":"current"},{"binding":"ub","status":"current"}]);
+    let stderr = said(&current_offer, &["--check"], 1);
+    assert!(!stderr.contains("is contested"), "{stderr}");
     // An operation bound through one of them has nothing to split.
     let mut apart = doc.clone();
     apart["operations"]["listB"] = json!({"output":to("Order")});

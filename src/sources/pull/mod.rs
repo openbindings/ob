@@ -535,7 +535,9 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             )?;
         }
     }
-    proposal::contests(&mut rows, &plan.doc, check, &mut remaining)?;
+    if let Some(graph) = reach.as_ref() {
+        proposal::contests(&mut rows, &plan.doc, check.then_some(graph), &mut remaining)?;
+    }
     apply(&mut rows, &mut plan, &original, m, result)?;
     repull(&mut rows, &mut plan, command, &mut remaining)?;
     for row in &mut rows {

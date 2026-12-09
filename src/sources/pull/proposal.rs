@@ -970,7 +970,13 @@ fn binds(pull: &Pulled) -> impl Iterator<Item = String> {
         })
         .map(|a| word(a.operation()))
 }
-fn vouched(pull: &Pulled, doc: &Document, check: bool) -> Vouched {
+fn vouched(pull: &Pulled, doc: &Document, source: &str, check: Option<&Reach>) -> Vouched {
+    let bindings = std::cell::LazyCell::new(|| {
+        SourceBindings::new(
+            &pull.report,
+            binding_operations(doc, source).map(|(_, op)| op),
+        )
+    });
     let mut v = Vouched::default();
     for e in pull.report.existing().into_iter().flatten() {
         if let ("schemas", key) = target(&e) {
@@ -981,7 +987,9 @@ fn vouched(pull: &Pulled, doc: &Document, check: bool) -> Vouched {
         }
         match target(&e) {
             ("schemas", key) => {
-                v.schemas.insert(key);
+                if check.is_none_or(|reach| bindings.reaches(&format!("schemas/{key}"), reach)) {
+                    v.schemas.insert(key);
+                }
             }
             ("bindings", key) => {
                 if let Some(op) = doc
@@ -995,7 +1003,7 @@ fn vouched(pull: &Pulled, doc: &Document, check: bool) -> Vouched {
             _ => {}
         }
     }
-    if check {
+    if check.is_some() {
         return v;
     }
     v.operations.extend(binds(pull));
@@ -1016,7 +1024,12 @@ fn vouched(pull: &Pulled, doc: &Document, check: bool) -> Vouched {
 /// it changes: reports the entry current, adds it, or realizes an operation
 /// it changes through a current or added binding. Applying either would
 /// leave a document that some source's report in this run does not describe.
-pub(super) fn contests(rows: &mut [Row], doc: &Document, check: bool, remaining: &mut usize) -> Result<()> {
+pub(super) fn contests(
+    rows: &mut [Row],
+    doc: &Document,
+    check: Option<&Reach>,
+    remaining: &mut usize,
+) -> Result<()> {
     let mut owners: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
         if let Some(p) = &row.pulled {
@@ -1075,7 +1088,11 @@ pub(super) fn contests(rows: &mut [Row], doc: &Document, check: bool, remaining:
     }
     let stands: Vec<_> = rows
         .iter()
-        .map(|row| row.pulled.as_ref().map(|p| vouched(p, doc, check)))
+        .map(|row| {
+            row.pulled
+                .as_ref()
+                .map(|p| vouched(p, doc, &row.key, check))
+        })
         .collect();
     for (i, row) in rows.iter().enumerate() {
         let Some(p) = &row.pulled else { continue };
