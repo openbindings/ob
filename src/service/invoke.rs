@@ -2831,6 +2831,10 @@ impl kinds::CallHints for Advice<'_> {
             )
         })
     }
+    fn apply_binding(&self) -> String {
+        let target = format!("bindings/{}", self.call.binding.key());
+        format!("{} --apply={}", self.pull_command(), text::shell(&target))
+    }
     fn source_location(&self, member: &str) -> Option<String> {
         let data = self.call.binding.source().data()?;
         let location = data.get(member)?.as_str()?;

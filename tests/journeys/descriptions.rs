@@ -1361,7 +1361,11 @@ fn recover_a_description_from_its_location() {
 #[test]
 fn a_replaceable_server_default_is_offered_and_names_the_variable_at_call_time() {
     let j = Journey::new("replace a server variable default before sending", 0);
-    let mut spec = api("3.1.0", "https://{agent_url}", json!({"/read":{"get":empty("read")}}));
+    let mut spec = api(
+        "3.1.0",
+        "https://{agent_url}",
+        json!({"/read":{"get":empty("read")}}),
+    );
     spec["servers"][0]["variables"] = json!({"agent_url":{"default":"{your-agent-url}"}});
     add(&j, &spec).says(&["added       operations/read, bindings/read.kiln"]);
     call(&j, "read", &[], 3).says(&["server-url-unsendable", "set server.variables.agent_url"]);
@@ -1372,8 +1376,16 @@ fn a_replaceable_server_default_is_offered_and_names_the_variable_at_call_time()
 fn a_path_parameters_exclusion_quotes_its_required_value() {
     let j = Journey::new("read a malformed parameter in the pull report", 0);
     let mut op = empty("read");
-    op["parameters"] = json!([{"in":"path","name":"id","required":"yes","schema":{"type":"string"}}]);
-    let pulled = add(&j, &api("3.1.0", "https://example.test", json!({"/items/{id}":{"get":op}})));
+    op["parameters"] =
+        json!([{"in":"path","name":"id","required":"yes","schema":{"type":"string"}}]);
+    let pulled = add(
+        &j,
+        &api(
+            "3.1.0",
+            "https://example.test",
+            json!({"/items/{id}":{"get":op}}),
+        ),
+    );
     pulled.says(&[r#"declares required as the string "yes", not true"#]);
     j.finish();
 }
@@ -1382,7 +1394,10 @@ fn a_path_parameters_exclusion_quotes_its_required_value() {
 fn kind_describes_the_input_and_output_member_maps() {
     let j = Journey::new("inspect member maps before authoring a binding", 0);
     let shown = j.run(&["kind", KIND31], 0);
-    for phrase in ["A member map names the input member", "A member map puts the body in a member"] {
+    for phrase in [
+        "A member map names the input member",
+        "A member map puts the body in a member",
+    ] {
         assert!(shown.out.contains(phrase), "{}", shown.out);
     }
     j.finish();

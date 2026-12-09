@@ -58,6 +58,7 @@ pub trait CallHints {
     fn supplied_destination(&self) -> Option<String>;
     fn check_source(&self) -> String;
     fn add_source(&self) -> Option<String>;
+    fn apply_binding(&self) -> String;
     fn source_location(&self, member: &str) -> Option<String>;
 }
 type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
