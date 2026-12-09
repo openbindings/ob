@@ -212,10 +212,12 @@ pub(super) fn run(
     let deadline = Rc::new(Deadline::new(duration));
     runtime()?
         .block_on(async {
+            // The losing call future is dropped before an interruption reads its dispatch evidence.
             tokio::select! { biased;
                 signal = cancellation_signal() => {
                     let status = signal?;
                     control.cancel();
+                    deadline.dispatches.interrupted();
                     // The signal's own status (129, 130, 143), as shells expect, whether or not
                     // a request left; the message says which.
                     let message = if deadline.dispatches.may_have_taken_effect() {
@@ -232,6 +234,7 @@ pub(super) fn run(
                 }
                 _ = deadline.passed() => {
                     control.cancel();
+                    deadline.dispatches.interrupted();
                     Err(if deadline.reading.get() {
                         fetch::deadline_while_reading(opts.doc)
                     } else {
@@ -3581,7 +3584,7 @@ mod tests {
             deadline.clone(),
             deadline.dispatches.observe(async {
                 let request = kinds::MaskedRequest { full: "write value".into(), preview: None };
-                let sent = kinds::dispatch_started("fixture", &request, false, None);
+                let sent = kinds::dispatch_started("fixture", &request, false, None, || true);
                 sent(true);
                 let error = lock_time_left().unwrap_err();
                 assert_eq!(error.code, "ERR_CONTEXT_LOCKED");

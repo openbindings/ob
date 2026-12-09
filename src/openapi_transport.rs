@@ -8,14 +8,14 @@ use crate::{
     },
     service::{self, prompt},
 };
-use dynamic_openapi_client_reqwest::{Client, ClientBuilder, advanced};
+use dynamic_openapi_client_reqwest::{Client, ClientBuilder, SendProgress, advanced};
 use openbindings_openapi::{
     Cancellation, Diagnostic, Outcome, Transport,
     diagnostics::{Code, DiagnosticReason, LimitKind},
     transport::{BodyState, DispatchEvidence, PreparedRequest},
 };
 use reqwest::Url;
-use std::{cell::RefCell, collections::HashMap, future::Future, pin::Pin, time::Duration};
+use std::{cell::RefCell, collections::HashMap, future::Future, pin::Pin, rc::Rc, time::Duration};
 
 /// The client's words for a request that passed its deadline before its
 /// response, and for a response body that did. A connection, TLS and any
@@ -121,6 +121,10 @@ impl Native {
         Ok(client)
     }
 
+    #[expect(
+        clippy::await_holding_refcell_ref,
+        reason = "dispatch evidence is read only after the send completes or is dropped"
+    )]
     async fn execute_with(
         &self,
         request: PreparedRequest,
@@ -163,20 +167,33 @@ impl Native {
         let started = std::time::Instant::now();
         let (outcome, dispatched) = match client {
             Ok(client) => {
+                // The dispatch record shares the handle so it outlives this future
+                // when the call's deadline or a signal drops the send.
+                let progress = Rc::new(RefCell::new(SendProgress::default()));
                 let dispatched = crate::kinds::dispatch_started(
                     &shown_origin,
                     &masked,
                     crate::kinds::safe_openapi_method(method.as_str()),
                     Some(crate::kinds::openapi_repeat_hint(&request)),
+                    {
+                        let progress = Rc::clone(&progress);
+                        move || progress.borrow_mut().may_have_been_sent()
+                    },
                 );
-                let outcome = advanced::execute(&client, &request, cancellation).await;
-                (outcome, Some(dispatched))
+                let outcome = {
+                    let mut progress = progress.borrow_mut();
+                    advanced::execute_tracked(&client, &request, cancellation, &mut progress).await
+                };
+                (outcome, Some((dispatched, progress)))
             }
             Err(failure) => (unsent(failure, &cancellation), None),
         };
         let bound = limits.reached(&outcome, started.elapsed());
-        let hop = hop(&request, origin, &outcome, bound, proxy);
-        if let Some(dispatched) = dispatched {
+        let mut hop = hop(&request, origin, &outcome, bound, proxy);
+        if let Some((dispatched, progress)) = dispatched {
+            if outcome.cancelled() {
+                hop.dispatched &= progress.borrow_mut().may_have_been_sent();
+            }
             dispatched(hop.dispatched || hop.status.is_some());
         }
         record_request(&request, masked, hop, &outcome, prompt_hints);
