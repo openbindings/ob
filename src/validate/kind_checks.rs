@@ -44,8 +44,14 @@ impl Schemas {
         warnings: &mut Vec<Warning>,
     ) -> Self {
         let shown = text::visible(kind);
-        let unsupported =
-            || NoVerdict::new("kind-unsupported", format!("no provider describes {shown}"));
+        let unsupported = || {
+            NoVerdict::new(
+                "kind-unsupported",
+                format!(
+                    "no provider describes {shown}. Run ob kind to list available kinds or register a descriptor for this kind"
+                ),
+            )
+        };
         let Some(provider) = registry.get(kind) else {
             let ids: Vec<_> = registry
                 .unasked()
@@ -58,7 +64,7 @@ impl Schemas {
                 n => NoVerdict::new(
                     "delegate-unavailable",
                     format!(
-                        "nothing that could be asked describes {shown}; {} {} could not be asked",
+                        "nothing that could be asked describes {shown}; {} {} could not be asked. Restore the delegate and retry ob validate --kinds",
                         if n == 1 { "delegate" } else { "delegates" },
                         text::series(&ids, "and")
                     ),
@@ -104,7 +110,7 @@ impl Schemas {
                     NoVerdict::new(
                         "schema-undetermined",
                         format!(
-                            "the {part}-data schema {giver} gives for {shown} is not one ob can use: {why}"
+                            "the {part}-data schema {giver} gives for {shown} is not one ob can use: {why}. Ask its owner to correct that schema in describeKind"
                         ),
                     )
                 })
@@ -356,22 +362,37 @@ impl Checks {
                             // the kind: a warning, as the kind's input
                             // mapping may change.
                             let warning = format!(
-                                "{}: {}; ob kind {} shows the input mapping",
+                                "{}: {}; ob kind {} shows the input mapping. Correct the binding input mapping or the operation input schema",
                                 loaded.shown(),
                                 mismatch.sentence(&format!("binding {key}'s target")),
                                 text::shell(&kind)
                             );
                             checks.warnings.push(Warning::new(text::visible(&warning)));
-                            warnings.push((data, mismatch.sentence("the target")));
+                            warnings.push((data, format!("{}. Correct the binding input mapping or the operation input schema", mismatch.sentence("the target"))));
                         }
                     }
                     ValueOutcome::Fails { problems, .. } => {
                         issues.extend(failures(data, &problems))
                     }
-                    _ => {
+                    outcome => {
+                        let (cause, location) = match &outcome {
+                            ValueOutcome::NoVerdict { detail, .. } => {
+                                (detail.message.as_ref(), detail.location.as_ref())
+                            }
+                            ValueOutcome::Undefined { detail, .. } => {
+                                (detail.message.as_str(), detail.location.as_ref())
+                            }
+                            _ => ("the evaluator gave no verdict", None),
+                        };
+                        let at = location
+                            .map(|l| format!(" at {}", text::at(&l.pointer)))
+                            .unwrap_or_default();
                         reason = Some(NoVerdict::new(
                             "schema-undetermined",
-                            format!("the descriptor schema for {kind} could not decide"),
+                            format!(
+                                "the descriptor schema for {kind} could not decide{at}: {}. Ask the provider to correct the schema or supply the referenced resource",
+                                text::visible(cause)
+                            ),
                         ));
                     }
                 },
@@ -796,7 +817,7 @@ mod tests {
         assert_eq!(
             crate::output::lines(&checks.warnings),
             [
-                "warning: t.obi.json: binding op.s's data satisfies its kind's schema, but this ob cannot call it (test.adaptation-unimplemented)"
+                "warning: t.obi.json: binding op.s's data satisfies its kind's schema, but this ob cannot call it (test.adaptation-unimplemented). Use a supported binding mapping or choose another invoker"
             ]
         );
         let rows: Vec<serde_json::Value> = (checks.rows.iter())
@@ -812,7 +833,7 @@ mod tests {
             (&warned[0]["message"], &warned[0]["location"]["pointer"]),
             (
                 &serde_json::json!(
-                    "the data satisfies its kind's schema, but this ob cannot call it (test.adaptation-unimplemented)"
+                    "the data satisfies its kind's schema, but this ob cannot call it (test.adaptation-unimplemented). Use a supported binding mapping or choose another invoker"
                 ),
                 &serde_json::json!("/bindings/op.s/data/input")
             )

@@ -307,14 +307,16 @@ fn check_rules(
 ) -> io::Result<Status> {
     let report = loaded.validation.report();
     let shown = findings::shown(loaded);
+    let mut has_repair = false;
     for (line, hint) in findings::lines(&shown, &text::name(&loaded.name)) {
         output.line(&line)?;
         if let Some(hint) = hint {
+            has_repair = true;
             output.note("hint", hint)?;
         }
     }
     if let Some(hint) = loaded.limit_hint() {
-        output.note("hint", hint)?;
+        output.note("hint", &hint)?;
     }
     let count = findings::runs(&shown).count();
     output.line(&result(&loaded.shown(), report, count, wanted.skipped()))?;
@@ -324,6 +326,18 @@ fn check_rules(
         && let Some(route) = crate::documents::description_hint(loaded, argument)
     {
         output.note("hint", &route)?;
+    }
+    let repair =
+        "replace the reported schema with a JSON object or boolean and run ob validate again";
+    let needs_repair = report.conclusion == Conformance::NonConformant
+        && shown.iter().any(|item| {
+            item.message
+                .contains("a schema must be a JSON object or boolean")
+        })
+        && !has_repair
+        && crate::documents::description_hint(loaded, argument).is_none();
+    if needs_repair {
+        output.note("hint", repair)?;
     }
     output.entry(|| Json::Object(document_entry(argument, loaded, &shown)))?;
     Ok(match report.conclusion {
@@ -737,7 +751,7 @@ fn require_conformant(
         "ob validate {} lists the findings",
         operand(argument, "<obi>")
     ));
-    problem.hints.extend(loaded.limit_hint().map(str::to_owned));
+    problem.hints.extend(loaded.limit_hint());
     Err(problem)
 }
 
@@ -911,6 +925,29 @@ struct Checked {
     outcome: Outcome,
 }
 
+fn value_step(outcome: &Outcome, operation: &str, side: &str) -> Option<String> {
+    let key = text::visible(operation);
+    Some(match outcome {
+        Outcome::NoSchema => format!(
+            "operation {key} declares no {side} schema. Add its {side} schema before checking {side} values"
+        ),
+        Outcome::Fails { problems, .. } if problems.iter().any(|p| p.keyword == "false") => {
+            format!(
+                "the {side} schema of {key} allows no value here. Change that schema if it should admit a value"
+            )
+        }
+        Outcome::Fails { .. } => {
+            format!("correct the {side} value at the reported location to meet the schema of {key}")
+        }
+        Outcome::NoVerdict { reason, .. } if reason == "limit-exceeded" => return None,
+        Outcome::Undefined { .. }
+        | Outcome::NoVerdict {
+            reference: None, ..
+        } => format!("correct the reported {side} schema of {key} and check the value again"),
+        _ => return None,
+    })
+}
+
 fn check_values(
     reader: &mut Reader<'_>,
     argument: &str,
@@ -969,14 +1006,16 @@ fn check_values(
             Side::output(&operation)
         };
         for (index, value) in values.iter().enumerate() {
+            let outcome = schema.check(value, &document);
+            let members = vec![
+                ("side", Json::string(*side)),
+                ("index", Json::Number(index)),
+            ];
             checked.push(Checked {
-                members: vec![
-                    ("side", Json::string(*side)),
-                    ("index", Json::Number(index)),
-                ],
+                members,
                 label: format!("{side} {}", index + 1),
                 width: format!("output {}", index + 1).len(),
-                outcome: schema.check(value, &document),
+                outcome,
             });
         }
     }
@@ -991,6 +1030,16 @@ fn check_values(
     // A whole value given as an object where the schema takes the value
     // itself: one hint per side, after the results.
     for side in ["input", "output"] {
+        let mut seen = std::collections::BTreeSet::new();
+        for step in checked
+            .iter()
+            .filter(|c| c.label.starts_with(side))
+            .filter_map(|c| value_step(&c.outcome, key, side))
+        {
+            if seen.insert(step.clone()) {
+                output.note("hint", &step)?;
+            }
+        }
         let hint = checked
             .iter()
             .filter(|c| c.label.starts_with(side))

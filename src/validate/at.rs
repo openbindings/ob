@@ -117,7 +117,7 @@ impl Carrier {
             unread(
                 Unread::NotFound,
                 format!(
-                    "{shown} has no value at {}",
+                    "{shown} has no value at {}. Give --at a pointer to an existing value or omit it to check the whole document",
                     text::visible(&pointer.to_string())
                 ),
             )
@@ -138,7 +138,7 @@ impl Carrier {
                     return Err(unread(
                         Unread::NotReadable,
                         format!(
-                            "{shown} repeats the member {} in the object at {}, so {} identifies no one value",
+                            "{shown} repeats the member {} in the object at {}, so {} identifies no one value. Keep one member with that name or choose a different --at pointer",
                             quoted(name),
                             text::at(&object),
                             text::visible(full)

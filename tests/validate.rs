@@ -301,7 +301,7 @@ fn session_j6_checks_values() {
     assert_eq!(
         dir.console(&[&create[..], &["--input", r#"{"title":5}"#]].concat()),
         (
-            "createTask\n  input 1    fails\n             at /title: type: 5 is not a string\n"
+            "createTask\n  input 1    fails\n             at /title: type: 5 is not a string\nhint: correct the input value at the reported location to meet the schema of createTask\n"
                 .to_owned(),
             1
         )
@@ -328,6 +328,7 @@ fn session_j6_checks_values() {
   output 2   satisfies
   output 3   fails
              at /: required: \"title\" is missing; in anyOf/0 at /, the closest of 2 failing alternatives
+hint: correct the output value at the reported location to meet the schema of createTask
 "
     );
     assert_eq!(code, 1);
@@ -952,9 +953,10 @@ fn every_document_status_and_the_most_serious_wins() {
     assert_eq!(
         run.stderr,
         "error: missing.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)
+hint: check the path, or run ob init missing.obi.json to start a new document
 error: v03.obi.json declares OpenBindings 0.3.0, outside the 0.2 line this ob reads, so it is not checked (ERR_UNSUPPORTED_VERSION)
 hint: ob help documents says which versions this ob reads
-hint: ob help documents gives the limits
+hint: the document nests deeper than the admission limit of 10,000 levels. ob help documents gives the limits
 "
     );
     assert!(run.stdout.ends_with(
@@ -1168,15 +1170,15 @@ fn bad_values_and_names_are_bad_arguments() {
     for (args, error) in [
         (
             &["--input", r#"{"title":"secret-value""#][..],
-            "error: --input is not JSON: expected a comma or the end of the container at byte 23\n",
+            "error: --input is not JSON: expected a comma or the end of the container at byte 23. Correct the JSON at the reported byte\n",
         ),
         (
             &["--input", "{}", "--input", "nope"][..],
-            "error: --input 2 is not JSON: expected true, false or null at byte 1\nhint: --input '\"<text>\"' gives a JSON string\n",
+            "error: --input 2 is not JSON: expected true, false or null at byte 1. Correct the JSON at the reported byte\nhint: --input '\"<text>\"' gives a JSON string\n",
         ),
         (
             &["--output", "@absent.json"][..],
-            "error: --output file absent.json does not exist\n",
+            "error: --output file absent.json does not exist. Give the path of an existing file\n",
         ),
     ] {
         let run = check(args);
@@ -1250,7 +1252,7 @@ fn an_unknown_operation_with_no_close_name_lists_the_operations() {
     // values mode and with --examples alike; the JSON message is the
     // error's sentence, and the keys are text detail lines.
     let dir = Dir::new();
-    let listed = "error: no operation named \"zzzz\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n";
+    let listed = "error: no operation named \"zzzz\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send\nhint: choose a listed operation or give the document that declares the intended operation\n";
     for args in [
         &["--input", "{}"][..],
         &["--examples"],
@@ -1447,8 +1449,8 @@ fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
     assert_eq!(code, 4);
     assert_eq!(
         text,
-        "tasks.obi.json:66:18: example.mcp@1: source data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /sources/mcpServer)
-tasks.obi.json:80:23: example.mcp@1: binding data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /bindings/createTask.mcp)
+        "tasks.obi.json:66:18: example.mcp@1: source data: no verdict (kind-unsupported): no provider describes example.mcp@1. Run ob kind to list available kinds or register a descriptor for this kind (at /sources/mcpServer)
+tasks.obi.json:80:23: example.mcp@1: binding data: no verdict (kind-unsupported): no provider describes example.mcp@1. Run ob kind to list available kinds or register a descriptor for this kind (at /bindings/createTask.mcp)
 tasks.obi.json: conformant; 2 kind checks without a verdict (OpenBindings 0.2.0, revision d5649f2)
 warning: the target of each of 3 bindings in tasks.obi.json was not checked: source httpApi holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)
   binding createTask.http (at /bindings/createTask.http/data/path)
@@ -1556,7 +1558,7 @@ fn the_report_carries_every_warning_the_check_printed() {
     }
     let kinds = [
         format!(
-            "ignored {}: its name is not a registration ID, so ob did not write it",
+            "ignored {}: its name is not a registration ID, so ob did not write it. Move the file out of the registration directory",
             delegates.join("stray.obi").display()
         ),
         format!(
@@ -1564,7 +1566,7 @@ fn the_report_carries_every_warning_the_check_printed() {
             delegates.join("d_0001.obi").display()
         ),
         "delegate d_0002 could not be asked: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in".to_owned(),
-        "notes: binding remove.embedded's target takes an object as its input (the native HTTP request: path, query, header, cookie and body), but operation remove's input is a string, so no input satisfies both; ob kind local.openapi-3.1.r3 shows the input mapping".to_owned(),
+        "notes: binding remove.embedded's target takes an object as its input (the native HTTP request: path, query, header, cookie and body), but operation remove's input is a string, so no input satisfies both; ob kind local.openapi-3.1.r3 shows the input mapping. Correct the binding input mapping or the operation input schema".to_owned(),
         "the target of each of 2 bindings in notes was not checked: source remote holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)".to_owned(),
         example("notes"),
         external("notes"),
@@ -1632,7 +1634,7 @@ fn kinds_warnings_follow_the_result_line() {
     assert_eq!(
         text,
         "notes.obi.json: conformant; 2 sources and 2 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision d5649f2)
-warning: notes.obi.json: binding remove.embedded's target takes an object as its input (the native HTTP request: path, query, header, cookie and body), but operation remove's input is a string, so no input satisfies both; ob kind local.openapi-3.1.r3 shows the input mapping
+warning: notes.obi.json: binding remove.embedded's target takes an object as its input (the native HTTP request: path, query, header, cookie and body), but operation remove's input is a string, so no input satisfies both; ob kind local.openapi-3.1.r3 shows the input mapping. Correct the binding input mapping or the operation input schema
 warning: binding read.remote's target in notes.obi.json was not checked: source remote holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)
 hint: --from fetches the description at the location and embeds it:
     ob source add notes.obi.json remote --from https://api.example.com/openapi.json --replace
@@ -2403,6 +2405,7 @@ fn values_come_from_text_files_and_standard_input() {
   input 4    fails
              at /: type: 7 is not an object
   input 5    satisfies
+hint: correct the input value at the reported location to meet the schema of createTask
 "#
     );
     assert_eq!(code, 1);
@@ -2445,7 +2448,7 @@ fn values_come_from_text_files_and_standard_input() {
         ),
         (
             "{} {",
-            "error: --input file empty.json is not JSON: expected a quoted object member name at byte 4\n",
+            "error: --input file empty.json is not JSON: expected a quoted object member name at byte 4. Correct the JSON at the reported byte\n",
         ),
     ] {
         dir.write("empty.json", text);
@@ -3137,7 +3140,7 @@ fn a_name_holding_a_backslash_reads_apart_from_an_escaped_control() {
     );
     assert_eq!(
         run.stderr,
-        "error: missing\\\\x.json does not exist (ERR_DOCUMENT_UNREADABLE)\n"
+        "error: missing\\\\x.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: check the path, or run ob init 'missing\\x.json' to start a new document\n"
     );
     let run = dir.run(&["fmt", "--check", newline, literal]);
     assert_eq!(run.stdout, "a\\u000ab.obi.json\na\\\\u000ab.obi.json\n");
@@ -3227,8 +3230,7 @@ fn ambiguous_operation_refusal_names_the_matching_keys() {
     assert_eq!(run.code, 3, "{run:?}");
     assert_eq!(
         run.stderr.lines().next().unwrap(),
-        "error: ambiguous is non-conformant (OBI-05), so values cannot be checked against it; \
-         \"beta\" identifies two operations (OBI-05): beta, alpha (ERR_DOCUMENT_NON_CONFORMANT)"
+        "error: ambiguous is non-conformant (OBI-05), so values cannot be checked against it; \"beta\" identifies two operations (OBI-05): beta, alpha. Select an operation by its key or remove the shared alias (ERR_DOCUMENT_NON_CONFORMANT)"
     );
     // --examples adds to the document check, so the name goes unresolved:
     // the document gets its OBI-05 finding, and examples are not checked.
@@ -3478,7 +3480,7 @@ fn a_value_that_is_not_json_is_named_by_its_argument_with_a_hint() {
     };
     assert_eq!(
         validate("Plan", b""),
-        "error: --input is not JSON: expected a JSON value at byte 0\nhint: --input '\"<text>\"' gives a JSON string\n"
+        "error: --input is not JSON: expected a JSON value at byte 0. Correct the JSON at the reported byte\nhint: --input '\"<text>\"' gives a JSON string\n"
     );
     // PowerShell, which a hint is quoted for on Windows, splats a bare `@`.
     let file = if cfg!(windows) {
@@ -3489,10 +3491,11 @@ fn a_value_that_is_not_json_is_named_by_its_argument_with_a_hint() {
     assert_eq!(
         validate("value.json", b""),
         format!(
-            "error: --input is not JSON: expected a JSON value at byte 0\nhint: --input {file} reads the file\n"
+            "error: --input is not JSON: expected a JSON value at byte 0. Correct the JSON at the reported byte\nhint: --input {file} reads the file\n"
         )
     );
-    let second = "is not JSON: expected a JSON value at byte 26\n";
+    let second =
+        "is not JSON: expected a JSON value at byte 26. Correct the JSON at the reported byte\n";
     assert_eq!(
         validate("@values.json", b""),
         format!("error: --input file values.json {second}")
@@ -3517,7 +3520,7 @@ fn a_value_that_is_not_json_is_named_by_its_argument_with_a_hint() {
     ]);
     assert_eq!(
         run.stderr,
-        "error: --input 2 is not JSON: expected true, false or null at byte 1\nhint: --input '\"<text>\"' gives a JSON string\n"
+        "error: --input 2 is not JSON: expected true, false or null at byte 1. Correct the JSON at the reported byte\nhint: --input '\"<text>\"' gives a JSON string\n"
     );
 }
 
@@ -3546,7 +3549,7 @@ fn an_object_in_place_of_a_whole_scalar_hints_the_value_itself() {
     assert_eq!(run.code, 1);
     assert_eq!(
         run.stderr,
-        "hint: the input of getTask is the string itself, not an object holding it: --input '\"<text>\"'\nhint: the output of getTask is the boolean itself, not an object holding it: --output '<boolean>'\n"
+        "hint: correct the input value at the reported location to meet the schema of getTask\nhint: the input of getTask is the string itself, not an object holding it: --input '\"<text>\"'\nhint: correct the output value at the reported location to meet the schema of getTask\nhint: the output of getTask is the boolean itself, not an object holding it: --output '<boolean>'\n"
     );
     assert!(!run.stderr.contains("private-t1"));
     // -q prints no hints (STYLE S11).
@@ -3796,7 +3799,7 @@ inner.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision d56
         (
             2,
             "outer.json at /right: conformant (OpenBindings 0.2.0, revision d5649f2)\n",
-            "error: outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value (ERR_DOCUMENT_UNREADABLE)\n"
+            "error: outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value. Keep one member with that name or choose a different --at pointer (ERR_DOCUMENT_UNREADABLE)\n"
         )
     );
     let json = dir.run(&[
@@ -3816,7 +3819,7 @@ inner.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision d56
             "conclusion": "not-checked",
             "error": {
                 "code": "ERR_DOCUMENT_UNREADABLE",
-                "message": "outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value",
+                "message": "outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value. Keep one member with that name or choose a different --at pointer",
                 "details": [],
                 "reason": "not-readable"
             }
@@ -3854,7 +3857,9 @@ fn a_pointer_that_reaches_no_value_is_its_entrys_error() {
             (
                 2,
                 "fixture.json at /right: conformant (OpenBindings 0.2.0, revision d5649f2)\n",
-                format!("error: fixture.json has no value at {shown} (ERR_DOCUMENT_UNREADABLE)\n")
+                format!(
+                    "error: fixture.json has no value at {shown}. Give --at a pointer to an existing value or omit it to check the whole document (ERR_DOCUMENT_UNREADABLE)\n"
+                )
             ),
             "{pointer}"
         );
@@ -3885,7 +3890,7 @@ fn a_file_ob_cannot_read_leaves_each_of_its_entries_unchecked() {
         (
             2,
             "",
-            "error: broken.json is not JSON: expected a JSON value at byte 70 (ERR_DOCUMENT_UNREADABLE)\nerror: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\n"
+            "error: broken.json is not JSON: expected a JSON value at byte 70. Correct the JSON at the reported byte (ERR_DOCUMENT_UNREADABLE)\nerror: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: check the path, or run ob init nope.json to start a new document\n"
         )
     );
     let json = dir.run(&[&args[..], &["-F", "json"]].concat());
@@ -3991,8 +3996,8 @@ fn at_combines_with_kinds_and_examples() {
         (run.code, run.stdout.as_str(), run.stderr.as_str()),
         (
             1,
-            "carrier.json:68:22: example.mcp@1: source data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /cases/0/interface/sources/mcpServer)
-carrier.json:82:27: example.mcp@1: binding data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /cases/0/interface/bindings/createTask.mcp)
+            "carrier.json:68:22: example.mcp@1: source data: no verdict (kind-unsupported): no provider describes example.mcp@1. Run ob kind to list available kinds or register a descriptor for this kind (at /cases/0/interface/sources/mcpServer)
+carrier.json:82:27: example.mcp@1: binding data: no verdict (kind-unsupported): no provider describes example.mcp@1. Run ob kind to list available kinds or register a descriptor for this kind (at /cases/0/interface/bindings/createTask.mcp)
 createTask
   example basic, input    fails
                           carrier.json:22:35: type: 42 is not a string (at /title)
@@ -4058,7 +4063,7 @@ carrier.json at /cases/0/interface: conformant; 2 kind checks without a verdict;
             2,
             "<stdin> at /my cases/0/interface: conformant (OpenBindings 0.2.0, revision d5649f2)\n",
             "warning: an example value fails its schema; ob validate '<obi>' --at '/my cases/0/interface' --examples lists it
-error: <stdin> has no value at /my cases/1 (ERR_DOCUMENT_UNREADABLE)
+error: <stdin> has no value at /my cases/1. Give --at a pointer to an existing value or omit it to check the whole document (ERR_DOCUMENT_UNREADABLE)
 "
         )
     );
@@ -4293,7 +4298,7 @@ fn a_name_that_identifies_no_operation_has_one_code_in_every_command() {
         ),
         (
             &["show", "draft", "zzzz"],
-            "error: no operation named \"zzzz\" in draft; it has 1 operation (ERR_OPERATION_NOT_FOUND)\n  createTask\n"
+            "error: no operation named \"zzzz\" in draft; it has 1 operation (ERR_OPERATION_NOT_FOUND)\n  createTask\nhint: choose a listed operation or give the document that declares the intended operation\n"
                 .to_owned(),
         ),
         (
@@ -4322,7 +4327,7 @@ fn a_name_that_identifies_no_operation_has_one_code_in_every_command() {
         assert_eq!(
             error(&named("nosuch")),
             "error: no operation named \"nosuch\" in acme-tasks.obi.json; it has 3 operations (ERR_OPERATION_NOT_FOUND)\n\
-             \x20 acme.tasks.createTask\n  acme.tasks.listTasks\n  acme.tasks.deleteTask\n"
+             \x20 acme.tasks.createTask\n  acme.tasks.listTasks\n  acme.tasks.deleteTask\nhint: choose a listed operation or give the document that declares the intended operation\n"
         );
     }
     for args in [
