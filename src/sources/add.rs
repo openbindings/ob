@@ -617,15 +617,29 @@ fn write_checked(
         (source, discarded) = extensions(old, source)?;
     }
     let identical = old.is_some_and(|old| old.to_owned().semantic_eq(source.value()) == Some(true));
-    if !identical
-        && old.is_some()
-        && !flag(m, "replace")
-        && !prompt::yes(
+    if !identical && old.is_some() && !flag(m, "replace") {
+        match prompt::consent(
             &format!("Replace source {}?", text::visible(key)),
             "give --replace to replace this source",
-        )?
-    {
-        return Err(taken(key));
+        ) {
+            Ok(true) => {}
+            Ok(false) => return Err(taken(key)),
+            Err(error) if error.code == "ERR_REFUSED" && one(m, "format") == "json" => {
+                for hint in &error.hints {
+                    writeln!(io.err(), "hint: {hint}")?;
+                }
+                let report = Json::Object(vec![
+                    ("formatVersion", Json::Number(1)),
+                    ("code", Json::string(error.code)),
+                    ("message", Json::string(error.message)),
+                    ("source", Json::string(key)),
+                    ("hints", strings(&error.hints)),
+                ]);
+                writeln!(io.err(), "{}", report.compact())?;
+                return Ok(error.status);
+            }
+            Err(error) => return Err(error.coded("")),
+        }
     }
     let entry = label("sources", key);
     let plan = place(doc, &entry, source.value())?;

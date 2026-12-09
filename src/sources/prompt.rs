@@ -34,13 +34,16 @@ fn again(why: impl std::fmt::Display) {
     let _ = writeln!(crate::output::stderr(), "  {why}; enter it again");
 }
 pub(super) fn yes(label: &str, eof_hint: &str) -> Result<bool> {
-    Ok(terminal()
-        && matches!(
-            line(&format!("{label} [y/N]"), false, eof_hint)?
-                .to_ascii_lowercase()
-                .as_str(),
-            "y" | "yes"
-        ))
+    consent(label, eof_hint).map_err(|error| error.coded(""))
+}
+
+pub(super) fn consent(label: &str, eof_hint: &str) -> Result<bool> {
+    if !terminal() {
+        return Ok(false);
+    }
+    let question = format!("{} [y/N] ", text::visible(label));
+    let answer = runtime()?.block_on(answers::line(&question, false, eof_hint))?;
+    Ok(matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes"))
 }
 /// What a kind says one of its jobs on a source would run.
 pub(super) struct Execution<'a> {

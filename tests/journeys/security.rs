@@ -1224,6 +1224,17 @@ fn replacing_context_gives_the_shared_command_and_keeps_other_warnings_after_the
         "service.json",
         "--replace",
     ];
+    #[cfg(unix)]
+    {
+        let before = j.obi();
+        let stop = j.terminal(&[&replace[..replace.len()-1], &["-Fjson"]].concat(), &[("Replace source kiln? [y/N]", "<Ctrl-D>")], 3);
+        assert!(stop.out.is_empty());
+        let report: serde_json::Value = serde_json::from_str(stop.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "ERR_REFUSED");
+        assert_eq!(report["message"], "terminal input ended");
+        assert_eq!(report["hints"], json!(["give --replace to replace this source"]));
+        assert_eq!(j.obi(), before);
+    }
     let preview = j.merged(&[&replace[..], &["--dry-run"]].concat(), 0);
     let lines = [
         "would replace source", "warning: the context stored", "hint: --keep-context",

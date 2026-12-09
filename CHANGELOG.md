@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- With -F json, end of input at the replacement question ends standard error with a JSON refusal and the --replace hint.
+
 - An invalid JSON string escape in a source description names the escape and its line and column.
 
 - Replacement previews and writes name the first ten bindings that need context after a stored record is removed, count the rest and show how to supply it.
