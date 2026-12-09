@@ -1,7 +1,7 @@
 use super::evaluator::Evaluator;
 use super::*;
 use crate::{
-    kinds::{self, CallHints, Provider, Registry, Rejected},
+    kinds::{self, CallHints, InvocationBindingCheck, Provider, Registry, Rejected},
     output::{Warning, display},
     validate,
 };
@@ -15,6 +15,7 @@ use openbindings_invocation::{
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
     cell::{Cell, RefCell},
+    collections::{HashMap, hash_map::Entry},
     future::Future,
     rc::Rc,
     time::{Duration, Instant},
@@ -309,7 +310,7 @@ async fn call(
     // document read with the kept record before opening the call.
     let mut inputs = Vec::new();
     let mut announced: Option<String> = None;
-    let mut kept: Option<(store::Key, store::Found)> = None;
+    let mut context = StartingContext::new(opts, deadline);
     loop {
         let op = identify(opts, &proof)?;
         references::check(&op, opts.doc)?;
@@ -327,7 +328,15 @@ async fn call(
             ExternalSchemas::default(),
         )
         .with_validation_detail(Detail::Explain);
-        let mut call = select(opts, &op, bindings, &registry, &invoker, deadline, warnings)?;
+        let mut call =
+            match select(&op, bindings, &registry, &invoker, &mut context, warnings).await {
+                Ok(call) => call,
+                Err(SelectionError::Failed(error)) => return Err(error),
+                Err(SelectionError::Replaced(new)) => {
+                    proof = context.replaced(*new);
+                    continue;
+                }
+            };
         inputs = input::prepare(&opts.inputs, &op, inputs, |outcome| {
             call.explain_input_omissions(outcome, control);
         })
@@ -378,28 +387,24 @@ async fn call(
             call.lookup_key = call.key()?;
         }
         let stored = if let Some(key) = &call.lookup_key {
-            if let Some((cached, found)) = kept.take()
-                && cached.same_entry(key)
-            {
-                store::Lookup::Found(found)
-            } else {
-                match store::Store::lookup_for_call(key.clone(), &deadline.waiting_for_lock).await?
-                {
-                    store::CallLookup::Replaced(new) => {
-                        proof = new.document;
-                        kept = Some((new.key, new.found));
-                        opts.selected_binding.take();
-                        opts.first_binding.take();
-                        continue;
-                    }
-                    store::CallLookup::Current(found) => found,
+            match context.lookup(key).await {
+                Ok(_) => context
+                    .stored
+                    .remove(&key.source)
+                    .expect("context was looked up"),
+                Err(SelectionError::Failed(error)) => return Err(error),
+                Err(SelectionError::Replaced(new)) => {
+                    proof = context.replaced(*new);
+                    opts.selected_binding.take();
+                    opts.first_binding.take();
+                    continue;
                 }
             }
         } else {
             store::Lookup::Absent
         };
-        let context = call.context(stored).await?;
-        let result = execute(&call, &op, &registry, &invoker, inputs, context, control).await;
+        let initial = call.context(stored, &mut context).await?;
+        let result = execute(&call, &op, &registry, &invoker, inputs, initial, control).await;
         if result.as_ref().is_err_and(|e| e.code == "CONTEXT_REQUIRED") {
             call.warn_on_copy();
         }
@@ -714,23 +719,118 @@ impl Drop for Hold<'_> {
     }
 }
 type Invoker<'a> = DefaultOperationInvoker<&'a Registry, Evaluator>;
-fn select<'a>(
+
+type SelectionResult<T> = std::result::Result<T, SelectionError>;
+
+enum SelectionError {
+    Failed(Error),
+    Replaced(Box<store::Replacement>),
+}
+
+impl From<Error> for SelectionError {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Read context during selection only for a binding the kind says it could repair.
+/// The call uses the same record or supplied value that selection checked.
+struct StartingContext<'a> {
     opts: &'a Options<'a>,
+    deadline: &'a Deadline,
+    supplied: Option<Context>,
+    stored: HashMap<String, store::Lookup>,
+}
+
+impl<'a> StartingContext<'a> {
+    fn new(opts: &'a Options<'a>, deadline: &'a Deadline) -> Self {
+        Self {
+            opts,
+            deadline,
+            supplied: None,
+            stored: HashMap::new(),
+        }
+    }
+
+    async fn supplied(&mut self, arg: &str) -> Result<&Context> {
+        if self.supplied.is_none() {
+            let _pasting = (arg == "-" && prompt::interactive()).then(|| self.deadline.hold());
+            self.supplied = Some(context::supplied(arg, "--context").await?);
+        }
+        Ok(self.supplied.as_ref().expect("context was read"))
+    }
+
+    async fn lookup(&mut self, key: &store::Key) -> SelectionResult<&store::Lookup> {
+        Ok(match self.stored.entry(key.source.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                match store::Store::lookup_for_call(key.clone(), &self.deadline.waiting_for_lock)
+                    .await?
+                {
+                    store::CallLookup::Current(lookup) => entry.insert(lookup),
+                    store::CallLookup::Replaced(new) => {
+                        return Err(SelectionError::Replaced(Box::new(new)));
+                    }
+                }
+            }
+        })
+    }
+
+    fn replaced(&mut self, new: store::Replacement) -> ConformantDocument {
+        self.stored.clear();
+        self.stored
+            .insert(new.key.source, store::Lookup::Found(new.found));
+        new.document
+    }
+
+    async fn unavailable(
+        &mut self,
+        binding: &Binding,
+        provider: &Provider,
+    ) -> SelectionResult<Option<Unavailable>> {
+        let check =
+            |context| provider.check_invocation_binding(binding.document(), binding.key(), context);
+        let check = match check(None) {
+            InvocationBindingCheck::Checked(check) => check,
+            InvocationBindingCheck::NeedsContext(problem) => {
+                let supplied = if let Some(arg) = self.opts.context {
+                    Some(self.supplied(arg).await?.clone())
+                } else if self.opts.doc != "-" {
+                    let key = store::Key::from_source(self.opts.doc, &binding.source())?;
+                    match self.lookup(&key).await? {
+                        store::Lookup::Found(found) => {
+                            Some(found.for_operation(binding.operation_key())?)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                match supplied.as_ref().map(|context| check(Some(context))) {
+                    Some(InvocationBindingCheck::Checked(check)) => check,
+                    _ => kinds::BindingCheck::Problem(problem),
+                }
+            }
+        };
+        Ok(Unavailable::from_check(binding, check))
+    }
+}
+
+async fn select<'a, 'ctx: 'a>(
     op: &Operation,
     bindings: Vec<Binding>,
     registry: &'a Registry,
     invoker: &Invoker<'_>,
-    deadline: &'a Deadline,
+    context: &mut StartingContext<'ctx>,
     warnings: &'a Warnings,
-) -> Result<Call<'a>> {
+) -> SelectionResult<Call<'a>> {
+    let opts = context.opts;
+    let deadline = context.deadline;
     let named = named_bindings(registry, op, &bindings, opts)?;
     if named.is_empty()
         && let [binding] = bindings.as_slice()
         && let Some(provider) = registry.for_invoke(binding.source().kind())
-        && let Some(reason) = Unavailable::from_check(
-            binding,
-            provider.check_invocation_binding(binding.document(), binding.key()),
-        )
+        && let Some(reason) = context.unavailable(binding, provider).await?
     {
         let mut error = Error::new(
             NO_BINDING,
@@ -741,14 +841,16 @@ fn select<'a>(
             ),
         );
         error.details.push(reason.describe(false));
-        return Err(error.hint(crate::sources::check_source_hint(
-            opts.doc,
-            binding.source_key(),
-        )));
+        return Err(error
+            .hint(crate::sources::check_source_hint(
+                opts.doc,
+                binding.source_key(),
+            ))
+            .into());
     }
     let mut passed_over = String::new();
     let binding = if !named.is_empty() {
-        let selected = select_named(registry, op, opts, &named, &mut passed_over)?;
+        let selected = select_named(registry, op, context, &named, &mut passed_over).await?;
         invoker
             .select(
                 op.document(),
@@ -760,9 +862,18 @@ fn select<'a>(
             .iter()
             .any(|b| registry.can_act_on(b.source().kind()))
     {
-        let mut candidates = Candidates::of(registry, bindings);
+        let mut candidates = Candidates::default();
+        for binding in bindings {
+            match invoke_provider(registry, &binding) {
+                Some(provider) => match context.unavailable(&binding, provider).await? {
+                    Some(reason) => candidates.unavailable.push(reason),
+                    None => candidates.callable.push(binding),
+                },
+                None => candidates.unsupported.push(unsupported_binding(&binding)),
+            }
+        }
         if candidates.callable.len() != 1 {
-            return Err(candidates.selection(registry, op, opts, None));
+            return Err(candidates.selection(registry, op, opts, None).into());
         }
         for reason in candidates
             .unavailable
@@ -1118,21 +1229,22 @@ fn named_bindings(
     Ok(named)
 }
 /// Admit the whole list, then examine its bindings in caller order.
-fn select_named(
+async fn select_named(
     registry: &Registry,
     op: &Operation,
-    opts: &Options<'_>,
+    context: &mut StartingContext<'_>,
     named: &[String],
     passed_over: &mut String,
-) -> Result<Binding> {
+) -> SelectionResult<Binding> {
     const CODE: &str = "ERR_BINDING_NOT_FOUND";
+    let opts = context.opts;
     let binding = |name: &String| {
         op.document()
             .binding(name)
             .filter(|binding| binding.operation_key() == op.key())
     };
     let Some(bindings) = named.iter().map(binding).collect::<Option<Vec<_>>>() else {
-        return Err(selection_error(registry, op, opts, named, CODE));
+        return Err(selection_error(registry, op, opts, named, CODE).into());
     };
     let mut seen = std::collections::HashSet::new();
     let mut skipped = Vec::new();
@@ -1145,8 +1257,7 @@ fn select_named(
             skipped.push(unsupported_binding(&binding));
             continue;
         };
-        let check = provider.check_invocation_binding(binding.document(), binding.key());
-        if let Some(reason) = Unavailable::from_check(&binding, check) {
+        if let Some(reason) = context.unavailable(&binding, provider).await? {
             skipped.push(reason.describe(true));
             let source = binding.source_key();
             if !check_sources.iter().any(|checked| checked == source) {
@@ -1161,7 +1272,7 @@ fn select_named(
         return Ok(binding);
     }
     if check_sources.is_empty() {
-        return Err(selection_error(registry, op, opts, named, CODE));
+        return Err(selection_error(registry, op, opts, named, CODE).into());
     }
     let key = text::visible(op.key());
     let message = if op.bindings().len() == 1 {
@@ -1175,7 +1286,7 @@ fn select_named(
         .iter()
         .map(|source| crate::sources::check_source_hint(opts.doc, source))
         .collect();
-    Err(error)
+    Err(error.into())
 }
 
 /// The status of ERR_BINDING_NOT_FOUND, one for every case (STYLE S13): the
@@ -1860,7 +1971,11 @@ impl Call<'_> {
         }
         store::Key::from_source(self.opts.doc, &self.binding.source()).map(Some)
     }
-    async fn context(&self, stored: store::Lookup) -> Result<Option<Context>> {
+    async fn context(
+        &self,
+        stored: store::Lookup,
+        starting: &mut StartingContext<'_>,
+    ) -> Result<Option<Context>> {
         if self.provider.origin() != "built-in" {
             if self.opts.context.is_some() {
                 self.warnings.warn(crate::install::bridge::context_unsent(
@@ -1870,8 +1985,7 @@ impl Call<'_> {
             return Ok(None);
         }
         if let Some(arg) = self.opts.context {
-            let _pasting = (arg == "-" && prompt::interactive()).then(|| self.deadline.hold());
-            return context::supplied(arg, "--context").await.map(Some);
+            return starting.supplied(arg).await.cloned().map(Some);
         }
         match stored {
             store::Lookup::Found(found) => self.using(found).map(Some),

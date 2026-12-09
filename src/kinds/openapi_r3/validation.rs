@@ -1,7 +1,8 @@
 use super::qualified;
-use crate::kinds::{BindingCheck, BindingProblem, Uncallable, Unchecked};
+use crate::kinds::{BindingCheck, BindingProblem, InvocationBindingCheck, Uncallable, Unchecked};
 use dynamic_openapi_client::{Document, exact::Value};
 use openbindings::{ConformantDocument, JsonRef, JsonValue};
+use openbindings_context::Context;
 use openbindings_invocation::BindingRequest;
 use openbindings_kind_description::{
     CancellationToken, CheckFailure, CheckResult, CheckSourceRequest, SourceChecker,
@@ -28,21 +29,50 @@ pub(super) fn rule() -> super::super::provider::BindingRule {
 pub(super) fn invocation_rule<T: 'static>(
     api: Rc<OpenApi<T>>,
     check: super::super::provider::BindingRule,
-) -> super::super::provider::BindingRule {
-    Rc::new(move |document, binding| {
+) -> super::super::provider::InvocationBindingRule {
+    use InvocationBindingCheck::{Checked, NeedsContext};
+    Rc::new(move |document, binding, context| {
         // Use the analysis the invocation will need. The full binding check
         // distinguishes an invalid binding from other preflight refusals.
-        let request = BindingRequest::new(document.clone(), binding);
-        if let Ok(Preflight::Refused(refusal)) =
-            api.preflight_details(&request, &CancellationToken::new())
-            // The supplied invocation context can replace unusable servers.
-            && refusal.code() != "server-url-unusable"
-        {
-            check(document, binding)
-        } else {
-            BindingCheck::Met
+        let mut request = BindingRequest::new(document.clone(), binding);
+        let control = CancellationToken::new();
+        let Ok(Preflight::Refused(refusal)) = api.preflight_details(&request, &control) else {
+            return Checked(BindingCheck::Met);
+        };
+        if refusal.code() != "server-url-unusable" || !super::options().caller_base_url {
+            return Checked(check(document, binding));
         }
+        let server_context = context
+            .filter(|context| context.value().value().at(super::BASE_URL_AT).is_some())
+            .and_then(|context| context.value().value().get("server"))
+            .and_then(|server| JsonValue::parse(format!(r#"{{"server":{}}}"#, server.text())).ok())
+            .and_then(|value| Context::try_from(value).ok());
+        if let Some(server_context) = server_context {
+            // Check the server choice independently of any credentials the call holds.
+            request.context = Some(server_context);
+            match api.preflight_details(&request, &control) {
+                Ok(Preflight::Ready | Preflight::Challenge(_)) => {
+                    return Checked(BindingCheck::Met);
+                }
+                Ok(Preflight::Refused(reason))
+                    if !matches!(reason.code(), "base-url-invalid" | "context-server-invalid") =>
+                {
+                    return Checked(BindingCheck::Problem(invocation_problem(&reason)));
+                }
+                _ => {}
+            }
+        }
+        NeedsContext(invocation_problem(&refusal))
     })
+}
+
+fn invocation_problem(refusal: &openbindings_openapi::Refusal) -> BindingProblem {
+    let code = refusal.code();
+    BindingProblem {
+        at: "/path",
+        message: format!("{code}: {}", refusal.message().unwrap_or(code)),
+        code: qualified(code),
+    }
 }
 
 #[derive(Default)]

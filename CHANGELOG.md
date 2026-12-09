@@ -535,6 +535,8 @@ and is not kept.
 
 - Invoke reports the unsupported kinds and unusable bindings it skips in an ordered binding list and selects the first callable binding.
 
+- An OpenAPI binding with an unusable server is callable with a valid `server.baseUrl` in the call's context. Otherwise invoke names the reason and remedy when it skips the binding or reports that none are callable.
+
 - Invoke explains a query credential dropped by a same-origin redirect. Redirect and response negotiation details now also appear in JSON errors.
 
 - Cross-origin redirects that need consent to resend the body give a distinct diagnostic cause and name the origin that received the request.

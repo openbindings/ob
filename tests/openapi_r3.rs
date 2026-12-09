@@ -524,8 +524,9 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
             "server",
             "--preflight",
         ],
-        3,
+        2,
     );
+    assert!(notes(&refused).contains("ERR_BINDING_NOT_FOUND"));
     assert!(notes(&refused).contains("server-url-unusable"));
     assert!(notes(&refused).contains("Supply a base URL of your own in context server.baseUrl."));
     work.file(
@@ -545,6 +546,85 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
         ],
         0,
     );
+}
+
+#[test]
+fn invocation_selects_an_unusable_server_only_with_a_caller_base() {
+    let work = Work::new();
+    let server = Server::start(|_| (204, None));
+    let paths = json!({"/read":{"get":get()}});
+    let mut fixture = document(
+        KIND_31,
+        json!({"document":api("3.1.1", "http://", paths.clone())}),
+        json!({"method":"get","path":"/read"}),
+    );
+    work.file("one.obi", fixture.to_string());
+    fixture["sources"]["good"] = json!({"kind":KIND_31,"data":{
+        "document":api("3.1.1", &server.origin, paths)
+    }});
+    fixture["bindings"]["fallback"] = json!({
+        "operation":"read","source":"good","data":{"method":"get","path":"/read"}
+    });
+    work.file("two.obi", fixture.to_string());
+    work.file(
+        "invalid.json",
+        r#"{"server":{"baseUrl":"https://example.test/?query"}}"#,
+    );
+    let reason = |output: &Output| {
+        let said = notes(output);
+        assert!(
+            said.contains("read.http") && said.contains("server-url-unusable"),
+            "{said}"
+        );
+        assert!(
+            said.contains("Supply a base URL of your own in context server.baseUrl."),
+            "{said}"
+        );
+    };
+    for args in [
+        &[][..],
+        &["--binding", "read.http"][..],
+        &["--binding", "read.http", "--context", "@invalid.json"][..],
+    ] {
+        let mut command = vec!["invoke", "one.obi", "read", "--preflight"];
+        command.extend(args);
+        let output = work.run(&command, 2);
+        reason(&output);
+        assert!(notes(&output).contains("ERR_BINDING_NOT_FOUND"));
+    }
+    let ordered = [
+        "invoke",
+        "two.obi",
+        "read",
+        "--binding",
+        "read.http",
+        "--binding",
+        "fallback",
+    ];
+    let output = work.run(&[&ordered[..], &["--preflight"]].concat(), 0);
+    assert!(notes(&output).contains("using binding fallback"));
+    reason(&output);
+
+    work.file(
+        "base.json",
+        json!({"server":{"baseUrl":format!("{}/caller", server.origin)}}).to_string(),
+    );
+    work.run(&["context", "set", "two.obi", "good", "@base.json"], 0);
+    let output = work.run(&[&ordered[..], &["--preflight"]].concat(), 0);
+    assert!(notes(&output).contains("using binding fallback"));
+    reason(&output);
+
+    let assert_sent = |args: &[&str]| {
+        let output = work.run(args, 0);
+        assert!(notes(&output).contains("using binding read.http"));
+        assert_eq!(server.request().line, "GET /caller/read HTTP/1.1");
+    };
+    assert_sent(&[&ordered[..], &["--context", "@base.json"]].concat());
+    assert_sent(&["invoke", "one.obi", "read", "--context", "@base.json"]);
+    work.run(&["context", "set", "two.obi", "api", "@base.json"], 0);
+    assert_sent(&ordered);
+    work.run(&["context", "set", "one.obi", "api", "@base.json"], 0);
+    assert_sent(&["invoke", "one.obi", "read", "--binding", "read.http"]);
 }
 
 /// The kind sees the source's data as ob would write it (S15). Its own
