@@ -1672,8 +1672,7 @@ fn service_documents_share_the_version_conformance_and_source_boundaries() {
 /// error line with it and, under --frames, prints the error frame that
 /// carries it (ob invoke --help, Errors): a document ob cannot read and an
 /// origin that publishes no OBI as well as a refused document and an
-/// unknown binding. A failure with no code, such as an input value that is
-/// not JSON, prints no frame.
+/// unknown binding. A failure with no portable code uses ob's own code.
 #[test]
 fn every_coded_invoke_failure_prints_its_error_frame() {
     let d = Dir::new();
@@ -1752,9 +1751,13 @@ fn every_coded_invoke_failure_prints_its_error_frame() {
             assert_eq!(r.out, if frames { frame.as_str() } else { "" }, "{argv:?}");
         }
     }
-    let uncoded = d.invoke(&["listTasks", "--input", "{", "--frames"]);
-    assert_eq!((uncoded.code, uncoded.out.as_str()), (2, ""));
-    assert!(uncoded.err.starts_with("error: --input is not JSON"));
+    let unreadable = d.invoke(&["listTasks", "--input", "{", "--frames"]);
+    assert_eq!(unreadable.code, 2);
+    assert_eq!(
+        unreadable.out,
+        "{\"kind\":\"error\",\"binding\":\"listTasks.http\",\"error\":{\"code\":\"ERR_INPUT_UNREADABLE\"}}\n"
+    );
+    assert!(unreadable.err.starts_with("error: --input is not JSON"));
 }
 
 #[test]
@@ -2807,11 +2810,10 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
         "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n",
         &fails(1),
     );
-    // What is not JSON sends nothing either, and has no code or frame; a
-    // value the input ends inside is not JSON.
+    // What is not JSON sends nothing either and ends with an error frame.
     echo(&["--input", "-", "--frames"], " {x").exact(
         2,
-        "",
+        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_INPUT_UNREADABLE\"}}\n",
         "error: --input is not JSON: expected a quoted object member name at byte 2\n",
     );
     let ended = echo(&["--input", "-"], "[1,");

@@ -761,7 +761,7 @@ fn invoke_reports_all_five_refusal_classes_and_preflight_uses_its_prediction() {
             document(KIND_31, source, json!({"method":"get","path":path})).to_string(),
         );
         for preflight in [false, true] {
-            let mut args = vec!["invoke", "doc", "read", "-Fjson"];
+            let mut args = vec!["invoke", "doc", "read", "--binding", "read.http", "-Fjson"];
             if preflight {
                 args.push("--preflight");
             } else {
@@ -802,17 +802,31 @@ fn invoke_reports_all_five_refusal_classes_and_preflight_uses_its_prediction() {
         )
         .to_string(),
     );
-    let edition = work.run(&["invoke", "doc", "read", "-Fjson"], 3);
+    let edition = work.run(
+        &["invoke", "doc", "read", "--binding", "read.http", "-Fjson"],
+        3,
+    );
     let report: Value = serde_json::from_str(notes(&edition).lines().last().unwrap()).unwrap();
     assert_eq!(report["diagnostic"]["kind"], KIND_30);
     assert_eq!(report["diagnostic"]["method"], "GET");
     let malformed = work.run(
         &[
-            "invoke", "doc", "read", "--input", "{", "--frames", "-Fjson",
+            "invoke",
+            "doc",
+            "read",
+            "--binding",
+            "read.http",
+            "--input",
+            "{",
+            "--frames",
+            "-Fjson",
         ],
         2,
     );
-    assert!(malformed.stdout.is_empty());
+    assert_eq!(
+        std::str::from_utf8(&malformed.stdout).unwrap(),
+        "{\"kind\":\"error\",\"binding\":\"read.http\",\"error\":{\"code\":\"ERR_INPUT_UNREADABLE\"}}\n"
+    );
     let report: Value = serde_json::from_str(notes(&malformed).lines().last().unwrap()).unwrap();
     assert_eq!(report["code"], "ERR_INPUT_UNREADABLE");
     assert_eq!(report["mayHaveTakenEffect"], false);

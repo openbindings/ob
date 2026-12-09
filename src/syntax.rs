@@ -481,29 +481,33 @@ pub(crate) fn command_named<'a, S: AsRef<str>>(
     (path, current)
 }
 
-/// A usage failure can precede clap's matches. Read only invoke's format
-/// option, respecting attached values, other options' operands and `--`.
-pub(crate) fn invoke_json_usage<S: AsRef<str>>(root: &Command, words: &[S]) -> bool {
+/// A usage failure can precede clap's matches. Find invoke's reporting
+/// options, respecting attached values, other options' operands and `--`.
+pub(crate) fn invoke_usage_options<S: AsRef<str>>(root: &Command, words: &[S]) -> (bool, bool) {
     if words.first().map(AsRef::as_ref) != Some("invoke") {
-        return false;
+        return (false, false);
     }
     let invoke = root.find_subcommand("invoke").expect("invoke command");
-    let mut args = words.iter().skip(1).map(AsRef::as_ref);
+    let mut args = words.iter().skip(1).map(AsRef::as_ref).peekable();
+    let (mut json, mut frames) = (false, false);
     while let Some(word) = args.next() {
         match word {
             "--" => break,
-            "-Fjson" | "-F=json" | "--format=json" => return true,
-            "-F" | "--format" => return args.next() == Some("json"),
+            "--frames" => frames = true,
+            "-Fjson" | "-F=json" | "--format=json" => json = true,
+            "-F" | "--format" => {
+                json |= args.next_if(|value| !value.starts_with("--")) == Some("json")
+            }
             _ if word
                 .strip_prefix("--")
                 .is_some_and(|name| long_takes_value(invoke, name)) =>
             {
-                args.next();
+                args.next_if(|value| !value.starts_with("--"));
             }
             _ => {}
         }
     }
-    false
+    (json, frames)
 }
 
 /// A dash argument the parser would misread, said before it parses: a

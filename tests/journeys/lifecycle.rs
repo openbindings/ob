@@ -428,8 +428,8 @@ fn moved_operation() {
     let hint =
         format!("hint: ob source pull {DOC} kiln --check shows proposals and unmatched bindings");
     for result in [
-        call(&j, "count", &[], 3),
-        call(&j, "count", &["--preflight"], 3),
+        call(&j, "count", &[], 2),
+        call(&j, "count", &["--preflight"], 2),
         j.run(&["validate", DOC, "--kinds"], 1),
     ] {
         assert_eq!(

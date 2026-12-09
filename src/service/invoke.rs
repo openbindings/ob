@@ -713,6 +713,28 @@ fn select<'a>(
     warnings: &'a Warnings,
 ) -> Result<Call<'a>> {
     let named = named_bindings(registry, op, &bindings, opts)?;
+    if named.is_empty()
+        && let [binding] = bindings.as_slice()
+        && let Some(provider) = registry.for_invoke(binding.source().kind())
+        && let Some(reason) = Unavailable::from_check(
+            binding,
+            provider.check_invocation_binding(binding.document(), binding.key()),
+        )
+    {
+        let mut error = Error::new(
+            NO_BINDING,
+            "ERR_BINDING_NOT_FOUND",
+            format!(
+                "{} has no binding this ob can invoke",
+                text::visible(op.key())
+            ),
+        );
+        error.details.push(reason.describe(false));
+        return Err(error.hint(crate::sources::check_source_hint(
+            opts.doc,
+            binding.source_key(),
+        )));
+    }
     let mut passed_over = String::new();
     let binding = if named.is_empty()
         && bindings.len() > 1
@@ -1211,6 +1233,18 @@ enum Unavailable {
 }
 
 impl Unavailable {
+    fn from_check(binding: &Binding, check: kinds::BindingCheck) -> Option<Self> {
+        let key = text::visible(binding.key());
+        match check {
+            kinds::BindingCheck::Uncallable(why) => Some(Self::Uncallable(key.into_owned(), why)),
+            kinds::BindingCheck::Problem(problem) => Some(Self::Problem(format!(
+                "this ob cannot invoke {key}: {}",
+                text::visible(&problem.message)
+            ))),
+            _ => None,
+        }
+    }
+
     fn describe(self, selecting: bool) -> String {
         match self {
             Self::Uncallable(key, why) if selecting => {
@@ -1238,17 +1272,11 @@ impl Candidates {
                 ));
                 continue;
             };
-            match provider.check_binding(binding.document(), binding.key()) {
-                kinds::BindingCheck::Uncallable(why) => result
-                    .unavailable
-                    .push(Unavailable::Uncallable(key.into_owned(), why)),
-                kinds::BindingCheck::Problem(problem) => {
-                    result.unavailable.push(Unavailable::Problem(format!(
-                        "this ob cannot invoke {key}: {}",
-                        text::visible(&problem.message)
-                    )))
-                }
-                _ => result.callable.push(binding),
+            let check = provider.check_binding(binding.document(), binding.key());
+            if let Some(reason) = Unavailable::from_check(&binding, check) {
+                result.unavailable.push(reason);
+            } else {
+                result.callable.push(binding);
             }
         }
         result

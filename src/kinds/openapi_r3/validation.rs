@@ -25,6 +25,25 @@ pub(super) fn rule() -> super::super::provider::BindingRule {
     Rc::new(move |document, key| checks.borrow_mut().binding(document, key))
 }
 
+pub(super) fn invocation_rule<T: 'static>(
+    api: Rc<OpenApi<T>>,
+    check: super::super::provider::BindingRule,
+) -> super::super::provider::BindingRule {
+    Rc::new(move |document, binding| {
+        // Use the analysis the invocation will need. The full binding check
+        // distinguishes an invalid binding from other preflight refusals.
+        let request = BindingRequest::new(document.clone(), binding);
+        if matches!(
+            api.preflight_details(&request, &CancellationToken::new()),
+            Ok(Preflight::Refused(_))
+        ) {
+            check(document, binding)
+        } else {
+            BindingCheck::Met
+        }
+    })
+}
+
 #[derive(Default)]
 struct Checks {
     document: Option<ConformantDocument>,

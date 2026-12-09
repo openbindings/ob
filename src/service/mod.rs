@@ -167,10 +167,14 @@ struct InvokeErrorReport<'a> {
     diagnostic: Option<&'a serde_json::Map<String, serde_json::Value>>,
 }
 
-pub(crate) fn invoke_usage(usage: crate::syntax::Usage) -> io::Result<u8> {
+pub(crate) fn invoke_usage(
+    usage: crate::syntax::Usage,
+    frames: bool,
+    json: bool,
+) -> io::Result<u8> {
     let mut error = Error::usage(usage.message);
     error.hints.extend(usage.hint);
-    error.print(false, true, &Warnings::default())
+    error.print(frames, json, &Warnings::default())
 }
 fn binding_member(key: Option<&str>) -> String {
     key.map(|key| format!(",\"binding\":{}", quoted(key)))
@@ -197,9 +201,18 @@ impl Error {
         self
     }
     fn print(self, frames: bool, json: bool, warnings: &Warnings) -> io::Result<u8> {
+        let code = if self.code.is_empty() {
+            self.report.code.unwrap_or(if self.status == 2 {
+                "ERR_USAGE"
+            } else {
+                "ERR_INVOKE_FAILED"
+            })
+        } else {
+            &self.code
+        };
         // Made first, as a warning may be about it.
         let mut frame = Vec::new();
-        if frames && !self.code.is_empty() {
+        if frames && self.status != 0 {
             let data = self
                 .frame
                 .data
@@ -209,7 +222,7 @@ impl Error {
             let binding = binding_member(self.frame.binding.as_deref());
             let error = format!(
                 "{{\"kind\":\"error\"{binding},\"error\":{{\"code\":{}{data}}}}}\n",
-                quoted(&self.code)
+                quoted(code)
             );
             output::display(&mut frame, error, warnings)?;
         }
@@ -241,15 +254,6 @@ impl Error {
             for hint in self.hints {
                 output::diagnostic(&mut err, "hint", hint)?;
             }
-            let code = if self.code.is_empty() {
-                self.report.code.unwrap_or(if self.status == 2 {
-                    "ERR_USAGE"
-                } else {
-                    "ERR_INVOKE_FAILED"
-                })
-            } else {
-                &self.code
-            };
             let raw =
                 |text: &str| serde_json::value::RawValue::from_string(carrier(text).into_owned());
             let problems = if self.report.problems.is_empty() {

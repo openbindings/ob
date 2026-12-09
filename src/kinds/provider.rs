@@ -281,6 +281,7 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
+    invocation_binding_check: Option<BindingRule>,
     binding_notes: Option<BindingNotes>,
     binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
@@ -399,6 +400,7 @@ impl Provider {
             invoke: None,
             preflight: None,
             binding_check: None,
+            invocation_binding_check: None,
             binding_notes: None,
             binding_diagnostic: None,
             explain: None,
@@ -584,6 +586,24 @@ impl Provider {
         self.binding_notes
             .map(|notes| notes(data))
             .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn with_invocation_binding_check(mut self, check: BindingRule) -> Self {
+        self.invocation_binding_check = Some(check);
+        self
+    }
+
+    /// Check a single selected binding, able to reuse preparation for the call.
+    pub fn check_invocation_binding(
+        &self,
+        document: &ConformantDocument,
+        binding: &str,
+    ) -> BindingCheck {
+        match &self.invocation_binding_check {
+            Some(check) => check(document, binding),
+            None => self.check_binding(document, binding),
+        }
     }
 
     #[must_use]

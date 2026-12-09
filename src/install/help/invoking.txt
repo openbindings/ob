@@ -105,11 +105,11 @@ bindings. Argument errors may have no code. ob names the chosen binding
 on standard error.
 
 --frames prints every frame of the call on standard output instead of the
-output values, one JSON object per line, as the interfaces define them and
-with nothing added: each output, the binding closing its input early, and
-the final complete or error frame. Every failure with a code ends with its
-error frame, carrying the code and any data, such as a CONTEXT_REQUIRED
-challenge, but not ob's message; one with none prints no frame.
+output values, one JSON object per line, in the format the interfaces define:
+each output, the binding closing its input early, and
+the final complete or error frame. A failure ends with an error frame even
+if no call opened. The frame carries the code and any data, such as a
+CONTEXT_REQUIRED challenge. The message goes to standard error.
 
 With -F json, a failure ends standard error with one JSON error object.
 It gives the call's code, or ob's own code for an error such as malformed

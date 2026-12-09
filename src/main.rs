@@ -327,10 +327,10 @@ fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
         });
     }
     let mut command = commands::root();
-    let json_usage = syntax::invoke_json_usage(&command, &words);
+    let (json_usage, frames_usage) = syntax::invoke_usage_options(&command, &words);
     let usage_error = |usage| {
-        if json_usage {
-            service::invoke_usage(usage)
+        if json_usage || frames_usage {
+            service::invoke_usage(usage, frames_usage, json_usage)
         } else {
             usage_error(usage)
         }

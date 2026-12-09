@@ -50,6 +50,15 @@ fn selection_explains_why_no_binding_can_be_called() {
     add(&j, &spec);
     let mut doc = j.obi();
     doc["bindings"]["read.kiln"]["data"]["input"] = json!("$");
+    j.file(DOC, doc.to_string());
+    let sole = call(&j, "read", &["--frames", "-Fjson"], 2);
+    sole.says(&[
+        "read has no binding this ob can invoke",
+        "read.kiln",
+        "adaptation-unimplemented",
+        &format!("ob source pull {DOC} kiln --check"),
+    ]);
+    assert_eq!(sole.json()["error"]["code"], "ERR_BINDING_NOT_FOUND");
     let mut mixed = doc.clone();
     mixed["sources"]["unknown"] = json!({"kind":"example.unknown"});
     mixed["bindings"]["second"] = json!({"operation":"read","source":"unknown"});
@@ -116,6 +125,31 @@ fn selection_explains_why_no_binding_can_be_called() {
     assert_eq!(report["candidates"], json!(["read.kiln"]));
     through.says(&["--binding read.kiln --no-input -F json"]);
     assert!(!through.err.contains("@private"));
+    j.finish();
+}
+
+#[test]
+fn malformed_inline_input_and_usage_end_in_error_frames() {
+    let j = Journey::new("read terminal frames for failures before dispatch", 0);
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            "https://kiln.example.test",
+            json!({"/read":{"get":empty("read")}}),
+        ),
+    );
+    for (args, code) in [
+        (&["--input", "{\"bad\":}"][..], "ERR_INPUT_UNREADABLE"),
+        (&["--timeout", "zero"][..], "ERR_USAGE"),
+        (&["--unknown"][..], "ERR_USAGE"),
+    ] {
+        let result = call(&j, "read", &[args, &["--frames", "-Fjson"]].concat(), 2);
+        let stderr: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(result.json()["error"]["code"], code);
+        assert_eq!(stderr["code"], code);
+    }
     j.finish();
 }
 

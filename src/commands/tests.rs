@@ -826,8 +826,8 @@ fn root_help_topic_descriptions_align() {
 /// The pages describe what the round-three service and compare seats
 /// changed: ERR_BINDING_NOT_FOUND and an unreachable service exit 2, a
 /// file's input values, and a stream's first (choice 75), are checked
-/// before the call opens, an error frame carries no message of ob's, context set lists sources instead
-/// of hinting ob source add, compat's JSON issue carries its pointer, and
+/// before the call opens, an error frame carries its code and data, context set
+/// lists sources, compat's JSON issue carries its pointer, and
 /// validate shares one line among rules.
 #[test]
 fn pages_describe_the_merged_service_and_compare_behaviour() {
@@ -843,10 +843,8 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(invoking.contains(
         "Inline values, a file's values and the\nfirst value from -, a pipe or a device are checked before"
     ));
-    assert!(invoking.contains(
-        "Every failure with a code ends with its\nerror frame, carrying the code and any data"
-    ));
-    assert!(invoking.contains("but not ob's message"));
+    assert!(invoking.contains("A failure ends with an error frame even\nif no call opened."));
+    assert!(invoking.contains("The message goes to standard error."));
     assert!(invoking.contains("binding listTasks.httpApi"));
     let set = page_text(&["context", "set"]);
     assert!(!set.contains("which the hint names"));

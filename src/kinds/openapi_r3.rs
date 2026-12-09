@@ -313,6 +313,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
         let explain = api.clone();
         let project = api.clone();
         let preflight = api.clone();
+        let invocation_check = validation::invocation_rule(api.clone(), check.clone());
         let provider = Provider::new(kind, "built-in", api.clone())
             .with_checker(api.clone())
             .with_puller(api.clone(), 0)
@@ -327,6 +328,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .marked_local_preflight()
             .marked_own_errors()
             .with_binding_check(check.clone())
+            .with_invocation_binding_check(invocation_check)
             .with_binding_notes(validation::notes)
             .with_binding_diagnostic(explanation::binding_diagnostic)
             .with_input_omissions(Rc::new(move |binding, names, control| {

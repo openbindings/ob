@@ -421,8 +421,9 @@ fn refuse_expression() {
     j.file(DOC, doc.to_string());
     j.run(&["validate", DOC, "--kinds"], 1)
         .says(&[r#"query parameter "gone""#, "OA31-054"]);
-    call(&j, "read", &["--input", r#"{"tray":4}"#], 3).says(&[
-        "member-map-unusable",
+    call(&j, "read", &["--input", r#"{"tray":4}"#], 2).says(&[
+        "ERR_BINDING_NOT_FOUND",
+        r#"query parameter "gone""#,
         &format!("ob source pull {DOC} kiln --check"),
     ]);
     let check = j.run(&["source", "pull", DOC, "--check"], 1);
@@ -434,8 +435,8 @@ fn refuse_expression() {
     doc["bindings"]["read.kiln"]["data"]["input"] =
         Value::String(r#"{"query":{"native":tray}}"#.into());
     j.file(DOC, doc.to_string());
-    call(&j, "read", &["--input", r#"{"tray":4}"#], 3)
-        .says(&["expression", "adaptation-unimplemented"]);
+    call(&j, "read", &["--input", r#"{"tray":4}"#], 2)
+        .says(&["ERR_BINDING_NOT_FOUND", "adaptation-unimplemented"]);
     j.finish();
 }
 
