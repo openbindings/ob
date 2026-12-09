@@ -490,7 +490,7 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
         "/bindings/inputExpr/data/input",
         "/bindings/outputExpr/data/output",
         "/bindings/failureExpr/data/failure",
-        "server-profile-unimplemented",
+        "server-url-unusable",
         "request-media-excluded",
         "openbindings.openapi.missing-source-data",
         "/bindings/yamlFirst/data/path",
@@ -499,8 +499,8 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     ] {
         assert!(report.contains(text), "missing {text}: {report}");
     }
-    let notes = notes(&output);
-    let pulls: Vec<_> = notes
+    let validation_notes = notes(&output);
+    let pulls: Vec<_> = validation_notes
         .lines()
         .filter(|line| line.starts_with("hint: ob source pull"))
         .collect();
@@ -514,6 +514,36 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     assert!(
         !report.contains("server-scheme-excluded") && !report.contains("/bindings/ftpOnly"),
         "{report}"
+    );
+    let refused = work.run(
+        &[
+            "invoke",
+            "check.obi.json",
+            "read",
+            "--binding",
+            "server",
+            "--preflight",
+        ],
+        3,
+    );
+    assert!(notes(&refused).contains("server-url-unusable"));
+    assert!(notes(&refused).contains("Supply a base URL of your own in context server.baseUrl."));
+    work.file(
+        "base.json",
+        r#"{"server":{"baseUrl":"https://example.test"}}"#,
+    );
+    work.run(
+        &[
+            "invoke",
+            "check.obi.json",
+            "read",
+            "--binding",
+            "server",
+            "--preflight",
+            "--context",
+            "@base.json",
+        ],
+        0,
     );
 }
 

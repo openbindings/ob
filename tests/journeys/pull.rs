@@ -938,7 +938,10 @@ fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
         ]);
         assert!(!report.err.contains(&format!("ob source add {DOC} catalog")));
         if twin {
-            report.says(&["schema-reference-ambiguous"]);
+            report.says(&[
+                "schema-reference-ambiguous",
+                "current      schemas/orders.Item",
+            ]);
         } else {
             report.says(&["schemas/Item is contested", "only for operations whose keys carry the source\x27s prefix and whose bindings all belong to that source"]);
             assert!(

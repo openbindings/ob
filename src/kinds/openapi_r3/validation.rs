@@ -33,10 +33,11 @@ pub(super) fn invocation_rule<T: 'static>(
         // Use the analysis the invocation will need. The full binding check
         // distinguishes an invalid binding from other preflight refusals.
         let request = BindingRequest::new(document.clone(), binding);
-        if matches!(
-            api.preflight_details(&request, &CancellationToken::new()),
-            Ok(Preflight::Refused(_))
-        ) {
+        if let Ok(Preflight::Refused(refusal)) =
+            api.preflight_details(&request, &CancellationToken::new())
+            // The supplied invocation context can replace unusable servers.
+            && refusal.code() != "server-url-unusable"
+        {
             check(document, binding)
         } else {
             BindingCheck::Met
@@ -241,6 +242,7 @@ impl Checks {
             | "security-scheme-excluded"
             | "security-unimplemented"
             | "server-profile-unimplemented"
+            | "server-url-unusable"
             | "trace-unsendable"
             | "unqualified-method" => warning("/path"),
             _ => BindingCheck::Met,

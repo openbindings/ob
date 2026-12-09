@@ -218,6 +218,12 @@ and is not kept.
 
 ### Changed
 
+- Pull and invoke use the round 10 OpenAPI adapter and client. Pull reports
+  proved server and form schema defects as exclusions, offers multipart bodies
+  that can omit an optional range-only part, and matches more existing schemas
+  and rename candidates. An authored binding can use a caller's base URL
+  when the declared servers are unusable.
+
 - An OpenAPI response cut short after its status arrives reports `response-body-incomplete` in `diagnostic.clientCause.reason`. The hint explains what repeating the original method means. An invalid gzip body gives the same method advice and asks the service to correct a repeated failure.
 
 - When the service sends an undeclared media type, invoke gives `openbindings.openapi.response-media-undeclared`. It explains how to re-add a corrected description and apply the binding proposal if needed.

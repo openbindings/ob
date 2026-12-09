@@ -48,11 +48,10 @@ When the operation offers several servers, set server.url to the URL of
 the chosen server as written in the description. With one server, ob uses
 its variable defaults and asks nothing. Use server.variables to change
 them. ob show DOC sources/SRC prints the source with its embedded description.
-To see its top-level servers, use:
+To see the top-level servers (paths and operations can declare their own):
   ob show DOC sources/SRC -F json | jq .data.document.servers
-A path or operation can declare its own servers.
-Set server.baseUrl alone to an absolute http or https URL without userinfo,
-query or fragment. It replaces the whole server URL, including its path.
+Set server.baseUrl alone to replace the whole server URL, even an unusable
+one. Give an absolute http or https URL without userinfo, query or fragment.
 
 Use ob context set --operation to store a server or security choice for one
 operation. Store credentials in the source object. See 'ob help invoking'.
@@ -74,8 +73,9 @@ Pull maps a declared request body to the input member payload. For example,
 
 To use a required object payload's own members as the operation's input,
 write "body": "*" in the binding's input map. Pull keeps this authored map.
-For a range-only multipart part, author its concrete partMedia in a binding.
-Pull --check proposes input and output where the description supplies them.
+Supply a concrete partMedia in the binding to send a range-only part.
+Pull can offer a binding if the part is optional and another part is sendable.
+Pull --check proposes input and output from the description.
 
 The built-in kinds use the loopback, proxy and TLS rules in
 'ob help documents'. A redirect that resends a body to another origin

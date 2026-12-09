@@ -250,6 +250,7 @@ pub(super) fn render(
                 let repairs = prefixed_binding_hints(
                     doc,
                     &row.key,
+                    latest(p),
                     &explained.ambiguous_schemas,
                     &steps.contested,
                     &mut prefix_reach,
@@ -684,6 +685,7 @@ pub(super) fn stored_prefix<'a>(doc: &'a Document, key: &str) -> Option<&'a str>
 fn prefixed_binding_hints(
     doc: &Document,
     source: &str,
+    report: &PullReport,
     schemas: &[String],
     contested: &Contested,
     reach: &mut Option<Reach>,
@@ -693,10 +695,27 @@ fn prefixed_binding_hints(
     let Some(prefix) = stored_prefix(doc, source) else {
         return vec![];
     };
-    let ambiguous: BTreeSet<_> = schemas.iter().map(String::as_str).collect();
+    let mut corresponding: BTreeSet<_> = schemas.iter().cloned().collect();
+    if !schemas.is_empty() {
+        // A matching schema can be current even while its other name is ambiguous.
+        corresponding.extend(
+            report
+                .existing()
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry.status() == ExistingStatus::Current)
+                .filter_map(|entry| {
+                    let openbindings_source_pull::ExistingTarget::Schema(key) = entry.target()
+                    else {
+                        return None;
+                    };
+                    key.as_str().map(str::to_owned)
+                }),
+        );
+    }
     let old: Vec<_> = schemas
         .iter()
-        .filter(|key| ambiguous.contains(format!("{prefix}{key}").as_str()))
+        .filter(|key| corresponding.contains(&format!("{prefix}{key}")))
         .map(|key| label("schemas", key))
         .collect();
     let mut ops: BTreeSet<_> = contested
