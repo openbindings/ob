@@ -40,6 +40,7 @@ pub(crate) struct SourceCommands<'a> {
     key: &'a str,
     attempt: Option<&'a ArgMatches>,
     prior: &'a [Warning],
+    file_options: Option<&'a dyn Fn() -> &'static str>,
     keep_context: Option<&'a openbindings_context::Context>,
 }
 impl<'a> SourceCommands<'a> {
@@ -49,8 +50,16 @@ impl<'a> SourceCommands<'a> {
             key,
             attempt: None,
             prior: &[],
+            file_options: None,
             keep_context: None,
         }
+    }
+    fn add_command(&self, options: &str, file_options: &str) -> String {
+        format!(
+            "ob source add {} {}{options}{file_options}",
+            hint_document(self.document),
+            text::shell(self.key)
+        )
     }
 }
 impl SourceHints for SourceCommands<'_> {
@@ -61,14 +70,21 @@ impl SourceHints for SourceCommands<'_> {
         check_source_hint(self.document, self.key)
     }
     fn add(&self, options: &str) -> String {
-        format!(
-            "ob source add {} {}{options}",
-            hint_document(self.document),
-            text::shell(self.key)
-        )
+        // Pull uses the original add command to look up an ingestion warning.
+        // With no prior warning there is no file hint to reconstruct.
+        let file_options = self
+            .file_options
+            .filter(|_| !self.prior.is_empty())
+            .map_or("", |options| options());
+        self.add_command(options, file_options)
     }
     fn readd(&self, options: &str) -> String {
-        readd_command(&self.add(""), options, self.keep_context.is_some())
+        let file_options = self.file_options.map_or("", |options| options());
+        readd_command(
+            &self.add_command(options, file_options),
+            "",
+            self.keep_context.is_some(),
+        )
     }
     fn readd_note(&self) -> &'static str {
         readd_note(self.keep_context.is_some())
@@ -452,20 +468,27 @@ fn dispatch(
     if obi::is_url(arg) {
         return Err(Error::usage("the document to change must be a path or -").hint(syntax(id)));
     }
-    let loaded = document::read(arg).map_err(|problem| {
+    let loaded = document::read(arg).map_err(|mut problem| {
         if id == SourceAdd
             && problem.unread == Some((obi::Unread::NotFound, None))
-            && std::path::Path::new(arg)
-                .parent()
-                .is_some_and(|parent| parent.as_os_str().is_empty() || parent.is_dir())
+            && let Some(parent) = std::path::Path::new(arg).parent()
         {
-            problem.hint(format!(
-                "ob init {} starts one; then run this command again",
-                hint_document(arg)
-            ))
-        } else {
-            problem
+            if parent.as_os_str().is_empty() || parent.is_dir() {
+                return problem.hint(format!(
+                    "ob init {} starts one; then run this command again",
+                    hint_document(arg)
+                ));
+            }
+            if matches!(parent.try_exists(), Ok(false)) {
+                problem.message = format!(
+                    "directory {} does not exist",
+                    text::visible(&parent.to_string_lossy())
+                );
+                return problem
+                    .hint("create the directory before initializing the document".into());
+            }
         }
+        problem
     })?;
     if id == SourcePull
         && let Some(refusal) = unpulled(&loaded, arg)

@@ -144,7 +144,7 @@ pub(super) fn render(
     }
     let mut contests = contests(rows);
     let mut steps = Steps {
-        contested: Contested::find(rows, &contests, doc),
+        contested: Contested::find(rows, &contests, doc, mode),
         refresh: prior.is_none(),
         ..Steps::default()
     };
@@ -390,11 +390,7 @@ pub(super) fn render(
             }
             if key_collision {
                 let command = hints.pull(" --prefix '<prefix>'");
-                let scope = match remaining_operations(p, mode, doc) {
-                    Some(1) => " (1 operation and the schemas it needs)".into(),
-                    Some(n) => format!(" ({n} operations and the schemas they need)"),
-                    None => String::new(),
-                };
+                let scope = remaining_operations(p, mode, doc);
                 notes.hint(format!(
                     "a pull with --prefix writes every remaining addition of source {key} under prefixed keys{scope}:\n    {command}\n  with --dry-run it lists the prefixed keys. With --add '<binding>' it takes only the additions you name"
                 ));
@@ -485,8 +481,8 @@ pub(super) fn retarget_hints(row: &Row, key: &str, commands: &SourceCommands) ->
     hints
 }
 
-/// Each candidate names an added binding. Its addition supplies the published
-/// operation key, which need not be the key of the unmatched operation.
+/// An added binding supplies its published operation key. An omitted
+/// operation is identified by its item label in the same report.
 pub(super) fn rename_hints(
     doc: &Document,
     row: &Row,
@@ -496,6 +492,7 @@ pub(super) fn rename_hints(
     only: Option<&str>,
 ) -> Vec<String> {
     let mut alternatives = BTreeMap::<String, BTreeSet<(String, String)>>::new();
+    let mut omitted = BTreeMap::<String, BTreeSet<String>>::new();
     let mut pull = format!(
         "ob source pull {} {}",
         hint_document(one(m, "obi")),
@@ -519,6 +516,17 @@ pub(super) fn rename_hints(
     let first = (&p.report, p.after.as_ref().map(|_| &p.additions.chosen));
     let reports = std::iter::once(first).chain(p.after.iter().map(|a| (&a.report, None)));
     for (report, selected) in reports {
+        let omissions = std::cell::LazyCell::new(|| {
+            report
+                .omitted()
+                .into_iter()
+                .flatten()
+                .filter_map(|loss| {
+                    let item = word(loss.item()?);
+                    Some((item, loss))
+                })
+                .collect::<BTreeMap<_, _>>()
+        });
         for e in report
             .existing()
             .into_iter()
@@ -547,10 +555,29 @@ pub(super) fn rename_hints(
                         .entry(word(key))
                         .or_default()
                         .insert((new.clone(), binding.to_owned()));
+                } else if let Some(loss) = omissions.get(label) {
+                    let existing = loss
+                        .existing()
+                        .map(|entry| format!(" at {}", word(entry)))
+                        .unwrap_or_default();
+                    let reason = format!(
+                        "{label} was omitted{existing}: {} ({})",
+                        word(loss.message()),
+                        word(loss.reason_code())
+                    );
+                    omitted
+                        .entry(word(key))
+                        .or_default()
+                        .insert(text::visible(&reason).into_owned());
                 }
             }
         }
     }
+    let blocked = omitted.into_iter().map(|(key, reasons)| {
+        let reasons: Vec<_> = reasons.into_iter().collect();
+        let shown = crate::output::capped(&reasons, |n| format!("and {n} more"));
+        format!("for bindings/{}, the source reports a possible rename. Resolve the omission before adding its binding:\n    {}", text::visible(&key), shown.join("\n    "))
+    });
     alternatives
         .into_iter()
         .filter_map(|(key, candidates)| {
@@ -568,6 +595,7 @@ pub(super) fn rename_hints(
                 &candidates,
             ))
         })
+        .chain(blocked)
         .collect()
 }
 
@@ -1055,10 +1083,12 @@ pub(super) fn completeness(report: &PullReport, through: &str, sentence: Option<
 }
 /// A prefixed pull still offers targets whose bindings were left out. A
 /// preview leaves every target available, including any its plan selected.
-fn remaining_operations(p: &Pulled, mode: Mode, doc: &Document) -> Option<usize> {
+fn remaining_operations(p: &Pulled, mode: Mode, doc: &Document) -> String {
     let report = if mode.written() { latest(p) } else { &p.report };
     let bindings = doc.value().get("bindings");
     let mut operations = BTreeSet::new();
+    let mut offers = 0;
+    let mut exact = report.exhaustive();
     for entry in report.added() {
         if mode.written()
             && bindings
@@ -1069,21 +1099,34 @@ fn remaining_operations(p: &Pulled, mode: Mode, doc: &Document) -> Option<usize>
         }
         // A reused operation may have been found by an alias. Its stored
         // key does not tell us the key the source would give the new target.
-        if entry.reused() {
-            return None;
-        }
+        offers += 1;
+        exact &= !entry.reused();
         operations.insert(word(entry.operation()));
     }
+    let mut conflicts = BTreeSet::new();
     for loss in report.omitted().into_iter().flatten() {
-        // Only named operation conflicts tell us exactly what a fresh
-        // prefix releases. Other omissions can depend on the chosen keys.
-        if loss.status() != OmittedStatus::Conflict {
-            return None;
+        let op = loss
+            .item()
+            .and_then(|item| item.as_str()?.strip_prefix("operations/"));
+        if let Some(op) = op.filter(|_| loss.status() == OmittedStatus::Conflict) {
+            conflicts.insert(op.to_owned());
+        } else {
+            exact = false;
         }
-        let item = word(loss.item()?);
-        operations.insert(item.strip_prefix("operations/")?.to_owned());
     }
-    report.exhaustive().then_some(operations.len())
+    if exact {
+        operations.extend(conflicts);
+        match operations.len() {
+            1 => " (1 operation and the schemas it needs)".into(),
+            n => format!(" ({n} operations and the schemas they need)"),
+        }
+    } else {
+        format!(
+            " (this report has {} and {})",
+            crate::documents::count(offers, "remaining binding addition"),
+            crate::documents::count(conflicts.len(), "named operation conflict")
+        )
+    }
 }
 
 /// The additions of the pull and of a pull run again after applying.
@@ -1256,7 +1299,9 @@ fn entries(
                 addition_label(&a),
             ));
         }
-        added_notices(&mut rows, &a);
+        if !selective_add {
+            added_notices(&mut rows, &a);
+        }
     }
     if more > 0 {
         rows.push(("", format!("and {more} more; -F json lists them all")));
@@ -1873,10 +1918,16 @@ struct Contested {
     /// the sources that contest it: under names of their own it can hold the
     /// schema of only one.
     split: BTreeMap<String, BTreeSet<String>>,
+    offered: BTreeSet<String>,
     has_prefix: bool,
 }
 impl Contested {
-    fn find(rows: &[Row], contests: &BTreeMap<String, Contest>, doc: &Document) -> Self {
+    fn find(
+        rows: &[Row],
+        contests: &BTreeMap<String, Contest>,
+        doc: &Document,
+        mode: Mode,
+    ) -> Self {
         let mut found = Self::default();
         let pulls = || {
             rows.iter()
@@ -1890,21 +1941,40 @@ impl Contested {
         if contested.is_empty() {
             return found;
         }
-        // Each operation, with the sources that bind it in the document or,
-        // for a check, in what a pull would add.
+        // A preview includes proposed bindings in its plan. Distinguish
+        // those additions from the bindings already stored.
+        let mut offered = BTreeMap::<_, Vec<_>>::new();
+        let mut planned = BTreeSet::new();
+        if !mode.written() {
+            for (row, pull) in pulls() {
+                for entry in pull.report.added().filter(|entry| entry.reused()) {
+                    let binding = word(entry.binding());
+                    if mode == Mode::Dry
+                        && pull
+                            .additions
+                            .chosen
+                            .contains(&format!("bindings/{binding}"))
+                    {
+                        planned.insert(binding.clone());
+                    }
+                    offered
+                        .entry(word(entry.operation()))
+                        .or_default()
+                        .push((row.key.as_str(), binding));
+                }
+            }
+        }
         let mut bound: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-        for (_, binding) in super::entries(doc.value().view(), "bindings") {
+        for (key, binding) in super::entries(doc.value().view(), "bindings") {
+            if planned.contains(key) {
+                continue;
+            }
             let field = |name: &str| binding.get(name).and_then(JsonRef::as_str);
             if let (Some(operation), Some(source)) = (field("operation"), field("source")) {
                 bound
                     .entry(operation.to_owned())
                     .or_default()
                     .insert(source);
-            }
-        }
-        for (row, p) in pulls() {
-            for operation in proposal::binds(p) {
-                bound.entry(operation).or_default().insert(&row.key);
             }
         }
         // A named split can settle a two-source contest. With more sources
@@ -1923,6 +1993,13 @@ impl Contested {
             }
             found.sources.extend(sources.iter().cloned());
             for operation in item.affected.iter().map(|a| &a.operation) {
+                for (source, binding) in offered.get(operation).into_iter().flatten() {
+                    if sources.contains(*source) {
+                        found.offered.insert(format!(
+                            "bindings/{binding} would reuse operations/{operation}"
+                        ));
+                    }
+                }
                 let through = bound.get(operation).into_iter().flatten();
                 let contesting = through.filter(|source| sources.contains(**source));
                 if contesting.clone().count() > 1 {
@@ -1961,6 +2038,15 @@ impl Contested {
                     ". Use --prefix when first pulling a source to keep its names separate",
                 );
             }
+        }
+        if self.has_prefix {
+            split.push_str(". A prefixed schema split is offered only for operations whose keys carry the source's prefix and whose bindings all belong to that source");
+        }
+        if !self.offered.is_empty() {
+            split.push_str(&format!(
+                ". Offered additions: {}",
+                few(&self.offered.iter().cloned().collect::<Vec<_>>())
+            ));
         }
         Some(format!(
             "to settle {}, give each source's schema a name of its own in your editor{split}",

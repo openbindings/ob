@@ -32,17 +32,36 @@ struct Row<'a> {
     /// registration ID, as ob validate --kinds names it.
     provider: Option<&'a Provider>,
     data: Option<JsonValue>,
+    file_options: std::cell::OnceCell<&'static str>,
     pulled: Option<Pulled>,
     prefix_changed: bool,
     records: kept::Records,
     skipped: Option<(&'static str, Error)>,
 }
 impl Row<'_> {
-    fn explain(&self, finding: SourceFinding<'_>, hints: &dyn SourceHints) -> FindingExplanation {
-        self.provider
-            .as_ref()
-            .map(|p| p.explain_finding(finding, self.data.as_ref().map(JsonValue::view), hints))
-            .unwrap_or_default()
+    fn explain(
+        &self,
+        finding: SourceFinding<'_>,
+        hints: &SourceCommands<'_>,
+    ) -> FindingExplanation {
+        let Some(provider) = self.provider else {
+            return FindingExplanation::default();
+        };
+        let data = self.data.as_ref().map(JsonValue::view);
+        let file_options = || {
+            *self
+                .file_options
+                .get_or_init(|| provider.file_refresh_options(data))
+        };
+        let commands = SourceCommands {
+            file_options: matches!(
+                finding,
+                SourceFinding::ReAdd { .. } | SourceFinding::Pull { .. }
+            )
+            .then_some(&file_options),
+            ..*hints
+        };
+        provider.explain_finding(finding, data, &commands)
     }
 }
 
@@ -414,6 +433,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             key: key.into(),
             kind: kind.into(),
             provider: registry.get(kind).filter(|p| p.puller().is_some()),
+            file_options: Default::default(),
             data: source.get("data").map(|v| v.to_owned()),
             pulled: None,
             skipped: None,
@@ -483,10 +503,8 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         if pull.proposals.is_empty() && !conflicts {
             continue;
         }
-        let binds = proposal::binds(pull).collect::<BTreeSet<_>>();
         let mut operations = binding_operations(&plan.doc, &row.key)
             .map(|(_, op)| op)
-            .chain(binds.iter().map(String::as_str))
             .peekable();
         if pull.proposals.is_empty() && operations.peek().is_none() {
             let omitted = pull.report.omitted().map_or(0, |items| items.len());
@@ -511,7 +529,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         }
         let pulled = pull.additions.read_into(&plan.doc);
         for p in &mut pull.proposals {
-            p.find_affected(&plan.doc, graph, &row.key, &binds, &mut remaining)?;
+            p.find_affected(&plan.doc, graph, &row.key, &mut remaining)?;
             p.judge(&plan.doc, &pulled);
         }
         if row.provider.is_some_and(|p| p.origin() == "built-in")
@@ -537,7 +555,9 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             )?;
         }
     }
-    proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
+    if let Some(graph) = reach.as_ref() {
+        proposal::contests(&mut rows, &plan.doc, check.then_some(graph), &mut remaining)?;
+    }
     apply(&mut rows, &mut plan, &original, m, result)?;
     repull(&mut rows, &mut plan, command, &mut remaining)?;
     for row in &mut rows {
@@ -934,6 +954,7 @@ fn kind_check_only_visits_noncurrent_or_kept_bindings() {
         provider: Some(&provider),
         records: kept::Records::read(doc.value().at("/sources/s").unwrap(), "s", &doc).unwrap(),
         data: None,
+        file_options: Default::default(),
         pulled: None,
         prefix_changed: false,
         skipped: None,

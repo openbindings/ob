@@ -808,7 +808,7 @@ fn a_contested_schema_names_the_source_that_can_apply_it() {
 }
 
 #[test]
-fn a_check_counts_a_binding_the_pull_would_add() {
+fn a_check_counts_a_reused_operation_only_after_its_binding_is_stored() {
     let j = Journey::new("check a stale schema reached by a reused operation", 0);
     let mut spec = api(
         "3.1.0",
@@ -829,16 +829,37 @@ fn a_check_counts_a_binding_the_pull_would_add() {
     j.file(DOC, doc.to_string());
 
     let check = ["source", "pull", DOC, "nws", "--check"];
-    let row = &j.run(&[&check[..], &["-Fjson"]].concat(), 1).json()["sources"][0];
+    let row = &j.run(&[&check[..], &["-Fjson"]].concat(), 0).json()["sources"][0];
     assert_eq!(row["report"]["added"][0]["reused"], true);
     assert_eq!(row["affected"][0]["operation"], "nws_getZone");
-    assert!(row["affected"][0].get("bound").is_none());
+    assert_eq!(row["affected"][0]["bound"], false);
+    assert_eq!(row["outsideBindings"], json!(["/report/existing/0"]));
     assert_eq!(j.obi(), doc);
     j.run(&["source", "pull", DOC, "nws"], 0).says(&[
         "added",
         "bindings/nws_getZone.nws (reused operations/nws_getZone)",
     ]);
     j.run(&check, 1).says(&["found 1 stale entry"]);
+    j.finish();
+}
+
+#[test]
+fn a_prefix_hint_counts_offers_even_when_one_reuses_an_operation() {
+    let j = Journey::new("count an offered binding and a key conflict", 0);
+    let spec = api(
+        "3.1.0",
+        "https://example.test",
+        json!({
+            "/read":{"get":empty("read")}, "/write":{"post":output("write",JSON,json!({"type":"string"}))}
+        }),
+    );
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["bindings"] = json!({});
+    doc["operations"]["write"]["output"] = json!({"type":"boolean"});
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
+        .says(&["1 remaining binding addition and 1 named operation conflict"]);
     j.finish();
 }
 
@@ -918,7 +939,7 @@ fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
         if twin {
             report.says(&["schema-reference-ambiguous"]);
         } else {
-            report.says(&["schemas/Item is contested"]);
+            report.says(&["schemas/Item is contested", "only for operations whose keys carry the source\x27s prefix and whose bindings all belong to that source"]);
             assert!(
                 !report
                     .err
@@ -1382,7 +1403,7 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
         "the binding is unmatched",
         "edit the path and method",
         "redocly bundle",
-        &format!("ob source add {DOC} kiln --from '<file>' --replace --pull"),
+        &format!("ob source add {DOC} kiln --from '<file>' --replace --pull --location '<url>'"),
         "or remove the binding in your editor",
     ]);
     assert!(!refused.err.contains("--prune"));
@@ -1652,11 +1673,21 @@ fn shared_choice_after_pull_gives_one_operation_example() {
             format!("ob context set {DOC} kiln --operation {op} -")
         );
     }
+    spec["servers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"url":"https://fallback.example"}));
     spec["paths"]["/b"]["get"]["servers"] =
-        json!([{"url":"https://first.example"},{"url":"https://third.example"}]);
+        json!([{"url":"https://first.example"},{"url":"https://fallback.example"}]);
+    spec["paths"]["/d"] = json!({"get":empty("delta")});
+    spec["paths"]["/d"]["get"]["servers"] =
+        json!([{"url":"https://other.example"},{"url":"https://fallback.example"}]);
+    spec["paths"]["/c"] = json!({"get":empty("gamma")});
+    spec["paths"]["/c"]["get"]["security"] = json!([{"token":[]}]);
+    spec["components"] = json!({"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}});
     j.file("service.json", spec.to_string());
     j.run(&["init", "different.obi"], 0);
-    let different = j.run(
+    j.run(
         &[
             "source",
             "add",
@@ -1664,16 +1695,126 @@ fn shared_choice_after_pull_gives_one_operation_example() {
             "kiln",
             "--from",
             "service.json",
-            "--pull",
         ],
         0,
     );
+    j.input(
+        &["context", "set", "different.obi", "kiln", "-"],
+        Some(r#"{"note":"private value"}"#),
+        0,
+    );
+    let different = j.run(&["source", "pull", "different.obi", "kiln", "-Fjson"], 0);
+    assert_eq!(
+        different.json()["contextChanges"].as_array().unwrap().len(),
+        4
+    );
+    assert!(!different.err.contains("private value"));
     different.says(&[
-        "Supply it with these commands:",
-        "--operation alpha -",
-        "--operation beta -",
+        r#"Supply a shared choice with ob context set different.obi kiln -, for example {"server":{"url":"https://first.example"}}."#,
+        "This command replaces the stored object, which holds note (include the members you want to keep).",
+        "2 bindings still need context:",
+        "delta.kiln",
+        "gamma.kiln",
     ]);
-    assert!(!different.err.contains("or per operation"));
+    different.says(&[
+        "delta.kiln: ob context set different.obi kiln --operation delta -",
+        "gamma.kiln: ob context set different.obi kiln -",
+    ]);
+    assert!(!different.err.contains("--operation alpha"));
+    assert!(!different.err.contains("--operation beta"));
+    j.finish();
+}
+
+#[test]
+fn a_shared_choice_must_preserve_working_bindings_of_the_source() {
+    let mut spec = api(
+        "3.1.0",
+        "https://a.example",
+        json!({
+            "/one":{"get":empty("one")}, "/two":{"get":empty("two")},
+            "/three":{"get":empty("three")}, "/four":{"get":empty("four")}
+        }),
+    );
+    spec["servers"] = json!([{"url":"https://a.example"},{"url":"https://b.example"}]);
+    spec["paths"]["/three"]["get"]["servers"] = json!([{"url":"https://c.example"}]);
+    spec["paths"]["/four"]["get"]["servers"] =
+        json!([{"url":"https://d.example"},{"url":"https://e.example"}]);
+
+    for existing in [false, true] {
+        let j = Journey::new("keep a working binding when supplying a choice", 0);
+        j.file("service.json", spec.to_string());
+        j.run(&["source", "add", DOC, "api", "--from", "service.json"], 0);
+        let pull = ["source", "pull", DOC, "api"];
+        if existing {
+            j.run(&[&pull[..], &["--add", "three.api"]].concat(), 0);
+            call(&j, "three", &["--preflight"], 0);
+            // The two selected additions have identical challenges. Even the
+            // short command for that case must respect the stored binding.
+            let subset = j.run(
+                &[
+                    &pull[..],
+                    &["--dry-run", "--add", "one.api", "--add", "two.api"],
+                ]
+                .concat(),
+                0,
+            );
+            assert!(
+                !subset
+                    .err
+                    .contains(&format!("ob context set {DOC} api -\n")),
+                "{}",
+                subset.err
+            );
+            for op in ["one", "two"] {
+                subset.says(&[&format!("ob context set {DOC} api --operation {op} -")]);
+            }
+        }
+        for flags in [&["--dry-run"][..], &[]] {
+            let report = j.run(&[&pull[..], flags].concat(), 0);
+            assert!(
+                !report.err.contains(&format!("ob context set {DOC} api -,")),
+                "{}",
+                report.err
+            );
+            for op in ["one", "two", "four"] {
+                report.says(&[&format!("ob context set {DOC} api --operation {op} -")]);
+            }
+        }
+        for (op, url) in [("one", "a"), ("two", "b"), ("four", "d")] {
+            j.input(
+                &["context", "set", DOC, "api", "--operation", op, "-"],
+                Some(&json!({"server":{"url":format!("https://{url}.example")}}).to_string()),
+                0,
+            );
+            call(&j, op, &["--preflight"], 0);
+            call(&j, "three", &["--preflight"], 0);
+        }
+        j.finish();
+    }
+}
+
+#[test]
+fn remaining_choice_commands_stop_at_ten_bindings() {
+    let j = Journey::new("find each outstanding choice after a shared choice", 0);
+    let mut spec = api("3.1.0", "https://a.example", json!({}));
+    spec["servers"] = json!([{"url":"https://a.example"},{"url":"https://b.example"}]);
+    for i in 0..25 {
+        let op = format!("read{i:02}");
+        let mut get = empty(&op);
+        if i >= 13 {
+            get["servers"] = json!([{"url":"https://c.example"},{"url":"https://d.example"}]);
+        }
+        spec["paths"][format!("/{op}")] = json!({"get":get});
+    }
+    let report = add(&j, &spec);
+    report.says(&["12 bindings still need context", "and 2 more", "-F json"]);
+    for i in 13..23 {
+        let op = format!("read{i:02}");
+        report.says(&[&format!(
+            "{op}.kiln: ob context set {DOC} kiln --operation {op} -"
+        )]);
+    }
+    assert_eq!(report.err.matches("--operation").count(), 10);
     j.finish();
 }
 
@@ -1785,7 +1926,7 @@ fn the_first_pull_reports_deprecation_beneath_the_added_binding() {
     let spec = api(
         "3.1.0",
         "https://example.test",
-        json!({"/retire":{"put":op}}),
+        json!({"/retire":{"put":op}, "/wait":{"get":{"operationId":"wait","deprecated":true,"responses":{"204":{"description":"done"}}}}}),
     );
     j.file("service.json", spec.to_string());
     j.run(&["source", "add", DOC, "kiln", "--from", "service.json"], 0);
@@ -1800,19 +1941,33 @@ fn the_first_pull_reports_deprecation_beneath_the_added_binding() {
             "message":"The source marks PUT /retire deprecated."
         }])
     );
+    let before = j.obi();
     for (flags, label) in [
         (vec!["--dry-run", "--add", "retire.kiln"], "would add"),
+        (vec!["--add", "retire.kiln"], "added"),
         (vec![], "added"),
     ] {
+        j.file(DOC, before.to_string());
         let report = j.run(&[&source[..], &flags].concat(), 0);
+        assert_eq!(
+            report.err.contains("GET /wait deprecated"),
+            flags.is_empty(),
+            "{}",
+            report.err
+        );
         let mut lines = report
             .err
             .lines()
             .skip_while(|line| !line.contains("operations/retire, bindings/retire.kiln"));
         assert!(lines.next().unwrap().trim_start().starts_with(label));
         assert_eq!(
-            lines.next().unwrap().trim_start(),
-            "notice      bindings/retire.kiln: The source marks PUT /retire deprecated. (openbindings.openapi.deprecated-operation)"
+            lines
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            "notice bindings/retire.kiln: The source marks PUT /retire deprecated. (openbindings.openapi.deprecated-operation)"
         );
     }
     j.finish();

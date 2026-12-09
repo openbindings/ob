@@ -1,5 +1,6 @@
 //! Advisory preflight for the bindings of a refreshed source.
 use super::*;
+mod shared;
 use crate::service::store::{Found, Store};
 use crate::service::{ContextNeed, refresh_preflight};
 use openbindings::ConformantDocument;
@@ -174,8 +175,9 @@ pub(super) fn report(
             hint_document(path),
             text::shell(source)
         );
+        let mut needs = Vec::new();
         let mut new_needs = 0;
-        let mut lost = 0;
+        let mut lost = Vec::new();
         let mut commands = Supply::default();
         let mut new_commands = Supply::default();
         let mut changed = BTreeMap::<String, Vec<(&str, &str)>>::new();
@@ -205,6 +207,7 @@ pub(super) fn report(
                         schema,
                     }),
                 ) if added || prior.is_some() => {
+                    needs.push((binding, op, schema.clone()));
                     let command = if operation_choice {
                         format!("{command} --operation {} -", text::shell(op))
                     } else {
@@ -212,7 +215,7 @@ pub(super) fn report(
                     };
                     if added {
                         new_needs += 1;
-                        if !preview(m) {
+                        if !preview(m) || operation_choice {
                             new_commands.add(schema, operation_choice, &command);
                         }
                     } else if let Some(ContextNeed::Required {
@@ -226,10 +229,8 @@ pub(super) fn report(
                             Some(ContextNeed::NoChallenge)
                         )
                     {
-                        lost += 1;
-                        if !preview(m) {
-                            commands.add(schema, operation_choice, &command);
-                        }
+                        lost.push(binding);
+                        commands.add(schema, operation_choice, &command);
                     } else {
                         changed
                             .entry(command.clone())
@@ -258,21 +259,118 @@ pub(super) fn report(
             }
             changes.push(Json::Object(fields));
         }
-        if lost > 0 {
-            let noun = crate::documents::count(lost, "binding");
+        let mut other_bindings = Vec::new();
+        if !needs.is_empty() {
+            let reported: HashSet<_> = needs.iter().map(|(key, _, _)| *key).collect();
+            other_bindings.extend(entries(edited.value().view(), "bindings").filter_map(
+                |(key, binding)| {
+                    if reported.contains(key) || binding.get("source")?.as_str()? != source {
+                        return None;
+                    }
+                    Some((key, binding.get("operation")?.as_str()?))
+                },
+            ));
+        }
+        let shared = pair.as_ref().and_then(|(_, new)| {
+            shared::advice(
+                &needs,
+                &other_bindings,
+                provider?,
+                new.stored.as_ref(),
+                |binding, op, record| {
+                    new.prediction(registry, rt.as_ref()?, binding, source, op, record)
+                },
+                changed.len() > 1,
+            )
+        });
+        if let Some(advice) = shared {
+            if !lost.is_empty() {
+                writeln!(
+                    io.err(),
+                    "{} of source {} {} context after removal of the stored record: {}.",
+                    crate::documents::count(lost.len(), "binding"),
+                    text::visible(source),
+                    if preview(m) {
+                        "would need"
+                    } else if lost.len() == 1 {
+                        "needs"
+                    } else {
+                        "need"
+                    },
+                    binding_names(lost.into_iter())
+                )?;
+            }
+            let noun = if new_needs == needs.len() {
+                "new bindings"
+            } else {
+                "bindings"
+            };
+            let verb = if preview(m) { "would need" } else { "need" };
+            writeln!(
+                io.err(),
+                "{} {noun} of source {} {verb} context according to preflight. Supply a shared choice with {command} -, for example {}.",
+                needs.len(),
+                text::visible(source),
+                text::visible(&advice.example)
+            )?;
+            if let Some(stored) = pair.as_ref().and_then(|(_, new)| new.stored.as_ref()) {
+                writeln!(
+                    io.err(),
+                    "    This command {}.",
+                    context::replacement_note(stored.context.value().value().view())
+                )?;
+            }
+            if !advice.remaining.is_empty() {
+                writeln!(
+                    io.err(),
+                    "    With that choice, {} still {} context:",
+                    crate::documents::count(advice.remaining.len(), "binding"),
+                    if advice.remaining.len() == 1 {
+                        "needs"
+                    } else {
+                        "need"
+                    },
+                )?;
+                let mut remaining = advice.remaining;
+                // Show operation-specific remedies first. Credentials belong
+                // to the source record, alongside the shared choice.
+                remaining.sort_by_key(|(_, _, operation_choice)| !operation_choice);
+                for &(binding, op, operation_choice) in remaining.iter().take(crate::output::SHOWN)
+                {
+                    let step = if operation_choice {
+                        format!("{command} --operation {} -", text::shell(op))
+                    } else {
+                        format!("{command} - (include the shared choice and other members to keep)")
+                    };
+                    writeln!(io.err(), "    {}: {step}", text::visible(binding))?;
+                }
+                if remaining.len() > crate::output::SHOWN {
+                    writeln!(
+                        io.err(),
+                        "    and {} more; -F json lists each binding and its command before that choice",
+                        remaining.len() - crate::output::SHOWN
+                    )?;
+                }
+            }
+            io.append(details);
+            continue;
+        }
+        if !lost.is_empty() {
+            let noun = crate::documents::count(lost.len(), "binding");
             let verb = if preview(m) {
                 "would newly need"
-            } else if lost == 1 {
+            } else if lost.len() == 1 {
                 "newly needs"
             } else {
                 "newly need"
             };
             write!(
                 io.err(),
-                "{noun} of source {} {verb} context according to preflight. ",
-                text::visible(source)
+                "{noun} of source {} {verb} context according to preflight: {}. ",
+                text::visible(source),
+                binding_names(lost.into_iter())
             )?;
-            commands.write(&mut io.err(), &command)?;
+            commands.write(&mut io.err(), &command, other_bindings.is_empty())?;
         }
         for (command, bindings) in changed {
             let n = bindings.len();
@@ -291,19 +389,11 @@ pub(super) fn report(
                     text::visible(binding)
                 )?;
             } else {
-                let mut names: Vec<_> = bindings
-                    .iter()
-                    .take(crate::output::SHOWN)
-                    .map(|(binding, _)| text::visible(binding).into_owned())
-                    .collect();
-                if n > names.len() {
-                    names.push(format!("and {} more", n - names.len()));
-                }
                 writeln!(
                     io.err(),
                     "{n} bindings of source {} {verb} context according to preflight: {}. Supply it with {command}",
                     text::visible(source),
-                    names.join(", ")
+                    binding_names(bindings.iter().map(|(binding, _)| *binding))
                 )?;
             }
         }
@@ -326,7 +416,7 @@ pub(super) fn report(
                 "{new_needs} new {noun} of source {} {verb} context according to preflight. ",
                 text::visible(source)
             )?;
-            new_commands.write(&mut io.err(), &command)?;
+            new_commands.write(&mut io.err(), &command, other_bindings.is_empty())?;
         }
     }
     if !changes.is_empty() {
@@ -335,9 +425,20 @@ pub(super) fn report(
     Ok(())
 }
 
-/// Ends a counted context line. A run that wrote names the commands that
-/// supply the context, since running it again reports no change; a preview
-/// collects none and points to its own JSON report.
+fn binding_names<'a>(mut keys: impl ExactSizeIterator<Item = &'a str>) -> String {
+    let mut names: Vec<_> = keys
+        .by_ref()
+        .take(crate::output::SHOWN)
+        .map(|key| text::visible(key).into_owned())
+        .collect();
+    if keys.len() != 0 {
+        names.push(format!("and {} more", keys.len()));
+    }
+    names.join(", ")
+}
+
+/// Ends a counted context line with the commands collected for its bindings,
+/// or points to their individual entries in the JSON report.
 #[derive(Default)]
 struct Supply {
     commands: BTreeSet<String>,
@@ -358,8 +459,10 @@ impl Supply {
         self.commands.insert(command.to_owned());
     }
 
-    fn write(self, err: &mut impl Write, source_command: &str) -> Result<()> {
-        if let Some((_, example)) = self.shared {
+    fn write(self, err: &mut impl Write, source_command: &str, all_reported: bool) -> Result<()> {
+        if let Some((_, example)) = self.shared
+            && (example.is_none() || all_reported)
+        {
             writeln!(err, "Supply it with {source_command} -")?;
             if let Some(example) = example {
                 writeln!(err, "    or per operation, such as: {example}")?;

@@ -131,6 +131,7 @@ pub(super) fn ingest(
     from: &str,
     warnings: &Warnings,
     builtins: &Registry,
+    prior: Option<JsonRef<'_>>,
 ) -> Result<Source> {
     if let Some(source) = copied(m, from)? {
         return Ok(source);
@@ -229,8 +230,40 @@ pub(super) fn ingest(
             Ok(Some(Ingested {
                 kind,
                 data,
-                warnings,
+                mut warnings,
             })) => {
+                if local.is_some()
+                    && chosen.is_none()
+                    && let Some(old_url) = prior
+                        .filter(|source| {
+                            source
+                                .get("kind")
+                                .and_then(JsonRef::as_str)
+                                .and_then(|kind| builtins.get(kind))
+                                .and_then(Provider::description_reader)
+                                .is_some_and(|old| std::rc::Rc::ptr_eq(old, &reader))
+                        })
+                        .and_then(|source| source.get("data")?.get("location")?.as_str())
+                        .filter(|url| obi::is_url(url))
+                {
+                    let origin = if from == "-" {
+                        "standard input"
+                    } else {
+                        "a file"
+                    };
+                    let action = if preview(m) { "would drop" } else { "drops" };
+                    warnings.push(
+                        crate::kinds::SourceNote::new(format!(
+                            "replacing source {} from {origin} {action} its recorded location {}",
+                            text::visible(input.key),
+                            text::public_url(old_url)
+                        ))
+                        .hints(vec![format!(
+                            "to retain that location, give --location {}",
+                            text::hint_url(old_url)
+                        )]),
+                    );
+                }
                 return Ok(Source {
                     kind: kind.to_owned(),
                     data: Some(data),
@@ -456,7 +489,7 @@ mod tests {
     fn from_without_a_builtin_reader_refuses_before_reading() {
         let m = add(&["doc", "s", "--from", "missing"]);
         let registry = crate::source_cases::test_registry();
-        let error = ingest(&m, "missing", &Warnings::default(), &registry)
+        let error = ingest(&m, "missing", &Warnings::default(), &registry, None)
             .err()
             .unwrap();
         assert_eq!(
@@ -477,6 +510,7 @@ mod tests {
                 name,
                 &Warnings::default(),
                 &crate::installed_kinds::builtins(),
+                None,
             )
             .err()
             .unwrap();

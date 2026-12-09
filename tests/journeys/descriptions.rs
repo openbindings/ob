@@ -36,6 +36,38 @@ fn an_omitted_operation_ref_gives_the_publishers_bundle_hint_once() {
     spec["paths"] = json!({"/a":{"get":{"$ref":"#/components/example"}},"/b":{"post":{}}});
     j.file("service.json", spec.to_string());
     assert!(!j.run(&args, 0).err.contains(hint));
+    // An external operation reference can be the only relative part.
+    for (reference, needs_location) in [("a.yaml", true), ("https://parts.example/a.yaml", false)] {
+        spec["paths"] = json!({"/a":{"get":{"$ref":reference}}});
+        j.file("service.json", spec.to_string());
+        let local = j.run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "kiln",
+                "--from",
+                "service.json",
+                "--replace",
+                "--pull",
+            ],
+            0,
+        );
+        let hint = local
+            .err
+            .split("a bundled copy of the description")
+            .nth(1)
+            .unwrap();
+        let command = hint
+            .lines()
+            .find(|l| l.contains("--from '<file>'"))
+            .unwrap();
+        assert_eq!(
+            command.contains("--location '<url>'"),
+            needs_location,
+            "{command}"
+        );
+    }
     j.finish();
 }
 
@@ -55,7 +87,11 @@ fn a_missing_document_names_init_only_for_source_add() {
     let nested = "new/absent.obi";
     let args = ["source", "add", nested, "api", "--from", "source.json"];
     let no_parent = j.run(&args, 2);
-    no_parent.says(&["ERR_DOCUMENT_UNREADABLE"]);
+    no_parent.says(&[
+        "directory new does not exist",
+        "ERR_DOCUMENT_UNREADABLE",
+        "create the directory",
+    ]);
     assert!(!no_parent.err.contains("ob init"), "{}", no_parent.err);
     std::fs::create_dir(j.path("new")).unwrap();
     j.run(&args, 2).says(&[&format!(
@@ -495,8 +531,26 @@ fn changing_only_the_location_does_not_move_an_absolute_server() {
             api("3.1.0", server, json!({"/read":{"get":empty("read")}})).to_string(),
         );
         j.run(&located, 0);
+        let preview = j.run(&[&args[..], &["--dry-run"]].concat(), 0);
+        preview.says(&[
+            "would drop its recorded location https://example.org/api/openapi.json",
+            "--location https://example.org/api/openapi.json",
+        ]);
         for command in [&args[..], &located[..]] {
             let report = j.run(command, 0);
+            if command == &args[..] {
+                let check = j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
+                assert_eq!(
+                    check.err.contains("--location '<url>'"),
+                    moves,
+                    "{}",
+                    check.err
+                );
+            }
+            assert_eq!(
+                report.err.contains("drops its recorded location"),
+                command == &args[..]
+            );
             assert_eq!(
                 report.err.contains("server changed from"),
                 moves,
@@ -509,6 +563,47 @@ fn changing_only_the_location_does_not_move_an_absolute_server() {
                     .is_some_and(|a| !a.is_empty()),
                 moves
             );
+        }
+    }
+    j.finish();
+}
+
+#[test]
+fn replacing_from_standard_input_reports_a_dropped_location() {
+    let j = Journey::new("retain the location when replacing from standard input", 0);
+    let spec = api(
+        "3.1.0",
+        "https://service.example",
+        json!({"/read":{"get":empty("read")}}),
+    )
+    .to_string();
+    let url = "https://service.example/openapi.json";
+    let replace = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "-",
+        "--replace",
+        "-Fjson",
+    ];
+    j.input(
+        &[&replace[..], &["--location", url]].concat(),
+        Some(&spec),
+        0,
+    );
+    let before = j.obi();
+    for (flags, action) in [(&["--dry-run"][..], "would drop"), (&[][..], "drops")] {
+        let report = j.input(&[&replace[..], flags].concat(), Some(&spec), 0);
+        report.says(&[
+            &format!("from standard input {action} its recorded location {url}"),
+            &format!("to retain that location, give --location {url}"),
+        ]);
+        if flags.is_empty() {
+            assert!(j.obi()["sources"]["kiln"]["data"].get("location").is_none());
+        } else {
+            assert_eq!(j.obi(), before);
         }
     }
     j.finish();
@@ -542,7 +637,9 @@ fn replacement_compares_path_and_operation_servers() {
     let preview = j.run(&[&args[..], &["--dry-run"]].concat(), 0).json();
     assert_eq!(
         preview["replacementNotes"],
-        json!(["server would change from https://path.example to https://new-path.example"])
+        json!([
+            "server would change from https://path.example to https://new-path.example for 1 operation (POST /stock)"
+        ])
     );
     j.run(&args, 0);
 
@@ -551,7 +648,22 @@ fn replacement_compares_path_and_operation_servers() {
     let written = j.run(&args, 0).json();
     assert_eq!(
         written["replacementNotes"],
-        json!(["server changed from https://operation.example to https://new-operation.example"])
+        json!([
+            "server changed from https://operation.example to https://new-operation.example for 1 operation (GET /stock)"
+        ])
+    );
+    spec["paths"]["/stock"]
+        .as_object_mut()
+        .unwrap()
+        .remove("servers");
+    spec["paths"]["/stock"]["get"]
+        .as_object_mut()
+        .unwrap()
+        .remove("servers");
+    j.file("service.json", spec.to_string());
+    assert_eq!(
+        j.run(&args, 0).json()["replacementNotes"],
+        json!(["servers changed for 2 operations"])
     );
     j.finish();
 }
@@ -596,6 +708,11 @@ fn truncated_json_keeps_its_position_and_file_repair_hint() {
             "the JSON text ends before its value is complete",
         ),
         (r#"{"paths":]}"#, "the text is not valid JSON"),
+        (r#"{"é":"\q"}"#, r"column 7, invalid JSON escape \q"),
+        (
+            r#"{"paths":"\u12x4"}"#,
+            r"column 11, invalid JSON escape \u12x4",
+        ),
     ] {
         j.file("service.json", input);
         j.run(&["source", "add", DOC, "kiln", "--from", "service.json"], 2)
@@ -605,6 +722,61 @@ fn truncated_json_keeps_its_position_and_file_repair_hint() {
                 "correct the description file and add it again",
             ]);
     }
+    j.finish();
+}
+
+#[test]
+fn a_malformed_escape_ends_at_the_string_and_escapes_controls_once() {
+    let j = Journey::new("identify the malformed escape in a string", 0);
+    for (input, spelling) in [
+        (r#"{"a":"\uZZ"}"#, r"\uZZ"),
+        ("{\"a\":\"\\\u{1}\"}", r"\u0001"),
+        (r#"{"a":"\💧é"}"#, r"\💧"),
+    ] {
+        let report = j.input(
+            &["source", "add", DOC, "kiln", "--from", "-"],
+            Some(input),
+            2,
+        );
+        let error = report
+            .err
+            .lines()
+            .find(|line| line.contains("cannot read"))
+            .unwrap();
+        assert!(
+            error.ends_with(&format!("line 1, column 7, invalid JSON escape {spelling}")),
+            "{error}"
+        );
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "uses loopback to read a malformed description"]
+fn an_invalid_escape_keeps_its_position_over_stdin_and_url() {
+    let j = Journey::new("read a malformed JSON escape", 1);
+    let origin = &j.servers[0];
+    let invalid = "{\n \"a\":\"\\q\"}";
+    let why = r"line 2, column 7, invalid JSON escape \q";
+    j.input(
+        &["source", "add", DOC, "api", "--from", "-"],
+        Some(invalid),
+        2,
+    )
+    .says(&[why, "correct the text"]);
+    origin.expect(description_request("/bad.json"), Reply::new(200, invalid));
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "api",
+            "--from",
+            &format!("{}/bad.json", origin.url),
+        ],
+        2,
+    )
+    .says(&[why, "correct a copy of the description"]);
     j.finish();
 }
 
@@ -628,6 +800,52 @@ fn prune_caps_its_missing_files_and_omissions_separately() {
     assert!(!refused.err.contains("part10.yaml"));
     assert_eq!(j.obi(), before);
     j.finish();
+}
+
+#[test]
+fn only_a_description_that_depends_on_a_base_gets_a_location_placeholder() {
+    for (server, reference, needs_location) in [
+        (
+            "https://kiln.example",
+            "https://parts.example/a.yaml",
+            false,
+        ),
+        ("../service", "https://parts.example/a.yaml", true),
+        ("", "https://parts.example/a.yaml", true),
+        ("https://kiln.example", "parts/a.yaml", true),
+    ] {
+        let j = Journey::new("supply a location only when the description needs it", 0);
+        let mut spec = api(
+            "3.1.0",
+            server,
+            json!({
+                "/ok":{"get":empty("read")}, "/split":{"$ref":reference}, "/omitted":{"get":{"$ref":reference}}
+            }),
+        );
+        if server.is_empty() {
+            spec.as_object_mut().unwrap().remove("servers");
+        }
+        j.file("service.json", spec.to_string());
+        let add = j.run(&["source", "add", DOC, "api", "--from", "service.json"], 0);
+        let pull = j.run(&["source", "pull", DOC, "api"], 0);
+        let check = j.run(&["source", "pull", DOC, "api", "--check"], 0);
+        for report in [add, pull, check] {
+            let commands: Vec<_> = report
+                .err
+                .lines()
+                .filter(|line| line.contains("--from '<file>'"))
+                .collect();
+            assert!(!commands.is_empty(), "{}", report.err);
+            for command in commands {
+                assert_eq!(
+                    command.contains("--location '<url>'"),
+                    needs_location,
+                    "{command}"
+                );
+            }
+        }
+        j.finish();
+    }
 }
 
 #[test]
@@ -679,7 +897,8 @@ fn check_names_the_missing_path_item_file_without_a_location() {
         1
     );
     let prune = j.run(&["source", "pull", DOC, "kiln", "--prune"], 3);
-    let bundle = format!("ob source add {DOC} kiln --from '<file>' --replace --pull");
+    let bundle =
+        format!("ob source add {DOC} kiln --from '<file>' --replace --pull --location '<url>'");
     prune.says(&["parts/paths.yaml", "redocly bundle", &bundle]);
     assert!(!prune.err.contains("--keep-context"));
     j.input(

@@ -16,6 +16,28 @@ and is not kept.
 
 ### Added
 
+- Pull offers a shared context choice when preflight finds it preserves working bindings of the source. It lists commands for up to ten bindings that still need context, counts the rest and points to the JSON report.
+
+- The late-prefix editor hint and pull help explain that a schema split requires prefixed operation keys bound exclusively through the source.
+
+- A selective pull shows addition notices only for selected bindings. JSON retains the notices on every offer.
+
+- When a prefixed pull cannot predict an exact total, its hint counts the reported binding additions and named operation conflicts.
+
+- When a reported rename candidate was omitted, pull names the candidate, the omission reason and any conflicting entry.
+
+- A replacement scopes server changes to the affected operations and reports a stored location dropped when replacing from a file or standard input. File refresh and bundle commands request a missing location when the description uses it for relative servers or references.
+
+- Source add names a missing destination directory and tells the user to create it.
+
+- With -F json, end of input at the replacement question ends standard error with a JSON refusal and the --replace hint.
+
+- An invalid JSON string escape in a source description names the escape, stops at the closing quote and gives the line and column of its opening backslash.
+
+- Replacement previews and writes name the first ten bindings that need context after a stored record is removed, count the rest and show how to supply it.
+
+- Pull checks judge schema reach and contests using stored bindings. A preview identifies an offered binding that would reuse a contested operation.
+
 - Source add suggests ob init when its destination document is missing and its parent directory exists.
 
 - Description reads offer a file or a next step for an unreachable service, a deadline and unsuccessful statuses. A 429 or 5xx shows the masked, bounded Retry-After value when present.

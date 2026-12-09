@@ -30,6 +30,38 @@ pub(super) struct Reader;
 
 mod kept_server;
 
+impl crate::kinds::Provider {
+    /// Options to add to a file refresh command for this source's description.
+    pub fn file_refresh_options(&self, data: Option<JsonRef<'_>>) -> &'static str {
+        if self.description_reader().is_none() || !matches!(self.kind(), KIND_30 | KIND_31) {
+            return "";
+        }
+        let Some(data) = data.filter(|d| d.get("location").is_none()) else {
+            return "";
+        };
+        let Some(description) = embedded(data) else {
+            return "";
+        };
+        file_location(&description, || References::read(&description).relative)
+    }
+}
+
+fn file_location(description: &OpenApi, relative_refs: impl FnOnce() -> bool) -> &'static str {
+    if offers_relative(description)
+        || relative_refs()
+        || description.operations().any(|op| {
+            // A publisher's bundled copy can also supply an omitted Operation Object.
+            op.value()
+                .get("$ref")
+                .is_some_and(|v| v.as_str().is_some_and(relative_reference))
+        })
+    {
+        " --location '<url>'"
+    } else {
+        ""
+    }
+}
+
 impl DescriptionReader for Reader {
     fn recognise(&self, text: DescriptionText<'_>) -> Option<Recognised> {
         let kind = match text {
@@ -84,11 +116,11 @@ impl DescriptionReader for Reader {
         data: JsonRef<'_>,
         hints: &dyn crate::kinds::SourceHints,
     ) -> Vec<Warning> {
-        let Some(resources) = References::from_data(data) else {
+        let Some(description) = embedded(data) else {
             return Vec::new();
         };
         let location = data.get("location").and_then(JsonRef::as_str);
-        resources.warnings(bundle(location, |opts| hints.add(opts)))
+        References::read(&description).warnings(&description, location, |opts| hints.add(opts))
     }
 
     fn may_require_context(&self, data: JsonRef<'_>) -> bool {
@@ -199,8 +231,8 @@ impl DescriptionReader for Reader {
         if input.location.is_none() && needs_base(&description) {
             notes.push(relative(key));
         }
-        let hint = bundle(input.location, |opts| input.hints.add(opts));
-        notes.extend(resources.warnings(hint));
+        notes
+            .extend(resources.warnings(&description, input.location, |opts| input.hints.add(opts)));
         Ok(Some(Ingested {
             kind,
             data,
@@ -484,21 +516,33 @@ fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<Strin
         .operations()
         .map(|op| ((op.path().to_owned(), op.method()), op))
         .collect::<HashMap<_, _>>();
+    let mut changes = OperationServers::default();
     for op in after.operations() {
         let Some(prior) = operations.get(&(op.path().to_owned(), op.method())) else {
             continue;
         };
-        let (Ok(prior), Ok(now)) = (prior.servers(), op.servers()) else {
+        let (Ok(prior_servers), Ok(now)) = (prior.servers(), op.servers()) else {
             continue;
         };
         fn choice(server: &ServerDescription) -> ServerChoice<'_> {
             (&*server.url, server.variables.as_ref().map(|v| v.raw()))
         }
-        let prior = prior.iter().map(choice).collect::<Vec<_>>();
+        let old_choices = prior_servers.iter().map(choice).collect::<Vec<_>>();
         let now = now.iter().map(choice).collect::<Vec<_>>();
-        if let Some(note) = server_choices_changed(&prior, &now, bases, verb) {
-            return Some(note);
+        if let Some(note) = server_choices_changed(&old_choices, &now, bases, verb) {
+            let inherits_root = |op: &dynamic_openapi_client::Operation| {
+                op.inspect()
+                    .servers
+                    .is_none_or(|s| s.location().pointer == "/servers")
+            };
+            if inherits_root(prior) && inherits_root(&op) {
+                return Some(note);
+            }
+            changes.record(note, op.method().as_str(), op.path());
         }
+    }
+    if let Some(note) = changes.note(verb) {
+        return Some(note);
     }
     let before = before.root().get("servers");
     let after = after.root().get("servers");
@@ -531,6 +575,7 @@ fn direct_server_change(
     let old_root = before.get("servers");
     let new_root = after.get("servers");
     let same_root = same_member(old_root, new_root);
+    let mut changes = OperationServers::default();
     // Compare only operations present in both descriptions.
     for path in new_paths.members()? {
         let Some(name) = path.name.as_str().filter(|name| name.starts_with('/')) else {
@@ -555,7 +600,8 @@ fn direct_server_change(
             }
             let old_servers = prior.get("servers").or(old_path_servers);
             let new_servers = op.value.get("servers").or(new_path_servers);
-            if bases.0 == bases.1 && old_servers.is_none() && new_servers.is_none() && same_root {
+            let inherits_root = old_servers.is_none() && new_servers.is_none();
+            if bases.0 == bases.1 && inherits_root && same_root {
                 continue;
             }
             let old_servers = old_servers.or(old_root);
@@ -569,11 +615,43 @@ fn direct_server_change(
                 continue;
             };
             if let Some(note) = server_choices_changed(&prior, &now, bases, verb) {
-                return Some(Some(note));
+                if inherits_root {
+                    return Some(Some(note));
+                }
+                changes.record(note, method, name);
             }
         }
     }
-    Some((!same_root).then(|| format!("server declarations {verb}")))
+    Some(
+        changes
+            .note(verb)
+            .or_else(|| (!same_root).then(|| format!("server declarations {verb}"))),
+    )
+}
+
+#[derive(Default)]
+struct OperationServers {
+    count: usize,
+    first: String,
+}
+impl OperationServers {
+    fn record(&mut self, note: String, method: &str, path: &str) {
+        if self.count == 0 {
+            self.first = format!(
+                "{note} for 1 operation ({} {})",
+                method.to_ascii_uppercase(),
+                text::visible(path)
+            );
+        }
+        self.count += 1;
+    }
+    fn note(self, verb: &str) -> Option<String> {
+        match self.count {
+            0 => None,
+            1 => Some(self.first),
+            n => Some(format!("servers {verb} for {n} operations")),
+        }
+    }
 }
 
 fn same_member(a: Option<JsonRef<'_>>, b: Option<JsonRef<'_>>) -> bool {
@@ -654,6 +732,7 @@ fn same_json(a: &str, b: &str) -> bool {
 /// characters.
 fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
     use YamlReason as Y;
+    let mut offset = diagnostic.location().map(|at| at.start);
     let why: String = match (diagnostic.code(), diagnostic.reason()) {
         (Code::UnsupportedYaml, Some(DiagnosticReason::Yaml(reason))) => match reason {
             Y::MultipleDocuments => "the text holds more than one YAML document".into(),
@@ -671,15 +750,7 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
             _ => "it uses YAML that has no JSON value".into(),
         },
         (Code::InvalidUtf8, _) => "the text is not UTF-8".into(),
-        (Code::InvalidJson, _) => {
-            if serde_json::from_slice::<&serde_json::value::RawValue>(read)
-                .is_err_and(|e| e.is_eof())
-            {
-                "the JSON text ends before its value is complete".into()
-            } else {
-                "the text is not valid JSON".into()
-            }
-        }
+        (Code::InvalidJson, _) => invalid_json(read, &mut offset),
         (Code::InvalidYaml, Some(DiagnosticReason::Yaml(Y::TabIndentation))) => {
             "a line is indented with a tab, which YAML forbids".into()
         }
@@ -744,7 +815,10 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         }
         _ => "it is not an OpenAPI description ob can read".into(),
     };
-    let error = Error::usage(format!("cannot read {what}: {}{why}", at(diagnostic, read)));
+    let at = offset
+        .map(|at| format!("at {}, ", position(diagnostic, read, at)))
+        .unwrap_or_default();
+    let error = Error::usage(format!("cannot read {what}: {at}{why}"));
     match diagnostic.reason() {
         Some(DiagnosticReason::Limit {
             kind: LimitKind::Depth,
@@ -759,13 +833,56 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
     }
 }
 
-/// Where the loader found what it reports, before what it found: `at line
-/// 12, column 3, `; nothing where it gives no place.
-fn at(diagnostic: &Diagnostic, read: &[u8]) -> String {
-    diagnostic
-        .location()
-        .map(|at| format!("at {}, ", position(diagnostic, read, at.start)))
-        .unwrap_or_default()
+fn invalid_json(bytes: &[u8], offset: &mut Option<usize>) -> String {
+    let error = serde_json::from_slice::<&serde_json::value::RawValue>(bytes).err();
+    if let Some(error) = error {
+        if error.is_eof() {
+            return "the JSON text ends before its value is complete".into();
+        }
+        if error.to_string().starts_with("invalid escape at line ") {
+            if let Some((start, escape)) = offset.and_then(|at| malformed_escape(bytes, at)) {
+                *offset = Some(start);
+                return format!("invalid JSON escape {escape}");
+            }
+            return "invalid JSON string escape".into();
+        }
+    }
+    "the text is not valid JSON".into()
+}
+
+fn malformed_escape(bytes: &[u8], at: usize) -> Option<(usize, String)> {
+    // The parser points at the fourth byte following \u, even if the
+    // string ended before then. The backslash itself must be unescaped.
+    if let Some(start) = at.checked_sub(5)
+        && let Some(raw) = bytes.get(start..=at)
+        && raw.starts_with(b"\\u")
+        && bytes[..start]
+            .iter()
+            .rev()
+            .take_while(|&&b| b == b'\\')
+            .count()
+            .is_multiple_of(2)
+    {
+        let end = raw.iter().position(|&b| b == b'"').unwrap_or(raw.len());
+        return Some((
+            start,
+            text::visible(&String::from_utf8_lossy(&raw[..end])).into_owned(),
+        ));
+    }
+    let start = at.checked_sub(1)?;
+    if bytes.get(start) != Some(&b'\\') {
+        return None;
+    }
+    let prefix = bytes.get(at..at.saturating_add(4).min(bytes.len()))?;
+    let ch = prefix.utf8_chunks().next()?.valid().chars().next()?;
+    let mut shown = String::new();
+    if text::needs_escape(ch) {
+        text::escape(&mut shown, ch);
+    } else {
+        shown.push('\\');
+        shown.push(ch);
+    }
+    Some((start, shown))
 }
 
 /// The line and column of byte `offset` of the text the diagnostic
@@ -961,11 +1078,6 @@ struct References {
 }
 
 impl References {
-    fn from_data(data: JsonRef<'_>) -> Option<Self> {
-        let description = embedded(data)?;
-        Some(Self::read(&description))
-    }
-
     fn read(description: &OpenApi) -> Self {
         let mut found = Self::default();
         for issue in description.graph_issues() {
@@ -1072,12 +1184,23 @@ impl References {
         true
     }
 
-    fn warnings(self, hint: String) -> Vec<Warning> {
+    fn warnings(
+        self,
+        description: &OpenApi,
+        location: Option<&str>,
+        add: impl FnOnce(&str) -> String,
+    ) -> Vec<Warning> {
         let noun = match self.files.len() {
             0 => return Vec::new(),
             1 => "a resource",
             _ => "resources",
         };
+        let file_options = if location.is_none() {
+            file_location(description, || self.relative)
+        } else {
+            ""
+        };
+        let hint = bundle(location, |opts| add(&format!("{opts}{file_options}")));
         let mut message = format!("the description refers to {noun} it does not hold");
         let single_site = self.files.len() == 1 && self.other_sites.len() == 1;
         if single_site && let Some(pointer) = self.other_sites.first() {

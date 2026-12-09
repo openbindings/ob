@@ -1193,17 +1193,57 @@ fn move_and_refresh_context() {
     j.finish();
 }
 
+#[cfg(unix)]
 #[test]
-fn replacing_context_gives_the_shared_command_and_keeps_other_warnings_after_the_diff() {
-    let j = Journey::new("restore one answer for two bindings after a replacement", 0);
-    let origin = "https://kiln.example";
+fn replacement_consent_eof_preserves_the_json_refusal() {
+    let j = Journey::new("read a replacement refusal in JSON", 0);
     let mut spec = api(
         "3.1.0",
-        origin,
-        json!({
-            "/read":{"get":empty("read")}, "/list":{"get":empty("list")}
-        }),
+        "https://example.test",
+        json!({"/read":{"get":empty("read")}}),
     );
+    add(&j, &spec);
+    spec["info"]["version"] = json!("2");
+    j.file("service.json", spec.to_string());
+    let before = j.obi();
+    let stop = j.terminal(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "-Fjson",
+        ],
+        &[("Replace source kiln? [y/N]", "<Ctrl-D>")],
+        3,
+    );
+    assert!(stop.out.is_empty());
+    let report: serde_json::Value = serde_json::from_str(stop.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "ERR_REFUSED");
+    assert_eq!(report["message"], "terminal input ended");
+    assert_eq!(
+        report["hints"],
+        json!(["give --replace to replace this source"])
+    );
+    assert_eq!(j.obi(), before);
+    j.finish();
+}
+
+#[test]
+fn replacing_context_gives_the_shared_command_and_keeps_other_warnings_after_the_diff() {
+    let j = Journey::new(
+        "restore one answer for twelve bindings after a replacement",
+        0,
+    );
+    let origin = "https://kiln.example";
+    let mut paths = json!({});
+    for n in 0..12 {
+        let name = format!("read{n:02}");
+        paths[format!("/{name}")] = json!({"get":empty(&name)});
+    }
+    let mut spec = api("3.1.0", origin, paths);
     spec["components"] =
         json!({"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}});
     spec["security"] = json!([{"key":[]}]);
@@ -1226,19 +1266,31 @@ fn replacing_context_gives_the_shared_command_and_keeps_other_warnings_after_the
     ];
     let preview = j.merged(&[&replace[..], &["--dry-run"]].concat(), 0);
     let lines = [
-        "would replace source", "warning: the context stored", "hint: --keep-context",
-        "2 bindings of source kiln would newly need context according to preflight. -F json lists each binding and its command",
-        "@@", "warning: the description refers to a resource it does not hold"
-    ].map(|line| preview.find(line).unwrap_or_else(|| panic!("{line}: {preview}")));
+        "would replace source",
+        "warning: the context stored",
+        "hint: --keep-context",
+        "12 bindings of source kiln would newly need context according to preflight: read00.kiln",
+        "read09.kiln, and 2 more. Supply it with ob context set",
+        "@@",
+        "warning: the description refers to a resource it does not hold",
+    ]
+    .map(|line| {
+        preview
+            .find(line)
+            .unwrap_or_else(|| panic!("{line}: {preview}"))
+    });
     assert!(lines.windows(2).all(|p| p[0] < p[1]), "{preview}");
     let applied = j.run(&[&replace[..], &["-Fjson"]].concat(), 0);
     let command = format!("ob context set {DOC} kiln -");
-    applied.says(&[&format!("2 bindings of source kiln newly need context according to preflight. Supply it with {command}")]);
+    applied.says(&[
+        "12 bindings of source kiln newly need context according to preflight: read00.kiln",
+        &format!("read09.kiln, and 2 more. Supply it with {command}"),
+    ]);
     assert!(!applied.err.contains("-F json lists each binding"));
     assert_eq!(applied.err.matches(&command).count(), 1);
     let report = applied.json();
     let changes = report["contextChanges"].as_array().unwrap();
-    assert_eq!(changes.len(), 2);
+    assert_eq!(changes.len(), 12);
     for change in changes {
         assert_eq!(change["command"], command);
     }

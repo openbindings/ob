@@ -9,10 +9,10 @@ If a source named by <key> cannot be pulled, the run stops. With no
 <key>, ob can skip a source, say why and continue. A run that skips a
 source exits 4 unless another result has a more serious exit status.
 
-Use --prefix with one source key to store its prefix for later pulls and
-checks. For a schema another source also uses, pull can offer
---apply=schemas/<prefix><name>, which copies the source's shape there and
-moves its prefixed operations' references.
+Use --prefix with one source to store its prefix for later pulls and checks.
+For a schema another source also uses, --apply=schemas/<prefix><name> can
+copy this source's shape. It moves references only for operations whose keys
+carry the prefix and whose bindings all belong to this source.
 
 What pull writes, and what it leaves to you:
 
