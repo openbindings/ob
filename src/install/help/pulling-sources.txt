@@ -12,7 +12,8 @@ source exits 4 unless another result has a more serious exit status.
 Use --prefix with one source key to store its prefix for later pulls and
 checks. For a schema another source also uses, pull can offer
 --apply=schemas/<prefix><name>, which copies the source's shape there and
-moves its prefixed operations' references.
+moves references only for operations whose keys carry the source's prefix
+and whose bindings all belong to that source.
 
 What pull writes, and what it leaves to you:
 

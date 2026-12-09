@@ -934,7 +934,7 @@ fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
         if twin {
             report.says(&["schema-reference-ambiguous"]);
         } else {
-            report.says(&["schemas/Item is contested"]);
+            report.says(&["schemas/Item is contested", "only for operations whose keys carry the source\x27s prefix and whose bindings all belong to that source"]);
             assert!(
                 !report
                     .err

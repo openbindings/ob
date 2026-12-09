@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- The late-prefix editor hint and pull help explain that a schema split requires prefixed operation keys bound exclusively through the source.
+
 - A selective pull shows addition notices only for selected bindings. JSON retains the notices on every offer.
 
 - When a prefixed pull cannot predict an exact total, its hint counts the reported binding additions and named operation conflicts.

@@ -2011,6 +2011,9 @@ impl Contested {
                 );
             }
         }
+        if self.has_prefix {
+            split.push_str(". A prefixed schema split is offered only for operations whose keys carry the source's prefix and whose bindings all belong to that source");
+        }
         if !self.offered.is_empty() {
             split.push_str(&format!(". Offered additions: {}", few(&self.offered.iter().cloned().collect::<Vec<_>>())));
         }
