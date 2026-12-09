@@ -632,6 +632,7 @@ impl Exchange {
                     self.shown_origin(&hop.origin, &MessageMask::for_call(None)),
                     hop.status.expect("answered")
                 )),
+                carried: schemes.into_iter().map(str::to_owned).collect(),
                 held: hop
                     .credentials
                     .iter()

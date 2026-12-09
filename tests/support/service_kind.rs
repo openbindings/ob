@@ -20,6 +20,7 @@ use crate::task_fixture::{self, KIND, RECORDED_KIND};
 /// A test kind, and what its transport recorded of the requests of the
 /// last call it carried.
 struct Fixture(&'static str, std::cell::RefCell<Exchange>);
+pub(super) const REJECTION_KIND: &str = "fixture.rejection";
 /// The Tasks HTTP source has a built-in invoker. Its MCP source has none.
 /// fixture.delegate is invoked through delegate d_91c2, a registration an
 /// earlier ob wrote and this ob's delegate add refuses (choice 74). It
@@ -36,6 +37,7 @@ pub(super) fn registry() -> Registry {
         "fixture.exec",
         "fixture.delegate",
         "fixture.located",
+        REJECTION_KIND,
     ] {
         let origin = if kind == "fixture.delegate" {
             "d_91c2"
@@ -62,6 +64,9 @@ pub(super) fn registry() -> Registry {
                     };
                     let unmatched = error.is_some_and(|e| e.code() == "fixture.status");
                     let mut explanation = role.1.borrow().explanation(error, unmatched, hints);
+                    if kind == REJECTION_KIND {
+                        explanation.request_rejected = explanation.rejected.is_some();
+                    }
                     if let Some(reason) = control.diagnostic() {
                         explanation.words = Some(reason.to_string());
                     }
@@ -73,6 +78,14 @@ pub(super) fn registry() -> Registry {
         }
         if kind == "fixture.located" {
             provider = provider.with_destination("its host as the context member host", "/host");
+        }
+        if kind == REJECTION_KIND {
+            provider = provider.with_protected_choice(|challenge, choice, rejected| {
+                crate::installed_kinds::builtins()
+                    .for_invoke(openbindings_openapi::KIND_31)
+                    .unwrap()
+                    .protected_choice(challenge, choice, rejected)
+            });
         }
         registry.register(provider);
     }
@@ -94,6 +107,7 @@ pub(super) fn registry() -> Registry {
                 return Explanation {
                     rejected: Some(crate::kinds::Rejected {
                         said: "The lease expired.".into(),
+                        carried: vec!["lease".into()],
                         held: vec!["/lease".into()],
                     }),
                     ..Default::default()
@@ -906,9 +920,17 @@ impl Fixture {
         let held: Vec<_> = carried.iter().map(|scheme| (*scheme, at(scheme))).collect();
         let carried: Vec<_> = held.iter().map(|(s, at)| (*s, at.as_str())).collect();
         if !accepted {
-            self.record(vec![hop(&origin, Some(401), &carried)]);
+            let mut rejected = hop(&origin, Some(401), &carried);
+            // Model a transport that cannot trace every sent value back to context.
+            if self.0 == REJECTION_KIND && req.binding == "partial" {
+                rejected.credentials[1].context = None;
+            }
+            self.record(vec![rejected]);
             let offered: Vec<_> = (secured.alternatives.iter())
                 .filter(|a| !a.is_empty())
+                .filter(|a| {
+                    !(self.0 == REJECTION_KIND && req.binding == "unoffered" && **a == chosen)
+                })
                 .cloned()
                 .collect();
             return Err(secured.challenge(REJECTED, server.as_ref(), &offered, &origin));

@@ -521,7 +521,7 @@ and is not kept.
 
 - Context set counts a removed top-level member once.
 
-- When a service rejects credentials for a choice stored for the operation, invoke asks for their replacement at a terminal or returns the challenge with both context repair commands.
+- When a service rejects credentials for a choice stored for the operation, invoke asks for their replacement at a terminal if it can ask for those credentials alone. Otherwise it returns the challenge with both context repair commands.
 
 - Invoke reports the unsupported kinds and unusable bindings it skips in an ordered binding list and selects the first callable binding.
 

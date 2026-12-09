@@ -59,8 +59,8 @@ pub use openapi_r3::{credential_path as openapi_credential_path, options as open
 pub use openapi_r3::{repeat_hint as openapi_repeat_hint, safe_method as safe_openapi_method};
 pub use provider::{
     BindingCheck, BindingProblem, CallEnd, CallHints, Carrier, Explained, Explanation, KindFailure,
-    Provider, ProviderError, Rejected, Uncallable, Unchecked, explanation, invocation_error,
-    kind_code,
+    ProtectedChoice, Provider, ProviderError, Rejected, Uncallable, Unchecked, explanation,
+    invocation_error, kind_code,
 };
 
 #[derive(Clone, Default)]

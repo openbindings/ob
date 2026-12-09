@@ -162,13 +162,14 @@ and its kind asks again for what it needs. A document read from standard
 input has no key and so no stored context. A binding gets only the context
 stored for its own source's entry. A source-wide choice can adapt to the
 alternatives an operation offers. A choice stored for that operation takes
-precedence. If the service rejects its credentials, ob asks for them again
-at a terminal or returns the challenge with both repair commands. Source
-checks and pulls use the source object. Renaming, changing or removing a
-source leaves its record unused. ob context list marks it stale and gives
-the ob context remove command. If this document has no context for a
-source and one stale record holds the same entry under another path, ob
-invoke at a terminal offers to move that record,
+precedence. If the service rejects its credentials, ob asks again at a
+terminal if it can ask for those credentials alone. Otherwise it returns
+the challenge with both repair commands. Source checks and pulls use the
+source object. Renaming, changing or removing a source leaves its record
+unused. ob context list marks it stale and gives the ob context remove
+command. If this document has no context for a source and one stale
+record holds the same entry under another path, ob invoke at a terminal
+offers to move that record,
 its choices included, the first time the binding asks for context; the
 original of a copy still has the entry, so its record stays. ob source add
 --replace keeps a source's record when the kind and data are unchanged,
@@ -246,9 +247,9 @@ OpenAPI credentials are counted by origin and scheme.
 --dry-run prints the summary without storing, including with --operation.
 
 ob gives the source object to the kind when it checks or pulls the source.
-A choice stored for the operation takes precedence. On rejection, ob asks
-for its credentials again at a terminal or returns the challenge. A
-source-wide choice can adapt to each operation. ob uses an explicit
+A stored operation choice takes precedence. On rejection, ob asks again at
+a terminal if it can ask for those credentials alone, or returns the challenge.
+A source-wide choice can adapt to each operation. ob uses an explicit
 --context choice whole and refuses it if the operation does not offer it.
 
 The last challenge's schema names the members to supply. ob invoke

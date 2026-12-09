@@ -741,8 +741,8 @@ fn help_describes_renewal_and_the_choices_an_operation_accepts() {
         "Plain HTTP keeps none, even on loopback",
         "renews it once at the original",
         "Local removal leaves the provider's grant in effect",
-        "credentials, ob asks for them again at a terminal or returns the challenge.",
-        "is refused if the operation does not offer it",
+        "ob asks again at a terminal if it can ask for those credentials alone. Otherwise it returns the challenge.",
+        "refuses it if the operation does not offer it",
         "does not wait on Retry-After",
     ] {
         assert!(openapi.contains(phrase), "{phrase}");

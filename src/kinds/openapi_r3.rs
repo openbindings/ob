@@ -347,7 +347,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                 }),
                 explanation::stored_entries,
             )
-            .with_reask_choice(explanation::reask_security)
+            .with_protected_choice(explanation::protect_security)
             .with_context_warnings(context_warnings)
             .with_target_input(Rc::new(|_, data| {
                 data.get("input").is_none().then(|| Takes {

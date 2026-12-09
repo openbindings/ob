@@ -8,11 +8,11 @@ Credentials
 ob invoke <obi> <operation> --preflight --no-input prints the schema of any
 challenge. Supply the object it describes. Under credentials, key values by
 origin and then by OpenAPI scheme name.
-The security array names one alternative's schemes. Source-wide choices adapt
-to each operation. If the service rejects a stored operation choice's
-credentials, ob asks for them again at a terminal or returns the challenge.
-An explicit --context choice is used whole and is refused if the operation
-does not offer it.
+The security array names one alternative's schemes. Source-wide choices
+adapt to each operation. If the service rejects a stored operation choice's
+credentials, ob asks again at a terminal if it can ask for those credentials
+alone. Otherwise it returns the challenge. ob uses an explicit --context
+choice whole and refuses it if the operation does not offer it.
 
 Bearer tokens, including OAuth 2.0 and OpenID Connect access tokens, travel
 over plain HTTP only to loopback hosts (localhost, 127.0.0.0/8 and ::1).

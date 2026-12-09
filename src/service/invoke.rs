@@ -2480,7 +2480,7 @@ impl Call<'_> {
     async fn renew(
         &self,
         challenge: &ContextChallenge,
-        reask: Option<&ContextChallenge>,
+        question: &ContextChallenge,
         sent: &Context,
         places: &[String],
         held: &mut Held,
@@ -2511,7 +2511,7 @@ impl Call<'_> {
             use openbindings_invocation::BindingInvoker;
             let supplied = context::renewed(sent, place, access)?;
             let (answer, _) = prompt::held(
-                reask.unwrap_or(challenge),
+                question,
                 Some(&supplied),
                 self.binding.document(),
                 self.provider.choices(),
@@ -2581,24 +2581,30 @@ impl Call<'_> {
     ) -> Result<Context> {
         let rejection = explanation.request_rejected;
         let refused = explanation.context_refused || explanation.rejected.is_some();
-        let reask = if rejection {
+        let protected = if rejection {
             self.candidates
                 .get()
                 .and_then(|choices| choices.get(&self.operation))
                 .zip(explanation.rejected.as_ref())
                 .and_then(|(choice, rejected)| {
                     self.provider
-                        .reask_choice(ch, choice.value().value(), rejected)
+                        .protected_choice(ch, choice.value().value(), rejected)
                 })
         } else {
             None
         };
+        let question = protected
+            .as_ref()
+            .map_or(Some(ch), |choice| choice.reask.as_ref());
         let rejected = match &explanation.rejected {
-            Some(Rejected { said, held: places }) => {
+            Some(Rejected {
+                said, held: places, ..
+            }) => {
                 // Renewal replaces the rejected credential in the same choice.
                 if rejection
                     && let Some(sent) = context
-                    && let Some(next) = self.renew(ch, reask.as_ref(), sent, places, held).await?
+                    && let Some(question) = question
+                    && let Some(next) = self.renew(ch, question, sent, places, held).await?
                 {
                     return Ok(next);
                 }
@@ -2612,7 +2618,7 @@ impl Call<'_> {
         }
         let missing = |rejected, refused, unanswered| {
             let mut err = self.missing(ch, context, rejected, rejection, refused, unanswered);
-            if reask.is_some() {
+            if protected.is_some() {
                 err.hints.push(format!(
                     "{} replaces the stored choice for this operation",
                     self.choice_set()
@@ -2620,7 +2626,7 @@ impl Call<'_> {
             }
             err
         };
-        let unasked = if reask.is_some() {
+        let unasked = if protected.is_some() {
             Unasked::Lacking
         } else {
             self.unasked(ch, held)
@@ -2640,9 +2646,9 @@ impl Call<'_> {
             Unasked::Lacking => (false, None),
         };
         let refused = refused || given || choice.is_some();
-        if !self.opts.may_ask() {
+        let Some(question) = question.filter(|_| self.opts.may_ask()) else {
             return Err(missing(rejected, refused, None));
-        }
+        };
         if self.asked.get() >= ASKS {
             let mut err = missing(rejected, refused, None);
             err.details.push(format!(
@@ -2690,7 +2696,6 @@ impl Call<'_> {
         // An answer made of what ob holds that the binding was given and
         // asked again for is wanted otherwise: nothing ob holds is used.
         let reused = held.values.as_ref().filter(|_| !given);
-        let question = reask.as_ref().unwrap_or(ch);
         let mut answer =
             match prompt::acquire(question, &from, self.binding.document(), reused).await {
                 // No value was given: nothing is sent or stored, and the call
@@ -3561,6 +3566,7 @@ mod tests {
         why.request_rejected = true;
         why.rejected = Some(Rejected {
             said: String::new(),
+            carried: vec![],
             held: vec!["/b".into()],
         });
         assert!(!discard(&why));
