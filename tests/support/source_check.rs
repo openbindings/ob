@@ -156,7 +156,7 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
         .find("choose through choose.api would newly need context")
         .unwrap();
     assert!(count < detail, "{}", mixed.stderr);
-    assert_eq!(mixed.stderr.matches("Supply it with").count(), 1);
+    assert_eq!(mixed.stderr.matches("Supply it with").count(), 2);
     api["info"]["version"] = json!("2");
     s.put_json("api.json", &api);
     for flags in [
@@ -186,7 +186,7 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
                 .find("3 bindings of source api would newly need context")
                 .unwrap();
             assert!(summary < warning && warning < keep && keep < count);
-            assert!(!report.stderr.contains("Supply it with"));
+            assert!(report.stderr.contains("choose.api, moved.api, read.api. Supply it with ob context set doc api -"));
         }
     }
     s.ob(&["invoke", "doc", "read", "--preflight"]).code(0);

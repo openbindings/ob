@@ -1227,13 +1227,13 @@ fn replacing_context_gives_the_shared_command_and_keeps_other_warnings_after_the
     let preview = j.merged(&[&replace[..], &["--dry-run"]].concat(), 0);
     let lines = [
         "would replace source", "warning: the context stored", "hint: --keep-context",
-        "2 bindings of source kiln would newly need context according to preflight. -F json lists each binding and its command",
+        "2 bindings of source kiln would newly need context according to preflight: list.kiln, read.kiln. Supply it with ob context set",
         "@@", "warning: the description refers to a resource it does not hold"
     ].map(|line| preview.find(line).unwrap_or_else(|| panic!("{line}: {preview}")));
     assert!(lines.windows(2).all(|p| p[0] < p[1]), "{preview}");
     let applied = j.run(&[&replace[..], &["-Fjson"]].concat(), 0);
     let command = format!("ob context set {DOC} kiln -");
-    applied.says(&[&format!("2 bindings of source kiln newly need context according to preflight. Supply it with {command}")]);
+    applied.says(&[&format!("2 bindings of source kiln newly need context according to preflight: list.kiln, read.kiln. Supply it with {command}")]);
     assert!(!applied.err.contains("-F json lists each binding"));
     assert_eq!(applied.err.matches(&command).count(), 1);
     let report = applied.json();

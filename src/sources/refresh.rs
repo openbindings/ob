@@ -175,7 +175,7 @@ pub(super) fn report(
             text::shell(source)
         );
         let mut new_needs = 0;
-        let mut lost = 0;
+        let mut lost = Vec::new();
         let mut commands = Supply::default();
         let mut new_commands = Supply::default();
         let mut changed = BTreeMap::<String, Vec<(&str, &str)>>::new();
@@ -226,10 +226,8 @@ pub(super) fn report(
                             Some(ContextNeed::NoChallenge)
                         )
                     {
-                        lost += 1;
-                        if !preview(m) {
-                            commands.add(schema, operation_choice, &command);
-                        }
+                        lost.push(binding);
+                        commands.add(schema, operation_choice, &command);
                     } else {
                         changed
                             .entry(command.clone())
@@ -258,19 +256,19 @@ pub(super) fn report(
             }
             changes.push(Json::Object(fields));
         }
-        if lost > 0 {
-            let noun = crate::documents::count(lost, "binding");
+        if !lost.is_empty() {
+            let noun = crate::documents::count(lost.len(), "binding");
             let verb = if preview(m) {
                 "would newly need"
-            } else if lost == 1 {
+            } else if lost.len() == 1 {
                 "newly needs"
             } else {
                 "newly need"
             };
             write!(
                 io.err(),
-                "{noun} of source {} {verb} context according to preflight. ",
-                text::visible(source)
+                "{noun} of source {} {verb} context according to preflight: {}. ",
+                text::visible(source), binding_names(lost.into_iter())
             )?;
             commands.write(&mut io.err(), &command)?;
         }
@@ -291,19 +289,11 @@ pub(super) fn report(
                     text::visible(binding)
                 )?;
             } else {
-                let mut names: Vec<_> = bindings
-                    .iter()
-                    .take(crate::output::SHOWN)
-                    .map(|(binding, _)| text::visible(binding).into_owned())
-                    .collect();
-                if n > names.len() {
-                    names.push(format!("and {} more", n - names.len()));
-                }
                 writeln!(
                     io.err(),
                     "{n} bindings of source {} {verb} context according to preflight: {}. Supply it with {command}",
                     text::visible(source),
-                    names.join(", ")
+                    binding_names(bindings.iter().map(|(binding, _)| *binding))
                 )?;
             }
         }
@@ -333,6 +323,15 @@ pub(super) fn report(
         result.fields.push(("contextChanges", Json::Array(changes)));
     }
     Ok(())
+}
+
+fn binding_names<'a>(mut keys: impl ExactSizeIterator<Item = &'a str>) -> String {
+    let mut names: Vec<_> = keys.by_ref().take(crate::output::SHOWN)
+        .map(|key| text::visible(key).into_owned()).collect();
+    if keys.len() != 0 {
+        names.push(format!("and {} more", keys.len()));
+    }
+    names.join(", ")
 }
 
 /// Ends a counted context line. A run that wrote names the commands that
