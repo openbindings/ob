@@ -55,7 +55,7 @@ fn a_missing_document_names_init_only_for_source_add() {
     let nested = "new/absent.obi";
     let args = ["source", "add", nested, "api", "--from", "source.json"];
     let no_parent = j.run(&args, 2);
-    no_parent.says(&["ERR_DOCUMENT_UNREADABLE"]);
+    no_parent.says(&["directory new does not exist", "ERR_DOCUMENT_UNREADABLE", "create the directory"]);
     assert!(!no_parent.err.contains("ob init"), "{}", no_parent.err);
     std::fs::create_dir(j.path("new")).unwrap();
     j.run(&args, 2).says(&[&format!(

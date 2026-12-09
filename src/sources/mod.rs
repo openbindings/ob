@@ -452,20 +452,23 @@ fn dispatch(
     if obi::is_url(arg) {
         return Err(Error::usage("the document to change must be a path or -").hint(syntax(id)));
     }
-    let loaded = document::read(arg).map_err(|problem| {
+    let loaded = document::read(arg).map_err(|mut problem| {
         if id == SourceAdd
             && problem.unread == Some((obi::Unread::NotFound, None))
-            && std::path::Path::new(arg)
-                .parent()
-                .is_some_and(|parent| parent.as_os_str().is_empty() || parent.is_dir())
+            && let Some(parent) = std::path::Path::new(arg).parent()
         {
-            problem.hint(format!(
-                "ob init {} starts one; then run this command again",
-                hint_document(arg)
-            ))
-        } else {
-            problem
+            if parent.as_os_str().is_empty() || parent.is_dir() {
+                return problem.hint(format!(
+                    "ob init {} starts one; then run this command again",
+                    hint_document(arg)
+                ));
+            }
+            if matches!(parent.try_exists(), Ok(false)) {
+                problem.message = format!("directory {} does not exist", text::visible(&parent.to_string_lossy()));
+                return problem.hint("create the directory before initializing the document".into());
+            }
         }
+        problem
     })?;
     if id == SourcePull
         && let Some(refusal) = unpulled(&loaded, arg)

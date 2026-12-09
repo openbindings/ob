@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Source add names a missing destination directory and tells the user to create it.
+
 - With -F json, end of input at the replacement question ends standard error with a JSON refusal and the --replace hint.
 
 - An invalid JSON string escape in a source description names the escape and its line and column.
