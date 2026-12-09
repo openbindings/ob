@@ -68,7 +68,7 @@ ob stores it on the first output or when the attempt ends without a new
 challenge. If the binding asks again, ob leaves that answer out of the store.
 Otherwise, or with --no-input, it stops (exit 3) and gives the
 ob context set command or --context for one call.
-Ending input at a context question also gives CONTEXT_REQUIRED and the challenge.
+Ending input at a context question gives CONTEXT_REQUIRED and the challenge.
 Since set replaces what is stored, the hint names the members the stored
 object lacks and those it holds that the challenge does not ask for.
 

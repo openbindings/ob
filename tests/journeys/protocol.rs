@@ -482,7 +482,11 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             report["diagnostic"]["credentialOrigins"][0]["neededFor"],
             host.url
         );
-        ended.says(&["--context @FILE", &format!("ob context set {DOC} kiln -")]);
+        ended.says(&[
+            "--no-input --preflight",
+            "--context @FILE",
+            &format!("ob context set {DOC} kiln -"),
+        ]);
 
         let unmet = j.terminal(&args, &blanks, 3);
         let report: serde_json::Value =

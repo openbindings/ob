@@ -2206,8 +2206,10 @@ impl Call<'_> {
         rejected: Option<String>,
         rejection: bool,
         refused: bool,
+        unanswered: Option<Error>,
     ) -> Error {
         let provided = context.is_some();
+        let eof = unanswered.as_ref().is_some_and(|e| e.report.terminal_eof);
         let hint = match self.provider.origin() {
             id if id != "built-in" => self.delegate_hint(id),
             _ => {
@@ -2224,10 +2226,19 @@ impl Call<'_> {
                     None => replaced,
                 });
                 let supply = match self.one_call() {
+                    Some(given) if eof && self.opts.doc != "-" => format!(
+                        "correct {given} for --context @FILE, or store context with {}",
+                        self.source_set()
+                    ),
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
                     None if !refused && self.choice_only(ch) => self.choice_hint(),
                     None => self.set_stores(replaced, rejection),
+                };
+                let supply = if eof && self.opts.context.is_none() && self.opts.doc != "-" {
+                    format!("{supply}. For one call, supply --context @FILE")
+                } else {
+                    supply
                 };
                 // Preflight answers from the context the call would get, so
                 // after the service rejected it, preflight finds nothing
@@ -2235,7 +2246,7 @@ impl Call<'_> {
                 if rejection || rejected.is_some() {
                     supply
                 } else {
-                    let no_input = if self.opts.no_input {
+                    let no_input = if self.opts.no_input || eof {
                         " --no-input"
                     } else {
                         ""
@@ -2249,6 +2260,14 @@ impl Call<'_> {
         };
         let message = self.needs(ch, refused);
         let mut err = Error::new(3, "CONTEXT_REQUIRED", message);
+        if let Some(unanswered) = unanswered {
+            if eof {
+                err.report.terminal_eof = true;
+                err.message = unanswered.message;
+            } else {
+                err.details.push(unanswered.message);
+            }
+        }
         err.details.extend(rejected);
         err.details.extend(self.other_entry_note(provided));
         err = err.hint(hint);
@@ -2449,7 +2468,7 @@ impl Call<'_> {
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {
-                let mut err = self.missing(ch, context, rejected, rejection, true);
+                let mut err = self.missing(ch, context, rejected, rejection, true, None);
                 err.details.insert(0, changes(&place));
                 return Err(err);
             }
@@ -2459,10 +2478,10 @@ impl Call<'_> {
         };
         let refused = refused || given || choice.is_some();
         if !self.opts.may_ask() {
-            return Err(self.missing(ch, context, rejected, rejection, refused));
+            return Err(self.missing(ch, context, rejected, rejection, refused, None));
         }
         if self.asked.get() >= ASKS {
-            let mut err = self.missing(ch, context, rejected, rejection, refused);
+            let mut err = self.missing(ch, context, rejected, rejection, refused, None);
             err.details.push(format!(
                 "ob asked {ASKS} times in this call and asks no more"
             ));
@@ -2506,27 +2525,17 @@ impl Call<'_> {
         let mut answer = match prompt::acquire(ch, &from, self.binding.document(), reused).await {
             // No value was given: nothing is sent or stored, and the call
             // stops with the challenge and how to supply it.
-            Err(unanswered) if unanswered.report.terminal_eof => {
-                let mut err = self.missing(ch, context, rejected, rejection, refused);
-                err.message = unanswered.message;
-                err.report.terminal_eof = true;
-                if self.provider.origin() == "built-in" && self.opts.doc != "-" {
-                    let hint = if self.one_call().is_some() {
-                        format!(
-                            "for one call, supply --context @FILE; {} stores context for this source",
-                            self.source_set()
-                        )
-                    } else {
-                        "for one call, supply --context @FILE".into()
-                    };
-                    err.hints.push(hint);
-                }
-                return Err(err);
-            }
-            Err(unanswered) if unanswered.code == prompt::UNANSWERED => {
-                let mut err = self.missing(ch, context, rejected, rejection, refused);
-                err.details.insert(0, unanswered.message);
-                return Err(err);
+            Err(unanswered)
+                if unanswered.report.terminal_eof || unanswered.code == prompt::UNANSWERED =>
+            {
+                return Err(self.missing(
+                    ch,
+                    context,
+                    rejected,
+                    rejection,
+                    refused,
+                    Some(unanswered),
+                ));
             }
             answer => answer?,
         };
