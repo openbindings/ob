@@ -857,6 +857,15 @@ fn explain_scope(explanation: &mut Explanation, exchange: &Exchange, success: bo
         }
     } else {
         explanation.details.push(line);
+        if explanation.hints.is_empty()
+            && !explanation.request_rejected
+            && exchange
+                .hops
+                .last()
+                .is_some_and(|hop| matches!(hop.status, Some(401 | 403)))
+        {
+            explanation.hints.push("supply a credential with the required scopes using --context @FILE or replace the stored credential with ob context set".into());
+        }
         let fields = explanation
             .diagnostic
             .get_or_insert_with(|| exchange_fields(exchange));
@@ -950,9 +959,13 @@ fn describe(
                 .response()
                 .is_some_and(|response| response.status() < 400))
     {
-        explanation
-            .hints
-            .extend(call_remedy(code, remedy, hints, mask));
+        explanation.hints.extend(call_remedy(
+            code,
+            remedy,
+            hints,
+            mask,
+            diagnostic.response().is_some(),
+        ));
     }
     if let Some(limit) = diagnostic.limit() {
         fields.insert("limit".into(), limit.into());
@@ -1075,6 +1088,7 @@ fn call_remedy(
     remedy: &openbindings_openapi::Remedy,
     hints: Option<&dyn CallHints>,
     mask: &MessageMask,
+    response: bool,
 ) -> Option<String> {
     let kind = remedy.kind();
     let target = remedy_target(kind, remedy.target(), mask);
@@ -1089,6 +1103,16 @@ fn call_remedy(
         return Some(embedding_hint(&location, |from| {
             format!("{command}{from} --replace")
         }));
+    }
+    if code == "security-unusable"
+        && hints
+            .and_then(CallHints::context)
+            .and_then(|ctx| ctx.at("/server/baseUrl"))
+            .and_then(JsonRef::as_str)
+            .and_then(|url| url::Url::parse(url).ok())
+            .is_some_and(|url| url.scheme() == "http")
+    {
+        return Some("if the operation needs a bearer token, set server.baseUrl in context to the service's HTTPS base URL".into());
     }
     if code == "credential-unsendable"
         && let Some(repair) = hints.and_then(|h| h.stored_context_repair("credentials"))
@@ -1114,7 +1138,22 @@ fn call_remedy(
                 None => step,
             }
         }
-        "obiDocument" => format!("correct {} in the OBI document", target_path(&target)),
+        "obiDocument" => {
+            let step = format!("correct {} in the OBI document", target_path(&target));
+            let part = target.strip_prefix('/').and_then(|pointer| {
+                let (map, rest) = pointer.split_once('/')?;
+                let key = rest
+                    .split('/')
+                    .next()?
+                    .replace("~1", "/")
+                    .replace("~0", "~");
+                Some(format!("{map}/{key}"))
+            });
+            match part.as_deref().and_then(show) {
+                Some(command) => format!("{step}. {command} shows the entry"),
+                None => step,
+            }
+        }
         "context" => {
             let member = match target.as_str() {
                 "/server/baseUrl" => "context member server.baseUrl".into(),
@@ -1134,9 +1173,15 @@ fn call_remedy(
         ),
         "implementationLimit" if target == "limits.nodes" => {
             let maximum = crate::text::grouped(super::options().limits.nodes);
-            format!(
-                "ob's limit is {maximum} JSON values. Use a smaller input or ask for a smaller response if the operation offers a page size or filter"
-            )
+            if response {
+                format!(
+                    "ob reads at most {maximum} JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."
+                )
+            } else {
+                format!(
+                    "supply a smaller input to stay within ob's fixed limit of {maximum} JSON values"
+                )
+            }
         }
         "implementationLimit" => {
             format!("reduce the data or work to stay within ob's fixed OpenAPI limit {target}")

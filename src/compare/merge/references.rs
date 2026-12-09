@@ -20,7 +20,7 @@ impl Inventory {
                 )
                 .unwrap_or_else(|| {
                     format!(
-                        "cannot establish which schemas the merge reaches in {}: {} ({}). Correct the reference and retry the merge",
+                        "cannot establish which schemas the merge reaches in {}: {} ({})\nhint: correct the reference and retry the merge",
                         text::visible(name), limitation.message, limitation.code
                     )
                 }),
@@ -602,6 +602,6 @@ fn an_uninspectable_merge_operand_names_the_document_and_repair() {
     };
     assert!(
         message.contains("schemas the merge reaches in candidate.obi")
-            && message.contains("Correct the reference and retry the merge")
+            && message.contains("\nhint: correct the reference and retry the merge")
     );
 }

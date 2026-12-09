@@ -797,7 +797,12 @@ fn prune_caps_its_missing_files_and_omissions_separately() {
         refused.err
     );
     refused.says(&["part09.yaml", "redocly bundle"]);
-    assert!(!refused.err.contains("part10.yaml"));
+    assert!(
+        !refused
+            .err
+            .lines()
+            .any(|line| line.trim().ends_with("/part10.yaml"))
+    );
     assert_eq!(j.obi(), before);
     j.finish();
 }

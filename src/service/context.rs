@@ -115,7 +115,7 @@ fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>, setting
     .fallback();
     err.message.push_str(&fallback.clause);
     err.details = fallback.details;
-    if !setting || !names.is_empty() {
+    if !setting {
         err.hints.extend(fallback.hint);
     }
     if setting {

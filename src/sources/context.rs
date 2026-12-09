@@ -6,11 +6,7 @@ use openbindings_context::Context;
 
 /// The kind data `arg` gives as `option`.
 pub(super) fn read_value(arg: &str, option: &str) -> Result<JsonValue> {
-    values::one(arg, option, values::Takes::Object).map_err(|unread| {
-        let mut error = Error::usage(unread.message);
-        error.hints.extend(unread.hint);
-        error
-    })
+    Ok(values::one(arg, option, values::Takes::Object)?)
 }
 /// The --context of this run, read as every command reads one.
 pub(super) fn supplied(m: &ArgMatches) -> Result<Option<Context>> {

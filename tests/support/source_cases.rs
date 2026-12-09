@@ -954,7 +954,9 @@ fn context_given_for_a_delegate_is_warned_of_once() {
     s.put("doc", EMPTY);
     s.put("ctx", r#"{"token":"test-secret"}"#);
     let warning = |id: &str| {
-        format!("warning: --context is not sent to delegate {id}, which acquires its own context\n")
+        format!(
+            "warning: --context is not sent to delegate {id}, which acquires its own context\nhint: configure context on delegate {id}\n"
+        )
     };
     let add = |key: &str, context: &[&str], more: &[&str]| {
         let add = ["add", "doc", key, "--kind", "delegate@1", "--data", "null"];
@@ -1419,7 +1421,7 @@ fn prune_requires_an_exhaustive_pull_without_unsupported_omissions() {
         assert_eq!(
             r.stderr,
             format!(
-                "error: cannot prune s: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written\n  {missing}\n"
+                "error: cannot prune s: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written\n  {missing}\nhint: check the omitted entries with --check -F json before removing bindings in your editor\n"
             )
         );
         assert_eq!(s.text("doc"), old);
@@ -1431,7 +1433,7 @@ fn prune_requires_an_exhaustive_pull_without_unsupported_omissions() {
     let r = s.cmd(&["pull", "doc", "s", "--prune"]).code(3);
     assert!(
         r.stderr.ends_with(
-            "\n  read in part: page unavailable\nhint: omit --prune to keep the additions\n"
+            "\n  read in part: page unavailable\nhint: check the omitted entries with --check -F json before removing bindings in your editor\nhint: omit --prune to keep the additions\n"
         ),
         "{}",
         r.stderr
@@ -3319,7 +3321,7 @@ fn add_errors_name_the_value_and_the_way_out() {
         ),
         (
             vec!["add", "doc", "x", "--kind", "test@1", "--data", "{"],
-            "error: --data is not JSON: expected a quoted object member name at byte 1. Correct the JSON at the reported byte\n",
+            "error: --data is not JSON: expected a quoted object member name at byte 1\nhint: correct the JSON at the reported byte\n",
         ),
         // Round 17, item 9 (panel g16, Fable 6, Sol 7): what a terminal would
         // ask for, the hints give a script: the attempt with its options
@@ -5449,15 +5451,15 @@ fn an_add_names_what_a_kinds_check_or_schema_gets_wrong() {
     );
     assert_eq!(
         add("odd@1", 3),
-        "error: cannot check the data against odd@1's source-data schema through delegate d_odd: the schema is not one ob can use: schema preparation failed: invalid external schema. Ask the provider to correct its source-data schema; nothing was written\nhint: ob delegate list shows registration d_odd\n"
+        "error: cannot check the data against odd@1's source-data schema through delegate d_odd: the schema is not one ob can use: schema preparation failed: invalid external schema; nothing was written\nhint: ask the owner of d_odd to correct its source-data schema\n"
     );
     assert_eq!(
         add("odd@2", 3),
-        "error: cannot check the data against odd@2's source-data schema through delegate d_odd: the schema gives no verdict; nothing was written\nhint: ob delegate list shows registration d_odd\n"
+        "error: cannot check the data against odd@2's source-data schema through delegate d_odd: the schema gives no verdict; nothing was written\nhint: ask the owner of d_odd to correct its source-data schema\n"
     );
     assert_eq!(
         add("typed@3", 3),
-        "error: cannot check the data against typed@3's source-data schema: the schema gives no verdict; nothing was written\n"
+        "error: cannot check the data against typed@3's source-data schema: the schema gives no verdict; nothing was written\nhint: ask the kind's publisher to correct its source-data schema\n"
     );
     assert_eq!(s.text("doc"), EMPTY);
 }

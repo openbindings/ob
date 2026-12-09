@@ -2255,7 +2255,7 @@ fn only_an_unexpected_empty_success_gets_a_note() {
                     "binding":format!("{id}.kiln"),
                     "diagnostic":{
                         "kind":KIND31,
-                        "note":format!("{method} {path}: status {status} returned no content ({words}). Check the service response or update the description if an empty response is intended"),
+                        "note":format!("{method} {path}: status {status} returned no content ({words})"),
                         "status":status,
                         "statusDeclared":words == "the description declares content for this status",
                         "mediaType":JSON,

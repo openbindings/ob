@@ -376,8 +376,10 @@ pub(super) fn render(
             let mut shown_remedies = BTreeSet::new();
             for loss in latest(p).omitted().into_iter().flatten() {
                 if shown_remedies.len() < crate::output::SHOWN {
-                    for hint in row.explain(SourceFinding::Omission(&loss), &hints).hints {
-                        if shown_remedies.insert(hint.clone()) {
+                    let explanation = row.explain(SourceFinding::Omission(&loss), &hints);
+                    for hint in explanation.hints {
+                        let group = explanation.omission_group.as_deref().unwrap_or(&hint);
+                        if shown_remedies.insert(group.to_owned()) {
                             notes.hint(hint);
                         }
                     }
@@ -2445,35 +2447,36 @@ fn warnings(
             (None, Some(at)) => Some(text::visible(at).into_owned()),
             (item, None) => item,
         };
-        omissions.add(cause, ((loss, explained.omission_at), item, message));
+        let group = explained.omission_group.unwrap_or_else(|| message.clone());
+        omissions.add(cause, ((loss, explained.omission_at), item, message, group));
     }
     for ((status, _, rule), items) in omissions.0 {
-        if let [((loss, at), _, _)] = items.as_slice() {
+        if let [((loss, at), _, _, _)] = items.as_slice() {
             notes.warn(format!("{key}: {}", omitted(loss, at.as_deref())));
             continue;
         }
         let heading = format!("{key}: {status} {} items{rule}", items.len());
         let message = &items[0].2;
-        if items.iter().all(|(_, _, other)| other == message) {
+        if items.iter().all(|(_, _, _, group)| group == &items[0].3) {
             notes.warn(alike(
                 format!("{heading}: {message}"),
                 items
                     .into_iter()
-                    .filter_map(|(_, label, _)| label)
+                    .filter_map(|(_, label, _, _)| label)
                     .collect(),
             ));
             continue;
         }
         let details = items
             .iter()
-            .map(|(_, label, message)| match label {
+            .map(|(_, label, message, _)| match label {
                 Some(label) => format!("{label}: {message}"),
                 None => message.clone(),
             })
             .collect();
         let mut groups = BTreeMap::<_, (usize, Vec<_>)>::new();
-        for (_, label, sentence) in &items {
-            let (count, labels) = groups.entry(sentence.as_str()).or_default();
+        for (_, label, _, group) in &items {
+            let (count, labels) = groups.entry(group.as_str()).or_default();
             *count += 1;
             labels.extend(label.as_deref());
         }
@@ -2490,8 +2493,8 @@ fn warnings(
         };
         let mut lines = Vec::new();
         let mut overflow = Vec::new();
-        for (_, _, sentence) in &items {
-            let Some((count, labels)) = groups.remove(sentence.as_str()) else {
+        for (_, _, sentence, group) in &items {
+            let Some((count, labels)) = groups.remove(group.as_str()) else {
                 continue;
             };
             match (labels.as_slice(), count - labels.len()) {

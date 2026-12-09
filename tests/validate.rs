@@ -790,7 +790,7 @@ hint: add the input schema to operation a before checking input values
             "a"
         ]),
         (
-            "a\n  example only, input    no-schema\nexamples.obi.json: conformant; 1 example value has no schema (OpenBindings 0.2.0, revision d5649f2)\n"
+            "a\n  example only, input    no-schema\nexamples.obi.json: conformant; 1 example value has no schema (OpenBindings 0.2.0, revision d5649f2)\nhint: add the input schema to operation a before checking input values\n"
                 .to_owned(),
             0
         )
@@ -961,7 +961,7 @@ fn every_document_status_and_the_most_serious_wins() {
 hint: check the path, or run ob init missing.obi.json to start a new document
 error: v03.obi.json declares OpenBindings 0.3.0, outside the 0.2 line this ob reads, so it is not checked (ERR_UNSUPPORTED_VERSION)
 hint: ob help documents says which versions this ob reads
-hint: ob help documents gives the limits
+hint: reduce the nesting to stay within the admission limit of 10,000 levels. ob help documents gives the limits
 "
     );
     assert!(run.stdout.ends_with(
@@ -1097,10 +1097,7 @@ mail-openapi.json: non-conformant, 5 findings (OpenBindings 0.2.0, revision d564
 "#
     );
     assert_eq!(run.stderr, route("mail-openapi.json"));
-    assert_eq!(
-        dir.run(&["validate", "-q", "mail-openapi.json"]).stderr,
-        "hint: correct the reported OBI-02 violation at /openapi and run ob validate again\n"
-    );
+    assert_eq!(dir.run(&["validate", "-q", "mail-openapi.json"]).stderr, "");
     let run = dir.run(&["show", "mail-openapi.json"]);
     assert_eq!(run.code, 0);
     assert!(
@@ -1115,7 +1112,10 @@ mail-openapi.json: non-conformant, 5 findings (OpenBindings 0.2.0, revision d564
         "hybrid.obi.json",
         r#"{"openbindings":"0.2.0","openapi":"3.1.0","operations":{}}"#,
     );
-    assert_eq!(dir.run(&["validate", "hybrid.obi.json"]).stderr, "");
+    assert_eq!(
+        dir.run(&["validate", "hybrid.obi.json"]).stderr,
+        "hint: correct the reported OBI-02 violation at /openapi and run ob validate again\n"
+    );
 }
 
 #[test]
@@ -1186,7 +1186,7 @@ fn bad_values_and_names_are_bad_arguments() {
         ),
         (
             &["--output", "@absent.json"][..],
-            "error: --output file absent.json does not exist. Give the path of an existing file\n",
+            "error: --output file absent.json does not exist\nhint: give the path of an existing file\n",
         ),
     ] {
         let run = check(args);
@@ -1575,7 +1575,7 @@ fn the_report_carries_every_warning_the_check_printed() {
             delegates.join("d_0001.obi").display()
         ),
         "delegate d_0002 could not be asked: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in".to_owned(),
-        "notes: binding remove.embedded's target takes an object as its input (the native HTTP request: path, query, header, cookie and body), but operation remove's input is a string, so no input satisfies both; ob kind local.openapi-3.1.r3 shows the input mapping. Correct the binding input mapping or the operation input schema".to_owned(),
+        "notes: binding remove.embedded's target takes an object as its input (the native HTTP request: path, query, header, cookie and body), but operation remove's input is a string, so no input satisfies both".to_owned(),
         "the target of each of 2 bindings in notes was not checked: source remote holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)".to_owned(),
         example("notes"),
         external("notes"),
@@ -2457,7 +2457,7 @@ hint: correct the input value at the reported location to meet the schema of cre
         ),
         (
             "{}{}",
-            "error: --input file empty.json needs whitespace between its values, at byte 2\n",
+            "error: --input file empty.json needs whitespace between its values, at byte 2\nhint: separate the JSON values with whitespace\n",
         ),
         (
             "{} {",
@@ -3769,11 +3769,7 @@ fixture.json at /right: conformant (OpenBindings 0.2.0, revision d5649f2)
     let quiet = dir.run(&["validate", "other.json", "--at", "/left", "-q"]);
     assert_eq!(
         (quiet.code, quiet.stdout.as_str(), quiet.stderr.as_str()),
-        (
-            0,
-            "hint: correct the reported OBI-10 violation at /left/operations/test/input/not/required and run ob validate again\n",
-            ""
-        )
+        (0, "", "")
     );
 }
 

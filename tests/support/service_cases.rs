@@ -1158,7 +1158,7 @@ fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
         assert_eq!(out.status.code(), Some(status));
         assert_eq!(
             out.stderr,
-            b"using binding b\nerror: cancelled by SIGTERM; the call may have taken effect (ERR_CANCELLED)\n"
+            format!("using binding b\nerror: cancelled by {}; the call may have taken effect (ERR_CANCELLED)\n", if status == 143 { "SIGTERM" } else { "SIGINT" }).as_bytes()
         );
     }
 }
@@ -3062,7 +3062,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     echo(&["--input", "@nope.json"], "").exact(
         2,
         "",
-        "error: --input file nope.json does not exist. Give the path of an existing file\n",
+        "error: --input file nope.json does not exist\nhint: give the path of an existing file\n",
     );
     fs::write(d.path("bad.json"), "1 {\"x\":}").unwrap();
     echo(&["--input", "1", "--input", "@bad.json"], "").exact(
@@ -3077,7 +3077,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     echo(&["--input", "@glued.json"], "").exact(
         2,
         "",
-        "error: --input file glued.json needs whitespace between its values, at byte 3\n",
+        "error: --input file glued.json needs whitespace between its values, at byte 3\nhint: separate the JSON values with whitespace\n",
     );
 }
 /// ob reads a regular file given as @FILE before the call opens, so a value
@@ -3589,17 +3589,17 @@ fn an_unreadable_context_object_names_its_argument() {
     set("-", "12").exact(
         2,
         "",
-        "error: <value> is not a JSON object. Supply the context members in one object\n",
+        "error: <value> is not a JSON object\nhint: supply the context members in one object\n",
     );
     set("-", r#"{"private":1,"private":2}"#).exact(
         2,
         "",
-        "error: <value> repeats a member name in one object\n",
+        "error: <value> repeats a member name in one object\nhint: keep one value for each context member\n",
     );
     d.invoke(&["listTasks", "--context", "@nope.json"]).exact(
         2,
         "",
-        "using binding listTasks.http\nerror: --context file nope.json does not exist. Give the path of an existing file\n",
+        "using binding listTasks.http\nerror: --context file nope.json does not exist\nhint: give the path of an existing file\n",
     );
     assert!(!d.path("config/contexts").exists());
 }

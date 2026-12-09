@@ -227,6 +227,7 @@ pub struct BindingProblem {
     pub at: &'static str,
     /// What is wrong, in ob's words: lowercase, no final period.
     pub message: String,
+    pub hint: Option<String>,
 }
 
 /// A kind's answer for binding data against its rule beyond the

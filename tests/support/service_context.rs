@@ -776,7 +776,7 @@ fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
         (
             "remote",
             "the service's authorization provider",
-            "authorizationUrl is neither HTTPS nor loopback HTTP. Give a secure endpoint or supply the token directly",
+            "authorizationUrl is neither HTTPS nor loopback HTTP",
         ),
     ] {
         let report = terminal(
@@ -1446,6 +1446,6 @@ fn ob_context_set_operation_refuses_what_is_no_choice_of_that_operation() {
     set("report", r#"{"server":{"url":"https://b.test"}}"#).exact(
         2,
         "",
-        "error: kind fixture.delegate of source s names no choice ob stores for an operation, so --operation stores nothing for it. Omit --operation to set source context\n",
+        "error: kind fixture.delegate of source s names no choice ob stores for an operation, so --operation stores nothing for it\nhint: omit --operation to set source context\n",
     );
 }

@@ -150,16 +150,18 @@ pub(crate) fn reference_limit(
     ))
 }
 
-fn incomplete_reference(code: &str, message: &str) -> String {
-    format!(
-        "cannot inspect every schema reference: {message} ({code}). Correct the reference or provide the missing resource"
+fn incomplete_reference(code: &str, message: &str) -> (String, Option<String>) {
+    (
+        format!("cannot inspect every schema reference: {message} ({code})"),
+        Some("correct the reference or provide the missing resource".into()),
     )
 }
 
 /// What an incomplete reference report stops, for a command that reads
 /// every reference of the document.
-fn references_unread(limitation: &openbindings::ReferenceRefusal) -> String {
+fn references_unread(limitation: &openbindings::ReferenceRefusal) -> (String, Option<String>) {
     reference_limit(limitation, "ob cannot inspect every schema reference")
+        .map(|message| (message, None))
         .unwrap_or_else(|| incomplete_reference(&limitation.code, &limitation.message))
 }
 
@@ -167,13 +169,17 @@ fn references_unread(limitation: &openbindings::ReferenceRefusal) -> String {
 /// them, and the warning it gives where they are not all of them: a view
 /// shows what it can of a document it can read (R3), and says what stops
 /// the rest in the words of a command that needs them all (STYLE S4).
-pub(crate) fn known_references(doc: &Document) -> (Vec<Reference>, Option<String>) {
+pub(crate) fn known_references(doc: &Document) -> (Vec<Reference>, Option<crate::output::Warning>) {
     match doc.references() {
         ReferenceReport::Complete { references } => (references, None),
         ReferenceReport::Incomplete {
             retained,
             limitation,
-        } => (retained, Some(references_unread(&limitation))),
+        } => {
+            let (message, hint) = references_unread(&limitation);
+            let warning = crate::output::Warning::new(message).hints(hint.into_iter().collect());
+            (retained, Some(warning))
+        }
     }
 }
 
@@ -344,7 +350,11 @@ fn schema_path(key: &str) -> String {
 #[cfg(test)]
 #[test]
 fn incomplete_reference_inventory_names_the_unavailable_resource() {
-    let message = incomplete_reference("missing-resource", "urn:inventory:item is unavailable");
+    let (message, hint) =
+        incomplete_reference("missing-resource", "urn:inventory:item is unavailable");
     assert!(message.contains("urn:inventory:item is unavailable (missing-resource)"));
-    assert!(message.contains("provide the missing resource"));
+    assert_eq!(
+        hint.as_deref(),
+        Some("correct the reference or provide the missing resource")
+    );
 }

@@ -134,7 +134,7 @@ fn a_result_that_cannot_be_written_is_no_verdict_and_no_success() {
         (
             2,
             format!(
-                "hint: operation one declares no input schema. Add its input schema before checking input values\nerror: {UNWRITTEN}\n"
+                "hint: add the input schema to operation one before checking input values\nerror: {UNWRITTEN}\n"
             )
         )
     );

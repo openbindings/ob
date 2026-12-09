@@ -1255,6 +1255,10 @@ fn every_could_not_be_asked_warning_says_why() {
             "{report}"
         );
         warnings
+            .lines()
+            .filter(|line| !line.starts_with("hint: "))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
     };
     let listing = "openbindings.kind-descriptor.listKinds";
     assert_eq!(
@@ -1539,11 +1543,7 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
     );
     // The answer, {"kind": 5, "added": "x"}, fails each schema: each
     // problem, at its pointer within the answer, is a line below.
-    let fails = |op: &str| {
-        format!(
-            "its {op} answer fails the operation's output schema. Ask the delegate owner to correct the {op} answer"
-        )
-    };
+    let fails = |op: &str| format!("its {op} answer fails the operation's output schema");
     runtime()
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(async {
@@ -1596,7 +1596,7 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
                         "could not describe test.remote@1 through delegate d_0001: {}",
                         fails(DESCRIBE_KIND)
                     ),
-                    "ob delegate list shows registration d_0001".to_owned()
+                    "ask the owner of d_0001 to correct the operation's answer".to_owned()
                 )
             );
             assert_eq!(bridge::undescribed_details(&error).len(), 3);

@@ -48,7 +48,7 @@ fn references(doc: &Document) -> Evidence<Edges> {
                 "ob cannot trace the proposal's schema references",
             )
             .unwrap_or(limitation.message);
-            return Err(format!("{cause}"));
+            return Err(cause);
         }
     };
     let mut edges = Edges::new();

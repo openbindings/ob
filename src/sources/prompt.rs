@@ -262,7 +262,11 @@ impl<'a> Form<'a> {
                 match context::read_value(&answer, &label) {
                     Ok(value) => value,
                     Err(e) => {
-                        again(e.message);
+                        let mut stderr = crate::output::stderr();
+                        let _ = writeln!(stderr, "  {}", e.message);
+                        for hint in &e.hints {
+                            let _ = writeln!(stderr, "hint: {hint}");
+                        }
                         continue;
                     }
                 }
@@ -311,7 +315,7 @@ pub(super) fn prepare(provider: &Provider, schema: &JsonValue) -> Result<KindSch
     crate::kind_data::prepare(schema.clone()).map_err(|why| {
         unchecked(
             provider,
-            &format!("the schema is not one ob can use: {why}. Ask the provider to correct its source-data schema"),
+            &format!("the schema is not one ob can use: {why}"),
         )
     })
 }
@@ -330,9 +334,12 @@ fn unchecked(provider: &Provider, why: &str) -> Error {
         text::visible(provider.kind())
     ));
     if delegate {
-        error.hint(crate::install::bridge::registration_hint(id))
+        error.hint(crate::install::bridge::owner_step(
+            id,
+            "correct its source-data schema",
+        ))
     } else {
-        error
+        error.hint("ask the kind's publisher to correct its source-data schema")
     }
 }
 /// Source data, given or answered, against the kind's source-data schema,

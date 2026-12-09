@@ -844,7 +844,8 @@ mod tests {
         assert_eq!(
             crate::output::lines(&checks.warnings),
             [
-                "warning: t.obi.json: binding op.s's data satisfies its kind's schema, but this ob cannot call it (test.adaptation-unimplemented)"
+                "warning: t.obi.json: binding op.s's data satisfies its kind's schema, but this ob cannot call it (test.adaptation-unimplemented)",
+                "hint: use a supported binding mapping or choose another invoker"
             ]
         );
         let rows: Vec<serde_json::Value> = (checks.rows.iter())

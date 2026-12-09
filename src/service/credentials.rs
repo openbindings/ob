@@ -324,7 +324,7 @@ pub(super) mod windows_failure {
         let error = empty();
         assert!(
             error.message.contains("empty context record")
-                && error.message.contains("ob context set")
+                && error.hints[0].contains("ob context set")
         );
         assert!(check_size(2560, 2560).is_ok());
         let error = check_size(2561, 2560).unwrap_err();

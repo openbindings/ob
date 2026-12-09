@@ -1378,7 +1378,7 @@ fn schemas_past_a_limit_say_so_in_obs_words() {
         (
             String::new(),
             format!(
-                "error: {reached} (schema-nodes), so ob cannot inspect the schema references of get, and nothing was sent; {after} (ERR_SCHEMA_UNRESOLVED)\n"
+                "error: {reached} (schema-nodes), so ob cannot inspect the schema references of get, and nothing was sent; {after} (ERR_SCHEMA_UNRESOLVED)\nhint: reduce the schema references the document contains before invoking again\n"
             )
         )
     );

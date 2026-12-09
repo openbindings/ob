@@ -275,6 +275,12 @@ async fn describe(
     if !unasked.is_empty() {
         // The delegates that might support it, and why ob cannot say, in
         // the words of the warning about each (S4).
+        let causes = registry.causes();
+        let hints = if causes.iter().any(|cause| cause.next_step().is_some()) {
+            Vec::new()
+        } else {
+            vec!["ob delegate list shows the registrations".to_owned()]
+        };
         crate::output::message(
             err,
             "error",
@@ -287,15 +293,14 @@ async fn describe(
                     "delegates"
                 },
                 text::series(&unasked, "and"),
-                registry
-                    .causes()
+                causes
                     .into_iter()
                     .map(bridge::said)
                     .collect::<Vec<_>>()
                     .join("; ")
             ),
             &[],
-            &["ob delegate list shows the registrations".to_owned()],
+            &hints,
         )?;
         Ok(Status::NoVerdict)
     } else {

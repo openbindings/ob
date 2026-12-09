@@ -563,11 +563,7 @@ fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
         // A directory is read as one, and named as the path alone is.
         assert_eq!(
             ob(&args("@dir"), ""),
-            (
-                Some(2),
-                "error: cannot read dir: it is a directory. Give the path of a readable file"
-                    .into()
-            )
+            (Some(2), "error: cannot read dir: it is a directory".into())
         );
         // Inline text, where the option takes it.
         if !matches!(*option, "<value>" | "--context") {

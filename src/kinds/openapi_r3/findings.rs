@@ -245,6 +245,14 @@ pub(super) fn explain(
             });
         }
     }
+    if let SourceFinding::Omission(loss) = finding
+        && let Some(details) = loss.details()
+        && details.at("/remedy/kind").and_then(JsonRef::as_str) == Some("description")
+        && let Some(message) = loss.message().as_str()
+        && let Some((cause, _)) = message.rsplit_once(". Correct the description at ")
+    {
+        explained.omission_group = Some(cause.to_owned());
+    }
     explained
 }
 

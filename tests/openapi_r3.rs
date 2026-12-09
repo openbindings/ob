@@ -528,7 +528,7 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     );
     assert!(notes(&refused).contains("ERR_BINDING_NOT_FOUND"));
     assert!(notes(&refused).contains("server-url-unusable"));
-    assert!(notes(&refused).contains("Set context at /server/baseUrl."));
+    assert!(notes(&refused).contains("supply context member server.baseUrl with --context @FILE"));
     work.file(
         "base.json",
         r#"{"server":{"baseUrl":"https://example.test"}}"#,
@@ -576,7 +576,10 @@ fn invocation_selects_an_unusable_server_only_with_a_caller_base() {
             said.contains("read.http") && said.contains("server-url-unusable"),
             "{said}"
         );
-        assert!(said.contains("Set context at /server/baseUrl."), "{said}");
+        assert!(
+            said.contains("supply context member server.baseUrl with --context @FILE"),
+            "{said}"
+        );
     };
     for args in [
         &[][..],
@@ -681,7 +684,7 @@ fn a_description_over_the_limit_as_the_obi_lays_it_out_writes_nothing() {
         let out = add(extra, 2);
         let said = notes(&out);
         assert!(
-            said.contains("could not check the source: OpenAPI adapter admission: source-limit (openbindings.openapi.source-limit)"),
+            said.contains("could not check the source: OpenAPI adapter admission: source-limit: The source data in bytes requires at least"),
             "{said}"
         );
         assert_eq!(work.read("doc.obi.json"), before);
@@ -883,9 +886,8 @@ fn invoke_reports_refusal_classes_and_preflight_uses_its_prediction() {
             let report: Value =
                 serde_json::from_str(notes(&output).lines().last().unwrap()).unwrap();
             let (kind, target) = match reason {
-                "document-required" | "document-retrieval-unimplemented" => {
-                    ("sourceData", "/document")
-                }
+                "document-required" => ("sourceData", "/document"),
+                "document-retrieval-unimplemented" => ("resource", "https://example.invalid/api"),
                 "unqualified-description" => ("description", ""),
                 "input-not-native" => ("input", ""),
                 _ => unreachable!(),
@@ -1859,7 +1861,7 @@ fn pull_groups_webhook_omissions_and_shows_each_deprecation_notice() {
                 "reasonCode":"openbindings.openapi.webhook-excluded",
                 "rule":"OA31-025",
                 "message":format!(r#"The webhook "{name}" describes requests the API makes. Only a Paths operation can be a binding target (OA31-025). Use an operation declared under paths."#),
-                "details":{"target":target}
+                "details":{"target":target,"remedy":{"kind":"description","target":"/paths"}}
             })
         );
     }
@@ -2592,7 +2594,7 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
     );
     let said = notes(&work.run(&args, 0)).to_owned();
     assert!(
-        said.contains(&format!("\nwarning: api: excluded 12 items under OA31-027: The Paths keys {} are equal once template names are disregarded. No binding can call these paths (OA31-027).\n  operations/g00\n", keys.join(", "))),
+        said.contains(&format!("\nwarning: api: excluded 12 items under OA31-027: The Paths keys {} are equal once template names are disregarded. No binding can call these paths (OA31-027). Correct the description at /paths/~1p~1{{p00}}.\n  operations/g00\n", keys.join(", "))),
         "{said}"
     );
     assert!(

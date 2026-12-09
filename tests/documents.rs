@@ -206,7 +206,17 @@ fn j5_show_reads_drafts_marks_bad_shapes_and_keeps_raw_bytes() {
             && r.out().contains("(at /operations/one/aliases/0)")
             && r.out().contains("(at /sources)")
     );
-    assert_eq!(r.err().lines().count(), 1);
+    assert_eq!(
+        r.err()
+            .lines()
+            .filter(|line| line.starts_with("warning:"))
+            .count(),
+        1
+    );
+    assert!(
+        r.err()
+            .contains("hint: make sources an object keyed by entry name")
+    );
 }
 
 #[test]
@@ -414,7 +424,7 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
         .expect(
             2,
             "billing.obi.json\n",
-            "error: taks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: check the path, or run ob init taks.obi.json to start a new document\nhint: formatting would change the listed documents. --dry-run shows each change\n",
+            "error: taks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: check the path, or run ob init taks.obi.json to start a new document\nformatting would change the listed documents\nhint: --dry-run shows each change\n",
         );
 }
 
@@ -1067,27 +1077,27 @@ fn missing_files_and_directories_are_named_alike() {
     };
     for (name, cause) in named {
         let step = if name == "pipe" {
-            "Choose a regular file in a directory you can write"
+            "choose a regular file in a directory you can write"
         } else {
-            "Give a file path inside the directory"
+            "give a file path inside the directory"
         };
         for args in [&["init", name][..], &["init", "--force", name]] {
             d.run(args, "").expect(
                 2,
                 "",
-                &format!("error: cannot write {name}: {cause}. {step}\n"),
+                &format!("error: cannot write {name}: {cause}\nhint: {step}\n"),
             );
         }
     }
     d.run(&["init", "nodir/a.json"], "").expect(
         2,
         "",
-        "error: cannot write nodir/a.json: the directory nodir does not exist. Create it first\n",
+        "error: cannot write nodir/a.json: the directory nodir does not exist\nhint: create it first\n",
     );
     d.run(&["init", "tasks.obi.json/a.json"], "").expect(
         2,
         "",
-        "error: cannot write tasks.obi.json/a.json: tasks.obi.json is not a directory. Choose a path inside an existing directory\n",
+        "error: cannot write tasks.obi.json/a.json: tasks.obi.json is not a directory\nhint: choose a path inside an existing directory\n",
     );
     d.run(&["bundle", "-", "-F", "json"], MIN).expect(
         2,
@@ -1739,7 +1749,7 @@ fn a_write_failure_is_in_plain_words() {
     run.code(2);
     assert_eq!(
         run.err(),
-        "error: cannot write doc.json: file too large\nhint: Reduce the document size or choose a destination that accepts larger files\n"
+        "error: cannot write doc.json: file too large\nhint: reduce the document size or choose a destination that accepts larger files\n"
     );
     assert_eq!(d.get("doc.json"), document);
     let run = limited(&["context", "set", "doc.json", "s", "@context.json"]);

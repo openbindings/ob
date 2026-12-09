@@ -319,10 +319,7 @@ fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
             assert!(none.stdout.is_empty(), "{args:?}");
             assert_eq!(
                 text(&none.stderr),
-                format!(
-                    "{warnings}error: could not establish support for example.grpc@1: {who}\n\
-                     hint: ob delegate list shows the registrations\n"
-                ),
+                format!("{warnings}error: could not establish support for example.grpc@1: {who}\n"),
                 "{args:?}"
             );
         }
@@ -356,7 +353,7 @@ fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
     refused(
         &s,
         &format!(
-            "warning: skipped registration {third}: {record}; ob delegate remove {third} removes it\n{two}"
+            "warning: skipped registration {third}: {record}\nhint: ob delegate remove {third} removes it\n{two}"
         ),
         &format!(
             "delegates {first}, {second} and {third} could not be asked, {closed}; {unbound}; {record}"
@@ -427,8 +424,8 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
         ])
     );
     let warnings = format!(
-        "warning: skipped registration {unread}: {record}; ob delegate remove {unread} removes it\n\
-         warning: delegate {failed} could not be asked: {call} ({code})\n\
+        "warning: skipped registration {unread}: {record}\nhint: ob delegate remove {unread} removes it\n\
+         warning: delegate {failed} could not be asked: {call} ({code})\nhint: ask the owner of {failed} to check the service before you retry the command\n\
          warning: delegate {unbound} could not be asked: {binding}\n"
     );
     assert_eq!(text(&listed.stderr), warnings);
@@ -701,7 +698,7 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     assert!(
         text(&yes.stderr).contains(&format!(
             "warning: could not establish compatibility of {key} with Kind Descriptor 0.1 for pull; \
-             accepting the delegate's correspondence claim. Compare the listed schemas with the job before relying on it\n  \
+             accepting the delegate's correspondence claim\n  \
              input: <stdin> references the external schema https://schemas.example.invalid/missing \
              at /operations/{key}/input/$ref, and ob does not fetch it\n"
         )),
@@ -733,7 +730,7 @@ fn delegate_add_reports_every_warning_it_prints() {
         warnings::check(&out.stdout, &out.stderr),
         [
             format!(
-                "could not establish compatibility of {key} with Kind Descriptor 0.1 for pull; accepting the delegate's correspondence claim. Compare the listed schemas with the job before relying on it"
+                "could not establish compatibility of {key} with Kind Descriptor 0.1 for pull; accepting the delegate's correspondence claim"
             ),
             format!(
                 "ob cannot ask this delegate to describe a kind: no binding of its {key} uses a kind this ob invokes built in"
@@ -794,11 +791,11 @@ fn reports_carry_every_warning_about_a_registration() {
     fs::write(&damaged, b"damaged").unwrap();
     fs::write(dir.join("stray.obi"), b"{}").unwrap();
     let ignored = format!(
-        "ignored {}: its name is not a registration ID, so ob did not write it. Move the file out of the registration directory",
+        "ignored {}: its name is not a registration ID, so ob did not write it",
         dir.join("stray.obi").display()
     );
     let skipped = format!(
-        "skipped registration {unread}: {} is not a valid registration record; ob delegate remove {unread} removes it",
+        "skipped registration {unread}: {} is not a valid registration record",
         damaged.display()
     );
     let unasked = format!(
@@ -1784,11 +1781,11 @@ fn one_damaged_record_is_skipped_with_a_warning_and_its_id_never_reused() {
     fs::write(&damaged, b"PRIVATE_CORRUPT_CONTENT").unwrap();
     fs::write(dir.join("stray.obi"), b"{}").unwrap();
     let skipped = format!(
-        "warning: skipped registration {second}: {} is not a valid registration record; ob delegate remove {second} removes it\n",
+        "warning: skipped registration {second}: {} is not a valid registration record\nhint: ob delegate remove {second} removes it\n",
         damaged.display()
     );
     let stray = format!(
-        "warning: ignored {}: its name is not a registration ID, so ob did not write it. Move the file out of the registration directory\n",
+        "warning: ignored {}: its name is not a registration ID, so ob did not write it\nhint: move that file out of the registration directory\n",
         dir.join("stray.obi").display()
     );
     // Every listing and every assembly of the installed kinds goes on.

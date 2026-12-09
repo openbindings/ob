@@ -1337,7 +1337,8 @@ fn unavailable_terminal_echo_offers_private_file_input() {
     assert!(
         error.message.contains("cannot disable terminal echo")
             && error
-                .message
-                .contains("Supply context with --context @FILE")
+                .hints
+                .iter()
+                .any(|hint| hint.contains("supply context with --context @FILE"))
     );
 }

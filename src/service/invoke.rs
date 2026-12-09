@@ -867,13 +867,11 @@ async fn select<'a, 'ctx: 'a>(
                 text::visible(op.key())
             ),
         );
+        let hint = reason
+            .hint(opts.doc)
+            .unwrap_or_else(|| crate::sources::check_source_hint(opts.doc, binding.source_key()));
         error.details.push(reason.describe(false));
-        return Err(error
-            .hint(crate::sources::check_source_hint(
-                opts.doc,
-                binding.source_key(),
-            ))
-            .into());
+        return Err(error.hint(hint).into());
     }
     let mut passed_over = String::new();
     let binding = if !named.is_empty() {
@@ -902,11 +900,10 @@ async fn select<'a, 'ctx: 'a>(
         if candidates.callable.len() != 1 {
             return Err(candidates.selection(registry, op, opts, None).into());
         }
-        let sources: std::collections::BTreeSet<_> = candidates
+        let hints: std::collections::BTreeSet<_> = candidates
             .unavailable
             .iter()
-            .filter_map(Unavailable::source)
-            .map(str::to_owned)
+            .filter_map(|reason| reason.hint(opts.doc))
             .collect();
         for reason in candidates
             .unavailable
@@ -917,9 +914,9 @@ async fn select<'a, 'ctx: 'a>(
             passed_over.push_str("; ");
             passed_over.push_str(&reason);
         }
-        for source in sources {
+        for hint in hints {
             passed_over.push_str("\nhint: ");
-            passed_over.push_str(&crate::sources::check_source_hint(opts.doc, &source));
+            passed_over.push_str(&hint);
         }
         candidates.callable.pop().expect("one callable binding")
     } else {
@@ -1302,10 +1299,12 @@ async fn select_named(
             continue;
         };
         if let Some(reason) = context.unavailable(&binding, provider).await? {
+            let hint = reason.hint(opts.doc).unwrap_or_else(|| {
+                crate::sources::check_source_hint(opts.doc, binding.source_key())
+            });
             skipped.push(reason.describe(true));
-            let source = binding.source_key();
-            if !check_sources.iter().any(|checked| checked == source) {
-                check_sources.push(source.to_owned());
+            if !check_sources.contains(&hint) {
+                check_sources.push(hint);
             }
             continue;
         }
@@ -1313,9 +1312,9 @@ async fn select_named(
             passed_over.push_str("; ");
             passed_over.push_str(&reason);
         }
-        for source in check_sources {
+        for hint in check_sources {
             passed_over.push_str("\nhint: ");
-            passed_over.push_str(&crate::sources::check_source_hint(opts.doc, &source));
+            passed_over.push_str(&hint);
         }
         return Ok(binding);
     }
@@ -1330,10 +1329,7 @@ async fn select_named(
     };
     let mut error = Error::new(NO_BINDING, CODE, message);
     error.details = skipped;
-    error.hints = check_sources
-        .iter()
-        .map(|source| crate::sources::check_source_hint(opts.doc, source))
-        .collect();
+    error.hints = check_sources;
     Err(error.into())
 }
 
@@ -1476,7 +1472,11 @@ struct Candidates {
 
 enum Unavailable {
     Uncallable(String, kinds::Uncallable),
-    Problem { message: String, source: String },
+    Problem {
+        message: String,
+        source: String,
+        hint: Option<String>,
+    },
 }
 
 impl Unavailable {
@@ -1490,14 +1490,17 @@ impl Unavailable {
                     text::visible(&problem.message)
                 ),
                 source: binding.source_key().to_owned(),
+                hint: problem.hint,
             }),
             _ => None,
         }
     }
 
-    fn source(&self) -> Option<&str> {
+    fn hint(&self, doc: &str) -> Option<String> {
         match self {
-            Self::Problem { source, .. } => Some(source),
+            Self::Problem { source, hint, .. } => hint
+                .clone()
+                .or_else(|| Some(crate::sources::check_source_hint(doc, source))),
             _ => None,
         }
     }

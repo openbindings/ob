@@ -142,7 +142,7 @@ struct Links<'a> {
     source_counts: HashMap<String, usize>,
     references: HashMap<String, usize>,
     /// Why the references counted are not all the document's.
-    uncounted: Option<String>,
+    uncounted: Option<crate::output::Warning>,
 }
 impl<'a> Links<'a> {
     fn new(doc: &'a Document, proof: Option<&ConformantDocument>) -> Self {

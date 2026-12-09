@@ -19,7 +19,7 @@ fn a_reported_rename_retains_its_omission_reason() {
     assert!(
         report
             .stderr
-            .contains("for bindings/b, the source reports a possible rename"),
+            .contains("for bindings/b, resolve the omitted target before adding the proposed replacement binding"),
         "{}",
         report.stderr
     );

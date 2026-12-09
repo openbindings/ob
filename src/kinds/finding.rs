@@ -3,6 +3,7 @@ use super::SourceNote;
 use openbindings::JsonRef;
 use openbindings_source_pull::{OmittedEntry, PullNotice, PullReport};
 
+#[derive(Clone, Copy)]
 pub enum SourceFinding<'a> {
     Check {
         code: &'a str,
@@ -49,6 +50,8 @@ pub struct FindingExplanation {
     pub omission_label: Option<String>,
     /// The location the kind identified for the cause of an omission.
     pub omission_at: Option<String>,
+    /// Shared cause of omissions whose reported messages end in different remedies.
+    pub omission_group: Option<String>,
     pub hints: Vec<String>,
     pub warning: Option<SourceNote>,
     /// An earlier ingestion warning included in the pull warning.
