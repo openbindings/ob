@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- For overlapping context choices, pull shows a source-wide command and example, then names the bindings preflight still finds need context with that choice.
+
 - The late-prefix editor hint and pull help explain that a schema split requires prefixed operation keys bound exclusively through the source.
 
 - A selective pull shows addition notices only for selected bindings. JSON retains the notices on every offer.

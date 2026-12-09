@@ -140,23 +140,16 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
         &json!({"server":first}).to_string(),
     )
     .code(0);
-    // One binding still accepts the stored server, but its choices changed.
-    // Keep its own line after the two that only lost the record.
+    // Two bindings only lost the record. One shared answer also fits the
+    // operation whose choices changed.
     let mut mixed = api.clone();
     mixed["paths"]["/choose"]["get"]["servers"] =
         json!([first, second, {"url":"https://three.example.test"}]);
     s.put_json("api.json", &mixed);
     let mixed = add(&["--replace", "--dry-run"]);
-    let count = mixed
-        .stderr
-        .find("2 bindings of source api would newly need context")
-        .unwrap();
-    let detail = mixed
-        .stderr
-        .find("choose through choose.api would newly need context")
-        .unwrap();
-    assert!(count < detail, "{}", mixed.stderr);
-    assert_eq!(mixed.stderr.matches("Supply it with").count(), 2);
+    assert!(mixed.stderr.contains("2 bindings of source api would need context after removal of the stored record: moved.api, read.api."), "{}", mixed.stderr);
+    assert!(mixed.stderr.contains("3 bindings of source api would need context according to preflight. Supply a shared choice with ob context set doc api -"));
+    assert_eq!(mixed.stderr.matches("ob context set doc api").count(), 1);
     api["info"]["version"] = json!("2");
     s.put_json("api.json", &api);
     for flags in [
@@ -186,7 +179,9 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
                 .find("3 bindings of source api would newly need context")
                 .unwrap();
             assert!(summary < warning && warning < keep && keep < count);
-            assert!(report.stderr.contains("choose.api, moved.api, read.api. Supply it with ob context set doc api -"));
+            assert!(report.stderr.contains(
+                "choose.api, moved.api, read.api. Supply it with ob context set doc api -"
+            ));
         }
     }
     s.ob(&["invoke", "doc", "read", "--preflight"]).code(0);

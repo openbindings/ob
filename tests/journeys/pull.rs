@@ -846,15 +846,20 @@ fn a_check_counts_a_reused_operation_only_after_its_binding_is_stored() {
 #[test]
 fn a_prefix_hint_counts_offers_even_when_one_reuses_an_operation() {
     let j = Journey::new("count an offered binding and a key conflict", 0);
-    let spec = api("3.1.0", "https://example.test", json!({
-        "/read":{"get":empty("read")}, "/write":{"post":output("write",JSON,json!({"type":"string"}))}
-    }));
+    let spec = api(
+        "3.1.0",
+        "https://example.test",
+        json!({
+            "/read":{"get":empty("read")}, "/write":{"post":output("write",JSON,json!({"type":"string"}))}
+        }),
+    );
     add(&j, &spec);
     let mut doc = j.obi();
     doc["bindings"] = json!({});
     doc["operations"]["write"]["output"] = json!({"type":"boolean"});
     j.file(DOC, doc.to_string());
-    j.run(&["source","pull",DOC,"kiln","--check"],0).says(&["1 remaining binding addition and 1 named operation conflict"]);
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
+        .says(&["1 remaining binding addition and 1 named operation conflict"]);
     j.finish();
 }
 
@@ -1398,7 +1403,7 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
         "the binding is unmatched",
         "edit the path and method",
         "redocly bundle",
-        &format!("ob source add {DOC} kiln --from '<file>' --replace --pull"),
+        &format!("ob source add {DOC} kiln --from '<file>' --location '<url>' --replace --pull"),
         "or remove the binding in your editor",
     ]);
     assert!(!refused.err.contains("--prune"));
@@ -1670,6 +1675,9 @@ fn shared_choice_after_pull_gives_one_operation_example() {
     }
     spec["paths"]["/b"]["get"]["servers"] =
         json!([{"url":"https://first.example"},{"url":"https://third.example"}]);
+    spec["paths"]["/c"] = json!({"get":empty("gamma")});
+    spec["paths"]["/c"]["get"]["security"] = json!([{"token":[]}]);
+    spec["components"] = json!({"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}});
     j.file("service.json", spec.to_string());
     j.run(&["init", "different.obi"], 0);
     let different = j.run(
@@ -1685,11 +1693,11 @@ fn shared_choice_after_pull_gives_one_operation_example() {
         0,
     );
     different.says(&[
-        "Supply it with these commands:",
-        "--operation alpha -",
-        "--operation beta -",
+        r#"Supply a shared choice with ob context set different.obi kiln -, for example {"server":{"url":"https://first.example"}}."#,
+        "1 binding still needs context: gamma.kiln.",
     ]);
-    assert!(!different.err.contains("or per operation"));
+    assert!(!different.err.contains("--operation"));
+    assert_eq!(different.err.matches("ob context set").count(), 1);
     j.finish();
 }
 
@@ -1824,15 +1832,20 @@ fn the_first_pull_reports_deprecation_beneath_the_added_binding() {
     ] {
         j.file(DOC, before.to_string());
         let report = j.run(&[&source[..], &flags].concat(), 0);
-        assert_eq!(report.err.contains("GET /wait deprecated"), flags.is_empty(), "{}", report.err);
+        assert_eq!(
+            report.err.contains("GET /wait deprecated"),
+            flags.is_empty(),
+            "{}",
+            report.err
+        );
         let mut lines = report
             .err
             .lines()
             .skip_while(|line| !line.contains("operations/retire, bindings/retire.kiln"));
         assert!(lines.next().unwrap().trim_start().starts_with(label));
         assert_eq!(
-            lines.next().unwrap().trim_start(),
-            "notice      bindings/retire.kiln: The source marks PUT /retire deprecated. (openbindings.openapi.deprecated-operation)"
+            lines.next().unwrap().split_whitespace().collect::<Vec<_>>().join(" "),
+            "notice bindings/retire.kiln: The source marks PUT /retire deprecated. (openbindings.openapi.deprecated-operation)"
         );
     }
     j.finish();
