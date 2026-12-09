@@ -1776,3 +1776,44 @@ fn several_passing_sources_share_one_readd_hint() {
     )]);
     j.finish();
 }
+
+#[test]
+fn the_first_pull_reports_deprecation_beneath_the_added_binding() {
+    let j = Journey::new("see source deprecation on the first pull", 0);
+    let mut op = empty("retire");
+    op["deprecated"] = json!(true);
+    let spec = api(
+        "3.1.0",
+        "https://example.test",
+        json!({"/retire":{"put":op}}),
+    );
+    j.file("service.json", spec.to_string());
+    j.run(&["source", "add", DOC, "kiln", "--from", "service.json"], 0);
+    let source = ["source", "pull", DOC, "kiln"];
+    let json = j
+        .run(&[&source[..], &["--dry-run", "-Fjson"]].concat(), 0)
+        .json();
+    assert_eq!(
+        json["sources"][0]["report"]["added"][0]["notices"],
+        json!([{
+            "code":"openbindings.openapi.deprecated-operation",
+            "message":"The source marks PUT /retire deprecated."
+        }])
+    );
+    for (flags, label) in [
+        (vec!["--dry-run", "--add", "retire.kiln"], "would add"),
+        (vec![], "added"),
+    ] {
+        let report = j.run(&[&source[..], &flags].concat(), 0);
+        let mut lines = report
+            .err
+            .lines()
+            .skip_while(|line| !line.contains("operations/retire, bindings/retire.kiln"));
+        assert!(lines.next().unwrap().trim_start().starts_with(label));
+        assert_eq!(
+            lines.next().unwrap().trim_start(),
+            "notice      bindings/retire.kiln: The source marks PUT /retire deprecated. (openbindings.openapi.deprecated-operation)"
+        );
+    }
+    j.finish();
+}

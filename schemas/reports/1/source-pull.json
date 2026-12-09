@@ -304,7 +304,7 @@
       ]
     }
   ],
-  "$comment": "Role definitions are from source-puller/0.1.json at interfaces revision 8be6f683. References are local to this report schema.",
+  "$comment": "Role definitions are from source-puller/0.1.json at interfaces revision daa1cae8. References are local to this report schema.",
   "$defs": {
     "BindingProblem": {
       "type": "object",
@@ -405,6 +405,13 @@
         },
         "uses": {
           "$ref": "#/$defs/PullUses"
+        },
+        "notices": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/PullNotice"
+          }
         },
         "lossy": {
           "type": "array",

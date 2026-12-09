@@ -1214,7 +1214,8 @@ fn entries(
             }
             entry_notices(
                 &mut rows,
-                entry,
+                entry.notices(),
+                || proposal::target(entry),
                 "notice",
                 grouped.as_ref().map(|(code, _)| *code),
             );
@@ -1229,7 +1230,13 @@ fn entries(
     }
     if let Some(after) = &p.after {
         for entry in after.report.existing().into_iter().flatten() {
-            entry_notices(&mut rows, &entry, "notice after apply", None);
+            entry_notices(
+                &mut rows,
+                entry.notices(),
+                || proposal::target(&entry),
+                "notice after apply",
+                None,
+            );
         }
     }
     let makes = if mode.written() { "added" } else { "would add" };
@@ -1238,14 +1245,18 @@ fn entries(
         .partition(|(_, chosen)| selective_add && *chosen);
     for (a, _) in selected {
         rows.push((makes, addition_label(&a)));
+        added_notices(&mut rows, &a);
     }
     let schemas_at = rows.len();
     let more = offers.len().saturating_sub(crate::output::SHOWN);
-    for (a, chosen) in offers.into_iter().take(crate::output::SHOWN) {
-        rows.push((
-            if chosen { makes } else { "a pull would add" },
-            addition_label(&a),
-        ));
+    for (i, (a, chosen)) in offers.into_iter().enumerate() {
+        if i < crate::output::SHOWN {
+            rows.push((
+                if chosen { makes } else { "a pull would add" },
+                addition_label(&a),
+            ));
+        }
+        added_notices(&mut rows, &a);
     }
     if more > 0 {
         rows.push(("", format!("and {more} more; -F json lists them all")));
@@ -1276,6 +1287,16 @@ fn entries(
     rows.insert(at, (makes, schema_row));
     rows
 }
+fn added_notices(rows: &mut Vec<Entry>, entry: &AddedEntry) {
+    entry_notices(
+        rows,
+        entry.notices(),
+        || ("bindings", word(entry.binding())),
+        "notice",
+        None,
+    );
+}
+
 fn addition_label(entry: &AddedEntry) -> String {
     let binding = word(entry.binding());
     let op = word(entry.operation());
@@ -1318,14 +1339,13 @@ fn counted_notices(entries: &[ExistingEntry], code: &str) -> Option<Vec<Entry>> 
 /// Keep notices with their source and entry, in the puller's words and order.
 fn entry_notices(
     rows: &mut Vec<Entry>,
-    entry: &ExistingEntry,
+    notices: Option<impl Iterator<Item = openbindings_source_pull::PullNotice>>,
+    target: impl FnOnce() -> (&'static str, String),
     label: &'static str,
     counted: Option<&str>,
 ) {
-    let Some(notices) = entry.notices() else {
-        return;
-    };
-    let (map, key) = proposal::target(entry);
+    let Some(notices) = notices else { return };
+    let (map, key) = target();
     for notice in notices {
         let code = word(notice.code());
         if map == "bindings" && counted == Some(&code) {

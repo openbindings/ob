@@ -198,6 +198,14 @@
                         "$ref": "#/schemas/PullLoss"
                     },
                     "description": "Each loss of fidelity in the addition, such as an approximated schema; an addition that lost fidelity twice lists both."
+                },
+                "notices": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "$ref": "#/schemas/PullNotice"
+                    },
+                    "description": "Facts about the source that bear on the added binding, such as the source marking its target deprecated."
                 }
             },
             "required": [
@@ -310,7 +318,7 @@
         },
         "PullNotice": {
             "type": "object",
-            "description": "A fact about the source that bears on this existing entry. The message reports what the source says. A notice changes no status, proposal, completeness or authored field.",
+            "description": "A fact about the source that bears on an added or existing entry. The message reports what the source says. A notice changes no status, proposal, completeness or authored field.",
             "properties": {
                 "code": {
                     "type": "string",
