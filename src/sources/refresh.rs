@@ -398,9 +398,8 @@ fn binding_names<'a>(mut keys: impl ExactSizeIterator<Item = &'a str>) -> String
     names.join(", ")
 }
 
-/// Ends a counted context line. A run that wrote names the commands that
-/// supply the context, since running it again reports no change; a preview
-/// collects none and points to its own JSON report.
+/// Ends a counted context line with the commands collected for its bindings,
+/// or points to their individual entries in the JSON report.
 #[derive(Default)]
 struct Supply {
     commands: BTreeSet<String>,
