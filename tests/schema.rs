@@ -250,11 +250,12 @@ fn structured_reports_satisfy_their_published_schema() {
 }
 
 #[test]
-fn the_last_invoke_error_line_satisfies_its_published_schema() {
-    let uri = "https://reports.test/1/invoke-error.json";
+fn invoke_and_source_errors_satisfy_the_same_published_schema() {
+    let uri = "https://reports.test/1/command-error.json";
     let schemas = ExternalSchemas::new([ExternalSchema {
         uri: uri.into(),
-        document: JsonValue::parse(include_str!("../schemas/reports/1/invoke-error.json")).unwrap(),
+        document: JsonValue::parse(include_str!("../schemas/reports/1/command-error.json"))
+            .unwrap(),
     }])
     .unwrap();
     let validator = schemas.prepare(uri, &DefaultEvaluator::new()).unwrap();
@@ -264,6 +265,40 @@ fn the_last_invoke_error_line_satisfies_its_published_schema() {
         validator.evaluate(&report),
         ValueOutcome::Satisfies
     ));
+    for (args, code, key) in [
+        (
+            &["source", "pull", "--unknown", "-qFjson"][..],
+            "ERR_USAGE",
+            Value::Null,
+        ),
+        (
+            &[
+                "source",
+                "pull",
+                "-",
+                "api",
+                "--check",
+                "-q",
+                "--format=json",
+            ][..],
+            "ERR_USAGE",
+            json!("api"),
+        ),
+    ] {
+        let (stdout, stderr) = run(args, r#"{"openbindings":"0.2.0","operations":{}}"#, 2);
+        assert!(stdout.is_empty(), "{stdout}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        let source = JsonValue::parse(stderr.trim()).unwrap();
+        assert!(matches!(
+            validator.evaluate(&source),
+            ValueOutcome::Satisfies
+        ));
+        let source = parse(source.text());
+        assert_eq!(source["code"], code);
+        assert_eq!(source["source"], key);
+        assert_eq!(source["mayHaveTakenEffect"], false);
+        assert!(!source["hints"].as_array().unwrap().is_empty());
+    }
     let mut error = parse(report.text());
     for (location, valid) in [
         (json!({"pointer":"/title"}), true),
@@ -305,8 +340,8 @@ fn every_stdout_report_schema_requires_the_runs_warnings() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/reports/1");
     for file in fs::read_dir(dir).unwrap() {
         let file = file.unwrap();
-        // Invoke's reports end stderr. Warnings precede them as text.
-        if file.file_name() == "invoke-error.json" || file.file_name() == "invoke-note.json" {
+        // The error and invoke note reports end stderr. Warnings precede them as text.
+        if file.file_name() == "command-error.json" || file.file_name() == "invoke-note.json" {
             continue;
         }
         let text = fs::read_to_string(file.path()).unwrap();

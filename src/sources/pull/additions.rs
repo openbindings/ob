@@ -531,7 +531,7 @@ pub(super) fn references(doc: &Document) -> Result<Vec<(String, String)>> {
     let references = match doc.references() {
         ReferenceReport::Complete { references } => references,
         ReferenceReport::Incomplete { limitation, .. } => {
-            return Err(Error::refuse(
+            let mut error = Error::refuse(
                 crate::schema::reference_limit(
                     &limitation,
                     "ob cannot follow every schema reference the pull needs, and nothing was written",
@@ -539,7 +539,13 @@ pub(super) fn references(doc: &Document) -> Result<Vec<(String, String)>> {
                 .unwrap_or_else(|| {
                     "could not determine all schema references needed by the selection".to_owned()
                 }),
-            ));
+            );
+            if limitation.code == "schema-nodes" {
+                error = error.hint(
+                    "reduce the number of schemas and subschemas in the document, then run the pull again",
+                );
+            }
+            return Err(error);
         }
     };
     Ok(references

@@ -213,6 +213,14 @@ def execute(binary, case, mode, work, stack):
         stack.callback(os.close, writer)
         result = subprocess.run(argv, input=b"", stdout=writer, stderr=subprocess.PIPE, cwd=work, env=env, timeout=10)
         result.stdout = b""
+    elif case.get("output_full"):
+        with (work / "full").open("wb") as stdout:
+            stdout.seek(4 << 20)
+            result = subprocess.run(
+                ["/bin/sh", "-c", 'trap "" XFSZ; ulimit -f 4096; exec "$@"', "sh", *argv],
+                cwd=work, env=env, input=b"", stdout=stdout, stderr=subprocess.PIPE, timeout=10,
+            )
+        result.stdout = b""
     else:
         result = run(args, input=case.get("stdin", "").encode())
     observed = [run(args, input=b"") for args in case.get("after", [])]

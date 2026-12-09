@@ -14,6 +14,7 @@ pub struct Retrieval {
 pub trait DescriptionHints {
     fn piped(&self, location: &str) -> String;
     fn add(&self, options: &str) -> String;
+    fn pull(&self, options: &str) -> String;
 }
 
 pub struct DescriptionInput<'a> {

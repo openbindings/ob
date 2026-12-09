@@ -78,6 +78,9 @@ pub(super) fn render(
 ) -> Result<(Json, Notes, String)> {
     let mode = Mode::of(m);
     let bare_apply = many(m, "apply").contains(&"");
+    let selected_adds = !many(m, "add").is_empty();
+    let selected_applies = many(m, "apply").iter().any(|entry| !entry.is_empty());
+    let selective = selected_adds || selected_applies;
     let width = rows
         .iter()
         .map(|r| r.key.chars().take(100).count())
@@ -100,13 +103,7 @@ pub(super) fn render(
                 },
                 &hints,
             );
-            let entries = entries(
-                p,
-                mode,
-                bare_apply,
-                !many(m, "add").is_empty(),
-                explained.counted_binding_notice,
-            );
+            let entries = entries(p, mode, bare_apply, selected_adds, selective, &explained);
             Some((entries, hints, explained))
         })
         .collect();
@@ -284,11 +281,12 @@ pub(super) fn render(
                     ));
                 }
             }
+            let has_bundle = explained.warning.is_some();
             warnings(&mut notes, row, p, explained.warning, &mut contests, m);
             for hint in rename_hints(doc, row, p, m, mode, None) {
                 notes.hint(hint);
             }
-            steps.collect(row, p, m, mode);
+            steps.collect(row, p, m, mode, has_bundle);
             if many(m, "apply").is_empty() && many(m, "add").is_empty() && !flag(m, "prune") {
                 let mut bindings = p
                     .proposals
@@ -344,17 +342,35 @@ pub(super) fn render(
                             Some(Comparison::Observation(matches)) => !matches,
                             _ => !binding_judged_parts_current(&e),
                         };
-                        (matches!(map, "bindings" | "schemas")
-                            && keep_problem(p, &e).is_none()
-                            && needs_review)
-                            .then_some((map, key))
+                        if !matches!(map, "bindings" | "schemas")
+                            || keep_problem(p, &e).is_some()
+                            || !needs_review
+                        {
+                            return None;
+                        }
+                        let expression = map == "bindings"
+                            && e.reason_code()
+                                .and_then(|code| {
+                                    row.explain(
+                                        SourceFinding::Check {
+                                            code: code.as_str()?,
+                                            message: e.message()?.as_str()?,
+                                            remedy: None,
+                                        },
+                                        &hints,
+                                    )
+                                    .unusable_binding
+                                })
+                                .is_some();
+                        Some((map, key, expression))
                     })
                     .collect();
                 for map in ["bindings", "schemas"] {
-                    let mut names = unassessed.iter().filter(|(kind, _)| *kind == map);
-                    let Some((_, first)) = names.next() else {
+                    let mut names = unassessed.iter().filter(|(kind, _, _)| *kind == map);
+                    let Some((_, first, expression)) = names.next() else {
                         continue;
                     };
+                    let expression = *expression || names.clone().any(|(_, _, e)| *e);
                     let key = if names.next().is_some() {
                         "<key>"
                     } else {
@@ -367,8 +383,13 @@ pub(super) fn render(
                     } else {
                         "schema"
                     };
+                    let note = if expression {
+                        ". Keeping an expression binding leaves it uncallable in this ob. Replace the expression with a member map before invoking it"
+                    } else {
+                        ""
+                    };
                     notes.hint(format!(
-                        "after reviewing an unassessed {noun}, {command} records the pull's observation for later checks"
+                        "after reviewing an unassessed {noun}, {command} records the pull's observation for later checks{note}"
                     ));
                 }
             }
@@ -377,10 +398,12 @@ pub(super) fn render(
             for loss in latest(p).omitted().into_iter().flatten() {
                 if shown_remedies.len() < crate::output::SHOWN {
                     let explanation = row.explain(SourceFinding::Omission(&loss), &hints);
-                    for hint in explanation.hints {
-                        let group = explanation.omission_group.as_deref().unwrap_or(&hint);
-                        if shown_remedies.insert(group.to_owned()) {
-                            notes.hint(hint);
+                    if !has_bundle || explanation.bundled_omission_cause.is_none() {
+                        for hint in explanation.hints {
+                            let group = explanation.omission_group.as_deref().unwrap_or(&hint);
+                            if shown_remedies.insert(group.to_owned()) {
+                                notes.hint(hint);
+                            }
                         }
                     }
                 }
@@ -1212,11 +1235,13 @@ fn entries(
     mode: Mode,
     bare_apply: bool,
     selective_add: bool,
-    counted: Option<&str>,
+    selective: bool,
+    explanation: &FindingExplanation,
 ) -> Vec<Entry> {
     let mut rows = Vec::new();
     let existing: Vec<_> = p.report.existing().into_iter().flatten().collect();
-    let grouped = counted
+    let grouped = explanation
+        .counted_binding_notice
         .filter(|_| mode == Mode::Check)
         .and_then(|code| counted_notices(&existing, code).map(|rows| (code, rows)));
 
@@ -1228,12 +1253,11 @@ fn entries(
         };
         // The row keeps the kind's class and compat's verdict, so a change
         // --check labelled breaking is still labelled so once it is written.
-        let detail = existing
-            .iter()
-            .find(|e| {
-                let (map, key) = proposal::target(e);
-                &format!("{map}/{key}") == label
-            })
+        let prior = existing.iter().find(|entry| {
+            let (map, key) = proposal::target(entry);
+            format!("{map}/{key}") == *label
+        });
+        let detail = prior
             .map(|e| {
                 let mut detail = what_changed(p, e, label);
                 let proposal = p.proposals.iter().find(|q| &q.label == label);
@@ -1251,6 +1275,33 @@ fn entries(
             })
             .unwrap_or_default();
         rows.push((verb, format!("{label}{detail}")));
+        let after = p.after.as_ref().and_then(|after| {
+            after.report.existing().into_iter().flatten().find(|entry| {
+                let (map, key) = proposal::target(entry);
+                format!("{map}/{key}") == *label
+            })
+        });
+        if let Some(entry) = &after {
+            entry_notices(
+                &mut rows,
+                entry.notices(),
+                || proposal::target(entry),
+                "notice after apply",
+                None,
+            );
+        } else if let Some(entry) = prior
+            && let Some(code) = explanation.preserved_binding_notice
+        {
+            entry_notices(
+                &mut rows,
+                entry
+                    .notices()
+                    .map(|notices| notices.filter(|n| n.code().as_str() == Some(code))),
+                || proposal::target(entry),
+                "notice",
+                None,
+            );
+        }
     }
     let mut current = 0usize;
     for status in [
@@ -1287,34 +1338,29 @@ fn entries(
                 current += 1;
             }
             if row.0 != "current" || current <= crate::output::SHOWN {
+                let show_notice = !selective || row.0 == "pruned" || row.0 == "would prune";
                 rows.push(row);
+                if show_notice {
+                    entry_notices(
+                        &mut rows,
+                        entry.notices(),
+                        || proposal::target(entry),
+                        "notice",
+                        grouped.as_ref().map(|(code, _)| *code),
+                    );
+                }
             }
-            entry_notices(
-                &mut rows,
-                entry.notices(),
-                || proposal::target(entry),
-                "notice",
-                grouped.as_ref().map(|(code, _)| *code),
-            );
         }
     }
     if current > crate::output::SHOWN {
         let more = current - crate::output::SHOWN;
-        rows.push(("", format!("and {more} more; -F json lists them all")));
+        rows.push((
+            "",
+            format!("and {more} more current entries; -F json lists them all"),
+        ));
     }
     if let Some((_, notices)) = grouped {
         rows.extend(notices);
-    }
-    if let Some(after) = &p.after {
-        for entry in after.report.existing().into_iter().flatten() {
-            entry_notices(
-                &mut rows,
-                entry.notices(),
-                || proposal::target(&entry),
-                "notice after apply",
-                None,
-            );
-        }
     }
     let makes = if mode.written() { "added" } else { "would add" };
     let (selected, offers): (Vec<_>, Vec<_>) = added(p)
@@ -1332,13 +1378,16 @@ fn entries(
                 if chosen { makes } else { "a pull would add" },
                 addition_label(&a),
             ));
-        }
-        if !selective_add {
-            added_notices(&mut rows, &a);
+            if chosen || !selective {
+                added_notices(&mut rows, &a);
+            }
         }
     }
     if more > 0 {
-        rows.push(("", format!("and {more} more; -F json lists them all")));
+        rows.push((
+            "",
+            format!("and {more} more binding additions; -F json lists them all"),
+        ));
     }
     // Every schema the pull writes is named, so nothing is applied unsaid:
     // in text the first of them on the row, which a description with
@@ -2114,7 +2163,7 @@ impl Steps {
         });
         &mut self.named[index]
     }
-    fn collect(&mut self, row: &Row, p: &Pulled, m: &ArgMatches, mode: Mode) {
+    fn collect(&mut self, row: &Row, p: &Pulled, m: &ArgMatches, mode: Mode, has_bundle: bool) {
         let key = row.key.clone();
         let applying = many(m, "apply");
         // A plain pull applies its additions; one that names some with --add
@@ -2210,7 +2259,9 @@ impl Steps {
             self.passed.push(text::visible(&row.key).into_owned());
             self.compared.push(format!("{what}; {}", hints.join("\n")));
         }
-        if mode != Mode::Check && self.refresh && p.re_add {
+        // The bundle advice already gives the replacement command when
+        // missing files are what the pull needs.
+        if mode != Mode::Check && self.refresh && p.re_add && !has_bundle {
             let commands = SourceCommands {
                 keep_context: p.keep_context.as_ref(),
                 ..SourceCommands::new(one(m, "obi"), &row.key)
@@ -2389,7 +2440,11 @@ pub(super) fn latest(p: &Pulled) -> &PullReport {
 /// An item the pull left out, other than as a conflict: what it is, and the
 /// kind's message. The rule comes before the message: a final parenthesis
 /// would hold only a code (STYLE S4).
-pub(super) fn omitted(loss: &openbindings_source_pull::OmittedEntry, at: Option<&str>) -> String {
+pub(super) fn omitted(
+    loss: &openbindings_source_pull::OmittedEntry,
+    at: Option<&str>,
+    sentence: Option<&str>,
+) -> String {
     let mut what = loss.status().as_str().to_owned();
     if let Some(item) = loss.item() {
         what.push_str(&format!(" {}", word(item)));
@@ -2403,7 +2458,7 @@ pub(super) fn omitted(loss: &openbindings_source_pull::OmittedEntry, at: Option<
     format!(
         "{}: {}",
         text::visible(&what),
-        text::visible(&word(loss.message()))
+        text::visible(sentence.unwrap_or_else(|| loss.message().as_str().unwrap_or_default()))
     )
 }
 fn warnings(
@@ -2423,6 +2478,7 @@ fn warnings(
     // What the pull left out, other than as a conflict, which is a row of
     // the report whose remedy is a next step; and what the additions lose.
     // Count one cause once, retaining each item's own explanation.
+    let has_bundle = warning.is_some();
     let mut omissions = Alike::default();
     for loss in latest(p).omitted().into_iter().flatten() {
         if loss.status() == OmittedStatus::Conflict {
@@ -2433,7 +2489,11 @@ fn warnings(
             .map(|rule| format!(" under {}", text::visible(&word(rule))))
             .unwrap_or_default();
         let explained = row.explain(SourceFinding::Omission(&loss), &commands);
-        let sentence = explained.sentence.unwrap_or_else(|| word(loss.message()));
+        let bundled_cause = explained.bundled_omission_cause.filter(|_| has_bundle);
+        let sentence = bundled_cause
+            .clone()
+            .or(explained.sentence)
+            .unwrap_or_else(|| word(loss.message()));
         let message = text::visible(&sentence).into_owned();
         let item = loss
             .item()
@@ -2448,16 +2508,57 @@ fn warnings(
             (item, None) => item,
         };
         let group = explained.omission_group.unwrap_or_else(|| message.clone());
-        omissions.add(cause, ((loss, explained.omission_at), item, message, group));
+        omissions.add(
+            cause,
+            (
+                (loss, explained.omission_at, bundled_cause),
+                item,
+                message,
+                group,
+            ),
+        );
     }
     for ((status, _, rule), items) in omissions.0 {
-        if let [((loss, at), _, _, _)] = items.as_slice() {
-            notes.warn(format!("{key}: {}", omitted(loss, at.as_deref())));
+        if let [((loss, at, cause), _, _, _)] = items.as_slice() {
+            notes.warn(format!(
+                "{key}: {}",
+                omitted(loss, at.as_deref(), cause.as_deref())
+            ));
             continue;
         }
         let heading = format!("{key}: {status} {} items{rule}", items.len());
         let message = &items[0].2;
         if items.iter().all(|(_, _, _, group)| group == &items[0].3) {
+            let cause = &items[0].3;
+            if let Some(pointer) = message
+                .strip_prefix(cause)
+                .and_then(|repair| repair.strip_prefix(" Correct the description at "))
+            {
+                let repair = if items.iter().all(|(_, _, sentence, _)| sentence == message) {
+                    format!("Correct the description at {pointer}")
+                } else {
+                    format!("Correct the description at the representative location {pointer}")
+                };
+                let labels: Vec<_> = items
+                    .iter()
+                    .filter_map(|(_, label, _, _)| label.clone())
+                    .collect();
+                let mut shown = crate::output::capped(&labels, |n| {
+                    format!("and {n} more; -F json lists them all")
+                })
+                .into_owned();
+                shown.insert(0, repair);
+                let mut warning =
+                    Warning::new(format!("{heading}: {cause}")).with_text_details(shown);
+                for (_, label, sentence, _) in items {
+                    warning.detail(match label {
+                        Some(label) => format!("{label}: {sentence}"),
+                        None => sentence,
+                    });
+                }
+                notes.warn(warning);
+                continue;
+            }
             notes.warn(alike(
                 format!("{heading}: {message}"),
                 items
@@ -2467,7 +2568,7 @@ fn warnings(
             ));
             continue;
         }
-        let details = items
+        let details: Vec<_> = items
             .iter()
             .map(|(_, label, message, _)| match label {
                 Some(label) => format!("{label}: {message}"),
@@ -2497,27 +2598,52 @@ fn warnings(
             let Some((count, labels)) = groups.remove(group.as_str()) else {
                 continue;
             };
+            let repair = sentence
+                .strip_prefix(group)
+                .and_then(|repair| repair.strip_prefix(" Correct the description at "));
+            let sentence = if repair.is_some() { group } else { sentence };
+            let repair_line = repair.map(|pointer| {
+                if count == 1 {
+                    format!("Correct the description at {pointer}")
+                } else {
+                    format!("Correct the description at the representative location {pointer}")
+                }
+            });
             match (labels.as_slice(), count - labels.len()) {
-                ([only], 0) => lines.push(format!("{only}: {sentence}")),
-                ([], 1) => lines.push(sentence.clone()),
+                ([only], 0) => lines.push((format!("{only}: {sentence}"), repair_line)),
+                ([], 1) => lines.push((sentence.clone(), repair_line)),
                 (labels, unlabelled) => {
-                    lines.push(if unlabelled == 0 {
+                    let description = if unlabelled == 0 {
                         sentence.clone()
                     } else {
                         format!(
                             "{sentence} ({})",
                             crate::documents::count(unlabelled, "item")
                         )
-                    });
+                    };
+                    lines.push((description, repair_line));
                     let (shown, hidden) = labels.split_at(extra.min(labels.len()));
                     extra -= shown.len();
-                    lines.extend(shown.iter().map(|label| format!("  {label}")));
-                    overflow.extend(hidden.iter().map(|label| format!("  {label}")));
+                    lines.extend(shown.iter().map(|label| (format!("  {label}"), None)));
+                    overflow.extend(hidden.iter().map(|label| (format!("  {label}"), None)));
                 }
             }
         }
         lines.extend(overflow);
-        notes.warn(alike(heading, details).with_text_details(lines));
+        let (shown, more) = crate::output::shown_items(&lines);
+        let mut text = Vec::new();
+        for (line, repair) in shown {
+            text.push(line.clone());
+            text.extend(repair.iter().cloned());
+        }
+        if more > 0 {
+            text.push(format!("and {more} more; -F json lists them all"));
+        }
+        let mut warning = Warning::new(heading).with_text_details(text);
+        for detail in details {
+            warning.detail(detail);
+        }
+        notes.warn(warning);
     }
     if let Some(warning) = warning {
         notes.warn(Warning::from(warning).capped());

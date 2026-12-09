@@ -535,6 +535,28 @@ and is not kept.
 
 - Piped context lists have more room for member names while terminal and configured widths continue to govern.
 
+- Source pull shows capped resource and omission lists, gives one bundle command and names the missing files the publisher can supply. A prune refusal gives the exact command for the complete JSON check report and keeps other applicable remedies.
+
+- Source add and source pull failures under -F json use the shared command error report, including usage errors, replacement refusals and a lost concurrent edit.
+
+- Source previews and writes display server templates with their authored braces and variable names, including variables in the host.
+
+- Description reads keep ERR_DOCUMENT_UNREADABLE for denied access and give sign-in advice based on every challenge in the response.
+
+- Refresh and bundle advice names the additions --pull writes and shows how to review and write named entries.
+
+- Replacement reports distinguish context that was removed from newly required context.
+
+- Grouped omissions give the repair on its own line and label representative locations.
+
+- Deprecation notices follow the displayed binding rows. Named writes count the selected edits and what is left.
+
+- The hint to keep an expression binding explains that invoking it requires a member map.
+
+- Pull names the edit that can bring a document back within the fixed schema node limit.
+
+- OpenAPI help explains when a default response participates in the common-output check.
+
 - Unmapped OpenAPI statuses point to the service response. For a 401 after a
   redirect dropped credentials, ob shows the adapter's step once. For a Bearer
   403 reporting insufficient scope after a credential was sent, ob also shows

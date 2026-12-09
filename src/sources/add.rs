@@ -509,10 +509,8 @@ fn unprompted(option: &str, m: &ArgMatches, kind: Option<&str>) -> Error {
         .hint(shows)
 }
 fn taken(key: &str) -> Error {
-    Error::refuse(format!(
-        "source {} already exists; give --replace to replace it",
-        text::visible(key)
-    ))
+    Error::refuse(format!("source {} already exists", text::visible(key)))
+        .hint("give --replace to replace this source")
 }
 fn proposed_data(
     provider: &Provider,
@@ -633,20 +631,6 @@ fn write_checked(
         ) {
             Ok(true) => {}
             Ok(false) => return Err(taken(key)),
-            Err(error) if error.code == "ERR_REFUSED" && one(m, "format") == "json" => {
-                for hint in &error.hints {
-                    writeln!(io.err(), "hint: {hint}")?;
-                }
-                let report = Json::Object(vec![
-                    ("formatVersion", Json::Number(1)),
-                    ("code", Json::string(error.code)),
-                    ("message", Json::string(error.message)),
-                    ("source", Json::string(key)),
-                    ("hints", strings(&error.hints)),
-                ]);
-                writeln!(io.err(), "{}", report.compact())?;
-                return Ok(error.status);
-            }
             Err(error) => return Err(error.coded("")),
         }
     }

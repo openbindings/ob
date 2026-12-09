@@ -305,10 +305,20 @@ fn a_description_given_as_source_data_gets_the_route_that_embeds_it() {
     work.file("doc", doc);
     let route = |output: Output| {
         let said = notes(&output);
-        let (head, hint) = said.split_once("hint: ").unwrap();
-        let refused =
-            format!("error: {KIND_31}: source data does not satisfy the kind's schema\n  at /");
-        assert!(head.starts_with(&refused), "{said}");
+        let message = format!("{KIND_31}: source data does not satisfy the kind's schema");
+        let hint = if let Ok(report) = serde_json::from_str::<Value>(said.lines().last().unwrap()) {
+            assert_eq!(report["code"], "ERR_USAGE");
+            assert_eq!(report["message"], message);
+            assert!(report["details"][0].as_str().unwrap().starts_with("at /"));
+            report["hints"][0].as_str().unwrap().to_owned() + "\n"
+        } else {
+            let (head, hint) = said.split_once("hint: ").unwrap();
+            assert!(
+                head.starts_with(&format!("error: {message}\n  at /")),
+                "{said}"
+            );
+            hint.to_owned()
+        };
         hint.strip_prefix(
             "it is an OpenAPI description, which a source of an OBI can stand for:\n    ",
         )
@@ -2594,7 +2604,7 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
     );
     let said = notes(&work.run(&args, 0)).to_owned();
     assert!(
-        said.contains(&format!("\nwarning: api: excluded 12 items under OA31-027: The Paths keys {} are equal once template names are disregarded. No binding can call these paths (OA31-027). Correct the description at /paths/~1p~1{{p00}}.\n  operations/g00\n", keys.join(", "))),
+        said.contains(&format!("\nwarning: api: excluded 12 items under OA31-027: The Paths keys {} are equal once template names are disregarded. No binding can call these paths (OA31-027).\n  Correct the description at the representative location /paths/~1p~1{{p00}}.\n  operations/g00\n", keys.join(", "))),
         "{said}"
     );
     assert!(
@@ -3109,7 +3119,7 @@ fn from_reads_a_description_by_url_as_the_kinds_retrieve_one() {
             "/partial" => Reply::new(206, yaml.clone()),
             "/empty" => Reply::new(204, vec![]),
             "/coded" => Reply::new(200, yaml.clone()).field("Content-Encoding", "br"),
-            "/private.json" => Reply::new(401, vec![]),
+            "/private.json" => Reply::new(401, vec![]).field("WWW-Authenticate", "Bearer"),
             _ => Reply::new(404, vec![]),
         }
     });

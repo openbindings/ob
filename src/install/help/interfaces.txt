@@ -49,10 +49,12 @@ ERR_DOCUMENT_UNREADABLE for a document ob could not read;
 ERR_CONTEXT_LOCKED for a deadline waiting to read stored context;
 ERR_DOCUMENT_CHANGED for a file that changed after ob read it;
 ERR_NO_OBI_PUBLISHED for an origin that publishes no OBI;
-ERR_DELEGATE for delegate registrations ob could not use; and, in
-ob invoke -F json's error object only, ERR_INPUT_UNREADABLE for input
-ob could not read, ERR_USAGE for a usage error and ERR_INVOKE_FAILED
-for any other failure without a code. A name that
+ERR_DELEGATE for delegate registrations ob could not use. JSON command
+errors use ERR_USAGE for uncoded trouble (exit 2). Invoke also uses
+ERR_INPUT_UNREADABLE for input ob could not read and ERR_INVOKE_FAILED
+for other uncoded failures. Source commands use ERR_OUTPUT when the
+result could not be written and ERR_SOURCE_FAILED for other uncoded
+failures outside usage, refusal and cancellation. A name that
 identifies no operation, given to ob invoke, ob show, ob compat, ob merge
 or ob validate --operation, is the Operation Invoker's
 ERR_OPERATION_NOT_FOUND. A kind may define codes of its own, such as

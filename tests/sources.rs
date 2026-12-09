@@ -301,7 +301,7 @@ fn add_refuses_a_taken_key_unless_the_entry_is_identical() {
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: source httpApi already exists; give --replace to replace it\n"
+        "error: source httpApi already exists\nhint: give --replace to replace this source\n"
     );
     assert_eq!(s.text("taken.json"), before);
     // e2e2-provider: the same command again is no change, though the

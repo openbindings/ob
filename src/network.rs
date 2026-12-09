@@ -242,6 +242,7 @@ pub(crate) enum Reason {
     Gated {
         status: u16,
         place: String,
+        bearer: bool,
     },
     /// The origin's well-known path answered 404.
     NotPublished,
@@ -300,6 +301,9 @@ impl Failure {
                 "the server reported an error; try again later".into()
             }
             (Reason::TimedOut, _) => "try again later".into(),
+            (Reason::Other(Unread::HttpStatus), Some(401 | 403)) => {
+                "check your access to the description".into()
+            }
             (Reason::Other(Unread::NotFound), _)
             | (Reason::Other(Unread::HttpStatus), Some(400..=499)) => "check the URL".into(),
             _ => return None,
@@ -325,9 +329,8 @@ pub(crate) fn unanswered(place: &str, limit: Duration) -> String {
 }
 /// A document ob could not read is ERR_DOCUMENT_UNREADABLE, or an origin
 /// ERR_NO_OBI_PUBLISHED (R7). A schema ob bundle fetches and a source
-/// description ob source add --from reads are no document, so their
-/// failures have no code, as their other failures have none: a script
-/// tells an unreadable <obi> from them by the code.
+/// description ob source add --from reads generally have no document code.
+/// A description fetch denied with 401 or 403 keeps its read error code.
 impl From<Failure> for obi::Problem {
     fn from(failure: Failure) -> Self {
         let read_step = match (&failure.purpose, &failure.reason) {
@@ -388,6 +391,7 @@ impl From<Failure> for obi::Problem {
         }
         match failure.purpose {
             Purpose::Document => problem,
+            Purpose::Description(_) if matches!(failure.status, Some(401 | 403)) => problem,
             Purpose::Schema | Purpose::Description(_) => obi::Problem {
                 code: "",
                 ..problem
@@ -683,13 +687,14 @@ impl Hops {
             n => format!("{asked} (after {n} redirects, at {last})"),
         }
     }
-    fn gated(&self, purpose: Purpose, status: u16) -> Failure {
+    fn gated(&self, purpose: Purpose, status: u16, bearer: bool) -> Failure {
         let place = self.place();
         Failure::new(
             purpose,
             Reason::Gated {
                 status,
                 place: place.clone(),
+                bearer,
             },
             format!("{place} asks for sign-in ({status}), which ob does not supply"),
         )
@@ -772,24 +777,26 @@ where
             current = next;
             continue;
         }
-        check_status(&hops.borrow(), purpose, status).map_err(|mut failure| {
-            if matches!(purpose, Purpose::Description(_))
-                && matches!(status, 429 | 500..=599)
-                && let Some(header) = response
-                    .headers
-                    .iter()
-                    .find(|h| h.name.eq_ignore_ascii_case("retry-after"))
-                && let Some(value) = retry_after(
-                    &header.value,
-                    prior.iter().map(String::as_str).chain([current.as_str()]),
-                )
-            {
-                failure
-                    .message
-                    .push_str(&format!(", Retry-After: {}", text::visible(&value.line())));
-            }
-            failure.answered(status)
-        })?;
+        check_status(&hops.borrow(), purpose, status, &response.headers).map_err(
+            |mut failure| {
+                if matches!(purpose, Purpose::Description(_))
+                    && matches!(status, 429 | 500..=599)
+                    && let Some(header) = response
+                        .headers
+                        .iter()
+                        .find(|h| h.name.eq_ignore_ascii_case("retry-after"))
+                    && let Some(value) = retry_after(
+                        &header.value,
+                        prior.iter().map(String::as_str).chain([current.as_str()]),
+                    )
+                {
+                    failure
+                        .message
+                        .push_str(&format!(", Retry-After: {}", text::visible(&value.line())));
+                }
+                failure.answered(status)
+            },
+        )?;
         let length = response
             .headers
             .iter()
@@ -954,9 +961,34 @@ pub(crate) fn sent_pair(values: &mut Vec<String>, pair: &str) {
     }
 }
 
-fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failure> {
+fn check_status(
+    hops: &Hops,
+    purpose: Purpose,
+    status: u16,
+    headers: &[Header],
+) -> Result<(), Failure> {
     if matches!(status, 401 | 403) {
-        return Err(hops.gated(purpose, status));
+        let mut challenged = false;
+        let mut bearer = false;
+        if matches!(purpose, Purpose::Description(_)) {
+            for header in headers
+                .iter()
+                .filter(|h| h.name.eq_ignore_ascii_case("www-authenticate"))
+            {
+                for scheme in challenge_schemes(&header.value) {
+                    challenged = true;
+                    bearer |= scheme.eq_ignore_ascii_case(b"bearer");
+                }
+            }
+            if !challenged {
+                return Err(Failure::other(
+                    purpose,
+                    Unread::HttpStatus,
+                    format!("{} refused access (HTTP {status})", hops.place()),
+                ));
+            }
+        }
+        return Err(hops.gated(purpose, status, bearer));
     }
     // R1: a URL other than an origin that answers 404 is not found, like a
     // missing file. A description names the response for its author.
@@ -990,6 +1022,37 @@ fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failur
         ));
     }
     Ok(())
+}
+
+/// A comma outside a quoted string starts either a new challenge or an
+/// auth-param. Only the latter has an equals sign after its first token.
+fn challenge_schemes(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let (mut quoted, mut escaped) = (false, false);
+    value
+        .split(move |&byte| {
+            if escaped {
+                escaped = false;
+            } else if quoted && byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = !quoted;
+            }
+            !quoted && byte == b','
+        })
+        .filter_map(|part| {
+            let part = part.trim_ascii_start();
+            let end = part
+                .iter()
+                .position(|byte| byte.is_ascii_whitespace() || *byte == b'=')
+                .unwrap_or(part.len());
+            let (scheme, rest) = part.split_at(end);
+            (!scheme.is_empty()
+                && scheme.iter().all(|&byte| {
+                    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&byte)
+                })
+                && !rest.trim_ascii_start().starts_with(b"="))
+            .then_some(scheme)
+        })
 }
 
 /// The body, read to at most one byte past the purpose's limit. A
@@ -1142,7 +1205,7 @@ where
             ));
         }
         DiscoveryOutcome::Gated => {
-            return Err(hops.gated(purpose, answered.unwrap_or(401)));
+            return Err(hops.gated(purpose, answered.unwrap_or(401), false));
         }
         DiscoveryOutcome::HttpStatus => {
             let status = answered.unwrap_or(0);
@@ -1810,8 +1873,11 @@ mod tests {
         );
         for status in [401, 403] {
             let problem = obi::Problem::from(read(status).unwrap_err());
-            assert!(problem.message.contains("asks for sign-in"));
-            assert_eq!(problem.hints, [description_policy().sign_in]);
+            assert!(
+                problem
+                    .message
+                    .contains(&format!("refused access (HTTP {status})"))
+            );
         }
     }
 

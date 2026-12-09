@@ -102,7 +102,6 @@ fn a_result_that_cannot_be_written_is_no_verdict_and_no_success() {
         &["merge", "un.obi.json", one, "--dry-run", "-F", "json"],
         &["bundle", one, "-F", "json"],
         &["source", "pull", one, "--check"],
-        &["source", "pull", one, "--check", "-F", "json"],
         &["context", "list"],
         &["context", "list", "-F", "json"],
         &["kind"],
@@ -128,6 +127,10 @@ fn a_result_that_cannot_be_written_is_no_verdict_and_no_success() {
     ] {
         dir.fails(args, "", "");
     }
+    let (code, said) = dir.run(&["source", "pull", one, "--check", "-F", "json"], "");
+    let error = source_output_error(code, &said);
+    assert_eq!(error["message"], UNWRITTEN);
+    assert_eq!(error["mayHaveTakenEffect"], false);
     let args = [&["validate", one, "-F", "json"][..], &value].concat();
     assert_eq!(
         dir.run(&args, ""),
@@ -283,22 +286,38 @@ fn a_run_that_wrote_a_file_says_so_when_its_report_cannot_be_written() {
     let data = json!({ "document": api }).to_string();
     let kind = ["--kind", "local.openapi-3.1.r3", "--data"];
     let add = ["source", "add", "a.obi.json", "api", "-F", "json"];
-    dir.fails(&[&add[..], &kind, &[&data]].concat(), "", written);
+    let (code, said) = dir.run(&[&add[..], &kind, &[&data]].concat(), "");
+    let error = source_output_error(code, &said);
+    assert_eq!(error["message"], format!("{UNWRITTEN}{written}"));
+    assert_eq!(error["mayHaveTakenEffect"], true);
+    assert_eq!(error["source"], "api");
     assert!(dir.text("a.obi.json").contains("\"sources\""));
     // The run's warnings are said, then its error (STYLE S2).
     let pull = ["source", "pull", "a.obi.json", "-F", "json"];
     for done in ["a.obi.json was written", ""] {
         let (code, said) = dir.run(&pull, "");
-        let (warning, error) = said.split_once("error: ").expect(&said);
-        assert!(warning.starts_with("warning: "), "{said}");
-        assert!(warning.ends_with('\n') && !warning.contains("hint: "));
+        assert!(said.starts_with("warning: "), "{said}");
         let sep = if done.is_empty() { "" } else { "; " };
-        assert_eq!((code, error), (2, &*format!("{UNWRITTEN}{sep}{done}\n")));
+        let error = source_output_error(code, &said);
+        assert_eq!(error["message"], format!("{UNWRITTEN}{sep}{done}"));
+        assert_eq!(error["mayHaveTakenEffect"], !done.is_empty());
         assert!(dir.text("a.obi.json").contains("\"list.api\""));
     }
     // A filter, whose document is nowhere, wrote nothing.
     let add = ["source", "add", "-", "api"];
     dir.fails(&[&add[..], &kind, &[&data]].concat(), ONE_LINE, "");
+}
+
+fn source_output_error(code: i32, stderr: &str) -> Value {
+    assert_eq!(code, 2, "{stderr}");
+    let report: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+    assert_eq!(report["formatVersion"], 1);
+    assert_eq!(report["code"], "ERR_OUTPUT");
+    assert_eq!(
+        report["hints"],
+        json!(["give standard output a writable destination"])
+    );
+    report
 }
 
 /// A bundle's schema is fetched, so its write needs a socket.

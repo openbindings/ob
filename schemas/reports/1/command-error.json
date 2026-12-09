@@ -1,15 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ob invoke error, format version 1",
+  "title": "ob command error, format version 1",
   "type": "object",
   "required": ["formatVersion", "code", "message", "mayHaveTakenEffect"],
-  "dependentRequired": { "binding": ["source"], "source": ["binding"] },
+  "dependentRequired": { "binding": ["source"] },
   "properties": {
     "formatVersion": { "const": 1 },
     "code": { "type": "string", "minLength": 1 },
     "message": { "type": "string" },
     "binding": { "type": "string" },
-    "source": { "type": "string", "description": "Source key of the selected binding." },
+    "source": { "type": "string", "description": "Source key named by the command or by its selected binding." },
     "value": {
       "type": "object",
       "required": ["side", "position"],
@@ -22,6 +22,7 @@
     },
     "mayHaveTakenEffect": { "type": "boolean" },
     "details": { "type": "array", "items": { "type": "string" } },
+    "hints": { "type": "array", "items": { "type": "string" }, "description": "Next steps given by the command, including when quiet mode hides the text hints." },
     "contextRejected": { "const": true, "description": "The binding asked for context again after the call supplied context." },
     "challenge": {
       "type": "object",

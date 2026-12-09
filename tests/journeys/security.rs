@@ -1537,7 +1537,7 @@ fn move_and_refresh_context() {
     let warning = preview.find("would be removed").unwrap();
     let hint = preview.find("hint: --keep-context").unwrap();
     let count = preview
-        .find("1 binding of source kiln would newly need context")
+        .find("1 binding of source kiln would need context because the replacement would remove stored context")
         .unwrap();
     assert!(preview.starts_with("would replace source kiln") && warning < hint && hint < count);
     #[cfg(unix)]
@@ -1656,7 +1656,7 @@ fn replacing_context_gives_the_shared_command_and_keeps_other_warnings_after_the
         "would replace source",
         "warning: the context stored",
         "hint: --keep-context",
-        "12 bindings of source kiln would newly need context according to preflight: read00.kiln",
+        "12 bindings of source kiln would need context because the replacement would remove stored context: read00.kiln",
         "read09.kiln, and 2 more. Supply it with ob context set",
         "@@",
         "warning: the description refers to a resource it does not hold",
@@ -1670,7 +1670,7 @@ fn replacing_context_gives_the_shared_command_and_keeps_other_warnings_after_the
     let applied = j.run(&[&replace[..], &["-Fjson"]].concat(), 0);
     let command = format!("ob context set {DOC} kiln -");
     applied.says(&[
-        "12 bindings of source kiln newly need context according to preflight: read00.kiln",
+        "12 bindings of source kiln need context because the replacement removed stored context: read00.kiln",
         &format!("read09.kiln, and 2 more. Supply it with {command}"),
     ]);
     assert!(!applied.err.contains("-F json lists each binding"));

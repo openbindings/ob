@@ -120,7 +120,12 @@ impl DescriptionReader for Reader {
             return Vec::new();
         };
         let location = data.get("location").and_then(JsonRef::as_str);
-        References::read(&description).warnings(&description, location, |opts| hints.add(opts))
+        References::read(&description).warnings(
+            &description,
+            location,
+            |opts| hints.add(opts),
+            |opts| hints.pull(opts),
+        )
     }
 
     fn may_require_context(&self, data: JsonRef<'_>) -> bool {
@@ -231,8 +236,12 @@ impl DescriptionReader for Reader {
         if input.location.is_none() && needs_base(&description) {
             notes.push(relative(key));
         }
-        notes
-            .extend(resources.warnings(&description, input.location, |opts| input.hints.add(opts)));
+        notes.extend(resources.warnings(
+            &description,
+            input.location,
+            |opts| input.hints.add(opts),
+            |opts| input.hints.pull(opts),
+        ));
         Ok(Some(Ingested {
             kind,
             data,
@@ -700,6 +709,47 @@ fn server_choices_changed(
             .map(|url| url.to_string())
             .unwrap_or_else(|| url.to_owned())
     };
+    let shown = |authored: &str, resolved: &str, base: Option<&str>| {
+        let Some(base) = base else {
+            return text::public_url(authored).into_owned();
+        };
+        if !authored.contains(['{', '}']) {
+            return text::public_url(resolved).into_owned();
+        }
+        // Resolve the template without the URL parser escaping its braces or
+        // lowercasing a host variable. Substitute the whole variable so its
+        // authored name never goes through URL normalization.
+        let mut marker = "ob-server-template-".to_owned();
+        let resolved = resolved.to_ascii_lowercase();
+        let authored_lower = authored.to_ascii_lowercase();
+        let base_lower = base.to_ascii_lowercase();
+        while resolved.contains(&marker)
+            || authored_lower.contains(&marker)
+            || base_lower.contains(&marker)
+        {
+            marker.push('-');
+        }
+        let mut escaped = String::with_capacity(authored.len());
+        let mut variables = Vec::new();
+        let mut rest = authored;
+        while let Some((before, variable)) = rest.split_once('{') {
+            let Some((name, after)) = variable.split_once('}') else {
+                break;
+            };
+            escaped.push_str(before);
+            let token = format!("{marker}{}-end", variables.len());
+            escaped.push_str(&token);
+            variables.push((token, name));
+            rest = after;
+        }
+        escaped.push_str(rest);
+        let url = effective(&escaped, Some(base));
+        let mut shown = text::public_url(&url).into_owned();
+        for (token, name) in variables {
+            shown = shown.replace(&token, &format!("{{{}}}", text::visible(name)));
+        }
+        shown
+    };
     for ((old, a_variables), (new, b_variables)) in prior.iter().zip(now) {
         let a = effective(old, old_base);
         let b = effective(new, new_base);
@@ -710,8 +760,8 @@ fn server_choices_changed(
                 // Without a base, show the absolute URL as the author wrote it.
                 return Some(format!(
                     "server {verb} from {} to {}",
-                    text::public_url(if old_base.is_some() { &a } else { old }),
-                    text::public_url(if new_base.is_some() { &b } else { new })
+                    shown(old, &a, old_base),
+                    shown(new, &b, new_base)
                 ));
             }
             return Some(format!("server choices {verb}"));
@@ -1203,6 +1253,7 @@ impl References {
         description: &OpenApi,
         location: Option<&str>,
         add: impl FnOnce(&str) -> String,
+        pull: impl Fn(&str) -> String,
     ) -> Vec<Warning> {
         let noun = match self.files.len() {
             0 => return Vec::new(),
@@ -1214,7 +1265,7 @@ impl References {
         } else {
             ""
         };
-        let hint = bundle(location, |opts| add(&format!("{opts}{file_options}")));
+        let hint = bundle(location, |opts| add(&format!("{opts}{file_options}")), pull);
         let mut message = format!("the description refers to {noun} it does not hold");
         let single_site = self.files.len() == 1 && self.other_sites.len() == 1;
         if single_site && let Some(pointer) = self.other_sites.first() {
@@ -1260,18 +1311,10 @@ fn relative_reference(raw: &str) -> bool {
 /// (Lichess's, in the adoption round), then add that file with the same
 /// location, where relative servers still resolve. The location is shown
 /// as a hint repeats a URL.
-pub(super) fn bundle(location: Option<&str>, add: impl FnOnce(&str) -> String) -> String {
-    bundle_hint(
-        "bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file",
-        location,
-        add,
-    )
-}
-
-pub(super) fn bundle_hint(
-    instruction: &str,
+pub(super) fn bundle(
     location: Option<&str>,
     add: impl FnOnce(&str) -> String,
+    pull: impl Fn(&str) -> String,
 ) -> String {
     let (same, location) = match location {
         Some(location) => (
@@ -1281,7 +1324,17 @@ pub(super) fn bundle_hint(
         None => ("", String::new()),
     };
     let command = add(&format!(" --from '<file>'{location} --replace --pull"));
-    format!("{instruction}{same}:\n    {command}")
+    format!(
+        "bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file{same}:\n    {command}{}",
+        curated_pull_note(pull)
+    )
+}
+
+pub(super) fn curated_pull_note(pull: impl Fn(&str) -> String) -> String {
+    let review = pull(" --check");
+    format!(
+        "\n    --pull adds every operation the pull offers. To choose, omit --pull, then run {review} and take entries with --apply=<entry> or --add=<binding>."
+    )
 }
 
 #[cfg(test)]

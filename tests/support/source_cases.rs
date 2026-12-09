@@ -758,10 +758,22 @@ fn what_executes_is_attributed_and_a_refusal_says_what_it_left_undone() {
         for format in [&[][..], &["-F", "json"]] {
             let pull = ["pull", "doc", "x"];
             let r = s.cmd(&[&pull[..], format].concat()).code(3);
-            assert_eq!(
-                (r.stdout.as_str(), r.stderr),
-                ("", format!("{}{refusal}", says("pull")))
-            );
+            assert!(r.stdout.is_empty());
+            if format.is_empty() {
+                assert_eq!(r.stderr, format!("{}{refusal}", says("pull")));
+            } else {
+                assert!(r.stderr.starts_with(&says("pull")));
+                let report: Value = serde_json::from_str(r.stderr.lines().last().unwrap()).unwrap();
+                assert_eq!(report["code"], "ERR_REFUSED");
+                assert_eq!(
+                    report["message"],
+                    "execution was not confirmed; nothing was written"
+                );
+                assert_eq!(
+                    report["hints"],
+                    json!(["give --yes to confirm the disclosed execution"])
+                );
+            }
         }
         let r = s.cmd(&["pull", "doc", "x", "--yes"]).code(0);
         assert!(
@@ -1058,14 +1070,17 @@ fn the_context_hint_of_add_repeats_the_attempt_with_its_data() {
         "-F",
         "json",
     ]);
+    let hinted = hint(r);
     assert_eq!(
-        hint(r),
+        hinted.lines().next().unwrap(),
         format!(
-            "ob source add doc p --kind private@1 --data {} --dry-run -F json --context {}\n",
+            "ob source add doc p --kind private@1 --data {} --dry-run -F json --context {}",
             at("data.json"),
             at("FILE")
         )
     );
+    let report: Value = serde_json::from_str(hinted.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "CONTEXT_REQUIRED");
     // The copied command, with a file for @FILE, adds the source. No word
     // of it holds a quote or a space but those that quote a whole word.
     let words: Vec<&str> = copied.trim_end().split(' ').collect();
@@ -1421,7 +1436,7 @@ fn prune_requires_an_exhaustive_pull_without_unsupported_omissions() {
         assert_eq!(
             r.stderr,
             format!(
-                "error: cannot prune s: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written\n  {missing}\nhint: check the omitted entries with --check -F json before removing bindings in your editor\n"
+                "error: cannot prune s: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written\n  {missing}\nhint: ob source pull doc s --check -F json lists every omission and missing resource before you remove bindings in your editor\n"
             )
         );
         assert_eq!(s.text("doc"), old);
@@ -1433,7 +1448,7 @@ fn prune_requires_an_exhaustive_pull_without_unsupported_omissions() {
     let r = s.cmd(&["pull", "doc", "s", "--prune"]).code(3);
     assert!(
         r.stderr.ends_with(
-            "\n  read in part: page unavailable\nhint: check the omitted entries with --check -F json before removing bindings in your editor\nhint: omit --prune to keep the additions\n"
+            "\n  read in part: page unavailable\nhint: ob source pull doc s --check -F json lists every omission and missing resource before you remove bindings in your editor\nhint: omit --prune to keep the additions\n"
         ),
         "{}",
         r.stderr
@@ -1873,7 +1888,29 @@ fn a_quiet_check_answers_through_the_exit_status() {
             let r = s
                 .cmd(&[&["pull", "doc", "--check", "-q"], args, format].concat())
                 .code(status);
-            assert_eq!((r.stdout.as_str(), r.stderr.as_str()), ("", stderr));
+            assert!(r.stdout.is_empty());
+            if matches!(status, 2 | 3) && !format.is_empty() {
+                let report: Value = serde_json::from_str(&r.stderr).unwrap();
+                let code = if status == 3 {
+                    "ERR_REFUSED"
+                } else {
+                    "ERR_USAGE"
+                };
+                assert_eq!(report["code"], code);
+                assert_eq!(report["mayHaveTakenEffect"], false);
+                let mut text = stderr
+                    .trim_end()
+                    .strip_prefix("error: ")
+                    .unwrap()
+                    .split("\n  ");
+                assert_eq!(report["message"], text.next().unwrap());
+                let details = text.collect::<Vec<_>>();
+                if !details.is_empty() {
+                    assert_eq!(report["details"], json!(details));
+                }
+            } else {
+                assert_eq!(r.stderr, stderr);
+            }
         }
     };
     s.put_result(
@@ -2555,7 +2592,7 @@ fn add_refuses_a_taken_key_before_the_check() {
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: source s already exists; give --replace to replace it\n"
+        "error: source s already exists\nhint: give --replace to replace this source\n"
     );
     let r = s
         .cmd(&[
@@ -2632,7 +2669,7 @@ fn re_adding_the_same_source_is_no_change_even_when_the_kind_rewrites_its_data()
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: source api already exists; give --replace to replace it\n"
+        "error: source api already exists\nhint: give --replace to replace this source\n"
     );
     assert_eq!(s.text("doc"), saved);
 }
@@ -3379,7 +3416,17 @@ fn add_errors_name_the_value_and_the_way_out() {
             "error: --context file nope.json does not exist\nhint: give the path of an existing file\n",
         ),
     ] {
-        assert_eq!(s.cmd(&args).code(2).stderr, expected, "{args:?}");
+        let stderr = s.cmd(&args).code(2).stderr;
+        if args.contains(&"-F") {
+            let mut expected = expected.trim_end().split("\nhint: ");
+            let message = expected.next().unwrap().strip_prefix("error: ").unwrap();
+            let report: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+            assert_eq!(report["code"], "ERR_USAGE");
+            assert_eq!(report["message"], message);
+            assert_eq!(report["hints"], json!(expected.collect::<Vec<_>>()));
+        } else {
+            assert_eq!(stderr, expected, "{args:?}");
+        }
     }
     assert_eq!(s.text("doc"), EMPTY);
 }
@@ -3391,9 +3438,19 @@ fn add_without_a_kind_hints_a_command_for_sources_that_take_no_data() {
     let missing_kind = s
         .cmd(&["add", "doc", "x", "--dry-run", "-F", "json"])
         .code(2);
+    let report: Value = serde_json::from_str(missing_kind.stderr.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "ERR_USAGE");
     assert_eq!(
-        missing_kind.stderr,
-        "error: --from or --kind is required without a terminal\nhint: ob source add doc x --from '<file-or-url>' --dry-run -F json adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects\nhint: ob source add doc x --kind '<kind>' --dry-run -F json runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n"
+        report["message"],
+        "--from or --kind is required without a terminal"
+    );
+    assert_eq!(
+        report["hints"],
+        json!([
+            "ob source add doc x --from '<file-or-url>' --dry-run -F json adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects",
+            "ob source add doc x --kind '<kind>' --dry-run -F json runs without a terminal for a kind whose sources carry no data",
+            "ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'"
+        ])
     );
     let no_data = s
         .cmd(&[
@@ -3798,7 +3855,7 @@ fn add_and_apply_take_the_labels_the_report_shows() {
         assert!(listed.contains(&format!("bindings/{key}: ")));
         assert_eq!(listed.contains(&format!("bindings/n{key}\n")), i < 10);
     }
-    assert!(listed.contains("and 11 more; -F json lists them all"));
+    assert!(listed.contains("and 11 more binding additions; -F json lists them all"));
     let full = s
         .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
         .code(1)

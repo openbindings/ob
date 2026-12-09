@@ -320,23 +320,29 @@ fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
         .skip(1)
         .map(|arg| arg.to_string_lossy())
         .collect();
-    if let Some((path, hint)) = fixed_hint(&words) {
-        return usage_error(syntax::Usage {
-            message: format!("ob has no {path} command"),
-            hint: Some(hint.into_owned()),
-        });
-    }
     let mut command = commands::root();
     let (json_usage, frames_usage) = syntax::invoke_usage_options(&command, &words);
-    let usage_error = |usage| {
-        if json_usage || frames_usage {
+    let (source_json, source_quiet) = syntax::source_usage_options(&command, &words);
+    let usage_error = |usage, source| {
+        if source_json {
+            sources::usage(usage, source_quiet, source)
+        } else if json_usage || frames_usage {
             service::invoke_usage(usage, frames_usage, json_usage)
         } else {
             usage_error(usage)
         }
     };
+    if let Some((path, hint)) = fixed_hint(&words) {
+        return usage_error(
+            syntax::Usage {
+                message: format!("ob has no {path} command"),
+                hint: Some(hint.into_owned()),
+            },
+            None,
+        );
+    }
     if let Some(usage) = syntax::misread_dash(&command, &words) {
-        return usage_error(usage);
+        return usage_error(usage, None);
     }
     let short = short_help(&command, &words);
     let matches = match command.try_get_matches_from_mut(json_value_arguments(args.clone())) {
@@ -348,12 +354,12 @@ fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
                 return print(text);
             }
             if error.use_stderr() {
-                return usage_error(syntax::parser_error(&command, &words, &error));
+                return usage_error(syntax::parser_error(&command, &words, &error), None);
             }
             if error.kind() == ErrorKind::DisplayVersion
                 && let Some(usage) = syntax::version_with(&words)
             {
-                return usage_error(usage);
+                return usage_error(usage, None);
             }
             return print(error);
         }
@@ -391,20 +397,23 @@ fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
                 .filter(|sub| !sub.is_hide_set())
                 .map(|sub| sub.get_name().to_owned())
                 .collect();
-            return usage_error(syntax::Usage::named(
-                format!("{path} needs a command: {}", text::series(&names, "or")),
-                &path,
-            ));
+            return usage_error(
+                syntax::Usage::named(
+                    format!("{path} needs a command: {}", text::series(&names, "or")),
+                    &path,
+                ),
+                None,
+            );
         }
         return print(definition.render_long_help());
     };
     if let Err(message) = syntax::validate(id, leaf, definition) {
-        return usage_error(syntax::refusal(&path, message));
+        return usage_error(syntax::refusal(&path, message), Some(leaf));
     }
     let on_disk = |path: &str| std::path::Path::new(path).exists();
     let a_file = |path: &str| std::path::Path::new(path).is_file();
     if let Some(usage) = syntax::swapped_document(&command, &words, on_disk, a_file) {
-        return usage_error(usage);
+        return usage_error(usage, Some(leaf));
     }
     let quiet = leaf.try_get_one::<bool>("quiet").ok().flatten();
     let warnings = output::Warnings::new(quiet == Some(&true), io::stdout().is_terminal());
