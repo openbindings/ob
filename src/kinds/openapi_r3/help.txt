@@ -119,11 +119,11 @@ values quoted by the adapter. This includes their decoded forms. A redirected
 401 can show where ob sent no credential.
 Malformed JSON is for the service to correct, including a truncated body.
 
-With ob invoke -F json, the diagnostic block's kind field names the kind
-that carried the call. On refusal, reason is the qualified reason code and
-class is its OA31-135 class when known. For a response failure, reason can be
-openbindings.openapi.malformed-json, openbindings.openapi.response-media-mismatch
-or openbindings.openapi.response-media-undeclared.
+With ob invoke -F json, diagnostic.kind names the kind that carried the call.
+On refusal, reason is qualified and class is its OA31-135 class when known.
+Response failure reasons include openbindings.openapi.malformed-json,
+openbindings.openapi.response-media-mismatch and
+openbindings.openapi.response-media-undeclared.
 On CONTEXT_REQUIRED, reason has the prefix openbindings.openapi. followed by
 missing (credentials needed), credential-origin (a needed credential was given
 under another origin), security-choice (choose among satisfied alternatives),

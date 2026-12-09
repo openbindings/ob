@@ -223,6 +223,7 @@ fn admission_hints_distinguish_the_description_from_its_obi() {
         "32 MiB",
         "1,000,000 values",
         "limit names the bound that stopped the call",
+        "openbindings.openapi.response-media-undeclared",
     ]);
     assert!(help.out.lines().count() <= 150);
     assert!(help.out.lines().all(|line| line.chars().count() <= 80));

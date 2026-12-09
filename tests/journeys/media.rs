@@ -562,7 +562,7 @@ fn an_unusable_response_media_cannot_be_kept() {
     assert!(mismatch.out.is_empty());
     mismatch.says(&[
         "Only the media parameters differ.",
-        r#"To accept this response, keep "application/json; charset=utf-8" as the binding's responseMedia"#,
+        r#"To accept this response, set responseMedia to "application/json; charset=utf-8""#,
     ]);
     let mut broader = j.obi();
     broader["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!(JSON);
@@ -633,5 +633,48 @@ fn explicit_structured_suffix_media() {
         Reply::new(204, ""),
     );
     call(&j, "publish", &["--input", r#"{"payload":{"id":3}}"#], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback for the service's undeclared response"]
+fn a_corrected_description_and_binding_admit_the_received_response() {
+    let j = Journey::new("repair a description that declares the wrong response", 1);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/hello":{"get":output("hello", JSON, json!({"type":"object"}))}}),
+    );
+    let location = format!("{}/spec", host.url);
+    j.file("service.json", spec.to_string());
+    let add = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "service.json",
+        "--location",
+        &location,
+    ];
+    j.run(&[&add[..], &["--pull"]].concat(), 0);
+    let reply = || Reply::new(200, "hello").field("Content-Type", "text/html; charset=utf-8");
+    host.expect(Wire::new("GET", "/hello", JSON), reply());
+    let first = call(&j, "hello", &[], 1);
+    first.says(&[
+        "correct a copy to declare text/html for status 200",
+        &format!("ob source add {DOC} kiln --from '<file>' --location {location} --replace"),
+        &format!("ob source pull {DOC} kiln --apply=bindings/hello.kiln"),
+    ]);
+    spec["paths"]["/hello"]["get"] = output("hello", "text/html", json!({"type":"string"}));
+    j.file("service.json", spec.to_string());
+    j.run(&[&add[..], &["--replace"]].concat(), 0);
+    j.run(
+        &["source", "pull", DOC, "kiln", "--apply=bindings/hello.kiln"],
+        0,
+    );
+    host.expect(Wire::new("GET", "/hello", "text/html"), reply());
+    assert_eq!(call(&j, "hello", &[], 0).json(), "hello");
     j.finish();
 }

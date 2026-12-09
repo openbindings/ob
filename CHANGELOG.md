@@ -196,6 +196,18 @@ and is not kept.
 
 ### Changed
 
+- An OpenAPI response cut short after its status arrives reports `response-body-incomplete` in `diagnostic.clientCause.reason`. The hint explains what repeating the original method means. An invalid gzip body gives the same method advice and asks the service to correct a repeated failure.
+
+- When the service sends an undeclared media type, invoke gives `openbindings.openapi.response-media-undeclared`. It explains how to re-add a corrected description and apply the binding proposal if needed.
+
+- Ending terminal input at an invoke context question returns `CONTEXT_REQUIRED` with the challenge, the kind's reason and the command for the source. The exit status is 3.
+
+- Source pull shows a service base URL example and the storage command once per source that warns of a missing scheme. The hint lists the members of a stored object to carry forward. Bindings whose requirements change on replacement share one counted line when the same command supplies their context.
+
+- Source pull prints notices under added bindings. Its JSON report carries `added[].notices`, including deprecation on the first pull.
+
+- The updated OpenAPI kinds offer server templates with replaceable unsendable defaults, identify the variables at invocation, show member-map examples and quote malformed boolean fields. Pull and invoke give more precise declaration, media, style and refusal diagnostics. Reading malformed YAML names the unexpected character at its location.
+
 - The built-in OpenAPI kinds use the adapter from openapi#59. An empty response with a content coding follows the ordinary empty-body rules, including when the binding maps a failure status. An unmapped failure reports an empty diagnostic excerpt of length zero.
 
 - Invoke masks sent parameter values inside the adapter’s marked values and throughout unstructured client diagnostics. The initial request origin, proxy, negotiation defaults and recognized client failure labels remain readable when a parameter matches them. Origins taken from redirects mask echoed values. A credential still masks a matching word anywhere in the explanation.
