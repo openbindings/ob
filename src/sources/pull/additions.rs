@@ -43,6 +43,13 @@ impl Additions {
                 s.values.push((format!("{map}/{key}"), v.to_owned()));
             }
         }
+        let selected = added_names(m);
+        let apply = many(m, "apply");
+        // With no additions to plan and no named request to check, no
+        // dependency of an addition needs tracing through the document.
+        if s.values.is_empty() && selected.is_empty() && apply.is_empty() {
+            return Ok(s);
+        }
         let report = result.report();
         // Operations and bindings are written in the order the report lists
         // the additions, the order its rows show: the additions maps' member
@@ -64,8 +71,6 @@ impl Additions {
                 .position(|prefix| id.starts_with(prefix));
             (map, order.get(id).copied().unwrap_or(usize::MAX))
         });
-        let selected = added_names(m);
-        let apply = many(m, "apply");
         let take_all = selected.is_empty()
             && (many(m, "keep").is_empty() || apply.contains(&""))
             && !flag(m, "prune")
