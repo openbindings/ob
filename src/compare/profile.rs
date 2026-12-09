@@ -342,9 +342,12 @@ impl Row {
                 self.error = true;
                 let side = failing(error, pair, role);
                 let detail = if past_limit(error) {
+                    self.hints
+                        .push("compare fewer operations with --operation".into());
                     format!(
-                        "the comparison of {} reached ob's fixed work limit, so it gives no verdict",
-                        text::visible(pair.candidate.key())
+                        "the comparison of {} reached ob's fixed work limit of {} work units, so it gives no verdict",
+                        text::visible(pair.candidate.key()),
+                        crate::findings::grouped(openbindings_cli::comparison::MAX_WORK),
                     )
                 } else if let Some((cause, hint)) = external(error, pair, role) {
                     self.hints.push(hint);
@@ -438,18 +441,7 @@ pub(super) fn interface(
         },
         &limits(),
     )
-    .map_err(|e| {
-        let message = if past_limit(&e) {
-            format!(
-                "the comparison of {} and {} reached ob's fixed work limit, so it gives no verdict",
-                text::visible(&provided.name),
-                text::visible(&required.name)
-            )
-        } else {
-            format!("cannot compare the documents: {e}")
-        };
-        Error::Diagnostic(Status::NoVerdict, message)
-    })?;
+    .map_err(|e| interface_failure(&e, &required.name, &provided.name))?;
     let mut rows = Vec::<Row>::new();
     for checked in answer.operations() {
         let (key, provided_key) = (checked.required(), checked.provided());
@@ -674,6 +666,27 @@ fn external(
 
 /// Whether a comparison reached ob's work limit (`limits`), which says
 /// nothing of the documents.
+fn interface_failure(e: &sdk::ComparisonFailure, required: &str, provided: &str) -> Error {
+    let message = if past_limit(e) {
+        format!(
+            "the comparison of {} and {} reached ob's fixed work limit of {} work units, so it gives no verdict",
+            text::visible(provided),
+            text::visible(required),
+            crate::findings::grouped(openbindings_cli::comparison::MAX_WORK),
+        )
+    } else {
+        format!(
+            "cannot compare {} and {}: {e}",
+            text::visible(required),
+            text::visible(provided)
+        )
+    };
+    Error::Diagnostic(
+        Status::NoVerdict,
+        format!("{message}\nhint: select fewer operations with --operation"),
+    )
+}
+
 fn past_limit(error: &sdk::ComparisonFailure) -> bool {
     error.kind() == sdk::ComparisonFailureKind::LimitExceeded("work")
 }
@@ -1382,4 +1395,31 @@ pub(super) fn identity(
     let l = a.context.schema(left.to_owned());
     let r = b.context.schema(right.to_owned());
     sdk::identical(Some(&l), Some(&r), &limits())
+}
+
+#[cfg(test)]
+#[test]
+fn failed_interface_checks_identify_both_documents_and_the_operation_selection() {
+    for (kind, cause) in [
+        (
+            sdk::ComparisonFailureKind::LimitExceeded("work"),
+            "work limit of 1,000,000,000 work units",
+        ),
+        (
+            sdk::ComparisonFailureKind::ContextMismatch,
+            "cannot compare consumer and publisher",
+        ),
+    ] {
+        let Error::Diagnostic(Status::NoVerdict, message) =
+            interface_failure(&kind.into(), "consumer", "publisher")
+        else {
+            panic!("expected no verdict")
+        };
+        assert!(
+            message.contains(cause)
+                && message.contains("consumer")
+                && message.contains("publisher")
+                && message.contains("--operation")
+        );
+    }
 }

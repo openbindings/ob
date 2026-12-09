@@ -16,9 +16,19 @@ use std::io::{self, Read};
 
 /// A value argument ob could not read: why, in the words every value
 /// option uses (STYLE S4), and the hint that follows the error, if any.
+#[derive(Debug)]
 pub(crate) struct Unread {
     pub(crate) message: String,
     pub(crate) hint: Option<String>,
+}
+
+impl Unread {
+    pub(crate) fn with_hint(message: String, hint: impl Into<String>) -> Self {
+        Self {
+            message,
+            hint: Some(hint.into()),
+        }
+    }
 }
 
 impl From<String> for Unread {
@@ -41,11 +51,11 @@ pub(crate) fn read(
 ) -> Result<Vec<JsonValue>, Unread> {
     let label = label(option, position, argument);
     if argument == "-" {
-        return Ok(sequence(io::stdin().lock(), "standard input", &label)?);
+        return sequence(io::stdin().lock(), "standard input", &label);
     }
     if let Some(path) = file(argument) {
         let opened = obi::open(path).map_err(|error| unreadable(option, path, &error))?;
-        return Ok(sequence(opened, &crate::text::visible(path), &label)?);
+        return sequence(opened, &crate::text::visible(path), &label);
     }
     Ok(vec![inline(argument, option, position, Takes::Value)?])
 }
@@ -61,12 +71,17 @@ pub(crate) fn one(argument: &str, option: &str, takes: Takes) -> Result<JsonValu
 
 /// The text of the `@FILE` or `-` an argument gives, as far as the admission
 /// limit's size and one byte more; none for inline text.
-pub(crate) fn referenced(argument: &str, option: &str) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn referenced(argument: &str, option: &str) -> Result<Option<Vec<u8>>, Unread> {
     let limit = JsonLimits::default().max_bytes as u64 + 1;
     let mut text = Vec::new();
     if argument == "-" {
         let read = io::stdin().lock().take(limit).read_to_end(&mut text);
-        read.map_err(|error| format!("cannot read standard input: {}", obi::reason(&error)))?;
+        read.map_err(|error| {
+            Unread::with_hint(
+                format!("cannot read standard input: {}", obi::reason(&error)),
+                "supply a readable stream or a JSON file",
+            )
+        })?;
     } else if let Some(path) = file(argument) {
         let read = obi::open(path).and_then(|file| file.take(limit).read_to_end(&mut text));
         read.map_err(|error| unreadable(option, path, &error))?;
@@ -85,16 +100,18 @@ pub(crate) fn inline(
     takes: Takes,
 ) -> Result<JsonValue, Unread> {
     let label = label(option, position, argument);
-    parse(argument.into(), &label).map_err(|message| Unread {
-        message,
-        hint: hint(option, argument, takes),
+    parse(argument.into(), &label).map_err(|mut unread| {
+        if let Some(specific) = hint(option, argument, takes) {
+            unread.hint = Some(specific);
+        }
+        unread
     })
 }
 
 /// The one JSON value `text` holds, or why it holds none (STYLE S4).
-pub(crate) fn parse(text: Vec<u8>, label: &str) -> Result<JsonValue, String> {
+pub(crate) fn parse(text: Vec<u8>, label: &str) -> Result<JsonValue, Unread> {
     if text.iter().all(|byte| space(*byte)) {
-        return Err(empty(label));
+        return Err(Unread::with_hint(empty(label), "supply a JSON value"));
     }
     JsonValue::parse_owned_with_limits(text, JsonLimits::default())
         .map_err(|error| not_json(label, &error, 0))
@@ -106,11 +123,17 @@ pub(crate) fn file(argument: &str) -> Option<&str> {
 }
 
 /// Why the file an option names cannot be read (STYLE S4).
-pub(crate) fn unreadable(option: &str, path: &str, error: &io::Error) -> String {
+pub(crate) fn unreadable(option: &str, path: &str, error: &io::Error) -> Unread {
     let path = crate::text::visible(path);
     match error.kind() {
-        io::ErrorKind::NotFound => format!("{option} file {path} does not exist"),
-        _ => format!("cannot read {path}: {}", obi::reason(error)),
+        io::ErrorKind::NotFound => Unread::with_hint(
+            format!("{option} file {path} does not exist"),
+            "give the path of an existing file",
+        ),
+        _ => Unread::with_hint(
+            format!("cannot read {path}: {}", obi::reason(error)),
+            "give the path of a readable file",
+        ),
     }
 }
 
@@ -137,16 +160,22 @@ pub(crate) fn position(index: usize, count: usize) -> Option<usize> {
 /// Why a value argument's text is not JSON (STYLE S4), its byte counted from
 /// the start of that text: `start` is where the value began in it, as in a
 /// file or stream that holds several values.
-pub(crate) fn not_json(label: &str, error: &InputError, start: usize) -> String {
+pub(crate) fn not_json(label: &str, error: &InputError, start: usize) -> Unread {
     if let Some(limit) = admission_limit(error.code()) {
-        return over(label, &limit);
+        return Unread::with_hint(
+            over(label, &limit),
+            openbindings_cli::text::DOCUMENT_LIMIT_HINT,
+        );
     }
     let reason = error.to_string();
     let reason = match reason.strip_suffix(&format!(" at byte {}", error.byte_offset())) {
         Some(what) => format!("{what} at byte {}", start + error.byte_offset()),
         None => reason,
     };
-    format!("{label} is not JSON: {reason}")
+    Unread::with_hint(
+        format!("{label} is not JSON: {reason}"),
+        "correct the JSON at the reported byte",
+    )
 }
 
 /// A value past an admission limit, in the words a document past it is
@@ -156,9 +185,12 @@ fn over(label: &str, limit: &Limit) -> String {
 }
 
 /// A value past the size ob admits.
-pub(crate) fn too_large(label: &str) -> String {
+pub(crate) fn too_large(label: &str) -> Unread {
     let limit = admission_limit("byte-limit").expect("the byte limit's code");
-    over(label, &limit)
+    Unread::with_hint(
+        over(label, &limit),
+        openbindings_cli::text::DOCUMENT_LIMIT_HINT,
+    )
 }
 
 /// Text with no value in it.
@@ -173,8 +205,11 @@ fn space(byte: u8) -> bool {
 
 /// Two values in a file or stream with nothing between them; `at` is the
 /// byte, from the start of the text, where the second begins.
-pub(crate) fn unseparated(label: &str, at: usize) -> String {
-    format!("{label} needs whitespace between its values, at byte {at}")
+pub(crate) fn unseparated(label: &str, at: usize) -> Unread {
+    Unread::with_hint(
+        format!("{label} needs whitespace between its values, at byte {at}"),
+        "separate the JSON values with whitespace",
+    )
 }
 
 /// What a value option takes, which decides the hint after inline text that
@@ -213,9 +248,19 @@ fn hint(option: &str, argument: &str, takes: Takes) -> Option<String> {
 /// individual bytes. Geometric retries keep prefix parsing linear per value.
 /// `source` names the text for a read failure, `label` the argument for a
 /// value that is not JSON, whose byte counts from the start of the text.
-fn sequence(mut reader: impl Read, source: &str, label: &str) -> Result<Vec<JsonValue>, String> {
+fn sequence(mut reader: impl Read, source: &str, label: &str) -> Result<Vec<JsonValue>, Unread> {
     let limit = JsonLimits::default().max_bytes;
-    let read_error = |error| format!("cannot read {source}: {}", obi::reason(&error));
+    let step = if source == "standard input" {
+        "supply a readable stream or a JSON file"
+    } else {
+        "give the path of a readable file"
+    };
+    let read_error = |error| {
+        Unread::with_hint(
+            format!("cannot read {source}: {}", obi::reason(&error)),
+            step,
+        )
+    };
     let mut buffer = Vec::new();
     let mut values = Vec::new();
     // The bytes of the text dropped from the front of the buffer.
@@ -270,11 +315,16 @@ fn sequence(mut reader: impl Read, source: &str, label: &str) -> Result<Vec<Json
             Err(JsonPrefixError::Invalid(error)) => {
                 return Err(not_json(label, &error, dropped + start));
             }
-            Err(error) => return Err(format!("{label} is not JSON: {error}")),
+            Err(error) => {
+                return Err(Unread::with_hint(
+                    format!("{label} is not JSON: {error}"),
+                    "correct the JSON at the reported byte",
+                ));
+            }
         }
     }
     if values.is_empty() {
-        return Err(empty(label));
+        return Err(Unread::with_hint(empty(label), "supply a JSON value"));
     }
     Ok(values)
 }
@@ -1574,7 +1624,11 @@ mod tests {
             Some(format!("--input {reads} reads the file"))
         );
         for begun in ["{type:string}", "[1,", r#""t1"#, " {"] {
-            assert_eq!(unread(begun).1, None, "{begun}");
+            assert_eq!(
+                unread(begun).1.as_deref(),
+                Some("correct the JSON at the reported byte"),
+                "{begun}"
+            );
         }
         // A schema or kind data is never a string; a positional is shown alone.
         assert_eq!(hint("--data", "target", Takes::Object), None);
@@ -1610,11 +1664,19 @@ mod tests {
         ] {
             std::fs::write(&path, text).unwrap();
             let error = read(&argument, "--input", None).expect_err("unread");
-            assert_eq!((error.message, error.hint), (message, None), "{text:?}");
+            assert_eq!(error.message, message, "{text:?}");
+            assert_eq!(
+                error.hint.as_deref(),
+                Some(match text {
+                    "[1][2]" => "separate the JSON values with whitespace",
+                    " " => "supply a JSON value",
+                    _ => "correct the JSON at the reported byte",
+                })
+            );
         }
         let error = sequence(&b"1 2 {x"[..], "standard input", "--input 3").unwrap_err();
         assert_eq!(
-            error,
+            error.message,
             "--input 3 is not JSON: expected a quoted object member name at byte 5"
         );
     }
@@ -1623,7 +1685,7 @@ mod tests {
     fn a_decisive_bad_value_does_not_wait_for_end_of_input() {
         let error = sequence(FirstChunk(Some(b"1 \n}")), "pipe", "--input 1").unwrap_err();
         assert_eq!(
-            error,
+            error.message,
             "--input 1 is not JSON: expected a JSON value at byte 3"
         );
     }

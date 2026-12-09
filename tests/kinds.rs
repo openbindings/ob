@@ -276,7 +276,7 @@ fn binding_checks_warn_when_no_input_can_be_what_the_target_takes() {
     assert_eq!(
         String::from_utf8(result.stderr).unwrap(),
         format!(
-            "warning: tasks.obi.json: binding op.httpApi's {}; ob kind local.openapi-3.1.r3 shows the input mapping\n",
+            "warning: tasks.obi.json: binding op.httpApi's {}\nhint: correct the binding input mapping or the operation input schema. ob kind local.openapi-3.1.r3 shows the input mapping\n",
             &warning["the ".len()..]
         )
     );

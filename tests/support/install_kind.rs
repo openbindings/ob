@@ -287,6 +287,11 @@ impl BindingInvoker for Local {
                     return Err(InvocationError::new("test.status", None).unwrap());
                 }
                 // A delegate that answers with a value no operation returns.
+                "two-answers" => {
+                    let _ = io.next().await;
+                    io.send(exact(json!([]))).await?;
+                    exact(json!([]))
+                }
                 "garbage" => {
                     let _ = io.next().await;
                     exact(json!({"kind": 5, "added": "x"}))
@@ -385,4 +390,26 @@ pub(crate) fn bridge_document(
         .unwrap()
         .conformant()
         .unwrap()
+}
+
+/// An inconsistent descriptor for the command guards a conformant built-in never reaches.
+pub(crate) struct RefusingDescriptor(pub Option<Vec<KindSummary>>);
+impl KindDescriptor for RefusingDescriptor {
+    type Error = std::io::Error;
+    type List<'a> = Ready<Result<Vec<KindSummary>, Self::Error>>;
+    type Describe<'a> = Ready<Result<KindDescription, Self::Error>>;
+    fn handle_list_kinds(&self, _: CancellationToken) -> Self::List<'_> {
+        ready(
+            self.0
+                .clone()
+                .ok_or_else(|| std::io::Error::other("fixture list unavailable")),
+        )
+    }
+    fn handle_describe_kind(
+        &self,
+        _: DescribeKindRequest,
+        _: CancellationToken,
+    ) -> Self::Describe<'_> {
+        ready(Err(std::io::Error::other("fixture descriptor unavailable")))
+    }
 }

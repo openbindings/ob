@@ -108,9 +108,7 @@ pub(super) fn differences(before: &Document, after: &Document) -> Result<Vec<Cha
         };
         let pointer: String = path.iter().map(|s| format!("/{}", escape(s))).collect();
         retained = retained.saturating_add(pointer.len() + std::mem::size_of::<Change>());
-        if retained > 64 * 1024 * 1024 {
-            return Err(trouble("the differences exceed the report memory limit"));
-        }
+        check_retained(retained, &pointer)?;
         changes.push(Change {
             op,
             pointer,
@@ -118,4 +116,22 @@ pub(super) fn differences(before: &Document, after: &Document) -> Result<Vec<Cha
         });
     }
     Ok(changes)
+}
+fn check_retained(retained: usize, pointer: &str) -> Result<()> {
+    if retained > 64 * 1024 * 1024 {
+        return Err(trouble(format!(
+            "the differences exceed the 64 MiB report memory limit at {}. Compare fewer entries at a time",
+            text::visible(pointer)
+        )));
+    }
+    Ok(())
+}
+#[cfg(test)]
+#[test]
+fn large_difference_reports_name_the_path_and_memory_bound() {
+    assert!(check_retained(64 << 20, "/schemas/A").is_ok());
+    let Err(Error::Diagnostic(_, message)) = check_retained((64 << 20) + 1, "/schemas/A") else {
+        panic!("expected limit")
+    };
+    assert!(message.contains("64 MiB report memory limit at /schemas/A. Compare fewer entries"));
 }

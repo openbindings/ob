@@ -82,7 +82,10 @@ impl Carrier {
                     )
                     .hint(openbindings_cli::text::DOCUMENT_LIMIT_HINT.to_owned())
                 } else {
-                    unread(Unread::NotReadable, values::not_json(&shown, &error, 0))
+                    let value = values::not_json(&shown, &error, 0);
+                    let mut problem = unread(Unread::NotReadable, value.message);
+                    problem.hints.extend(value.hint);
+                    problem
                 }
             })?;
         Ok(Self { name, value })
@@ -121,6 +124,10 @@ impl Carrier {
                     text::visible(&pointer.to_string())
                 ),
             )
+            .hint(
+                "give --at a pointer to an existing value or omit it to check the whole document"
+                    .into(),
+            )
         };
         let full = pointer.as_str().expect("an argument is Unicode text");
         let names = findings::segments(pointer).expect("an argument is Unicode text");
@@ -143,7 +150,7 @@ impl Carrier {
                             text::at(&object),
                             text::visible(full)
                         ),
-                    ));
+                    ).hint("keep one member with that name or choose a different --at pointer".into()));
                 }
             }
             node = node.at_pointer(&step).ok_or_else(missing)?;

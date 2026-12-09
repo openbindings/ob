@@ -622,7 +622,7 @@ impl ProposalEdit {
                 Some(v) if !edits.is_empty() => Some(
                     Document::from_json(v.clone())
                         .edit(&edits)
-                        .map_err(|e| Error::refuse(format!("cannot keep the annotations: {e}")))?
+                        .map_err(|e| annotation_failure(path, &e))?
                         .value()
                         .clone(),
                 ),
@@ -707,6 +707,14 @@ fn moved(proposed: JsonRef<'_>, at: &str, keyword: &str, annotation: &JsonValue)
     }
 }
 /// The schema a write replaces: a schemas entry, or an operation's input or output.
+fn annotation_failure(path: &str, error: &openbindings::EditError) -> Error {
+    Error::refuse(format!(
+        "cannot keep the annotations at {}: {error} ({})",
+        text::visible(path),
+        error.code()
+    ))
+    .hint("save the annotations in your editor before applying the proposal")
+}
 fn old_schema(doc: &ConformantDocument, path: &str) -> Option<Schema> {
     let mut parts = path.strip_prefix('/')?.split('/').map(decode);
     match (
@@ -1160,4 +1168,21 @@ mod tests {
         assert!(error.message.contains("combined pull report"));
         assert_eq!(error.status, Status::Refused);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn failed_annotation_edits_name_the_entry_and_how_to_preserve_it() {
+    let error = Document::new()
+        .set("/absent/title", &JsonValue::null())
+        .err()
+        .unwrap();
+    let refusal = annotation_failure("/schemas/Task", &error);
+    assert!(
+        refusal.message.contains("annotations at /schemas/Task")
+            && refusal.message.contains(error.code())
+    );
+    assert!(refusal.hints.iter().any(|hint| {
+        hint.contains("save the annotations in your editor before applying the proposal")
+    }));
 }

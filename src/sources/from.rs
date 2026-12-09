@@ -105,6 +105,7 @@ fn copied(m: &ArgMatches, from: &str) -> Result<Option<Source>> {
                 json::quoted(&key),
                 text::name(path)
             ))
+            .hint("use ob show to list its sources and give --from FILE#/sources/KEY")
         })?;
     let kind = entry.get("kind").and_then(JsonRef::as_str).ok_or_else(|| {
         Error::usage(format!(
@@ -112,6 +113,7 @@ fn copied(m: &ArgMatches, from: &str) -> Result<Option<Source>> {
             json::quoted(&key),
             text::name(path)
         ))
+        .hint("set its kind to a name listed by ob kind")
     })?;
     if arg(m, "kind").is_some_and(|named| named != kind) {
         return Err(Error::usage(format!(
@@ -146,6 +148,7 @@ pub(super) fn ingest(
         Error::usage(format!(
             "no built-in kind recognises {shown} as a source description; nothing was written"
         ))
+        .hint("run ob kind to choose a supported kind and give its description with --from")
     };
     if readers.is_empty() {
         let Some(kind) = named else {
@@ -408,11 +411,11 @@ fn local(from: &str, limit: usize) -> Result<Bytes> {
             .read_to_end(&mut bytes)
             .map_err(|e| {
                 Error::usage(format!("cannot read standard input: {}", obi::reason(&e)))
+                    .hint("give --from a readable description file")
             })?;
         None
     } else {
-        let unread =
-            |e: std::io::Error| Error::usage(crate::values::unreadable("--from", from, &e));
+        let unread = |e: std::io::Error| Error::from(crate::values::unreadable("--from", from, &e));
         let file = obi::open(from).map_err(unread)?;
         let size = file
             .metadata()

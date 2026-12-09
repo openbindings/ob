@@ -21,7 +21,11 @@ const SOURCE_HINT: &str =
     "answer at a terminal, or give the options that answer the question (see --help)";
 fn line(label: &str, hidden: bool, eof_hint: &str) -> Result<String> {
     if !terminal() {
-        return Err(Error::refuse("a terminal is required for this answer"));
+        return Err(Error::refuse(format!(
+            "a terminal is required to answer {}",
+            text::visible(label)
+        ))
+        .hint(eof_hint));
     }
     ask(answers::line(
         &format!("{} ", text::visible(label)),
@@ -90,7 +94,11 @@ pub(super) fn choose(options: &[&str], label: &str) -> Result<usize> {
 /// it, shown under its title.
 fn choose_described(options: &[(&str, Option<&str>)], label: &str) -> Result<usize> {
     if options.is_empty() {
-        return Err(Error::refuse("no choices are available"));
+        return Err(Error::refuse(format!(
+            "no choices are available for {}",
+            text::visible(label)
+        ))
+        .hint("supply a value explicitly or ask the provider to correct its choices"));
     }
     let width = options.len().to_string().len();
     for (i, (word, description)) in options.iter().enumerate() {
@@ -197,9 +205,14 @@ impl<'a> Form<'a> {
                 }
             } else if let Some(properties) = schema.get("properties").and_then(JsonRef::members) {
                 let mut members = Vec::new();
-                for p in properties {
+                for (index, p) in properties.enumerate() {
                     let name = p.name.as_str().ok_or_else(|| {
-                        Error::usage("the schema property name is not Unicode text")
+                        Error::usage(format!(
+                            "property {} in {}/properties has a name that is not Unicode text",
+                            index + 1,
+                            text::visible(&self.at)
+                        ))
+                        .hint("ask the kind provider to correct the property name")
                     })?;
                     let required = schema
                         .get("required")
@@ -249,7 +262,11 @@ impl<'a> Form<'a> {
                 match context::read_value(&answer, &label) {
                     Ok(value) => value,
                     Err(e) => {
-                        again(e.message);
+                        let mut stderr = crate::output::stderr();
+                        let _ = writeln!(stderr, "  {}", e.message);
+                        for hint in &e.hints {
+                            let _ = writeln!(stderr, "hint: {hint}");
+                        }
                         continue;
                     }
                 }
@@ -317,9 +334,12 @@ fn unchecked(provider: &Provider, why: &str) -> Error {
         text::visible(provider.kind())
     ));
     if delegate {
-        error.hint(crate::install::bridge::registration_hint(id))
+        error.hint(crate::install::bridge::owner_step(
+            id,
+            "correct its source-data schema",
+        ))
     } else {
-        error
+        error.hint("ask the kind's publisher to correct its source-data schema")
     }
 }
 /// Source data, given or answered, against the kind's source-data schema,
@@ -390,4 +410,58 @@ pub(super) fn challenge(
         .and_then(|v| v.conformant())
         .ok_or_else(|| Error::refuse("cannot check the answers"))?;
     ask(answers::acquire(challenge, &origin, &document, None)).map(|answer| answer.value)
+}
+
+#[cfg(test)]
+#[test]
+fn an_empty_choice_names_the_question_and_an_explicit_value() {
+    let error = choose_described(&[], "source kind").unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("no choices are available for source kind")
+    );
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("supply a value explicitly"))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn an_unrepresentable_property_identifies_its_position_in_the_form() {
+    let schema = JsonValue::parse(r#"{"properties":{"\ud800":{}}}"#).unwrap();
+    let error = data(&schema).err().unwrap();
+    assert!(
+        error
+            .message
+            .contains("property 1 in /properties has a name that is not Unicode text")
+    );
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("ask the kind provider to correct the property name"))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn a_missing_terminal_names_the_question_and_its_noninteractive_answer() {
+    if terminal() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "sources::prompt::a_missing_terminal_names_the_question_and_its_noninteractive_answer"])
+            .stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(out.status.success());
+        return;
+    }
+    let error = line("Source URL?", false, "give the location with --location").unwrap_err();
+    assert!(
+        error
+            .text()
+            .contains("terminal is required to answer Source URL?")
+    );
+    assert!(error.hints.iter().any(|h| h.contains("--location")));
 }

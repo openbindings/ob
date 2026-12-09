@@ -541,13 +541,20 @@ fn grammar_stdin_and_filters() {
     let r = s.stdin(&["pull", "-", "--check"], EMPTY).code(0);
     assert_eq!(
         (r.stdout.as_str(), r.stderr.as_str()),
-        ("no sources to pull\n", "")
+        (
+            "no sources to pull in <stdin>\n",
+            "hint: add a source with ob source add '<obi>' <source> --from FILE\n"
+        )
     );
     // A pull of none is closed as any that changes nothing (A-P7 of e2e10).
     s.put("doc", EMPTY);
     for mode in [&[][..], &["--dry-run"], &["-F", "json"]] {
         let r = s.cmd(&[&["pull", "doc"], mode].concat()).code(0);
-        assert_eq!(r.stderr, "no sources to pull\nno change\n", "{mode:?}");
+        assert_eq!(
+            r.stderr,
+            "no sources to pull in doc\nno change\nhint: add a source with ob source add doc <source> --from FILE\n",
+            "{mode:?}"
+        );
     }
 
     for args in [
@@ -654,7 +661,7 @@ fn add_checked_data_confirmation_and_precision() {
     // (STYLE S4; e2e4-ci F15).
     assert_eq!(
         r.stderr,
-        "error: test@1 rejected the source: the description is incomplete (BAD_SOURCE)\n"
+        "error: test@1 rejected the source: the description is incomplete (BAD_SOURCE)\nhint: ask the provider for test@1 which source entry to supply\n"
     );
     assert_eq!(s.text("doc"), EMPTY);
     s.put(
@@ -947,7 +954,9 @@ fn context_given_for_a_delegate_is_warned_of_once() {
     s.put("doc", EMPTY);
     s.put("ctx", r#"{"token":"test-secret"}"#);
     let warning = |id: &str| {
-        format!("warning: --context is not sent to delegate {id}, which acquires its own context\n")
+        format!(
+            "warning: --context is not sent to delegate {id}, which acquires its own context\nhint: configure context on delegate {id}\n"
+        )
     };
     let add = |key: &str, context: &[&str], more: &[&str]| {
         let add = ["add", "doc", key, "--kind", "delegate@1", "--data", "null"];
@@ -1412,7 +1421,7 @@ fn prune_requires_an_exhaustive_pull_without_unsupported_omissions() {
         assert_eq!(
             r.stderr,
             format!(
-                "error: cannot prune s: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written\n  {missing}\n"
+                "error: cannot prune s: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written\n  {missing}\nhint: check the omitted entries with --check -F json before removing bindings in your editor\n"
             )
         );
         assert_eq!(s.text("doc"), old);
@@ -1424,7 +1433,7 @@ fn prune_requires_an_exhaustive_pull_without_unsupported_omissions() {
     let r = s.cmd(&["pull", "doc", "s", "--prune"]).code(3);
     assert!(
         r.stderr.ends_with(
-            "\n  read in part: page unavailable\nhint: omit --prune to keep the additions\n"
+            "\n  read in part: page unavailable\nhint: check the omitted entries with --check -F json before removing bindings in your editor\nhint: omit --prune to keep the additions\n"
         ),
         "{}",
         r.stderr
@@ -1724,7 +1733,17 @@ fn cancelled_sdk_checks_and_pulls_leave_the_original_document() {
     ] {
         let reply = s.cmd(&args).code(130);
         assert!(reply.stdout.is_empty());
-        assert_eq!(reply.stderr, "error: cancelled\n");
+        let task = if args[0] == "add" {
+            "check of source new"
+        } else {
+            "pull of source s"
+        };
+        assert_eq!(
+            reply.stderr,
+            format!(
+                "error: test@1 cancelled the {task}\nhint: run the command again when the provider is ready\n"
+            )
+        );
         assert_eq!(s.text("doc"), doc);
     }
 }
@@ -1743,7 +1762,7 @@ fn proposed_invalid_schema_and_invalid_provider_result_are_atomic() {
     let r = s.cmd(&["pull", "doc", "s"]).code(2);
     assert_eq!(
         r.stderr,
-        "error: test@1 could not read source s: its pull result does not report each binding of source s that the document has\n"
+        "error: test@1 could not read source s: its pull result does not report each binding of source s that the document has\nhint: check the source with ob validate --kinds and report the result to the kind provider\n"
     );
     assert_eq!(s.text("doc"), original);
 }
@@ -1762,7 +1781,7 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
         s.put("doc", &doc.to_string());
     };
     let head = "delegate@1 could not read source d through delegate d_test: its openbindings.source-puller.pullSource answer";
-    let hint = "hint: ob delegate list shows registration d_test\n";
+    let hint = "hint: ask the owner of d_test to correct its openbindings.source-puller.pullSource answer\n";
     // The report names a binding the additions do not hold.
     put(
         json!({}),
@@ -1804,6 +1823,7 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
     let original = s.text("doc");
     let broken = s.cmd(&["pull", "doc", "d"]).code(3);
     let head = "error: the pull of source d introduces";
+    let hint = "hint: ob delegate list shows registration d_test\n";
     let met = "a rule the document met, so nothing was written";
     assert_eq!(
         broken.stderr,
@@ -2284,7 +2304,7 @@ fn applying_a_proposal_keeps_or_names_the_authors_annotations() {
     let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(2);
     assert_eq!(
         r.stderr,
-        "error: test@1 could not read source s: its pull result proposes for bindings/b what the document already holds (at /report/existing/0)\n"
+        "error: test@1 could not read source s: its pull result proposes for bindings/b what the document already holds (at /report/existing/0)\nhint: check the source with ob validate --kinds and report the result to the kind provider\n"
     );
     assert_eq!(s.doc(), d);
 }
@@ -2454,7 +2474,7 @@ fn a_kinds_operational_failure_says_why() {
     let r = s.cmd(&["pull", "doc", "s"]).code(2);
     assert_eq!(
         r.stderr,
-        "error: test@1 could not read source s: the description server refused the request\nhint: ob kind test@1 shows what the kind reads\n"
+        "error: test@1 could not read source s: the description server refused the request\nhint: ob kind test@1 shows what the kind reads. Correct the source data or contact its publisher\n"
     );
     let j = s
         .cmd(&["pull", "doc", "--check", "-F", "json"])
@@ -2477,7 +2497,7 @@ fn a_kinds_operational_failure_says_why() {
         .code(2);
     assert_eq!(
         r.stderr,
-        "error: test@1 could not check the source: no route\\u001b[2J\nhint: ob kind test@1 shows what the kind reads\n"
+        "error: test@1 could not check the source: no route\\u001b[2J\nhint: ob kind test@1 shows what the kind reads. Correct the source data or contact its publisher\n"
     );
     // A built-in kind's code can be one it computes, such as its prefix
     // and a code its implementation gives, and ends the error line (S4).
@@ -2494,14 +2514,14 @@ fn a_kinds_operational_failure_says_why() {
         .code(2);
     assert_eq!(
         r.stderr,
-        "error: test@1 could not check the source: the description is too large (test.source-limit)\nhint: ob kind test@1 shows what the kind reads\n"
+        "error: test@1 could not check the source: the description is too large (test.source-limit)\nhint: ob kind test@1 shows what the kind reads. Correct the source data or contact its publisher\n"
     );
     let coded = json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"test@1","data":{"fail":"the index moved","code":"moved"}}}});
     s.put("doc", &coded.to_string());
     let r = s.cmd(&["pull", "doc", "s"]).code(2);
     assert_eq!(
         r.stderr,
-        "error: test@1 could not read source s: the index moved (test.moved)\nhint: ob kind test@1 shows what the kind reads\n"
+        "error: test@1 could not read source s: the index moved (test.moved)\nhint: ob kind test@1 shows what the kind reads. Correct the source data or contact its publisher\n"
     );
 }
 
@@ -3260,7 +3280,7 @@ fn an_edit_refuses_a_read_only_document_as_every_edit_does() {
         s.cmd(&["add", "doc", "t", "--kind", "empty@1"])
             .code(2)
             .stderr,
-        "error: cannot write doc: it is read-only\n"
+        "error: cannot write doc: it is read-only\nhint: make it writable or edit a writable copy\n"
     );
     assert_eq!(s.text("doc"), doc);
 }
@@ -3297,11 +3317,11 @@ fn add_errors_name_the_value_and_the_way_out() {
                 "--data",
                 "@nope.json",
             ],
-            "error: --data file nope.json does not exist\n",
+            "error: --data file nope.json does not exist\nhint: give the path of an existing file\n",
         ),
         (
             vec!["add", "doc", "x", "--kind", "test@1", "--data", "{"],
-            "error: --data is not JSON: expected a quoted object member name at byte 1\n",
+            "error: --data is not JSON: expected a quoted object member name at byte 1\nhint: correct the JSON at the reported byte\n",
         ),
         // Round 17, item 9 (panel g16, Fable 6, Sol 7): what a terminal would
         // ask for, the hints give a script: the attempt with its options
@@ -3356,7 +3376,7 @@ fn add_errors_name_the_value_and_the_way_out() {
                 "--context",
                 "@nope.json",
             ],
-            "error: --context file nope.json does not exist\n",
+            "error: --context file nope.json does not exist\nhint: give the path of an existing file\n",
         ),
     ] {
         assert_eq!(s.cmd(&args).code(2).stderr, expected, "{args:?}");
@@ -3721,7 +3741,7 @@ fn add_and_apply_take_the_labels_the_report_shows() {
     s.put("doc", EMPTY);
     assert_eq!(
         s.cmd(&["pull", "doc", "nosuch"]).code(2).stderr,
-        "error: no source named \"nosuch\" in doc; it has no sources\n"
+        "error: no source named \"nosuch\" in doc; it has no sources\nhint: add a source with ob source add, or choose a document that contains the source\n"
     );
     // Past a screenful, the command that lists them stands for the names
     // (A-P6 of e2e10; 'ob help documents', "Names").
@@ -3794,7 +3814,7 @@ fn add_and_apply_take_the_labels_the_report_shows() {
         s.cmd(&["pull", "doc", "s", "--apply=bindings/nope"])
             .code(2)
             .stderr,
-        "error: no proposal named \"bindings/nope\"; the pull has no proposals\n"
+        "error: no proposal named \"bindings/nope\"; the pull has no proposals\nhint: run ob source pull doc s --check to inspect the pull before selecting an entry\n"
     );
 }
 
@@ -4594,10 +4614,7 @@ fn every_report_of_a_source_command_carries_its_warnings() {
     );
     s.put("doc", &many);
     let add = ["add", "doc", "s", "--kind", "test@1", "--data", "{}"];
-    assert_eq!(
-        found(&add, 0),
-        ["the SDK reached its diagnostic limit; additional findings may be omitted"]
-    );
+    assert_eq!(found(&add, 0), ["the SDK retained at most 4,096 findings"]);
 }
 
 /// Choice 75: the closing line counts the dangerous proposals applied beside
@@ -5302,7 +5319,12 @@ fn a_proposal_of_what_the_document_holds_contradicts_the_source_puller() {
             let r = s.cmd(&args).code(2);
             assert_eq!(
                 (r.stdout.as_str(), r.stderr),
-                ("", format!("error: {why}\n"))
+                (
+                    "",
+                    format!(
+                        "error: {why}\nhint: check the source with ob validate --kinds and report the result to the kind provider\n"
+                    )
+                )
             );
         }
         // A pull of every source skips it, as any it cannot read.
@@ -5421,23 +5443,23 @@ fn an_add_names_what_a_kinds_check_or_schema_gets_wrong() {
     };
     assert_eq!(
         add("delegate@1", 2),
-        "error: delegate@1 could not check the source through delegate d_test: its openbindings.kind-descriptor.checkSource answer names another kind\nhint: ob delegate list shows registration d_test\n"
+        "error: delegate@1 could not check the source through delegate d_test: its openbindings.kind-descriptor.checkSource answer names another kind\nhint: ask the owner of d_test to correct its openbindings.kind-descriptor.checkSource answer\n"
     );
     assert_eq!(
         add("test@1", 2),
-        "error: test@1 could not check the source: its check result names another kind\n"
+        "error: test@1 could not check the source: its check result names another kind\nhint: check the source with ob validate --kinds and report the result to the kind provider\n"
     );
     assert_eq!(
         add("odd@1", 3),
-        "error: cannot check the data against odd@1's source-data schema through delegate d_odd: the schema is not one ob can use: schema preparation failed: invalid external schema; nothing was written\nhint: ob delegate list shows registration d_odd\n"
+        "error: cannot check the data against odd@1's source-data schema through delegate d_odd: the schema is not one ob can use: schema preparation failed: invalid external schema; nothing was written\nhint: ask the owner of d_odd to correct its source-data schema\n"
     );
     assert_eq!(
         add("odd@2", 3),
-        "error: cannot check the data against odd@2's source-data schema through delegate d_odd: the schema gives no verdict; nothing was written\nhint: ob delegate list shows registration d_odd\n"
+        "error: cannot check the data against odd@2's source-data schema through delegate d_odd: the schema gives no verdict; nothing was written\nhint: ask the owner of d_odd to correct its source-data schema\n"
     );
     assert_eq!(
         add("typed@3", 3),
-        "error: cannot check the data against typed@3's source-data schema: the schema gives no verdict; nothing was written\n"
+        "error: cannot check the data against typed@3's source-data schema: the schema gives no verdict; nothing was written\nhint: ask the kind's publisher to correct its source-data schema\n"
     );
     assert_eq!(s.text("doc"), EMPTY);
 }

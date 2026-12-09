@@ -330,6 +330,29 @@ pub(crate) fn unanswered(place: &str, limit: Duration) -> String {
 /// tells an unreadable <obi> from them by the code.
 impl From<Failure> for obi::Problem {
     fn from(failure: Failure) -> Self {
+        let read_step = match (&failure.purpose, &failure.reason) {
+            (Purpose::Document, Reason::Proxy(ProxyFailure::Unreachable(address))) => {
+                Some(format!(
+                    "check that the proxy at {address} is running, or give ob a local document"
+                ))
+            }
+            (
+                Purpose::Document,
+                Reason::NotPublished
+                | Reason::Other(Unread::Redirect | Unread::NotFound | Unread::NotAUrl),
+            ) => Some("give the document's final URL or a local document file".into()),
+            (Purpose::Document, Reason::TimedOut | Reason::Other(_) | Reason::Proxy(_)) => Some(
+                "check the service and retry the read, or give ob a readable local document".into(),
+            ),
+            (Purpose::Schema, Reason::Other(_) | Reason::TimedOut | Reason::Proxy(_)) => Some(
+                "correct the reference URI or ask the schema publisher to restore a readable copy"
+                    .into(),
+            ),
+            (Purpose::Description(_), Reason::Other(_)) if failure.hint.is_none() => {
+                Some("give a readable description file with --from FILE --location URL".into())
+            }
+            _ => None,
+        };
         let mut problem = match failure.reason {
             Reason::Gated { status, place, .. } => match failure.purpose {
                 Purpose::Document => obi::gated(&place, status),
@@ -354,7 +377,7 @@ impl From<Failure> for obi::Problem {
             Reason::Proxy(_) => obi::unread(Unread::Unreachable, failure.status, failure.message),
             Reason::Other(why) => obi::unread(why, failure.status, failure.message),
         };
-        problem.hints.extend(failure.hint);
+        problem.hints.extend(failure.hint.or(read_step));
         if let Purpose::Description(policy) = failure.purpose
             && failure.status == Some(406)
         {
@@ -456,19 +479,26 @@ impl Client {
         if let Route::Proxy(endpoint) = &route {
             builder = builder.proxy(endpoint.proxy()?);
         }
-        let client = builder
-            .build()
-            .map_err(|_| "cannot start the HTTP client")?;
+        let client = builder.build().map_err(|e| {
+            format!(
+                "cannot start the HTTP client for {}: {}",
+                text::public_url(url),
+                transport(e).message
+            )
+        })?;
         clients.insert(route.clone(), client.clone());
         Ok((client, route))
     }
 }
 
-fn not_started() -> Failure {
+fn not_started(url: &str, purpose: Purpose, error: std::io::Error) -> Failure {
     Failure::other(
-        Purpose::Document,
+        purpose,
         Unread::Unreachable,
-        "cannot start the HTTP client".into(),
+        format!(
+            "cannot start the HTTP client for {}: {error}",
+            text::public_url(url)
+        ),
     )
 }
 
@@ -537,22 +567,26 @@ pub(crate) struct Description {
 #[derive(Default)]
 pub(crate) struct Session(Option<(tokio::runtime::Runtime, Client)>);
 impl Session {
-    fn started(&mut self) -> Result<&(tokio::runtime::Runtime, Client), Failure> {
+    fn started(
+        &mut self,
+        url: &str,
+        purpose: Purpose,
+    ) -> Result<&(tokio::runtime::Runtime, Client), Failure> {
         if self.0.is_none() {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(|_| not_started())?;
+                .map_err(|e| not_started(url, purpose, e))?;
             self.0 = Some((runtime, Client::default()));
         }
         Ok(self.0.as_ref().expect("started"))
     }
     pub(crate) fn document(&mut self, url: &str) -> Result<Served, Failure> {
-        let (runtime, client) = self.started()?;
+        let (runtime, client) = self.started(url, Purpose::Document)?;
         runtime.block_on(document(client, url, DEADLINE))
     }
     pub(crate) fn get(&mut self, uri: &str, purpose: Purpose) -> Result<Fetched, Failure> {
-        let (runtime, client) = self.started()?;
+        let (runtime, client) = self.started(uri, purpose)?;
         runtime.block_on(get(client, uri, purpose, DEADLINE))
     }
     /// Read a description using the HTTP policy its reader supplied.
@@ -561,7 +595,7 @@ impl Session {
         url: &str,
         policy: &'static DescriptionPolicy,
     ) -> Result<Description, Failure> {
-        let (runtime, client) = self.started()?;
+        let (runtime, client) = self.started(url, Purpose::Description(policy))?;
         let retrieval = runtime.block_on(retrieve(
             client,
             url,
@@ -583,7 +617,7 @@ impl Session {
         &mut self,
         url: &str,
     ) -> Result<(Vec<u8>, Option<String>), Failure> {
-        let (runtime, client) = self.started()?;
+        let (runtime, client) = self.started(url, Purpose::Document)?;
         let retrieval = runtime.block_on(retrieve(client, url, Purpose::Document, DEADLINE))?;
         let moved = retrieval.moved_from(url);
         Ok((retrieval.fetched.bytes, moved))
@@ -841,7 +875,11 @@ fn follow(
         .find(|h| h.name.eq_ignore_ascii_case("location"))
         .and_then(|h| std::str::from_utf8(&h.value).ok())
         .and_then(|s| UriRef::parse(s).ok())
-        .ok_or_else(|| fail(format!("{place} returned an invalid redirect")))?;
+        .ok_or_else(|| {
+            fail(format!(
+                "{place} returned an invalid redirect with no usable Location"
+            ))
+        })?;
     let absolute = crate::schema::resource::resolve(current, location.strip_fragment().as_str())
         .ok_or_else(|| fail(format!("{place} returned a redirect ob cannot resolve")))?;
     // The target is the server's; it may carry a secret, so it is not shown.
@@ -1061,7 +1099,12 @@ where
         },
     )
     .await
-    .map_err(|e| fail(Unread::Unreachable, format!("cannot read {url}: {e}")))?;
+    .map_err(|e| {
+        fail(
+            Unread::Unreachable,
+            format!("cannot read {}: {e}", text::public_url(url)),
+        )
+    })?;
     let answered = result.metadata.as_ref().map(|m| m.status);
     let hops = Hops {
         asked: endpoint.clone(),
@@ -1128,13 +1171,16 @@ where
         _ => {
             return Err(after(fail(
                 Unread::NotReadable,
-                format!("cannot read {place}"),
+                format!("cannot read {place}: discovery returned no readable document"),
             )));
         }
     };
-    let bytes = result
-        .body
-        .ok_or_else(|| after(fail(Unread::NotReadable, format!("cannot read {place}"))))?;
+    let bytes = result.body.ok_or_else(|| {
+        after(fail(
+            Unread::NotReadable,
+            format!("cannot read {place}: the discovered document has no body"),
+        ))
+    })?;
     Ok(Served {
         bytes,
         validation,
@@ -1237,7 +1283,21 @@ async fn request(
                 .map(|v| v.as_bytes()),
         ) != Some(0)
     {
-        return Err(RequestError::new(ErrorKind::Decode, coding::UNSUPPORTED).into());
+        let encodings = response
+            .headers()
+            .get_all(reqwest::header::CONTENT_ENCODING)
+            .iter()
+            .map(|h| String::from_utf8_lossy(h.as_bytes()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(RequestError::new(
+            ErrorKind::Decode,
+            format!(
+                "the response has Content-Encoding {}, which ob does not decode here",
+                text::visible(&encodings)
+            ),
+        )
+        .into());
     }
     let headers = response
         .headers()
@@ -1293,7 +1353,7 @@ pub(crate) fn transport(error: reqwest::Error) -> RequestError {
     }
     let reason = plain.map(str::to_owned).unwrap_or_else(|| {
         innermost.map_or_else(
-            || "the request failed".to_owned(),
+            || "the HTTP client returned no transport reason".to_owned(),
             |cause| text::visible(&cause.to_string()).into_owned(),
         )
     });
@@ -1407,6 +1467,27 @@ mod tests {
         async fn read(&mut self, dst: &mut [u8]) -> Result<usize, RequestError> {
             Ok(self.0.read(dst).unwrap())
         }
+    }
+    #[test]
+    fn a_refused_discovery_configuration_names_the_origin_and_local_read() {
+        let failure = runtime()
+            .block_on(origin("https://example.test", Duration::ZERO, |_, _| {
+                ready(Ok(response(200, None, b"{}")))
+            }))
+            .err()
+            .unwrap();
+        let problem = obi::Problem::from(failure);
+        assert!(
+            problem.message.contains("https://example.test") && problem.message.contains("timeout"),
+            "{}",
+            problem.message
+        );
+        assert!(
+            problem
+                .hints
+                .iter()
+                .any(|h| h.contains("readable local document"))
+        );
     }
     fn response(status: u16, location: Option<&str>, body: &[u8]) -> HttpResponse<Bytes> {
         HttpResponse {
@@ -1992,5 +2073,96 @@ mod tests {
             }))
             .unwrap_or_else(|f| panic!("{}", f.message));
         assert_eq!(served.warnings().count(), 0);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn document_client_startup_names_the_input_and_a_local_alternative() {
+    let failure = not_started(
+        "https://fixture.invalid/document?token=private",
+        Purpose::Document,
+        std::io::Error::other("worker unavailable"),
+    );
+    let error: obi::Problem = failure.into();
+    assert!(
+        error
+            .message
+            .contains("cannot start the HTTP client for https://fixture.invalid/document")
+    );
+    assert!(error.message.contains("worker unavailable"));
+    assert!(!error.message.contains("private"));
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("local document"))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn redirects_explain_unresolvable_and_downgraded_targets() {
+    for (base, target, cause) in [
+        ("invalid", "/path", "redirect ob cannot resolve"),
+        (
+            "https://service.test/doc",
+            "http://service.test/next",
+            "does not follow a redirect from https to http",
+        ),
+    ] {
+        let error: obi::Problem = follow(
+            &Hops::new(base),
+            Purpose::Document,
+            base,
+            &[Header::new("Location", target.as_bytes())],
+        )
+        .unwrap_err()
+        .into();
+        assert!(
+            error.message.contains(base) && error.message.contains(cause),
+            "{:?}",
+            error.message
+        );
+        assert!(
+            error
+                .hints
+                .iter()
+                .any(|hint| hint.contains("final URL or a local document file"))
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn transport_failures_preserve_the_reason_and_offer_a_readable_document() {
+    let url = reqwest::Url::parse("https://example.test/schemas/task").unwrap();
+    let status = reqwest::Response::from(http::Response::builder().status(500).body("").unwrap())
+        .error_for_status()
+        .unwrap_err();
+    let unknown = transport(status);
+    assert_eq!(
+        unknown.message,
+        "the HTTP client returned no transport reason"
+    );
+    let certificate = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+    let reason = plain_reason(&certificate).unwrap();
+    assert_eq!(reason, "its certificate could not be verified");
+    for reason in [unknown, RequestError::new(ErrorKind::Network, reason)] {
+        let problem = obi::Problem::from(unreadable(
+            url.as_str(),
+            Purpose::Document,
+            DEADLINE,
+            &reason,
+        ));
+        assert!(
+            problem.message.contains(url.as_str()) && problem.message.contains(&reason.message)
+        );
+        assert!(
+            problem
+                .hints
+                .iter()
+                .any(|h| h.contains("give ob a readable local document"))
+        );
     }
 }

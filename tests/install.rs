@@ -307,8 +307,7 @@ fn invoke_registrations_from_an_earlier_ob_are_listed_and_cannot_be_asked() {
 /// registrations (choice 75). It has no code of ob's.
 #[test]
 fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
-    let closed = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to \
-         http://127.0.0.1:9: connection refused (ERR_EXECUTION_FAILED)";
+    let closed = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to http://127.0.0.1:9: connection refused (ERR_EXECUTION_FAILED)";
     let unbound = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob \
          invokes built in";
     let refused = |s: &Install, warnings: &str, who: &str| {
@@ -320,17 +319,16 @@ fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
             assert!(none.stdout.is_empty(), "{args:?}");
             assert_eq!(
                 text(&none.stderr),
-                format!(
-                    "{warnings}error: could not establish support for example.grpc@1: {who}\n\
-                     hint: ob delegate list shows the registrations\n"
-                ),
+                format!("{warnings}error: could not establish support for example.grpc@1: {who}\n"),
                 "{args:?}"
             );
         }
     };
     let s = Install::new();
     let first = s.seed("pull", &callable(job_contract::pull()));
-    let one = format!("warning: delegate {first} could not be asked: {closed}\n");
+    let one = format!(
+        "warning: delegate {first} could not be asked: {closed}\nhint: ask the owner of {first} to check the service before you retry the command\n"
+    );
     refused(
         &s,
         &one,
@@ -355,7 +353,7 @@ fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
     refused(
         &s,
         &format!(
-            "warning: skipped registration {third}: {record}; ob delegate remove {third} removes it\n{two}"
+            "warning: skipped registration {third}: {record}\nhint: ob delegate remove {third} removes it\n{two}"
         ),
         &format!(
             "delegates {first}, {second} and {third} could not be asked, {closed}; {unbound}; {record}"
@@ -410,8 +408,7 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
             .join("delegates")
             .join(format!("{unread}.obi"));
     fs::write(&damaged, b"damaged").unwrap();
-    let call = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to \
-         http://127.0.0.1:9: connection refused";
+    let call = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to http://127.0.0.1:9: connection refused";
     let code = "ERR_EXECUTION_FAILED";
     let binding = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob \
          invokes built in";
@@ -427,8 +424,8 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
         ])
     );
     let warnings = format!(
-        "warning: skipped registration {unread}: {record}; ob delegate remove {unread} removes it\n\
-         warning: delegate {failed} could not be asked: {call} ({code})\n\
+        "warning: skipped registration {unread}: {record}\nhint: ob delegate remove {unread} removes it\n\
+         warning: delegate {failed} could not be asked: {call} ({code})\nhint: ask the owner of {failed} to check the service before you retry the command\n\
          warning: delegate {unbound} could not be asked: {binding}\n"
     );
     assert_eq!(text(&listed.stderr), warnings);
@@ -663,7 +660,7 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         assert_eq!(
             text(&output.stderr),
             format!(
-                "error: cannot register for pull: describeOne ({key}) is incompatible with Kind Descriptor 0.1; nothing was registered (ERR_DELEGATE)\n  {difference}\n"
+                "error: cannot register for pull: describeOne ({key}) is incompatible with Kind Descriptor 0.1; nothing was registered (ERR_DELEGATE)\n  {difference}\nhint: make the listed inputs accept the job inputs and restrict the outputs to those allowed by the job, then register the corrected document\n"
             )
         );
         assert!(output.stdout.is_empty());
@@ -798,7 +795,7 @@ fn reports_carry_every_warning_about_a_registration() {
         dir.join("stray.obi").display()
     );
     let skipped = format!(
-        "skipped registration {unread}: {} is not a valid registration record; ob delegate remove {unread} removes it",
+        "skipped registration {unread}: {} is not a valid registration record",
         damaged.display()
     );
     let unasked = format!(
@@ -1018,11 +1015,7 @@ fn an_admission_refusal_names_every_difference_in_compats_words() {
     let refused = s.call(&["delegate", "add", "toy.obi.json", "--job", "pull"], 3);
     assert_eq!(
         text(&refused.stderr),
-        "error: cannot register for pull: 2 operations are incompatible with the interfaces the job accepts; nothing was registered (ERR_DELEGATE)\n  \
-         openbindings.kind-descriptor.describeKind is incompatible with Kind Descriptor 0.1\n    \
-         output: toy.obi.json may produce the type \"string\", which Kind Descriptor 0.1 does not allow, at /\n  \
-         openbindings.source-puller.pullSource is incompatible with Source Puller 0.1\n    \
-         input: toy.obi.json does not allow the type \"object\", which Source Puller 0.1 allows, at /\n"
+        "error: cannot register for pull: 2 operations are incompatible with the interfaces the job accepts; nothing was registered (ERR_DELEGATE)\n  openbindings.kind-descriptor.describeKind is incompatible with Kind Descriptor 0.1\n    output: toy.obi.json may produce the type \"string\", which Kind Descriptor 0.1 does not allow, at /\n  openbindings.source-puller.pullSource is incompatible with Source Puller 0.1\n    input: toy.obi.json does not allow the type \"object\", which Source Puller 0.1 allows, at /\nhint: make the listed inputs accept the job inputs and restrict the outputs to those allowed by the job, then register the corrected document\n"
     );
     assert!(refused.stdout.is_empty());
     assert_eq!(s.json(&["delegate", "list"])["delegates"], json!([]));
@@ -1741,7 +1734,7 @@ fn document_url_credentials_are_refused_without_disclosure() {
     for (url, expected) in [
         (
             "http://user:DO_NOT_ECHO@localhost",
-            "error: cannot fetch http://localhost: ob fetches only http and https URLs without credentials (ERR_DOCUMENT_UNREADABLE)\n",
+            "error: cannot fetch http://localhost: ob fetches only http and https URLs without credentials (ERR_DOCUMENT_UNREADABLE)\nhint: give the document's final URL or a local document file\n",
         ),
         (
             "ftp://user:DO_NOT_ECHO@localhost/doc",
@@ -1788,11 +1781,11 @@ fn one_damaged_record_is_skipped_with_a_warning_and_its_id_never_reused() {
     fs::write(&damaged, b"PRIVATE_CORRUPT_CONTENT").unwrap();
     fs::write(dir.join("stray.obi"), b"{}").unwrap();
     let skipped = format!(
-        "warning: skipped registration {second}: {} is not a valid registration record; ob delegate remove {second} removes it\n",
+        "warning: skipped registration {second}: {} is not a valid registration record\nhint: ob delegate remove {second} removes it\n",
         damaged.display()
     );
     let stray = format!(
-        "warning: ignored {}: its name is not a registration ID, so ob did not write it\n",
+        "warning: ignored {}: its name is not a registration ID, so ob did not write it\nhint: move that file out of the registration directory\n",
         dir.join("stray.obi").display()
     );
     // Every listing and every assembly of the installed kinds goes on.
@@ -3726,7 +3719,7 @@ fn all_per_user_state_shares_one_base_directory() {
     let empty = run(&[("OB_CONFIG_DIR", std::path::Path::new(""))], 2);
     assert_eq!(
         text(&empty.stderr),
-        "error: OB_CONFIG_DIR is empty (ERR_DELEGATE)\n"
+        "error: OB_CONFIG_DIR is empty (ERR_DELEGATE)\nhint: set OB_CONFIG_DIR to a private directory\n"
     );
 }
 
@@ -4125,7 +4118,7 @@ fn registration_refusals_and_usage_errors_read_as_every_command_does() {
             && undetermined.ends_with(
                 "), so it cannot be registered (ERR_DOCUMENT_UNDETERMINED)\n\
                  hint: ob validate '<delegate-obi>' lists the findings\n\
-                 hint: ob help documents gives the limits\n"
+                 hint: reduce the nesting to stay within the admission limit of 10,000 levels. ob help documents gives the limits\n"
             ),
         "{undetermined}"
     );

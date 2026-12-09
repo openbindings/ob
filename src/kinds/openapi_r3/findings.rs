@@ -8,6 +8,42 @@ use openbindings::{JsonRef, JsonValue};
 use openbindings_source_pull::PullReport;
 use std::collections::BTreeSet;
 
+fn source_remedy(remedy: Option<JsonRef<'_>>, hints: &dyn SourceHints) -> Option<String> {
+    let remedy = remedy?;
+    let target = remedy.get("target")?.as_str()?;
+    let show = hints.show_source();
+    let target = text::visible(target);
+    Some(match remedy.get("kind")?.as_str()? {
+        "description" => super::explanation::description_remedy(&target, show.as_deref()),
+        "sourceData" => {
+            super::explanation::source_data_remedy(Some(hints.source()), &target, show.as_deref())
+        }
+        "obiDocument" => format!(
+            "correct {} in the OBI document",
+            super::explanation::target_path(&target)
+        ),
+        "bindingData" => format!(
+            "correct {} in the offered binding data. {}",
+            super::explanation::target_path(&target),
+            hints.check()
+        ),
+        "context" => format!(
+            "supply context member {target} with {}",
+            hints.set_context()
+        ),
+        "resource" => format!(
+            "ask the publisher to supply {} or provide a bundled description with --from",
+            text::public_url(&target)
+        ),
+        "implementationLimit" => {
+            format!("reduce the description to stay within ob's fixed OpenAPI limit {target}")
+        }
+        "implementation" => format!("use a source description ob can process without {target}"),
+        "ruledLimit" => format!("keep the source within OpenBindings rule {target}"),
+        _ => return None,
+    })
+}
+
 pub(super) fn explain(
     finding: SourceFinding<'_>,
     data: Option<JsonRef<'_>>,
@@ -17,13 +53,23 @@ pub(super) fn explain(
     let location = data.and_then(|d| d.get("location")?.as_str());
     let url = location.filter(|url| text::is_url(url));
     match finding {
-        SourceFinding::Check { code, .. } => match code {
+        SourceFinding::Check {
+            code,
+            message,
+            remedy,
+        } => match code {
             "openbindings.openapi.target-absent" => {
                 explained.target_absent = true;
                 explained.hints.push(hints.check());
             }
             "openbindings.openapi.document-retrieval-unimplemented" => {
                 if let Some(url) = url {
+                    let public = text::public_url(url);
+                    if public != url {
+                        let quoted =
+                            |value: &str| serde_json::to_string(value).expect("JSON string");
+                        explained.sentence = Some(message.replace(&quoted(url), &quoted(&public)));
+                    }
                     explained
                         .hints
                         .push(embedding_hint(&text::hint_url(url), |opts| {
@@ -31,7 +77,7 @@ pub(super) fn explain(
                         }));
                 }
             }
-            _ => {}
+            _ => explained.hints.extend(source_remedy(remedy, hints)),
         },
         SourceFinding::Loss {
             code: "openbindings.openapi.operation-id-not-used",
@@ -73,9 +119,26 @@ pub(super) fn explain(
         }
         SourceFinding::Omission(loss) => match loss.reason_code().as_str() {
             Some("openbindings.openapi.operation-description-unavailable") => {
-                explained.omission_at = loss
-                    .details()
-                    .and_then(|d| Some(d.get("declaration")?.as_str()?.to_owned()));
+                explained.omission_at = loss.details().and_then(|d| {
+                    let pointer = d.get("declaration")?.as_str()?;
+                    let resource = |raw: &str| {
+                        let file = raw.split(['?', '#']).next()?;
+                        (!file.is_empty()).then(|| text::public_url(file).into_owned())
+                    };
+                    let file = data.and_then(|data| {
+                        let doc = data.get("document")?;
+                        if doc.as_str().is_some() {
+                            let parsed = embedded(data)?;
+                            resource(parsed.root().pointer(pointer).ok()?.as_str()?)
+                        } else {
+                            resource(doc.at(pointer)?.as_str()?)
+                        }
+                    });
+                    Some(match file {
+                        Some(file) => format!("{pointer} (refers to {file})"),
+                        None => pointer.to_owned(),
+                    })
+                });
             }
             Some("openbindings.openapi.webhook-excluded") => {
                 if let Some(name) = loss.details().and_then(webhook_name) {
@@ -107,7 +170,10 @@ pub(super) fn explain(
                     "rename {binding} in your editor and pull again, or use --prefix to give the new binding its own key:\n    {command}"
                 ));
             }
-            _ => {}
+            _ => explained.hints.extend(source_remedy(
+                loss.details().as_ref().and_then(|d| d.get("remedy")),
+                hints,
+            )),
         },
         SourceFinding::UnmatchedBinding { key } => {
             explained.hints.push(format!("if the target moved, edit the path and method in the data of bindings/{} to name its new target, keeping its input mapping and public operation, then run {}", text::visible(key), hints.pull(" --check")));
@@ -178,6 +244,14 @@ pub(super) fn explain(
                 hints: vec![hint],
             });
         }
+    }
+    if let SourceFinding::Omission(loss) = finding
+        && let Some(details) = loss.details()
+        && details.at("/remedy/kind").and_then(JsonRef::as_str) == Some("description")
+        && let Some(message) = loss.message().as_str()
+        && let Some((cause, _)) = message.rsplit_once(". Correct the description at ")
+    {
+        explained.omission_group = Some(cause.to_owned());
     }
     explained
 }

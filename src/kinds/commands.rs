@@ -129,18 +129,21 @@ async fn list(
                     unasked.push((id, bridge::unanswered(LIST_KINDS, &e).cause()));
                     continue;
                 }
-                Err(_) => {
-                    return Err(io::Error::other(
-                        "could not read the built-in kind descriptor",
-                    ));
+                Err(e) => {
+                    return Err(io::Error::other(format!(
+                        "could not read the built-in kind descriptor for {}: {e}\nhint: report this with the ob version",
+                        visible(provider.kind())
+                    )));
                 }
             }
         };
-        for summary in listed {
-            let kind = summary
-                .kind()
-                .as_str()
-                .ok_or_else(|| io::Error::other("invalid advertised kind"))?;
+        for (index, summary) in listed.into_iter().enumerate() {
+            let kind = summary.kind().as_str().ok_or_else(|| {
+                io::Error::other(format!(
+                    "invalid advertised kind from {} at /{index}/kind\nhint: return a Unicode kind name",
+                    visible(id)
+                ))
+            })?;
             if id == "built-in" && kind != provider.kind() {
                 continue;
             }
@@ -260,10 +263,11 @@ async fn describe(
                 crate::output::message(err, "error", message, &details, &[hint])?;
                 return Ok(Status::NoVerdict);
             }
-            Err(_) => {
-                return Err(io::Error::other(
-                    "could not read the built-in kind descriptor",
-                ));
+            Err(e) => {
+                return Err(io::Error::other(format!(
+                    "could not read the built-in kind descriptor for {}: {e}\nhint: report this with the ob version",
+                    visible(kind)
+                )));
             }
         }
     }
@@ -271,6 +275,12 @@ async fn describe(
     if !unasked.is_empty() {
         // The delegates that might support it, and why ob cannot say, in
         // the words of the warning about each (S4).
+        let causes = registry.causes();
+        let hints = if causes.iter().any(|cause| cause.next_step().is_some()) {
+            Vec::new()
+        } else {
+            vec!["ob delegate list shows the registrations".to_owned()]
+        };
         crate::output::message(
             err,
             "error",
@@ -283,15 +293,14 @@ async fn describe(
                     "delegates"
                 },
                 text::series(&unasked, "and"),
-                registry
-                    .causes()
+                causes
                     .into_iter()
                     .map(bridge::said)
                     .collect::<Vec<_>>()
                     .join("; ")
             ),
             &[],
-            &["ob delegate list shows the registrations".to_owned()],
+            &hints,
         )?;
         Ok(Status::NoVerdict)
     } else {
@@ -598,3 +607,50 @@ fn fields(v: JsonRef<'_>) -> Vec<(String, String)> {
 #[cfg(test)]
 #[path = "../../tests/support/kind_delegates.rs"]
 mod delegate_tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn broken_descriptors_name_the_provider_and_correction() {
+    use crate::install_fake::RefusingDescriptor;
+    use openbindings_kind_description::KindSummary;
+    use std::rc::Rc;
+    let summary =
+        KindSummary::from_json(JsonValue::parse(r#"{"kind":"bad\ud800","supports":[]}"#).unwrap())
+            .unwrap();
+    for (origin, entries, expected) in [
+        (
+            "built-in",
+            None,
+            "built-in kind descriptor for fixture.kind",
+        ),
+        (
+            "d_test",
+            Some(vec![summary]),
+            "invalid advertised kind from d_test at /0/kind",
+        ),
+    ] {
+        let mut registry = Registry::default();
+        registry.register(Provider::new(
+            "fixture.kind",
+            origin,
+            Rc::new(RefusingDescriptor(entries)),
+        ));
+        let error = list(
+            &registry,
+            false,
+            &mut vec![],
+            &mut vec![],
+            &Warnings::default(),
+        )
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains(if origin == "built-in" {
+            "\nhint: report this with the ob version"
+        } else {
+            "\nhint: return a Unicode kind name"
+        }));
+    }
+}

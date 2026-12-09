@@ -26,7 +26,7 @@ fn unreadable_text(loaded: &Loaded, value: JsonRef<'_>) -> String {
 /// Where the document references the named schema `key`, in document order,
 /// for its `Referenced at` row, which says where those known may not be all;
 /// and the warning that says why (R3).
-fn referenced_at(doc: &Document, key: &str) -> (Vec<String>, Option<String>) {
+fn referenced_at(doc: &Document, key: &str) -> (Vec<String>, Option<crate::output::Warning>) {
     let (references, warning) = super::known_references(doc);
     let mut sites: Vec<_> = references
         .iter()

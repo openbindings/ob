@@ -276,7 +276,11 @@ impl<'a> Parts<'a> {
         let matches: Vec<_> = self.identifying(name).collect();
         match matches.as_slice() {
             [key] => Ok((*key).into()),
-            [_, _, ..] => Err(Error::refused(names::ambiguous(name, &matches))),
+            [_, _, ..] => Err(Error::refused(format!(
+                "{}\nhint: {}",
+                names::ambiguous(name, &matches),
+                names::AMBIGUOUS_OPERATION
+            ))),
             [] => Err(self
                 .unknown(
                     crate::validate::not_found(name, &self.loaded.name),

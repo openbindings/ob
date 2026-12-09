@@ -1157,7 +1157,10 @@ fn swapped_document_and_name_get_the_corrected_command() {
     ] {
         let (code, _, stderr) = run_in(path, &args);
         assert_eq!(code, Some(2), "{args:?}");
-        assert!(!stderr.contains("hint:"), "{args:?}: {stderr}");
+        assert!(
+            !stderr.contains("the document comes first"),
+            "{args:?}: {stderr}"
+        );
     }
 }
 

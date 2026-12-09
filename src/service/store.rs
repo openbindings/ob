@@ -57,7 +57,14 @@ impl Record {
         Ok(self.bytes()?.len() as u64 <= limit)
     }
     fn bytes(&self) -> Result<Vec<u8>> {
-        serde_json::to_vec(self).map_err(|_| Error::usage("cannot write the context record"))
+        serde_json::to_vec(self).map_err(|e| {
+            Error::usage(format!(
+                "cannot write the context record for {} in {}: {e}",
+                text::visible(&self.source),
+                text::visible(&self.document)
+            ))
+            .hint("check the context object and retry ob context set")
+        })
     }
     fn found(&self, at: &Place) -> Read<Found> {
         Ok(Found {
@@ -301,7 +308,7 @@ pub(crate) struct Key {
 impl Key {
     fn warn_renewal_removed(&self, warnings: &Warnings) {
         warnings.warn(format!(
-            "could not renew the stored credential for {}; its renewal token was removed",
+            "could not renew the stored credential for {}. Its renewal token was removed. Sign in again or replace the credential with ob context set",
             text::visible(&self.source)
         ));
     }
@@ -469,9 +476,10 @@ pub(super) struct Replacement {
 /// same record.
 pub(super) fn document_name(name: &str) -> Result<String> {
     if name == "-" {
-        return Err(Error::usage(
-            "a document from standard input has no context store key",
-        ));
+        return Err(
+            Error::usage("a document from standard input has no context store key")
+                .hint("save the document to a file or give --context @FILE for one call"),
+        );
     }
     if obi::is_url(name) {
         return fetch::document_key(name);
@@ -486,9 +494,14 @@ pub(super) fn document_name(name: &str) -> Result<String> {
             part => path.push(part),
         }
     }
-    path.into_os_string()
-        .into_string()
-        .map_err(|_| Error::usage("the absolute document path is not UTF-8"))
+    unicode_document_path(path)
+}
+
+fn unicode_document_path(path: PathBuf) -> Result<String> {
+    path.into_os_string().into_string().map_err(|_| {
+        Error::usage("the absolute document path is not UTF-8")
+            .hint("move the document to a UTF-8 path and retry")
+    })
 }
 const LOCK_NOTICE: std::time::Duration = std::time::Duration::from_millis(250);
 const READ: &str = "read";
@@ -521,6 +534,17 @@ pub(super) fn record_limit() -> u64 {
     openbindings::JsonLimits::default().max_bytes as u64 * 12 + 65536
 }
 
+fn check_record_size(record: &Record, bytes: usize, limit: u64) -> Result<()> {
+    if bytes as u64 > limit {
+        return Err(Error::usage(format!(
+            "the context record for {} {} exceeds the file store's size limit of {limit} bytes",
+            obi::label(&record.document),
+            text::visible(&record.source)
+        ))
+        .hint("remove unused members or per-operation choices"));
+    }
+    Ok(())
+}
 fn credential_digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
@@ -539,7 +563,9 @@ pub(crate) struct Store {
 impl Store {
     pub fn configured() -> Result<Self> {
         // One base for all per-user state, shared with delegate registrations.
-        let (root, forced_files) = crate::install::state_dir().map_err(Error::usage)?;
+        let (root, forced_files) = crate::install::state_dir().map_err(|cause| {
+            Error::usage(cause).hint("set OB_CONFIG_DIR to a private directory")
+        })?;
         Ok(Self {
             dir: root.join("contexts"),
             forced_files,
@@ -1076,8 +1102,8 @@ impl Store {
         let kept = record.renewals.remove(place);
         if kept.is_none() {
             warnings.warn(format!(
-                "could not keep the renewal token for {} because the credential record would exceed the store's size limit",
-                text::visible(&key.source)
+                "could not keep the renewal token for {} because the credential record would exceed {} bytes. Sign in again when the credential expires",
+                text::visible(&key.source), at.backend.record_limit().expect("the renewal was removed only at the store limit")
             ));
         }
         Ok(Some((
@@ -1488,11 +1514,7 @@ impl Store {
 
         match backend.marker() {
             None => {
-                if bytes.len() as u64 > record_limit() {
-                    return Err(Error::usage(
-                        "the context record exceeds the file store's size limit",
-                    ));
-                }
+                check_record_size(record, bytes.len(), record_limit())?;
                 self.persist(&id, &bytes)?;
             }
             Some(marker) => {
@@ -1699,7 +1721,7 @@ impl Store {
             Ok(())
         };
         if let Err(e) = commit() {
-            let mut recovered = true;
+            let mut unrestored = Vec::new();
             for (key, prior) in undo.into_iter().rev() {
                 let result = match prior {
                     Some((record, at)) => at
@@ -1709,13 +1731,22 @@ impl Store {
                         .and_then(|exists| self.write_record(&record, at.backend, exists)),
                     None => self.remove_locked(&key.document, &key.source).map(|_| ()),
                 };
-                recovered &= result.is_ok();
+                if result.is_err() {
+                    unrestored.push(format!(
+                        "{} {}",
+                        obi::label(&key.document),
+                        text::visible(&key.source)
+                    ));
+                }
             }
-            if !recovered {
+            if !unrestored.is_empty() {
                 return Err(Error::new(
                     3,
                     "",
-                    "the previous stored context could not be restored",
+                    format!(
+                        "the previous stored context could not be restored for {}. Inspect these entries with ob context list and replace missing context with ob context set",
+                        unrestored.join(", ")
+                    ),
                 ));
             }
             return Err(e);
@@ -1849,8 +1880,11 @@ fn no_reparse(options: &mut OpenOptions) {
 /// what it should be, and the user's alone. A refusal names the part and how
 /// to repair it.
 fn check_private(meta: &fs::Metadata, part: Part<'_>, path: &Path, dir: bool) -> Result<()> {
+    exposure(meta, part, dir).map_err(|e| privacy_error(e, path, dir))
+}
+fn privacy_error(exposure: Exposure, path: &Path, dir: bool) -> Error {
     let shown = text::visible(&path.to_string_lossy()).into_owned();
-    exposure(meta, part, dir).map_err(|exposure| match &exposure {
+    match &exposure {
         Exposure::Other(what) => {
             let error = Error::usage(format!("the context store expects {shown} to be {what}"));
             match exposure.moved_aside(path).filter(|_| dir) {
@@ -1860,14 +1894,13 @@ fn check_private(meta: &fs::Metadata, part: Part<'_>, path: &Path, dir: bool) ->
                 None => error,
             }
         }
-        Exposure::Owner => Error::usage(format!(
-            "{shown} belongs to another user; the context store must belong to the user running ob"
-        )),
+        Exposure::Owner => Error::usage(format!("{shown} belongs to another user"))
+            .hint("set OB_CONFIG_DIR to a private directory you own"),
         Exposure::Open(_) => Error::usage(format!(
             "{shown} is open to other users; the context store must allow only its owner"
         ))
         .hint(exposure.repair(path).unwrap_or_default()),
-    })
+    }
 }
 /// What makes a part of ob's per-user state, stored context or delegate
 /// registrations, one ob refuses to use: another user could have written it.
@@ -2164,6 +2197,32 @@ mod records {
         assert!(fs::read(&file).unwrap() == before);
         assert!(store.publish(&changes, || Ok(())).ok().unwrap());
         assert!(!file.exists());
+
+        store
+            .persist(
+                &record_id(&changes[0].0.document, &changes[0].0.source),
+                &before,
+            )
+            .ok()
+            .unwrap();
+        let failure = store
+            .publish(&changes, || {
+                fs::create_dir(&file).unwrap();
+                Err(io::Error::other("fixture publication failure").into())
+            })
+            .err()
+            .unwrap();
+        assert!(
+            failure
+                .message
+                .contains("could not be restored for https://document.example/doc api"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            failure.message.contains("ob context list")
+                && failure.message.contains("ob context set")
+        );
     }
 
     /// A record in the form ob wrote before records named their entry by a
@@ -2296,4 +2355,53 @@ mod tests {
             store.dir.to_string_lossy()
         );
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn non_unicode_document_keys_request_a_utf8_path() {
+    use std::os::unix::ffi::OsStringExt;
+    let path = PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 255]));
+    let error = unicode_document_path(path).expect_err("unrepresentable path");
+    assert!(
+        error
+            .message
+            .contains("absolute document path is not UTF-8")
+    );
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("move the document to a UTF-8 path"))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn a_foreign_owner_names_the_path_and_a_private_directory() {
+    let error = privacy_error(Exposure::Owner, Path::new("private-store"), true);
+    assert_eq!(error.message, "private-store belongs to another user");
+}
+
+#[cfg(test)]
+#[test]
+fn oversized_context_identifies_the_record_and_what_to_remove() {
+    let record: Record = serde_json::from_str(
+        r#"{"source":"src","document":"https://fixture.example/doc?secret=omit","context":"{}"}"#,
+    )
+    .unwrap();
+    let size = record.bytes().ok().unwrap().len();
+    assert!(check_record_size(&record, size, size as u64).is_ok());
+    let limit = size as u64 - 1;
+    let error = check_record_size(&record, size, limit).err().unwrap();
+    assert!(error.message.contains(&format!(
+        "https://fixture.example/doc src exceeds the file store's size limit of {limit} bytes"
+    )));
+    assert!(!error.message.contains("secret"));
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("remove unused members or per-operation choices"))
+    );
 }

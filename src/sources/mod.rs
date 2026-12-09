@@ -66,6 +66,16 @@ impl SourceHints for SourceCommands<'_> {
     fn source(&self) -> &str {
         self.key
     }
+    fn show_source(&self) -> Option<String> {
+        (self.document != "-" && self.attempt.is_none()).then(|| {
+            let part = format!("sources/{}", self.key);
+            format!(
+                "ob show {} {}",
+                hint_document(self.document),
+                text::shell(&part)
+            )
+        })
+    }
     fn check(&self) -> String {
         check_source_hint(self.document, self.key)
     }
@@ -167,6 +177,14 @@ struct Error {
     details: Vec<String>,
     hints: Vec<String>,
 }
+impl From<crate::values::Unread> for Error {
+    fn from(unread: crate::values::Unread) -> Self {
+        let mut error = Self::usage(unread.message);
+        error.hints.extend(unread.hint);
+        error
+    }
+}
+
 impl Error {
     fn new(status: Status, message: impl Into<String>) -> Self {
         Self {
@@ -201,8 +219,12 @@ impl Error {
     fn refuse(message: impl Into<String>) -> Self {
         Self::new(Status::Refused, message)
     }
-    fn cancelled() -> Self {
-        Self::new(Status::Cancelled, "cancelled")
+    fn cancelled(provider: &str, task: &str) -> Self {
+        Self::new(
+            Status::Cancelled,
+            format!("{} cancelled {task}", text::visible(provider)),
+        )
+        .hint("run the command again when the provider is ready")
     }
     fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hints.push(hint.into());
@@ -473,6 +495,7 @@ fn dispatch(
             && problem.unread == Some((obi::Unread::NotFound, None))
             && let Some(parent) = std::path::Path::new(arg).parent()
         {
+            problem.hints.clear();
             if parent.as_os_str().is_empty() || parent.is_dir() {
                 return problem.hint(format!(
                     "ob init {} starts one; then run this command again",
@@ -544,7 +567,7 @@ fn unpulled(loaded: &Loaded, arg: &str) -> Option<Error> {
     let mut error = Error::refuse(format!("{reason}, so its sources cannot be pulled"))
         .coded(code)
         .hint(hint);
-    error.hints.extend(loaded.limit_hint().map(str::to_owned));
+    error.hints.extend(loaded.limit_hint());
     Some(error)
 }
 fn diagnosis(loaded: &Loaded) -> Option<String> {
@@ -689,11 +712,12 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
             text::visible(id),
         ));
         failed.details = crate::install::bridge::answer_details(error);
-        return if crate::install::bridge::answered_with_error(error) {
-            failed
+        let step = if failed.details.is_empty() {
+            "check the service before you retry the command"
         } else {
-            failed.hint(crate::install::bridge::registration_hint(id))
+            "correct the operation's answer"
         };
+        return failed.hint(crate::install::bridge::owner_step(id, step));
     }
     let reason = error.to_string();
     let message = if reason.trim().is_empty() {
@@ -704,7 +728,7 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
     let kind = provider.kind();
     let code = crate::kinds::kind_code(error).unwrap_or_default();
     Error::usage(message).coded(code).hint(format!(
-        "ob kind {} shows what the kind reads",
+        "ob kind {} shows what the kind reads. Correct the source data or contact its publisher",
         text::shell(kind)
     ))
 }
@@ -718,7 +742,10 @@ fn unasked(error: &io::Error, provider: &Provider) -> Option<Error> {
     Some(
         Error::refuse(cause.message())
             .coded(cause.code().unwrap_or_default())
-            .hint(bridge::registration_hint(id)),
+            .hint(bridge::owner_step(
+                id,
+                "provide a binding ob can call without context",
+            )),
     )
 }
 /// A failure of `provider`'s `op` call in an answer ob cannot use, after
@@ -734,13 +761,18 @@ fn unusable(
 ) -> Error {
     let id = provider.origin();
     if id == "built-in" {
-        return Error::usage(format!("{message}: its {result} {why}"));
+        return Error::usage(format!("{message}: its {result} {why}")).hint(
+            "check the source with ob validate --kinds and report the result to the kind provider",
+        );
     }
     Error::usage(format!(
         "{message} through delegate {}: its {op} answer {why}",
         text::visible(id)
     ))
-    .hint(crate::install::bridge::registration_hint(id))
+    .hint(crate::install::bridge::owner_step(
+        id,
+        &format!("correct its {op} answer"),
+    ))
 }
 /// The warning that the data `written` holds at `entry`, a label, which
 /// `command` writes, fails `schema`, its kind's schema of it, with each
@@ -822,25 +854,36 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .enable_all()
         .build()?)
 }
+fn descriptor_reason(error: &KindError<io::Error>) -> String {
+    match error {
+        KindError::Provider(cause) => cause.to_string(),
+        other => other.to_string(),
+    }
+}
 fn listed(provider: &Provider, rt: &tokio::runtime::Runtime) -> Result<KindSummary> {
     let kind = provider.kind();
     let summaries = rt
         .block_on(provider.descriptor().list_kinds(CancellationToken::new()))
         .map_err(|err| match err {
-            KindError::Cancelled => Error::cancelled(),
+            KindError::Cancelled => Error::cancelled(provider.kind(), "the kind listing"),
             _ => Error::refuse(format!(
-                "could not list support for {}",
-                text::visible(kind)
-            )),
+                "could not list support for {} through {}: {}",
+                text::visible(kind),
+                text::visible(provider.origin()),
+                text::visible(&descriptor_reason(&err))
+            ))
+            .hint("check the provider and retry"),
         })?;
     summaries
         .into_iter()
         .find(|s| s.kind().eq_str(kind))
         .ok_or_else(|| {
             Error::refuse(format!(
-                "the provider does not list {}",
+                "provider {} does not list {}",
+                text::visible(provider.origin()),
                 text::visible(kind)
             ))
+            .hint("ask its owner to correct its kind list")
         })
 }
 fn describe(provider: &Provider, rt: &tokio::runtime::Runtime) -> Result<KindDescription> {
@@ -852,7 +895,7 @@ fn describe(provider: &Provider, rt: &tokio::runtime::Runtime) -> Result<KindDes
             .describe_kind(request, CancellationToken::new()),
     )
     .map_err(|err| match err {
-        KindError::Cancelled => Error::cancelled(),
+        KindError::Cancelled => Error::cancelled(provider.kind(), "the kind description"),
         // A delegate's failure names its cause and the registration (S4).
         err if provider.origin() != "built-in" => {
             let (message, hint) =
@@ -862,8 +905,126 @@ fn describe(provider: &Provider, rt: &tokio::runtime::Runtime) -> Result<KindDes
             error
         }
         _ => Error::refuse(format!(
-            "could not describe kind {}",
-            text::visible(provider.kind())
-        )),
+            "could not describe kind {}: {}",
+            text::visible(provider.kind()),
+            text::visible(&descriptor_reason(&err))
+        ))
+        .hint("run ob kind to select an available kind"),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn provider_failures_identify_the_task_and_the_source_repair() {
+    let cancelled = Error::cancelled("fixture.kind", "the pull of source origin");
+    assert_eq!(
+        cancelled.message,
+        "fixture.kind cancelled the pull of source origin"
+    );
+    assert!(cancelled.hints[0].contains("when the provider is ready"));
+    let builtins = crate::installed_kinds::builtins();
+    let kind = builtins.iter().next().unwrap();
+    let error = failed(
+        "could not check source origin".into(),
+        &std::io::Error::other("bad description"),
+        kind,
+        "checkSource",
+    );
+    assert!(error.message.contains("source origin") && error.message.contains("bad description"));
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("Correct the source data"))
+    );
+    let error = unusable(
+        "could not read source origin",
+        kind,
+        "pullSource",
+        "pull result",
+        "does not match the source",
+    );
+    assert!(
+        error.message.contains("source origin")
+            && error.message.contains("does not match the source")
+    );
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("ob validate --kinds"))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn inconsistent_source_descriptors_identify_the_kind_origin_and_repair() {
+    use crate::install_fake::RefusingDescriptor;
+    use std::rc::Rc;
+    let rt = runtime().ok().unwrap();
+    let provider = Provider::new(
+        "fixture.kind",
+        "built-in",
+        Rc::new(RefusingDescriptor(None)),
+    );
+    let missing = listed(&provider, &rt).err().unwrap();
+    assert!(
+        missing
+            .message
+            .contains("fixture.kind through built-in: fixture list unavailable")
+    );
+    let description = describe(&provider, &rt).err().unwrap();
+    assert!(
+        description
+            .message
+            .contains("fixture.kind: fixture descriptor unavailable")
+    );
+    let provider = Provider::new(
+        "fixture.kind",
+        "d_test",
+        Rc::new(RefusingDescriptor(Some(vec![]))),
+    );
+    let omitted = listed(&provider, &rt).err().unwrap();
+    assert!(
+        omitted
+            .message
+            .contains("d_test does not list fixture.kind")
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn missing_source_handlers_name_the_kind_and_its_supported_operations() {
+    use crate::install_fake::RefusingDescriptor;
+    use openbindings_kind_description::{CheckSourceRequest, SourceChecker};
+    use openbindings_source_pull::{PullRequest, SourcePuller};
+    let provider = Provider::new(
+        "fixture.kind",
+        "d_test",
+        std::rc::Rc::new(RefusingDescriptor(None)),
+    );
+    let request = CheckSourceRequest::new("fixture.kind", None, None).unwrap();
+    let Err(openbindings_kind_description::CheckFailure::Operational(check)) = provider
+        .handle_check_source(request, CancellationToken::new())
+        .await
+    else {
+        panic!("expected missing check")
+    };
+    let request = PullRequest::new(
+        Document::new().validate().unwrap().conformant().unwrap(),
+        "source",
+    );
+    let Err(openbindings_source_pull::PullFailure::Operational(pull)) = provider
+        .handle_pull_source(request, CancellationToken::new())
+        .await
+    else {
+        panic!("expected missing pull")
+    };
+    for (error, job) in [(check, "check"), (pull, "pull")] {
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("fixture.kind has no source {job} implementation"))
+                && message.contains("\nhint: ob kind fixture.kind shows its supported operations")
+        );
+    }
 }

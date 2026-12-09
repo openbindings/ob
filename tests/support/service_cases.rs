@@ -274,7 +274,7 @@ fn j22_preflight_context_storage_replacement_and_masking() {
     d.run(&["context", "list", "other.obi.json"], "").exact(
         2,
         "",
-        "error: other.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+        "error: other.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: check the path, or run ob init other.obi.json to start a new document\n",
     );
     assert_eq!(
         d.run(&["context", "show", "tasks.obi.json", "httpApi"], "")
@@ -334,7 +334,7 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
         "{\"problem\":\"title must not be empty\"}\n",
         "using binding createTask.http\n",
     );
-    d.invoke(&["createTask","--binding","httpApi","--input",r#"{"title":5}"#]).exact(3,"","error: input 1 fails the input schema of createTask; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /title: type: 5 is not a string\nhint: ob show tasks.obi.json createTask shows its input schema\n");
+    d.invoke(&["createTask","--binding","httpApi","--input",r#"{"title":5}"#]).exact(3,"","error: input 1 fails the input schema of createTask; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /title: type: 5 is not a string\nhint: ob show tasks.obi.json createTask shows its input schema. Supply an input that satisfies it\n");
     let r = d.invoke(&["listTasks"]);
     let rows: Vec<serde_json::Value> = serde_json::from_str(&r.out).unwrap();
     assert_eq!(
@@ -789,7 +789,7 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
         .exact(
             0,
             "[]\n",
-            "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\n",
+            "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\nhint: configure context on delegate d_91c2\n",
         );
     d.run(&args, "").exact(0, "[]\n", "using binding b\n");
     #[cfg(unix)]
@@ -1158,7 +1158,7 @@ fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
         assert_eq!(out.status.code(), Some(status));
         assert_eq!(
             out.stderr,
-            b"using binding b\nerror: cancelled; the call may have taken effect (ERR_CANCELLED)\n"
+            format!("using binding b\nerror: cancelled by {}; the call may have taken effect (ERR_CANCELLED)\n", if status == 143 { "SIGTERM" } else { "SIGINT" }).as_bytes()
         );
     }
 }
@@ -1200,7 +1200,10 @@ fn termination_before_dispatch_says_nothing_was_sent() {
     ));
     line.clear();
     err.read_to_string(&mut line).unwrap();
-    assert_eq!(line, "error: cancelled; nothing was sent (ERR_CANCELLED)\n");
+    assert_eq!(
+        line,
+        "error: cancelled by SIGTERM; nothing was sent (ERR_CANCELLED)\nhint: run the command again to send the call\n"
+    );
 }
 
 #[test]
@@ -1320,7 +1323,7 @@ fn context_json_reports_validate_against_their_published_schemas() {
         .exact(
             2,
             "",
-            "error: tasks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+            "error: tasks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: check the path, or run ob init tasks.obi.json to start a new document\n",
         );
 }
 
@@ -2569,7 +2572,8 @@ fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
     d.echo("echo", "fixture.echo", &format!(r#""input":{integers}"#));
     let input = |n: usize| d.run(&["invoke", "echo", "echo", "--input", &strings(n)], "");
     let refused = "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n";
-    let hint = "hint: ob show echo echo shows its input schema\n";
+    let hint =
+        "hint: ob show echo echo shows its input schema. Supply an input that satisfies it\n";
     input(12).exact(
         3,
         "",
@@ -2753,13 +2757,13 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&["--input", "\"x\""], "").exact(
         3,
         "",
-        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n",
+        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n",
     );
     let syntax = echo(&["--input", "-", "--frames"], "1 2 {x");
     assert_eq!(syntax.code, 1);
     assert_eq!(
         syntax.err,
-        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 5; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
+        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 5; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\nhint: correct the JSON at the reported byte\n"
     );
     assert!(
         syntax
@@ -2771,7 +2775,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&["--input", "@values"], "").exact(
         2,
         "",
-        "error: --input file values is not JSON: expected a JSON value at byte 5\n",
+        "error: --input file values is not JSON: expected a JSON value at byte 5\nhint: correct the JSON at the reported byte\n",
     );
     d.echo(
         "invalid-output",
@@ -2799,7 +2803,7 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
     };
     let fails = |n: usize| {
         format!(
-            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n"
+            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n"
         )
     };
     echo(&["--input", "-"], "\"x\" 1").exact(3, "", &fails(1));
@@ -2814,7 +2818,7 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
     echo(&["--input", "-", "--frames"], " {x").exact(
         2,
         "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_INPUT_UNREADABLE\"}}\n",
-        "error: --input is not JSON: expected a quoted object member name at byte 2\n",
+        "error: --input is not JSON: expected a quoted object member name at byte 2\nhint: correct the JSON at the reported byte\n",
     );
     let ended = echo(&["--input", "-"], "[1,");
     assert_eq!((ended.code, ended.out.as_str()), (2, ""), "{}", ended.err);
@@ -2844,7 +2848,7 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
     assert_eq!(later.code, 2);
     assert_eq!(
         later.err,
-        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 30003; ob cancelled the call; nothing was sent (ERR_CANCELLED)\n"
+        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 30003; ob cancelled the call; nothing was sent (ERR_CANCELLED)\nhint: correct the JSON at the reported byte\n"
     );
     // A value too long for one read is found whole.
     let long = format!("\"{}\"", "x".repeat(30_000));
@@ -2912,7 +2916,7 @@ fn a_pipe_given_as_a_file_has_its_first_value_checked_before_the_call_opens() {
     };
     let fails = |n: usize| {
         format!(
-            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n"
+            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n"
         )
     };
     piped(&["--input", "@pipe"], "\"x\"").exact(3, "", &fails(1));
@@ -2920,7 +2924,7 @@ fn a_pipe_given_as_a_file_has_its_first_value_checked_before_the_call_opens() {
     piped(&["--input", "@pipe"], "]").exact(
         2,
         "",
-        "error: --input file pipe is not JSON: expected a JSON value at byte 0\n",
+        "error: --input file pipe is not JSON: expected a JSON value at byte 0\nhint: correct the JSON at the reported byte\n",
     );
     piped(&["--input", "@pipe"], "1 2").exact(0, "1\n2\n", "using binding b\n");
     piped(&["--input", "-", "--input", "@pipe"], "\"x\"").exact(3, "", &fails(1));
@@ -3038,7 +3042,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
         d.run(&args, stdin)
     };
     fs::write(d.path("two.json"), "1 2\n").unwrap();
-    let late = "the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n";
+    let late = "the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n";
     echo(&["--input", "@two.json", "--input", r#""x""#], "").exact(
         3,
         "",
@@ -3053,18 +3057,18 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     echo(&["--input", r#"{"x":"#], "").exact(
         2,
         "",
-        "error: --input is not JSON: expected a JSON value at byte 5\n",
+        "error: --input is not JSON: expected a JSON value at byte 5\nhint: correct the JSON at the reported byte\n",
     );
     echo(&["--input", "@nope.json"], "").exact(
         2,
         "",
-        "error: --input file nope.json does not exist\n",
+        "error: --input file nope.json does not exist\nhint: give the path of an existing file\n",
     );
     fs::write(d.path("bad.json"), "1 {\"x\":}").unwrap();
     echo(&["--input", "1", "--input", "@bad.json"], "").exact(
         2,
         "",
-        "error: --input file bad.json is not JSON: expected a JSON value at byte 7\n",
+        "error: --input file bad.json is not JSON: expected a JSON value at byte 7\nhint: correct the JSON at the reported byte\n",
     );
     echo(&["--input", "@two.json", "--input", "3"], "").exact(0, "1\n2\n3\n", "using binding b\n");
     // With no input schema, every value is read for its syntax alone.
@@ -3073,7 +3077,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     echo(&["--input", "@glued.json"], "").exact(
         2,
         "",
-        "error: --input file glued.json needs whitespace between its values, at byte 3\n",
+        "error: --input file glued.json needs whitespace between its values, at byte 3\nhint: separate the JSON values with whitespace\n",
     );
 }
 /// ob reads a regular file given as @FILE before the call opens, so a value
@@ -3089,7 +3093,7 @@ fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
         d.run(&args, stdin)
     };
     fs::write(d.path("bad.json"), "1 \"x\" {").unwrap();
-    let fails = "fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n";
+    let fails = "fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n";
     echo(&["--input", "@bad.json"], "").exact(3, "", &format!("error: input 2 {fails}"));
     echo(&["--input", "0", "--input", "@bad.json"], "").exact(
         3,
@@ -3148,8 +3152,9 @@ fn an_input_the_operation_does_not_take_points_to_its_input_schema() {
         fs::write(d.path("echo"), &text).unwrap();
         text
     };
-    let operation = "hint: ob show echo echo shows its input schema\n";
-    let schema = "hint: ob show echo schemas/Task shows the input schema of echo\n";
+    let operation =
+        "hint: ob show echo echo shows its input schema. Supply an input that satisfies it\n";
+    let schema = "hint: ob show echo schemas/Task shows the input schema of echo. Supply an input that satisfies it\n";
     for (input, hint) in [
         (r#"{"type":"object","required":["title"]}"#, operation),
         (r##"{"$ref":"#/schemas/Task"}"##, schema),
@@ -3539,7 +3544,7 @@ fn an_empty_answer_is_asked_again_once_and_never_sent() {
 fn a_deadline_while_reading_the_document_is_a_read_failure() {
     let d = Dir::new();
     // The line ends with the code that --frames prints in its error frame.
-    let expected = "error: cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent (ERR_DOCUMENT_UNREADABLE)\n";
+    let expected = "error: cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent (ERR_DOCUMENT_UNREADABLE)\nhint: give a longer --timeout or a local document\n";
     for (extra, out) in [
         (&[][..], ""),
         (&["--preflight"], ""),
@@ -3571,22 +3576,30 @@ fn an_unreadable_context_object_names_its_argument() {
             stdin,
         )
     };
-    set("@nope.json", "").exact(2, "", "error: <value> file nope.json does not exist\n");
+    set("@nope.json", "").exact(
+        2,
+        "",
+        "error: <value> file nope.json does not exist\nhint: give the path of an existing file\n",
+    );
     set("-", r#"{"apiKey":"private-fixture","#).exact(
         2,
         "",
-        "error: <value> is not JSON: expected a quoted object member name at byte 28\n",
+        "error: <value> is not JSON: expected a quoted object member name at byte 28\nhint: correct the JSON at the reported byte\n",
     );
-    set("-", "12").exact(2, "", "error: <value> is not a JSON object\n");
+    set("-", "12").exact(
+        2,
+        "",
+        "error: <value> is not a JSON object\nhint: supply the context members in one object\n",
+    );
     set("-", r#"{"private":1,"private":2}"#).exact(
         2,
         "",
-        "error: <value> repeats a member name in one object\n",
+        "error: <value> repeats a member name in one object\nhint: keep one value for each context member\n",
     );
     d.invoke(&["listTasks", "--context", "@nope.json"]).exact(
         2,
         "",
-        "using binding listTasks.http\nerror: --context file nope.json does not exist\n",
+        "using binding listTasks.http\nerror: --context file nope.json does not exist\nhint: give the path of an existing file\n",
     );
     assert!(!d.path("config/contexts").exists());
 }
@@ -3713,7 +3726,7 @@ fn context_given_for_a_delegate_binding_is_named_as_unused() {
     .exact(
         0,
         "1\n",
-        "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\n",
+        "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\nhint: configure context on delegate d_91c2\n",
     );
 }
 /// Ruling 4 (choice 73): a stored record is removed whatever the document
@@ -3732,7 +3745,7 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
     };
     let mistyped =
         "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n";
-    let missing = "error: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\n";
+    let missing = "error: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: check the path, or run ob init nope.json to start a new document\n";
     // A stored record.
     d.store();
     remove("tasks.obi.json", "httpApi").exact(
@@ -3777,9 +3790,7 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
     // A document ob cannot read, in the sentence and code every command
     // gives one, given a source or not, and by ob context set too.
     fs::write(d.path("bad.obi.json"), "{not json").unwrap();
-    let unreadable = "error: cannot read bad.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  \
-                      bad.obi.json:1:2: OBI-01: the text is not JSON: expected a quoted object member name\n\
-                      hint: ob validate bad.obi.json lists the findings\n";
+    let unreadable = "error: cannot read bad.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  bad.obi.json:1:2: OBI-01: the text is not JSON: expected a quoted object member name\nhint: correct the reported JSON or give the path to a valid document. ob validate bad.obi.json lists the findings\n";
     remove("bad.obi.json", "api").exact(2, "", unreadable);
     list("bad.obi.json", Some("api")).exact(2, "", unreadable);
     list("bad.obi.json", None).exact(2, "", unreadable);
@@ -3813,7 +3824,7 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     set("missing.json", "httpApi").exact(
         2,
         "",
-        "error: missing.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+        "error: missing.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: check the path, or run ob init missing.json to start a new document\n",
     );
     set("tasks.obi.json", "htpApi").exact(
         2,
@@ -4346,7 +4357,7 @@ fn invoke_of_an_origin_that_publishes_nothing_says_nothing_was_sent() {
         .exact(
             1,
             "",
-            "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so nothing was sent (ERR_NO_OBI_PUBLISHED)\n",
+            "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so nothing was sent (ERR_NO_OBI_PUBLISHED)\nhint: give the document's final URL or a local document file\n",
         );
 }
 /// A context store ob cannot write or read is named in STYLE S4's form,

@@ -819,6 +819,9 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         .map(|at| format!("at {}, ", position(diagnostic, read, at)))
         .unwrap_or_default();
     let error = Error::usage(format!("cannot read {what}: {at}{why}"));
+    if diagnostic.code() == Code::UnsupportedString {
+        return error.hint("replace the invalid character in the description");
+    }
     match diagnostic.reason() {
         Some(DiagnosticReason::Limit {
             kind: LimitKind::Depth,
@@ -942,10 +945,10 @@ fn kind(what: &str, description: &OpenApi) -> Result<&'static str> {
             return Err(match d.reason() {
                 Some(DiagnosticReason::Version(VersionReason::Missing)) => Error::usage(format!(
                     "{what} is not an OpenAPI description: it has no openapi member"
-                )),
+                )).hint("give --from an OpenAPI 3.1 description with an openapi version"),
                 Some(DiagnosticReason::Version(VersionReason::Conflicting)) => Error::usage(
                     format!("{what} declares both a swagger and an openapi version"),
-                ),
+                ).hint("for an OpenAPI 3.1 description, keep openapi and remove swagger"),
                 Some(DiagnosticReason::Version(VersionReason::UnsupportedFamily)) => {
                     Error::refuse(format!(
                         "{what} declares the version {version}, which this ob has no kind for; nothing was written"
@@ -965,8 +968,17 @@ fn kind(what: &str, description: &OpenApi) -> Result<&'static str> {
 /// The source data: the document's JSON value, every member in its order
 /// and every number as written, and the location, if there is one.
 fn data(description: &OpenApi, location: Option<&str>) -> Result<JsonValue> {
-    let root = description.root();
-    let raw = root.raw();
+    source_data(
+        description.root().raw(),
+        location,
+        openbindings::JsonLimits::default(),
+    )
+}
+fn source_data(
+    raw: &str,
+    location: Option<&str>,
+    limits: openbindings::JsonLimits,
+) -> Result<JsonValue> {
     let mut text = String::with_capacity(raw.len() + 64);
     text.push_str("{\"document\":");
     text.push_str(raw);
@@ -979,14 +991,16 @@ fn data(description: &OpenApi, location: Option<&str>) -> Result<JsonValue> {
         );
     }
     text.push('}');
-    JsonValue::parse_owned_with_limits(text.into_bytes(), openbindings::JsonLimits::default())
+    JsonValue::parse_owned_with_limits(text.into_bytes(), limits)
         .map_err(|e| {
-            let error = Error::usage(format!("cannot hold the description as source data: {e}"));
-            if matches!(e.code(), "node-limit" | "byte-limit" | "depth-limit") {
-                description_limit(error)
-            } else {
-                error
-            }
+            let resource = match e.code() {
+                "byte-limit" => format!("{} bytes", limits.max_bytes),
+                "depth-limit" => format!("{} levels", limits.max_depth),
+                "node-limit" => format!("{} JSON values", limits.max_nodes),
+                _ => return Error::usage(format!("cannot hold the description as source data: {e}")),
+            };
+            let error = Error::usage(format!("cannot hold the description as source data: {e}. The wrapper must fit within {resource}"));
+            description_limit(error)
         })
 }
 
@@ -1268,4 +1282,25 @@ pub(super) fn bundle_hint(
     };
     let command = add(&format!(" --from '<file>'{location} --replace --pull"));
     format!("{instruction}{same}:\n    {command}")
+}
+
+#[cfg(test)]
+#[test]
+fn the_description_wrapper_counts_towards_the_source_data_bound() {
+    let raw = r#"{"openapi":"3.1.0"}"#;
+    let mut limits = openbindings::JsonLimits::default();
+    limits.max_bytes = raw.len();
+    assert!(JsonValue::parse_with_limits(raw, limits).is_ok());
+    let error = source_data(raw, None, limits).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains(&format!("wrapper must fit within {} bytes", raw.len()))
+    );
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|h| h.contains("extract the operations you need"))
+    );
 }

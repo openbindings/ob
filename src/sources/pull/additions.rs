@@ -140,6 +140,12 @@ impl Additions {
             for hint in held_back(&report, full, &offered, m) {
                 error = error.hint(hint);
             }
+            if error.hints.is_empty() && offered.is_empty() {
+                error = error.hint(format!(
+                    "run {} to inspect the pull before selecting an entry",
+                    offers(m)
+                ));
+            }
             return Err(error);
         }
         // An addition comes with what it needs, and only that: a schema the
@@ -275,7 +281,7 @@ impl Additions {
             if let Some(old) = plan.doc.value().at(&pointer) {
                 if old.to_owned().semantic_eq(v) != Some(true) {
                     return Err(Error::refuse(format!(
-                        "two sources would add different values at {id}"
+                        "two sources would add different values at {id}. Pull each source separately and resolve the competing entries"
                     )));
                 }
                 continue;
@@ -548,4 +554,27 @@ pub(super) fn references(doc: &Document) -> Result<Vec<(String, String)>> {
             ))
         })
         .collect())
+}
+
+#[cfg(test)]
+#[test]
+fn competing_additions_name_the_path_and_separate_pulls() {
+    let doc = Document::parse(r#"{"schemas":{"S":true}}"#).unwrap();
+    let id = String::from("schemas/S");
+    let mut additions = Additions {
+        values: vec![(id.clone(), JsonValue::parse("false").unwrap())],
+        edges: HashMap::new(),
+        chosen: BTreeSet::from([id]),
+        staged: BTreeSet::new(),
+        written: BTreeSet::new(),
+        traced: false,
+        unneeded: vec![],
+    };
+    let error = additions.apply(&mut Plan::new(&doc)).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("two sources would add different values at schemas/S")
+    );
+    assert!(error.message.contains("Pull each source separately"));
 }

@@ -8,7 +8,7 @@ use openbindings_schema_comparison::ComparisonLimits;
 /// schema of its next version differs (154 operations, 729 KB, 107 million),
 /// and above a small document of 24 doublings, which needs 900 million: one
 /// of 40 would otherwise never end.
-const MAX_WORK: usize = 1_000_000_000;
+pub const MAX_WORK: usize = 1_000_000_000;
 
 /// The limits of every comparison ob makes: compat's, a merge's, a pull's
 /// judgments, delegate admission's and the built-in kind's.

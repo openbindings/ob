@@ -39,23 +39,28 @@ fn endpoint(value: Option<&str>) -> Result<Url> {
 /// metadata that names one. The annotation states facts, not a grant
 /// (context README), so one with only a token endpoint or scopes, as a
 /// client-credentials server gives, offers no browser sign-in.
-pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), &'static str> {
+pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), String> {
     let given = |key| annotation.get(key).and_then(Value::as_str);
     let auth = given("authorizationUrl");
     let token = given("tokenUrl");
     let metadata = given("metadataUrl").filter(|_| auth.is_none() || token.is_none());
     if auth.is_none() && metadata.is_none() {
-        return Err("the scheme gives no authorization or metadata endpoint");
+        return Err("the scheme gives no authorization or metadata endpoint".into());
     }
-    for value in auth.into_iter().chain(metadata).chain(token) {
+    for (member, value) in [
+        ("authorizationUrl", auth),
+        ("metadataUrl", metadata),
+        ("tokenUrl", token),
+    ] {
+        let Some(value) = value else { continue };
         if endpoint(Some(value)).is_err() {
             if Url::parse(value).is_ok_and(|u| {
                 matches!(u.scheme(), "https" | "http")
                     && (u.scheme() == "https" || crate::network::proxy::loopback(&u))
             }) {
-                return Err("an endpoint has credentials or a fragment");
+                return Err(format!("{member} has credentials or a fragment"));
             }
-            return Err("the endpoint is neither HTTPS nor loopback HTTP");
+            return Err(format!("{member} is neither HTTPS nor loopback HTTP"));
         }
     }
     Ok(())
@@ -111,11 +116,13 @@ impl Server {
             )?;
             Some(
                 within(&url, client, async |client| {
-                    let response = client
-                        .get(url.clone())
-                        .send()
-                        .await
-                        .map_err(|_| refused("cannot read OAuth server metadata"))?;
+                    let response = client.get(url.clone()).send().await.map_err(|why| {
+                        refused(&format!(
+                            "cannot read OAuth server metadata at {}: {}",
+                            text::public_url(url.as_str()),
+                            crate::network::transport(why).message
+                        ))
+                    })?;
                     if !response.status().is_success() {
                         return Err(refused(&format!(
                             "OAuth server metadata at {} answered HTTP {}",
@@ -135,9 +142,15 @@ impl Server {
             None => metadata.as_ref()?.get(discovered)?.as_str(),
         };
         let auth = declared("authorizationUrl", "authorization_endpoint");
+        let required = |value, field| {
+            endpoint(value).map_err(|mut e| {
+                e.message = format!("{field}: {}", e.message);
+                e
+            })
+        };
         let token = declared("tokenUrl", "token_endpoint");
-        let authorization = endpoint(auth)?;
-        if authorization.query_pairs().any(|(k, _)| {
+        let authorization = required(auth, "authorizationUrl")?;
+        if let Some((key, _)) = authorization.query_pairs().find(|(k, _)| {
             matches!(
                 k.as_ref(),
                 "response_type"
@@ -149,16 +162,17 @@ impl Server {
                     | "scope"
             )
         }) {
-            return Err(refused(
-                "OAuth authorization endpoint contains conflicting parameters",
-            ));
+            return Err(refused(&format!(
+                "OAuth authorization endpoint {} already supplies the reserved parameter {key}",
+                text::public_url(authorization.as_str())
+            )));
         }
         let scope = annotation
             .get("scopes")
             .and_then(Value::as_object)
             .map(|m| m.keys().cloned().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
-        let token = endpoint(token)?;
+        let token = required(token, "tokenUrl")?;
         let registration = auth.and_then(|auth| registration_path(auth, &token));
         Ok(Self {
             authorization,
@@ -202,17 +216,31 @@ async fn response_json(response: Response) -> Result<JsonValue> {
 
 async fn read_response_json(mut response: Response) -> Result<JsonValue> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| refused("cannot read the OAuth response"))?
-    {
-        if bytes.len() + chunk.len() > openbindings::JsonLimits::default().max_bytes {
-            return Err(refused("OAuth response exceeds the JSON size limit"));
+    let origin = response.url().origin().ascii_serialization();
+    let limit = openbindings::JsonLimits::default().max_bytes;
+    read_body_within(&mut response, &origin, limit, &mut bytes).await?;
+    crate::values::parse(bytes, "the OAuth response").map_err(|reason| refused(&reason.message))
+}
+async fn read_body_within(
+    response: &mut Response,
+    origin: &str,
+    limit: usize,
+    bytes: &mut Vec<u8>,
+) -> Result<()> {
+    while let Some(chunk) = response.chunk().await.map_err(|why| {
+        refused(&format!(
+            "cannot read the OAuth response from {origin}: {}",
+            crate::network::transport(why).message
+        ))
+    })? {
+        if bytes.len() + chunk.len() > limit {
+            return Err(refused(&format!(
+                "OAuth response from {origin} exceeds the JSON size limit of {limit} bytes"
+            )));
         }
         bytes.extend_from_slice(&chunk);
     }
-    crate::values::parse(bytes, "the OAuth response").map_err(|reason| refused(&reason))
+    Ok(())
 }
 /// Key the registration by the exact authorization endpoint and the origin
 /// that receives the authorization code. Store only the public client ID.
@@ -261,8 +289,34 @@ fn remember_client_id(path: &Path, id: &str) -> io::Result<()> {
 
 fn random() -> Result<String> {
     let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(|_| refused("cannot generate a private OAuth verifier"))?;
+    getrandom::fill(&mut bytes).map_err(random_failure)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+fn public_client_id(entered: String, remembered: Option<&str>) -> Result<String> {
+    let id = if entered.is_empty() {
+        remembered.unwrap_or_default().to_owned()
+    } else {
+        entered
+    };
+    if id.is_empty() {
+        return Err(Error::new(
+            3,
+            "ERR_REFUSED",
+            "browser sign-in was cancelled because no public client ID was entered",
+        )
+        .hint("enter the ID registered with the authorization server"));
+    }
+    Ok(id)
+}
+fn random_failure(why: getrandom::Error) -> Error {
+    refused(&format!(
+        "cannot generate a private OAuth verifier: the operating system could not supply randomness ({why})"
+    ))
+}
+fn callback_unavailable(why: io::Error) -> Error {
+    refused(&format!(
+        "cannot open the loopback callback for browser sign-in on 127.0.0.1: {why}"
+    ))
 }
 struct Grant {
     state: String,
@@ -355,52 +409,78 @@ async fn exchange(
             .form(form)
             .send()
             .await
-            .map_err(|error| refused(&crate::network::transport(error).message))?;
+            .map_err(|error| {
+                refused(&format!(
+                    "cannot reach tokenUrl at {}: {}",
+                    token.origin().ascii_serialization(),
+                    crate::network::transport(error).message
+                ))
+            })?;
         let status = response.status();
         let body = read_response_json(response).await;
-        let failed = !status.is_success();
-        if failed
-            || body
-                .as_ref()
-                .is_ok_and(|value| value.get("error").is_some())
-        {
-            let mut message = if failed {
-                format!("the OAuth server answered HTTP {}", status.as_u16())
-            } else {
-                "the OAuth server refused the request".into()
-            };
-            if let Ok(body) = body {
-                let field = |name| body.get(name).and_then(JsonRef::as_str);
-                let secrets: Vec<_> = form
-                    .iter()
-                    .filter(|(name, _)| matches!(*name, "code" | "code_verifier" | "refresh_token"))
-                    .map(|(_, value)| *value)
-                    .chain(
-                        ["access_token", "refresh_token", "id_token"]
-                            .into_iter()
-                            .filter_map(field),
-                    )
-                    .collect();
-                for (name, bound) in [
-                    ("error", crate::kinds::FIELD_SHOWN),
-                    ("error_description", crate::kinds::CONTENT_SHOWN),
-                ] {
-                    if let Some(value) = field(name) {
-                        let shown = crate::kinds::Exchange::masked_field(value, &secrets, bound);
-                        let cut = shown.cut();
-                        let mut value = shown.text;
-                        if cut {
-                            value.push_str("...");
-                        }
-                        message.push_str(&format!("; {name}={}", quoted(&value)));
-                    }
-                }
-            }
-            return Err(refused(&message));
-        }
-        body
+        token_response(token, status, body, form)
     })
     .await?;
+    tokens(token, client_id, response)
+}
+
+fn token_response(
+    token: &Url,
+    status: reqwest::StatusCode,
+    body: Result<JsonValue>,
+    form: &[(&str, &str)],
+) -> Result<JsonValue> {
+    let failed = !status.is_success();
+    if failed
+        || body
+            .as_ref()
+            .is_ok_and(|value| value.get("error").is_some())
+    {
+        let mut message = if failed {
+            format!(
+                "the OAuth server at {} answered HTTP {}",
+                token.origin().ascii_serialization(),
+                status.as_u16()
+            )
+        } else {
+            format!(
+                "the OAuth server at {} refused the request",
+                token.origin().ascii_serialization()
+            )
+        };
+        if let Ok(body) = body {
+            let field = |name| body.get(name).and_then(JsonRef::as_str);
+            let secrets: Vec<_> = form
+                .iter()
+                .filter(|(name, _)| matches!(*name, "code" | "code_verifier" | "refresh_token"))
+                .map(|(_, value)| *value)
+                .chain(
+                    ["access_token", "refresh_token", "id_token"]
+                        .into_iter()
+                        .filter_map(field),
+                )
+                .collect();
+            for (name, bound) in [
+                ("error", crate::kinds::FIELD_SHOWN),
+                ("error_description", crate::kinds::CONTENT_SHOWN),
+            ] {
+                if let Some(value) = field(name) {
+                    let shown = crate::kinds::Exchange::masked_field(value, &secrets, bound);
+                    let cut = shown.cut();
+                    let mut value = shown.text;
+                    if cut {
+                        value.push_str("...");
+                    }
+                    message.push_str(&format!("; {name}={}", quoted(&value)));
+                }
+            }
+        }
+        return Err(refused(&message));
+    }
+    body
+}
+
+fn tokens(token: &Url, client_id: &str, response: JsonValue) -> Result<Tokens> {
     let field = |name| {
         response
             .get(name)
@@ -408,7 +488,12 @@ async fn exchange(
             .filter(|s| !s.is_empty())
     };
     let access = field("access_token")
-        .ok_or_else(|| refused("OAuth server returned no access token"))?
+        .ok_or_else(|| {
+            refused(&format!(
+                "tokenUrl at {} returned no access_token",
+                token.origin().ascii_serialization()
+            ))
+        })?
         .to_owned();
     let renewal = field("refresh_token")
         .filter(|_| token.scheme() == "https")
@@ -430,7 +515,7 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<Tokens>> {
         Err(error) if metadata_url(annotation).is_some() && error.code == "ERR_REFUSED" => {
             writeln!(
                 crate::output::stderr(),
-                "  browser sign-in is unavailable: {}",
+                "  browser sign-in is unavailable: {}\nhint: enter the token directly",
                 error.message
             )?;
             return Ok(None);
@@ -439,7 +524,7 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<Tokens>> {
     };
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
-        .map_err(|_| refused("cannot open the loopback callback for browser sign-in"))?;
+        .map_err(callback_unavailable)?;
     let address = listener.local_addr()?;
     let redirect = format!("http://{address}/callback");
     writeln!(
@@ -458,14 +543,7 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<Tokens>> {
     };
     let question = format!("Public OAuth client ID registered with this service ({default}): ");
     let entered = prompt::line(&question, false, prompt::CONTEXT_HINT).await?;
-    let client_id = if entered.is_empty() {
-        remembered.clone().unwrap_or_default()
-    } else {
-        entered
-    };
-    if client_id.is_empty() {
-        return Err(refused("browser sign-in was cancelled"));
-    }
+    let client_id = public_client_id(entered, remembered.as_deref())?;
     let grant = Grant {
         state: random()?,
         verifier: random()?,
@@ -494,7 +572,7 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<Tokens>> {
         Err(error) => {
             writeln!(
                 crate::output::stderr(),
-                "  browser sign-in is unavailable: token exchange at {} failed: {}",
+                "  browser sign-in is unavailable: token exchange at {} failed: {}\nhint: enter the token directly",
                 text::public_url(server.token.as_str()),
                 error.message
             )?;
@@ -667,6 +745,20 @@ fn browser_reply(line: &str, grant: &Grant, authorization: &mut Option<Url>) -> 
         ),
     )
 }
+fn declined(grant: &Grant, code: &str, description: Option<&str>) -> Error {
+    let shown = |text: &str| {
+        super::quoted(
+            &text
+                .replace(&grant.state, "<masked>")
+                .replace(&grant.verifier, "<masked>"),
+        )
+    };
+    let mut message = format!("authorization was declined ({})", shown(code));
+    if let Some(description) = description {
+        message.push_str(&format!(": {}", shown(description)));
+    }
+    refused(&message)
+}
 async fn callback(listener: &TcpListener, grant: &Grant, authorization: Url) -> Result<String> {
     let host = listener.local_addr()?.to_string();
     let mut authorization = Some(authorization);
@@ -695,18 +787,7 @@ async fn callback(listener: &TcpListener, grant: &Grant, authorization: Url) -> 
         match outcome {
             Reply::Ignore => (),
             Reply::Denied { code, description } => {
-                let shown = |text: &str| {
-                    super::quoted(
-                        &text
-                            .replace(&grant.state, "<masked>")
-                            .replace(&grant.verifier, "<masked>"),
-                    )
-                };
-                let mut message = format!("authorization was declined ({})", shown(&code));
-                if let Some(description) = description {
-                    message.push_str(&format!(": {}", shown(&description)));
-                }
-                return Err(refused(&message));
+                return Err(declined(grant, &code, description.as_deref()));
             }
             Reply::Code(code) => return Ok(code),
         }
@@ -728,6 +809,43 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn browser_refusals_name_the_cause_and_direct_token_input() {
+        let grant = example();
+        let mut response = reqwest::Response::from(http::Response::new("12345"));
+        let too_big = read_body_within(&mut response, "https://issuer.test", 4, &mut vec![])
+            .await
+            .unwrap_err();
+        for (error, cause) in [
+            (
+                too_big,
+                "OAuth response from https://issuer.test exceeds the JSON size limit of 4 bytes",
+            ),
+            (
+                callback_unavailable(io::ErrorKind::PermissionDenied.into()),
+                "cannot open the loopback callback for browser sign-in on 127.0.0.1",
+            ),
+            (
+                random_failure(getrandom::Error::UNSUPPORTED),
+                "the operating system could not supply randomness",
+            ),
+            (
+                public_client_id(String::new(), None).unwrap_err(),
+                "no public client ID was entered",
+            ),
+            (
+                declined(&grant, "access_denied", Some(&grant.state)),
+                "authorization was declined (\"access_denied\")",
+            ),
+        ] {
+            assert!(error.message.contains(cause), "{}", error.message);
+            assert!(!error.message.contains(&grant.state));
+            assert!(error.hints.iter().any(|s| {
+                s.contains("supply the token directly or give --context @FILE")
+                    || s.contains("enter the ID registered with the authorization server")
+            }));
+        }
+    }
     #[test]
     fn browser_takes_the_url_as_an_argument() {
         let url = "http://127.0.0.1:2345/start";
@@ -880,7 +998,7 @@ mod tests {
         assert_eq!(response.unwrap().status(), 200);
         assert_eq!(
             sign_in(&serde_json::json!({"authorizationUrl":"http://remote.test/auth"})),
-            Err("the endpoint is neither HTTPS nor loopback HTTP")
+            Err("authorizationUrl is neither HTTPS nor loopback HTTP".into())
         );
     }
 
@@ -999,6 +1117,7 @@ mod tests {
         let error = within(&url, &Client::default(), sent).await.err().unwrap();
         // Windows has one variable whatever the case of its name, which ob
         // names as it looks it up.
+        assert!(error.hints.iter().any(|s| s.contains("--context @FILE")));
         let name = if cfg!(windows) {
             "HTTPS_PROXY"
         } else {
@@ -1079,4 +1198,34 @@ mod tests {
         let (result, ()) = tokio::join!(callback(&listener, &grant, authorization), browser);
         assert!(matches!(result, Ok(code) if code == "returned-code"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn refused_exchanges_name_the_endpoint_and_leave_secrets_out_of_the_next_step() {
+    let url = Url::parse("https://issuer.test/token?private=secret").unwrap();
+    for status in [reqwest::StatusCode::UNAUTHORIZED, reqwest::StatusCode::OK] {
+        let body = JsonValue::parse(
+            r#"{"error":"invalid_grant","error_description":"invalid my-verifier"}"#,
+        )
+        .unwrap();
+        let error = token_response(&url, status, Ok(body), &[("code_verifier", "my-verifier")])
+            .expect_err("refusal");
+        assert!(error.message.contains("https://issuer.test"));
+        if !status.is_success() {
+            assert!(error.message.contains("401"));
+        }
+        assert!(error.message.contains("invalid_grant"));
+        assert!(!error.message.contains("my-verifier") && !error.message.contains("private"));
+        assert!(error.hints[0].contains("--context @FILE"));
+    }
+    let Err(error) = tokens(&url, "public", JsonValue::parse("{}").unwrap()) else {
+        panic!("expected missing token")
+    };
+    assert!(
+        error
+            .message
+            .contains("tokenUrl at https://issuer.test returned no access_token")
+    );
+    assert!(error.hints[0].contains("--context @FILE"));
 }

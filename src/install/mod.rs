@@ -25,15 +25,20 @@ type Result<T> = std::result::Result<T, Problem>;
 /// Bound material retained across a complete report or registry. Individual
 /// documents and role replies have their own SDK admission limits.
 struct SnapshotBudget(usize);
+const SNAPSHOT_BYTES: usize = 512 * 1024 * 1024;
 impl Default for SnapshotBudget {
     fn default() -> Self {
-        Self(512 * 1024 * 1024)
+        Self(SNAPSHOT_BYTES)
     }
 }
 impl SnapshotBudget {
     fn charge(&mut self, bytes: usize) -> Result<()> {
         self.0 = self.0.checked_sub(bytes).ok_or_else(|| {
-            trouble("the installation snapshot exceeds the aggregate memory limit")
+            trouble(format!(
+                "the installation snapshot exceeds the aggregate memory limit of {} MiB",
+                SNAPSHOT_BYTES / (1024 * 1024)
+            ))
+            .hint("reduce the registered documents or their kind lists".into())
         })?;
         Ok(())
     }
@@ -195,9 +200,35 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|_| trouble("cannot start the delegate runtime"))
+        .map_err(runtime_failure)
 }
 
 #[cfg(test)]
 #[path = "../../tests/support/install_runtime.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn aggregate_snapshot_refuses_before_retaining_more_documents() {
+    let mut budget = SnapshotBudget(3);
+    budget.charge(3).unwrap();
+    let error = budget.charge(1).unwrap_err();
+    assert_eq!(error.code, "ERR_DELEGATE");
+    assert!(error.message.contains("aggregate memory limit of 512 MiB"));
+    assert!(error.hints[0].contains("reduce the registered documents or their kind lists"));
+}
+
+fn runtime_failure(e: io::Error) -> Problem {
+    trouble(format!("cannot start the delegate runtime: {e}"))
+        .hint("correct the system error and retry".into())
+}
+#[cfg(test)]
+#[test]
+fn runtime_startup_names_the_host_error_and_repair() {
+    let error = runtime_failure(io::Error::other("thread unavailable"));
+    assert_eq!(
+        error.message,
+        "cannot start the delegate runtime: thread unavailable"
+    );
+    assert_eq!(error.hints, ["correct the system error and retry"]);
+}

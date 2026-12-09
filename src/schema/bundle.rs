@@ -36,9 +36,10 @@ pub(super) fn plan(
             .get("schemas")
             .is_some_and(|map| map.members().is_none())
     {
-        return Err(Error::refused(
-            "cannot embed a schema: schemas is not an object",
-        ));
+        return Err(
+            Error::refused("cannot embed a schema: schemas is not an object")
+                .hint("make /schemas an object keyed by schema name"),
+        );
     }
     let mut change = Change::new(doc.clone());
     let mut added = Vec::new();
@@ -67,12 +68,7 @@ pub(super) fn plan(
                 text::document_argument(obi)
             )));
         }
-        if !fetched.insert(uri.clone()) {
-            return Err(Error::refused(format!(
-                "the embedded schema did not resolve the reference to {}",
-                text::visible(&uri)
-            )));
-        }
+        record_fetch(&mut fetched, &uri)?;
         let acquired = fetch(&uri).and_then(|response| {
             let served = resource::identity(&response.uri).unwrap_or(response.uri);
             identified(&response.bytes, &uri, &served)
@@ -221,7 +217,8 @@ fn unreferenced(doc: &Document, inventory: &Inventory, uri: &str, obi: &str) -> 
     let error = Error::trouble(message + &clause).details(listed.details);
     match listed.hint {
         Some(hint) => error.hint(hint),
-        None => error,
+        None if uris.is_empty() => error.hint("add a reference to the resource before bundling it"),
+        None => error.hint("select one of the referenced schema URIs"),
     }
 }
 
@@ -229,13 +226,16 @@ fn unreferenced(doc: &Document, inventory: &Inventory, uri: &str, obi: &str) -> 
 /// redirect the URI that served it when the root declares no absolute `$id`
 /// (RFC 3986 §5.1, which JSON Schema 2020-12 §9.1.1 follows).
 fn identified(bytes: &[u8], uri: &str, served: &str) -> Result<(JsonValue, String)> {
-    let shown = text::visible(uri);
-    let value = JsonValue::parse(bytes)
-        .map_err(|e| Error::trouble(format!("cannot read schema {shown} ({})", e.code())))?;
+    let shown = text::public_url(uri);
+    let value = JsonValue::parse(bytes).map_err(|e| {
+        Error::trouble(format!("cannot read schema {shown}: {e} ({})", e.code()))
+            .hint("ask its publisher to correct the JSON")
+    })?;
     if value.has_duplicate_names() {
         return Err(Error::trouble(format!(
             "cannot read schema {shown}: a member name is repeated"
-        )));
+        ))
+        .hint("ask its publisher to keep one value for each member"));
     }
     let result = match value.kind() {
         // Boolean resources cannot carry $id. Their identified equivalent has
@@ -246,18 +246,31 @@ fn identified(bytes: &[u8], uri: &str, served: &str) -> Result<(JsonValue, Strin
             value.text()
         ))
         .map(|value| (value, uri.to_owned()))
-        .map_err(|e| Error::refused(format!("cannot embed {shown} ({})", e.code())))?,
+        .map_err(|e| {
+            Error::refused(format!("cannot embed {shown}: {e} ({})", e.code()))
+                .hint("reduce the identifier or resource size and retry")
+        })?,
         JsonKind::Object => object_with_id(value, uri, served)?,
         _ => {
             return Err(Error::trouble(format!(
                 "cannot read schema {shown}: a schema must be an object or a boolean"
-            )));
+            )).hint(format!("ask the publisher of {shown} for a JSON Schema object or boolean, or point the reference at a valid schema")));
         }
     };
     check_embeddable(&result.0, uri)?;
     Ok(result)
 }
 
+fn record_fetch(fetched: &mut HashSet<String>, uri: &str) -> Result<()> {
+    if !fetched.insert(uri.to_owned()) {
+        return Err(Error::refused(format!(
+            "the embedded schema did not resolve the reference to {}",
+            text::public_url(uri)
+        ))
+        .hint("correct the resource identifier or the reference and retry"));
+    }
+    Ok(())
+}
 fn object_with_id(value: JsonValue, uri: &str, served: &str) -> Result<(JsonValue, String)> {
     let Some(id) = value.get("$id") else {
         let doc = Document::from_json(value);
@@ -288,12 +301,22 @@ fn object_with_id(value: JsonValue, uri: &str, served: &str) -> Result<(JsonValu
     let base = resource::resolve(served, id)
         .filter(|base| base == uri || base == served)
         .ok_or_else(invalid_id)?;
-    let absolute = JsonValue::string(&base)
-        .map_err(|_| Error::refused("schema identifier exceeds the SDK limit"))?;
+    let absolute = resolved_id(&base, uri)?;
     let identified = Document::from_json(value)
         .set("/$id", &absolute)
         .map_err(|e| Error::refused(e.to_string()))?;
     Ok((identified.value().clone(), base))
+}
+
+fn resolved_id(base: &str, uri: &str) -> Result<JsonValue> {
+    JsonValue::string(base).map_err(|e| {
+        Error::refused(format!(
+            "cannot embed the resolved $id for {}: {e}. Its JSON string must fit in {} bytes",
+            text::public_url(uri),
+            openbindings::JsonLimits::default().max_bytes
+        ))
+        .hint("ask the publisher to shorten $id")
+    })
 }
 
 /// A declared `$id` as a refusal prints it, quoted: without the query,
@@ -319,12 +342,13 @@ fn declares(uri: &str, served: &str, what: &str) -> Error {
     let from = if served == uri {
         String::new()
     } else {
-        format!(" (served from {})", text::visible(served))
+        format!(" (served from {})", text::public_url(served))
     };
     Error::refused(format!(
         "{}{from} declares {what}, so nothing was written",
-        text::visible(uri)
+        text::public_url(uri)
     ))
+    .hint("ask the publisher to set $id to the schema URI")
 }
 
 /// Where the document needs `uri`, for an error that stops the bundle at
@@ -419,19 +443,23 @@ fn check_embeddable(result: &JsonValue, uri: &str) -> Result<()> {
     let isolated = Document::new()
         .edit(&[Edit::set(&["schemas"], empty_object())])
         .and_then(|doc| doc.edit(&[Edit::set(&["schemas", "resource"], result.clone())]))
-        .map_err(|e| Error::refused(format!("cannot embed {shown}: {e}")))?;
+        .map_err(|e| {
+            Error::refused(format!("cannot embed {shown}: {e}"))
+                .hint("reduce the fetched schema and try bundling again")
+        })?;
     let checked = isolated
         .validate()
         .map_err(|_| Error::refused("cannot check the fetched schema"))?;
     if checked.report().evidence.get("OBI-01") != Some(&Evidence::Met) {
         return Err(Error::refused(format!(
             "embedding {shown} would violate OBI-01, so nothing was written"
-        )));
+        ))
+        .hint("ask its publisher to correct the JSON characters or repeated member names"));
     }
     if checked.report().evidence.get("OBI-09") == Some(&Evidence::Violated) {
         return Err(Error::refused(format!(
             "{shown} declares a $schema other than JSON Schema 2020-12 (OBI-09), so nothing was written"
-        )));
+        )).hint("point the reference to a 2020-12 schema"));
     }
     Ok(())
 }
@@ -616,7 +644,8 @@ fn append_value(added: &mut String, value: &str, indent: &str, budget: usize) ->
         .saturating_add(value.len())
         > budget
     {
-        return Err(Error::refused(crate::documents::past_limit()));
+        return Err(Error::refused(crate::documents::edit_byte_limit())
+            .hint(crate::documents::REDUCE_EDIT_HINT));
     }
     let mut lines = value.split_inclusive('\n');
     added.push_str(lines.next().unwrap_or_default());
@@ -634,3 +663,67 @@ fn line_indent(src: &str, offset: usize) -> &str {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn revisiting_an_embedded_resource_names_the_uri_and_identity_repair() {
+    let mut fetched = HashSet::new();
+    let uri = "https://schema.example/a";
+    assert!(record_fetch(&mut fetched, uri).is_ok());
+    let error = record_fetch(&mut fetched, uri).err().unwrap();
+    assert!(
+        error.message.contains(uri)
+            && error
+                .lines
+                .iter()
+                .any(|hint| hint.contains("correct the resource identifier or the reference"))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn schema_wrappers_and_resolved_identifiers_name_the_failed_edit() {
+    // The query is private and makes the URI itself cross the JSON byte bound.
+    let uri = format!(
+        "https://schema.test/a?{}",
+        "x".repeat(openbindings::JsonLimits::default().max_bytes)
+    );
+    let error = identified(b"true", &uri, &uri).err().unwrap();
+    assert!(
+        error.message.contains("cannot embed https://schema.test/a")
+            && error.message.contains("byte-limit")
+    );
+    assert!(
+        error
+            .lines
+            .iter()
+            .any(|hint| hint.contains("reduce the identifier or resource size"))
+            && error.message.len() < 512
+    );
+    let error = resolved_id(&uri, &uri).unwrap_err();
+    assert!(
+        error.message.contains("resolved $id")
+            && error.message.contains("33554432 bytes")
+            && error.lines.iter().any(|hint| hint.contains("shorten $id")),
+        "{}",
+        &error.message[..error.message.len().min(512)]
+    );
+}
+#[cfg(test)]
+#[test]
+fn a_schema_that_outgrows_its_checking_document_names_the_resource_and_remedy() {
+    let depth = openbindings::JsonLimits::default().max_depth;
+    let value = JsonValue::parse(format!("{}0{}", "[".repeat(depth), "]".repeat(depth))).unwrap();
+    let error = check_embeddable(&value, "https://schema.test/tall")
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .message
+            .contains("cannot embed https://schema.test/tall")
+            && error
+                .lines
+                .iter()
+                .any(|hint| hint.contains("reduce the fetched schema"))
+    );
+}

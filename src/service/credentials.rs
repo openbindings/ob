@@ -80,7 +80,7 @@ impl Backend {
             ) {
                 Ok(bytes) => Ok(Some(bytes)),
                 Err(e) if e.code() == -25300 => Ok(None),
-                Err(_) => Err(Error::usage("cannot read context from macOS Keychain")),
+                Err(e) => Err(keychain_error("read", e.code())),
             },
             #[cfg(target_os = "linux")]
             Self::SecretService => secret_tool("lookup", id, None),
@@ -92,12 +92,15 @@ impl Backend {
         #[cfg(target_os = "linux")]
         if self == Self::SecretService {
             // secret-tool lookup may prompt to unlock the collection.
-            return Err(Error::usage("credential lookup may require interaction"));
+            return Err(silent_lookup_error(
+                "Secret Service",
+                &"the service may prompt to unlock the collection",
+            ));
         }
         #[cfg(target_os = "macos")]
         let _guard = {
             use security_framework::os::macos::keychain::SecKeychain;
-            let failure = |_| Error::usage("cannot disable Keychain interaction");
+            let failure = |e: security_framework::base::Error| silent_lookup_error("Keychain", &e);
             if SecKeychain::user_interaction_allowed().map_err(failure)? {
                 Some(SecKeychain::disable_user_interaction().map_err(failure)?)
             } else {
@@ -115,7 +118,7 @@ impl Backend {
                 id,
                 bytes,
             )
-            .map_err(|_| Error::usage("cannot store context in macOS Keychain")),
+            .map_err(|e| keychain_error("store", e.code())),
             #[cfg(target_os = "linux")]
             Self::SecretService => secret_tool("store", id, Some(bytes)).map(|_| ()),
             #[cfg(windows)]
@@ -132,7 +135,7 @@ impl Backend {
             ) {
                 Ok(()) => Ok(()),
                 Err(e) if e.code() == -25300 => Ok(()),
-                Err(_) => Err(Error::usage("cannot remove context from macOS Keychain")),
+                Err(e) => Err(keychain_error("remove", e.code())),
             },
             #[cfg(target_os = "linux")]
             Self::SecretService => secret_tool("clear", id, None).map(|_| ()),
@@ -206,21 +209,14 @@ fn secret_tool(action: &str, id: &str, input: Option<&[u8]>) -> Result<Option<Ve
         .stderr(Stdio::piped())
         .spawn()?;
     if let Some(data) = input {
-        child
-            .stdin
-            .take()
-            .ok_or_else(|| Error::usage("cannot supply context to Secret Service"))?
-            .write_all(data)
-            .map_err(|_| Error::usage("cannot supply context to Secret Service"))?;
+        supply_secret(child.stdin.take(), data)?;
     }
     let result = child.wait_with_output()?;
-    if action != "store" && result.status.code() == Some(1) && result.stderr.is_empty() {
-        return Ok(None);
-    }
     if !result.status.success() {
-        return Err(Error::usage(
-            "Secret Service could not access the context record",
-        ));
+        if action != "store" && result.status.code() == Some(1) && result.stderr.is_empty() {
+            return Ok(None);
+        }
+        return Err(secret_service_failure(action, result.status));
     }
     let mut bytes = result.stdout;
     if action == "lookup" && bytes.last() == Some(&b'\n') {
@@ -256,5 +252,158 @@ mod tests {
         }
         assert!(backend.remove(&id).is_ok());
         assert!(matches!(backend.read(&id), Ok(None)));
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn keychain_error(action: &str, status: i32) -> Error {
+    Error::usage(format!(
+        "cannot {action} context in macOS Keychain (status {status}). Unlock the keychain or allow ob to access the entry"
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn keychain_failures_name_the_action_status_and_access_step() {
+    for action in ["read", "store", "remove"] {
+        let error = keychain_error(action, -25293);
+        assert!(error.message.contains(&format!(
+            "{action} context in macOS Keychain (status -25293)"
+        )));
+        assert!(
+            error
+                .message
+                .contains("Unlock the keychain or allow ob to access the entry")
+        );
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(super) mod windows_failure {
+    use super::*;
+
+    pub(crate) fn access(action: &str, status: u32) -> Error {
+        Error::usage(format!(
+            "cannot {action} context in Windows Credential Manager (status {status})"
+        ))
+        .hint("allow access to the credential in Windows Credential Manager and retry")
+    }
+
+    pub(crate) fn empty() -> Error {
+        Error::usage("Windows Credential Manager returned an empty context record")
+            .hint("replace it with ob context set")
+    }
+
+    pub(crate) fn check_size(size: usize, limit: usize) -> Result<()> {
+        if size > limit {
+            return Err(Error::usage(format!(
+                "the context record exceeds Windows Credential Manager's {limit}-byte limit"
+            ))
+            .hint("use OB_CONFIG_DIR for an owner-only file store"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn console(action: &str, cause: std::io::Error) -> Error {
+        Error::usage(format!("{action} ({cause})"))
+            .hint("give the context from a private file with --context @FILE")
+    }
+
+    #[test]
+    fn native_access_errors_preserve_status_and_permission_step() {
+        for action in ["read", "store", "remove"] {
+            let error = access(action, 5);
+            assert!(error.message.contains(&format!(
+                "{action} context in Windows Credential Manager (status 5)"
+            )));
+            assert!(error.hints[0].contains("allow access to the credential"));
+        }
+    }
+    #[test]
+    fn missing_or_oversized_blobs_offer_the_appropriate_store() {
+        let error = empty();
+        assert!(
+            error.message.contains("empty context record")
+                && error.hints[0].contains("ob context set")
+        );
+        assert!(check_size(2560, 2560).is_ok());
+        let error = check_size(2561, 2560).unwrap_err();
+        assert!(
+            error.message.contains("2560-byte limit") && error.hints[0].contains("OB_CONFIG_DIR")
+        );
+    }
+    #[test]
+    fn console_failures_identify_the_operation_and_private_input() {
+        for action in [
+            "cannot disable console echo",
+            "cannot discard pending console input",
+        ] {
+            let error = console(action, std::io::Error::other("invalid console handle"));
+            assert!(
+                error
+                    .message
+                    .contains(&format!("{action} (invalid console handle)"))
+            );
+            assert!(
+                error
+                    .hints
+                    .iter()
+                    .any(|hint| hint.contains("--context @FILE"))
+            );
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", all(unix, test)))]
+fn silent_lookup_error(store: &str, why: &dyn std::fmt::Display) -> Error {
+    Error::usage(format!("cannot read context silently from {store}: {why}"))
+        .hint("give --context @FILE for this call")
+}
+#[cfg(any(target_os = "linux", all(unix, test)))]
+fn supply_secret<W: std::io::Write>(input: Option<W>, data: &[u8]) -> Result<()> {
+    let closed = || io::Error::other("its input stream is closed");
+    input.ok_or_else(closed).and_then(|mut stream| stream.write_all(data)).map_err(|why| {
+        Error::usage(format!("cannot supply context to Secret Service: {why}. Unlock the service or set OB_CONFIG_DIR to a private directory"))
+    })
+}
+#[cfg(any(target_os = "linux", all(unix, test)))]
+fn secret_service_failure(action: &str, status: std::process::ExitStatus) -> Error {
+    Error::usage(format!(
+        "Secret Service could not {action} the context record ({status}). Unlock the service or set OB_CONFIG_DIR to a private directory"
+    ))
+}
+#[cfg(all(test, unix))]
+#[test]
+fn native_store_failures_name_the_operation_and_private_alternative() {
+    use std::os::unix::process::ExitStatusExt;
+    let error = silent_lookup_error("Keychain", &"interaction is disabled");
+    assert!(
+        error
+            .message
+            .contains("read context silently from Keychain: interaction is disabled")
+            && error
+                .hints
+                .iter()
+                .any(|hint| hint.contains("--context @FILE"))
+    );
+    for error in [
+        supply_secret::<Vec<u8>>(None, b"private-token")
+            .err()
+            .unwrap(),
+        secret_service_failure("store", std::process::ExitStatus::from_raw(3 << 8)),
+    ] {
+        assert!(
+            error.message.contains("its input stream is closed")
+                || error
+                    .message
+                    .contains("store the context record (exit status: 3)")
+        );
+        assert!(
+            error.message.contains("Secret Service")
+                && error
+                    .message
+                    .contains("set OB_CONFIG_DIR to a private directory")
+        );
+        assert!(!error.message.contains("private-token"));
     }
 }

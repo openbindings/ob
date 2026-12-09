@@ -237,7 +237,8 @@ fn a_source_that_cannot_be_read_says_why() {
     let code = "openbindings.openapi.document-retrieval-unimplemented";
     let message = format!(
         "{KIND} could not read source httpApi: OpenAPI adapter admission: \
-         document-retrieval-unimplemented"
+         document-retrieval-unimplemented: Source location \"{location}\" has no supplied entry document. \
+         Supply the original bytes for that URI or embed the entry document as document."
     );
     let r = s.ob(&["source", "pull", "missing.json", "httpApi"]).code(2);
     assert_eq!(
@@ -588,7 +589,7 @@ fn a_named_apply_settles_the_conflict_and_leaves_the_new_offer_for_a_plain_pull(
     let before = s.text("c.json");
     let r = s.ob(&["source", "pull", "c.json", "httpApi"]).code(0);
     assert!(
-        r.stderr.ends_with("  current     schemas/Task\nno change; 1 omitted\nwarning: httpApi: excluded under OA31-025: The webhook \"taskCompleted\" describes requests the API makes. No binding can call it (OA31-025).\n"),
+        r.stderr.ends_with("  current     schemas/Task\nno change; 1 omitted\nwarning: httpApi: excluded under OA31-025: The webhook \"taskCompleted\" describes requests the API makes. Only a Paths operation can be a binding target (OA31-025). Use an operation declared under paths.\n"),
         "{}",
         r.stderr
     );
@@ -860,7 +861,7 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
         r.stderr.contains(
             "\ntext   example.text@1   skipped: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked\n"
         ) && r.stderr.ends_with(
-            "\nhint: ob delegate list shows the registrations\n"
+            "\nhint: ob delegate list shows the registrations. Restore the unavailable delegate before retrying the pull\n"
         ),
         "{}",
         r.stderr

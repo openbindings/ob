@@ -125,7 +125,12 @@ fn observe(doc: &Document) -> Result<Vec<Reference>> {
     match doc.references() {
         ReferenceReport::Complete { references } => Ok(references),
         ReferenceReport::Incomplete { limitation, .. } => {
-            Err(Error::trouble(super::references_unread(&limitation)))
+            let (message, hint) = super::references_unread(&limitation);
+            let mut error = Error::trouble(message);
+            if let Some(hint) = hint {
+                error = error.hint(hint);
+            }
+            Err(error)
         }
     }
 }

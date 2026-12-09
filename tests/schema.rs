@@ -94,7 +94,7 @@ fn malformed_non_object_duplicates_surrogates_or_unsupported_versions_refuse_wri
             let (out, err) = run(&args, s, code);
             assert!(out.is_empty());
             assert!(err.contains(if code == 2 {
-                "hint: ob validate '<obi>' lists the findings"
+                "ob validate '<obi>' lists the findings"
             } else {
                 "ERR_UNSUPPORTED_VERSION"
             }));
@@ -122,7 +122,7 @@ fn drafts_warn_once_and_show_unreadable_entries_or_collections() {
     assert!(out.is_empty());
     assert!(
         err.ends_with(
-            "error: cannot look up schema \"k\": unreadable schemas at <stdin>:1:12 (at /schemas)\n"
+            "error: cannot look up schema \"k\": unreadable schemas at <stdin>:1:12 (at /schemas)\nhint: make /schemas an object keyed by schema name\n"
         ),
         "{err}"
     );
@@ -170,8 +170,7 @@ fn unsupported_transport_and_userinfo_are_rejected_before_acquisition() {
         assert_eq!(
             err,
             format!(
-                "error: cannot fetch {shown}: ob fetches only http and https URLs without credentials\n  \
-                 <stdin>:1:64 (at /schemas/x/$ref)\n"
+                "error: cannot fetch {shown}: ob fetches only http and https URLs without credentials\n  <stdin>:1:64 (at /schemas/x/$ref)\nhint: correct the reference URI or ask the schema publisher to restore a readable copy\n"
             )
         );
     }
@@ -189,8 +188,7 @@ fn review_an_unfetchable_scheme_names_the_uri() {
     // Panel g16: the error names the reference that needs it.
     assert_eq!(
         err,
-        "error: cannot fetch urn:example:thing: ob fetches only http and https URLs without credentials\n  \
-         <stdin>:1:63 (at /operations/get/output/$ref)\n"
+        "error: cannot fetch urn:example:thing: ob fetches only http and https URLs without credentials\n  <stdin>:1:63 (at /operations/get/output/$ref)\nhint: correct the reference URI or ask the schema publisher to restore a readable copy\n"
     );
     let doc = r#"{"openbindings":"0.2.0","operations":{"get":{"output":{"anyOf":[
         {"$ref":"urn:example:thing"},{"$ref":"http://127.0.0.1:9/it's.json"}]}}}}"#;
@@ -1380,7 +1378,7 @@ fn schemas_past_a_limit_say_so_in_obs_words() {
         (
             String::new(),
             format!(
-                "error: {reached} (schema-nodes), so ob cannot inspect the schema references of get, and nothing was sent; {after} (ERR_SCHEMA_UNRESOLVED)\n"
+                "error: {reached} (schema-nodes), so ob cannot inspect the schema references of get, and nothing was sent; {after} (ERR_SCHEMA_UNRESOLVED)\nhint: reduce the schema references the document contains before invoking again\n"
             )
         )
     );

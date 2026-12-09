@@ -776,7 +776,7 @@ fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
         (
             "remote",
             "the service's authorization provider",
-            "the endpoint is neither HTTPS nor loopback HTTP",
+            "authorizationUrl is neither HTTPS nor loopback HTTP",
         ),
     ] {
         let report = terminal(
@@ -1426,7 +1426,7 @@ fn ob_context_set_operation_refuses_what_is_no_choice_of_that_operation() {
         (
             "unbound",
             "{}",
-            "error: operation unbound has no binding to source s in api, so no call uses a choice stored for it\n",
+            "error: operation unbound has no binding to source s in api, so no call uses a choice stored for it\nhint: choose an operation bound through that source or omit --operation\n",
         ),
     ] {
         set(operation, value).exact(2, "", said);
@@ -1446,6 +1446,6 @@ fn ob_context_set_operation_refuses_what_is_no_choice_of_that_operation() {
     set("report", r#"{"server":{"url":"https://b.test"}}"#).exact(
         2,
         "",
-        "error: kind fixture.delegate of source s names no choice ob stores for an operation, so --operation stores nothing for it\n",
+        "error: kind fixture.delegate of source s names no choice ob stores for an operation, so --operation stores nothing for it\nhint: omit --operation to set source context\n",
     );
 }

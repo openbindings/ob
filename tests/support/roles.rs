@@ -57,6 +57,7 @@ pub(super) fn providers() -> Vec<Provider> {
                     .is_some_and(|binding| binding.value().get("x-unusable").is_some())
                 {
                     BindingCheck::Problem(BindingProblem {
+                        hint: None,
                         at: "",
                         code: "test.binding-unusable".into(),
                         message: "the binding is unusable".into(),

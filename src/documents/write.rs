@@ -220,7 +220,11 @@ pub(crate) fn source_data_layout(
     let style = Style::of(doc);
     let (column, comma) = match sources {
         Some(map) if map.kind() != JsonKind::Object => {
-            return Err(Error::refused("cannot locate the object the edit adds to"));
+            return Err(Error::refused(format!(
+                "cannot add source {}: /sources is not an object",
+                quoted(key)
+            ))
+            .hint("make /sources an object keyed by source name"));
         }
         Some(map) if map.is_empty() == Some(false) => match old {
             Some(old) => placement(doc, old),
@@ -326,9 +330,13 @@ fn remove(doc: &Document, changes: &[Change]) -> Result<Document> {
         return Ok(doc.clone());
     }
     let edits: Vec<_> = paths.iter().map(|p| Edit::remove_at(*p)).collect();
-    let removed = doc
-        .edit(&edits)
-        .map_err(|e| Error::refused(format!("cannot apply the edits: {e}")))?;
+    let removed = doc.edit(&edits).map_err(|e| {
+        Error::refused(format!(
+            "cannot remove {}: {e}",
+            text::visible(&paths.join(", "))
+        ))
+        .hint("check the current entries and retry the edit")
+    })?;
     let mut splices = Splices::new(&removed);
     let mut closed = Vec::new();
     for path in paths {
@@ -397,7 +405,13 @@ fn insert(doc: &Document, changes: &[Change], style: &Style) -> Result<Document>
             .value()
             .at(at)
             .filter(|v| v.kind() == JsonKind::Object)
-            .ok_or_else(|| Error::refused("cannot locate the object the edit adds to"))?;
+            .ok_or_else(|| {
+                Error::refused(format!(
+                    "cannot add to {}: the edit needs an object there",
+                    text::visible(at)
+                ))
+                .hint("create or correct the parent object")
+            })?;
         let path = segments(at);
         if object.is_empty() == Some(true) {
             let mut raw = String::from("{");
@@ -410,8 +424,13 @@ fn insert(doc: &Document, changes: &[Change], style: &Style) -> Result<Document>
                 raw.push_str(value.text());
             }
             raw.push('}');
-            let container = JsonValue::parse(raw)
-                .map_err(|e| Error::refused(format!("cannot compose the edit: {e}")))?;
+            let container = JsonValue::parse(raw).map_err(|e| {
+                Error::refused(format!(
+                    "cannot compose the edit at {}: {e}",
+                    text::visible(at)
+                ))
+                .hint("reduce the entries added in one edit")
+            })?;
             splices.replace(object, laid(&doc, object, container.view(), &path, style)?);
             continue;
         }
@@ -475,8 +494,11 @@ fn root_member(doc: &Document, key: &str, value: &JsonValue, style: &Style) -> R
     let mut splices = Splices::new(doc);
     let lay = |column, comma| lay(value.view(), &[key], column, comma, style);
     if root.is_empty() == Some(true) {
-        let whole = JsonValue::parse(format!("{{{}:{}}}", quoted(key), value.text()))
-            .map_err(|e| Error::refused(format!("cannot compose the edit: {e}")))?;
+        let whole =
+            JsonValue::parse(format!("{{{}:{}}}", quoted(key), value.text())).map_err(|e| {
+                Error::refused(format!("cannot add {}: {e}", quoted(key)))
+                    .hint("reduce the entry size and retry")
+            })?;
         splices.replace(root, laid(doc, root, whole.view(), &[], style)?);
         return splices.apply();
     }
@@ -550,18 +572,22 @@ impl<'a> Splices<'a> {
         let mut previous = 0;
         for (range, text) in &self.edits {
             if range.start < previous {
-                return Err(Error::refused("the edits overlap"));
+                return Err(Error::refused(format!(
+                    "the document edits overlap at bytes {} to {previous}",
+                    range.start
+                ))
+                .hint("apply the entries separately"));
             }
             bytes.extend_from_slice(&old[previous..range.start]);
             bytes.extend_from_slice(text.as_bytes());
             previous = range.end;
             if bytes.len() > limit {
-                return Err(Error::refused(super::past_limit()));
+                return Err(super::past_limit());
             }
         }
         bytes.extend_from_slice(&old[previous..]);
         if bytes.len() > limit {
-            return Err(Error::refused(super::past_limit()));
+            return Err(super::past_limit());
         }
         // A result past another admission limit says which, in the words
         // a document past it gets (STYLE S4).
@@ -570,6 +596,7 @@ impl<'a> Splices<'a> {
                 super::beyond_limit(e.code())
                     .unwrap_or_else(|| format!("cannot admit the changed document: {e}")),
             )
+            .hint("check the changed entries and apply fewer changes at once")
         })
     }
 }
@@ -677,4 +704,49 @@ mod tests {
         assert_eq!(respell(r#""\"\u000a""#).as_deref(), Some(r#""\"\n""#));
         assert_eq!(respell("true"), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn edited_bytes_must_still_be_an_admitted_document() {
+    let doc = Document::parse(r#"{"openbindings":"0.2.0"}"#).unwrap();
+    let mut writes = Splices::new(&doc);
+    writes.splice(0..1, String::from("["));
+    let Err(Error::Command(_, message)) = writes.apply() else {
+        panic!("accepted invalid JSON")
+    };
+    assert!(message.contains("cannot admit the changed document:"));
+    assert!(message.contains("hint: check the changed entries"));
+}
+
+#[cfg(test)]
+#[test]
+fn conflicting_removals_name_the_paths_and_current_entry_check() {
+    let doc = Document::parse(r#"{"ops":{"one":{}}}"#).unwrap();
+    let result = remove(&doc, &[("/ops".into(), None), ("/ops/one".into(), None)]);
+    let Err(Error::Command(_, message)) = result else {
+        panic!("expected an invalid edit")
+    };
+    assert!(
+        message.contains("/ops, /ops/one") && message.contains("hint: check the current entries")
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn inserting_a_value_at_the_depth_bound_names_the_container_and_smaller_edit() {
+    let doc = Document::parse(r#"{"schemas":{}}"#).unwrap();
+    let depth = JsonLimits::default().max_depth;
+    let value = JsonValue::parse(format!("{}0{}", "[".repeat(depth), "]".repeat(depth))).unwrap();
+    let Err(Error::Command(_, message)) = insert(
+        &doc,
+        &[("/schemas/deep".into(), Some(value))],
+        &Style::of(&doc),
+    ) else {
+        panic!("expected wrapper depth refusal")
+    };
+    assert!(
+        message.contains("cannot compose the edit at /schemas")
+            && message.contains("hint: reduce the entries added in one edit")
+    );
 }

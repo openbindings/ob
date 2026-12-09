@@ -91,6 +91,7 @@ pub(super) fn explain<T: Transport>(
                         .join(", "),
                 ];
                 explanation.success_note = Some(fields);
+                explanation.hints.push("check the service response or update the description if an empty response is intended".into());
             }
             if error.is_some() {
                 transport_hint(&exchange, hints, &mut explanation);
@@ -755,6 +756,7 @@ fn explain_redirected_401(explanation: &mut Explanation, exchange: &Exchange) {
     let crossed_origins = exchange.hops.iter().any(|hop| hop.origin != last.origin);
     let sent = !last.credentials.is_empty();
     let line = if crossed_origins && !sent {
+        explanation.hints.push("use a binding for the redirect destination directly and supply credentials for that origin".into());
         format!(
             "no credential was sent to {origin}: none is sent after a redirect to another origin (OA31-115)"
         )
@@ -855,6 +857,15 @@ fn explain_scope(explanation: &mut Explanation, exchange: &Exchange, success: bo
         }
     } else {
         explanation.details.push(line);
+        if explanation.hints.is_empty()
+            && !explanation.request_rejected
+            && exchange
+                .hops
+                .last()
+                .is_some_and(|hop| matches!(hop.status, Some(401 | 403)))
+        {
+            explanation.hints.push("supply a credential with the required scopes using --context @FILE or replace the stored credential with ob context set".into());
+        }
         let fields = explanation
             .diagnostic
             .get_or_insert_with(|| exchange_fields(exchange));
@@ -925,55 +936,48 @@ fn describe(
                 .details
                 .push(format!("refusal class: {}", class.as_str()));
         }
-        if let Some(hints) = hints {
-            match code {
-                "target-absent"
-                | "member-map-unusable"
-                | "media-unmatched"
-                | "part-media-unmatched"
-                | "response-media-unmatched"
-                | "location-document-unusable" => explanation.hints.push(hints.check_source()),
-                "credential-unsendable" => {
-                    explanation
-                        .hints
-                        .extend(hints.stored_context_repair("credentials"));
-                }
-                "security-unusable" => {
-                    let base = hints
-                        .context()
-                        .and_then(|ctx| ctx.get("server")?.get("baseUrl")?.as_str());
-                    if base
-                        .and_then(|s| url::Url::parse(s).ok())
-                        .is_some_and(|url| url.scheme() == "http")
-                    {
-                        explanation.hints.push("if the operation needs a bearer token, set server.baseUrl in context to the service's HTTPS base URL".into());
-                    }
-                }
-                "document-retrieval-unimplemented" => {
-                    if let (Some(command), Some(location)) =
-                        (hints.add_source(), hints.source_location("location"))
-                    {
-                        explanation.hints.push(embedding_hint(&location, |from| {
-                            format!("{command}{from} --replace")
-                        }));
-                    }
-                }
-                _ => {}
-            }
-        }
+    }
+    let remedy = diagnostic.remedy();
+    fields.insert(
+        "remedy".into(),
+        json!({
+            "kind": remedy.kind(),
+            "target": remedy_target(remedy.kind(), remedy.target(), mask),
+        }),
+    );
+    let code = diagnostic.refusal().map_or("", |refusal| refusal.code());
+    if explanation.hints.is_empty()
+        && (diagnostic.response().is_none()
+            || diagnostic.limit().is_some()
+            || diagnostic.response_reason().is_some_and(|reason| {
+                !matches!(
+                    reason,
+                    openbindings_openapi::ResponseReason::ResponseMediaUndeclared
+                        | openbindings_openapi::ResponseReason::MalformedJson
+                )
+            }) && diagnostic
+                .response()
+                .is_some_and(|response| response.status() < 400))
+    {
+        explanation.hints.extend(call_remedy(
+            code,
+            remedy,
+            hints,
+            mask,
+            diagnostic.response().is_some(),
+        ));
     }
     if let Some(limit) = diagnostic.limit() {
         fields.insert("limit".into(), limit.into());
-        if limit == "limits.nodes" && diagnostic.response().is_some() {
-            let maximum = crate::text::grouped(super::options().limits.nodes);
-            explanation.hints.push(format!("ob reads at most {maximum} JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."));
-        }
     }
     let client_cause = diagnostic
         .source()
         .and_then(|e| e.downcast_ref::<Diagnostic>());
     if let Some(reason) = exchange.stop_reason {
         describe_resend_stop(exchange, mask, &mut fields, reason);
+        if reason == "body-resend-declined" {
+            explanation.hints.push("check the result of the earlier request before you invoke again. If the service moved, update the source or supply its new server.baseUrl in context".into());
+        }
     } else if let Some(cause) = client_cause {
         let code = format!("{:?}", cause.code());
         // The adapter words the client's code and structured reason for a
@@ -1018,23 +1022,12 @@ fn describe(
             exchange.shown_origin(response.origin(), mask).into(),
         );
         let facts = Exchange::response_facts();
-        match (
+        if let Some(step) = redirect_step(
             client_cause.map(Diagnostic::code),
             facts.redirect_location,
-            response.redirect_origin(),
+            response.redirect_origin().is_some(),
         ) {
-            // The client rejected the grant, or the adapter stopped a sendable
-            // Location after leaving the granted origin (OA31-115).
-            (Some(Code::CredentialOrigin), _, _)
-            | (None, Some(RedirectLocation::Sendable), Some(_)) => {
-                explanation.hints.push("if the publisher confirms the service moved there, refresh the source or set server.baseUrl to its new base URL. Credentials in context are specific to that origin".into());
-            }
-            (None, Some(RedirectLocation::Unusable), _) => {
-                explanation
-                    .hints
-                    .push("the service needs to correct the redirect it sent".into());
-            }
-            _ => {}
+            explanation.hints.push(step.into());
         }
         if let Some(origin) = response.redirect_origin() {
             let origin = Exchange::field_display_with_limit(usize::MAX)(origin);
@@ -1048,6 +1041,22 @@ fn describe(
                 fields.insert("retryAfter".into(), field.text.clone().into());
                 if field.cut() {
                     fields.insert("retryAfterLength".into(), field.bytes.into());
+                }
+                if matches!(response.status(), 429 | 503)
+                    && explanation.hints.is_empty()
+                    && !field.cut()
+                {
+                    let value = field.text.trim();
+                    if let Ok(seconds) = value.parse::<u64>() {
+                        let unit = if seconds == 1 { "second" } else { "seconds" };
+                        explanation.hints.push(format!(
+                            "wait {seconds} {unit} before sending the call again"
+                        ));
+                    } else if value.ends_with(" GMT") {
+                        explanation
+                            .hints
+                            .push(format!("wait until {value} before sending the call again"));
+                    }
                 }
             }
             if let Some(content) = &d.content {
@@ -1073,6 +1082,185 @@ fn describe(
     explanation.diagnostic = Some(fields);
 }
 
+/// Render a kind-relative target in the document and command the caller uses.
+fn call_remedy(
+    code: &str,
+    remedy: &openbindings_openapi::Remedy,
+    hints: Option<&dyn CallHints>,
+    mask: &MessageMask,
+    response: bool,
+) -> Option<String> {
+    let kind = remedy.kind();
+    let target = remedy_target(kind, remedy.target(), mask);
+    let binding = hints.and_then(CallHints::binding);
+    let show = |part: &str| hints.and_then(|hints| hints.show(part));
+    let show_source = || binding.and_then(|b| show(&format!("sources/{}", b.source_key())));
+    if code == "document-retrieval-unimplemented"
+        && let Some(hints) = hints
+        && let (Some(command), Some(location)) =
+            (hints.add_source(), hints.source_location("location"))
+    {
+        return Some(embedding_hint(&location, |from| {
+            format!("{command}{from} --replace")
+        }));
+    }
+    if code == "security-unusable"
+        && hints
+            .and_then(CallHints::context)
+            .and_then(|ctx| ctx.at("/server/baseUrl"))
+            .and_then(JsonRef::as_str)
+            .and_then(|url| url::Url::parse(url).ok())
+            .is_some_and(|url| url.scheme() == "http")
+    {
+        return Some("if the operation needs a bearer token, set server.baseUrl in context to the service's HTTPS base URL".into());
+    }
+    if code == "credential-unsendable"
+        && let Some(repair) = hints.and_then(|h| h.stored_context_repair("credentials"))
+    {
+        return Some(repair);
+    }
+    Some(match kind {
+        "description" => description_remedy(&target, show_source().as_deref()),
+        "sourceData" => source_data_remedy(
+            binding.map(|b| b.source_key()),
+            &target,
+            show_source().as_deref(),
+        ),
+        "bindingData" => {
+            let part = binding.map(|b| format!("bindings/{}", b.key()));
+            let pointer = binding.map_or_else(
+                || format!("binding data{target}"),
+                |b| format!("/bindings/{}/data{target}", pointer_key(b.key())),
+            );
+            let step = format!("correct {pointer} in the OBI document");
+            match part.as_deref().and_then(show) {
+                Some(command) => format!("{step}. {command} shows the binding"),
+                None => step,
+            }
+        }
+        "obiDocument" => {
+            let step = format!("correct {} in the OBI document", target_path(&target));
+            let part = target.strip_prefix('/').and_then(|pointer| {
+                let (map, rest) = pointer.split_once('/')?;
+                let key = rest
+                    .split('/')
+                    .next()?
+                    .replace("~1", "/")
+                    .replace("~0", "~");
+                Some(format!("{map}/{key}"))
+            });
+            match part.as_deref().and_then(show) {
+                Some(command) => format!("{step}. {command} shows the entry"),
+                None => step,
+            }
+        }
+        "context" => {
+            let member = match target.as_str() {
+                "/server/baseUrl" => "context member server.baseUrl".into(),
+                "/security" => "the security choice".into(),
+                "" => "the context object".into(),
+                _ => format!("context member {target}"),
+            };
+            format!("supply {member} with --context @FILE, or store it with ob context set")
+        }
+        "input" if code == "second-input" => "supply at most one value with --input".into(),
+        "input" => format!(
+            "correct {} in the call input supplied with --input",
+            target_path(&target)
+        ),
+        "resource" => format!(
+            "supply the resource {target} in the source description or give its publisher's bundled description"
+        ),
+        "implementationLimit" if target == "limits.nodes" => {
+            let maximum = crate::text::grouped(super::options().limits.nodes);
+            if response {
+                format!(
+                    "ob reads at most {maximum} JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."
+                )
+            } else {
+                format!(
+                    "supply a smaller input to stay within ob's fixed limit of {maximum} JSON values"
+                )
+            }
+        }
+        "implementationLimit" => {
+            format!("reduce the data or work to stay within ob's fixed OpenAPI limit {target}")
+        }
+        "implementation" => {
+            format!("choose a binding or source description ob can use without {target}")
+        }
+        "ruledLimit" => format!("keep the call within OpenBindings rule {target}"),
+        // The service's status and the exchange supply the specific response hints.
+        "service" => return None,
+        _ => return None,
+    })
+}
+
+fn remedy_target(kind: &str, target: &str, mask: &MessageMask) -> String {
+    if kind == "resource" {
+        return mask.words(&crate::text::public_url(target));
+    }
+    mask.words(target)
+}
+
+pub(super) fn target_path(target: &str) -> &str {
+    if target.is_empty() {
+        "the root value"
+    } else {
+        target
+    }
+}
+
+pub(super) fn pointer_key(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+pub(super) fn description_remedy(target: &str, show: Option<&str>) -> String {
+    let at = if target.is_empty() {
+        String::new()
+    } else {
+        format!(" at {target}")
+    };
+    let step = format!(
+        "correct the OpenAPI description{at} and update the source with ob source add --replace"
+    );
+    match show {
+        Some(command) => {
+            format!("{step}. {command} shows the source with its embedded description")
+        }
+        None => step,
+    }
+}
+
+pub(super) fn source_data_remedy(source: Option<&str>, target: &str, show: Option<&str>) -> String {
+    let path = source.map_or_else(
+        || format!("source data{target}"),
+        |key| format!("/sources/{}/data{target}", pointer_key(key)),
+    );
+    let step = format!("correct {path} in the OBI document");
+    match show {
+        Some(command) => format!("{step}. {command} shows the source"),
+        None => step,
+    }
+}
+
+fn redirect_step(
+    cause: Option<Code>,
+    location: Option<RedirectLocation>,
+    moved: bool,
+) -> Option<&'static str> {
+    match (cause, location, moved) {
+        (Some(Code::CredentialOrigin), _, _) | (None, Some(RedirectLocation::Sendable), true) => {
+            Some(
+                "if the publisher confirms the service moved there, refresh the source or set server.baseUrl to its new base URL. Credentials in context are specific to that origin",
+            )
+        }
+        (None, Some(RedirectLocation::Unusable), _) => {
+            Some("the service needs to correct the redirect it sent")
+        }
+        _ => None,
+    }
+}
 fn undeclared_media_hint(status: u16, hints: Option<&dyn CallHints>) -> String {
     let facts = Exchange::response_facts();
     let media = facts
@@ -1205,4 +1393,18 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn credentials_for_a_redirected_origin_name_the_source_repair() {
+    for step in [
+        redirect_step(Some(Code::CredentialOrigin), None, false),
+        redirect_step(None, Some(RedirectLocation::Sendable), true),
+    ] {
+        let step = step.unwrap();
+        assert!(step.contains("Credentials in context are specific to that origin"));
+        assert!(step.contains("refresh the source or set server.baseUrl to its new base URL"));
+    }
+    assert!(redirect_step(None, Some(RedirectLocation::Sendable), false).is_none());
 }

@@ -199,7 +199,14 @@ fn meta_schema_references_are_held_not_external() {
                 crate::json::quoted(meta)
             )
         );
-        assert_eq!(error.lines, [format!("  {REAL}"), format!("  {OTHER}")]);
+        assert_eq!(
+            error.lines,
+            [
+                format!("  {REAL}"),
+                format!("  {OTHER}"),
+                "hint: select one of the referenced schema URIs".to_owned()
+            ]
+        );
     }
     let held = plan(&document(&META), "tasks.obi.json", &[], |uri| {
         panic!("unexpected GET {uri}")
@@ -851,6 +858,7 @@ fn a_failed_uri_names_the_others_which_bundle_without_it() {
         error.lines,
         [
             "  <stdin>:2:17 (at /operations/o/input/anyOf/0/$ref)",
+            "hint: ask the publisher to set $id to the schema URI",
             "hint: ob bundle - '<uri>'... bundles the others without it"
         ]
     );
@@ -929,7 +937,10 @@ fn a_refused_identifier_is_named() {
         assert_eq!(error.message, format!("{declares}, so nothing was written"));
         assert_eq!(
             error.lines,
-            ["  tasks.obi.json:1:60 (at /operations/o/input/$ref)"]
+            [
+                "  tasks.obi.json:1:60 (at /operations/o/input/$ref)",
+                "hint: ask the publisher to set $id to the schema URI"
+            ]
         );
     }
 }
@@ -966,13 +977,19 @@ fn a_uri_the_document_does_not_reference_lists_those_it_does() {
     assert_eq!(lines, ["hint: did you mean https://test/s1.json?"]);
     assert_eq!(
         refused(&document("o", 0), "t.json", "https://test/other.json"),
-        (format!("{not}; it references no external schemas"), vec![])
+        (
+            format!("{not}; it references no external schemas"),
+            vec!["hint: add a reference to the resource before bundling it".to_owned()]
+        )
     );
     assert_eq!(
         refused(&document("o", 1), "t.json", "https://test/other.json"),
         (
             format!("{not}; it references 1 external schema"),
-            vec!["  https://test/s0.json".to_owned()]
+            vec![
+                "  https://test/s0.json".to_owned(),
+                "hint: select one of the referenced schema URIs".to_owned()
+            ]
         )
     );
     assert_eq!(
@@ -985,7 +1002,7 @@ fn a_uri_the_document_does_not_reference_lists_those_it_does() {
     // A document that breaks a rule gets no ob validate list: every one.
     let (message, lines) = refused(&document("o o", 21), "t.json", "https://test/other.json");
     assert_eq!(message, format!("{not}; it references 21 external schemas"));
-    assert_eq!(lines.len(), 21);
+    assert_eq!(lines.len(), 22);
     assert_eq!(lines[20], "  https://test/s20.json");
 }
 
@@ -1121,7 +1138,7 @@ fn an_embedding_past_the_byte_limit_is_declined_in_the_limits_words() {
         .unwrap();
     assert_eq!(error.status.code(), 3);
     assert_eq!(
-        error.message,
-        "the result would exceed the admission limit of 32 MiB (33,554,432 bytes); nothing was written"
+        error.text(),
+        "the result would exceed the admission limit of 32 MiB (33,554,432 bytes); nothing was written\nhint: reduce the size of the document before applying the edit"
     );
 }

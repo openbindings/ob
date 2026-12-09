@@ -182,7 +182,7 @@ async fn conformant(
         ),
     )
     .hint(format!("ob validate {} lists the findings", copyable(name)));
-    error.hints.extend(loaded.limit_hint().map(str::to_owned));
+    error.hints.extend(loaded.limit_hint());
     Err(error)
 }
 /// `kinds` gives the registry the call selects from, for the kinds of the
@@ -221,6 +221,7 @@ pub(super) fn run(
                     deadline.dispatches.interrupted();
                     // The signal's own status (129, 130, 143), as shells expect, whether or not
                     // a request left; the message says which.
+                    let signal = match status { 129 => "SIGHUP", 143 => "SIGTERM", _ => "SIGINT" };
                     let effect = if deadline.dispatches.may_have_taken_effect() {
                         TAKEN_EFFECT
                     } else if deadline.dispatches.any() {
@@ -228,7 +229,10 @@ pub(super) fn run(
                     } else {
                         deadline.nothing_sent()
                     };
-                    let mut error = Error::new(status, "ERR_CANCELLED", format!("cancelled{effect}"));
+                    let mut error = Error::new(status, "ERR_CANCELLED", format!("cancelled by {signal}{effect}"));
+                    if !deadline.dispatches.any() {
+                        error.hints.push("run the command again to send the call".into());
+                    }
                     error.report.diagnostic = deadline.reprompt_diagnostic.take();
                     deadline.describe_in_flight(&mut error, None);
                     Err(error)
@@ -459,6 +463,13 @@ fn identify(opts: &Options<'_>, proof: &ConformantDocument) -> Result<Operation>
                     "ob source pull {} --check lists anything the sources leave out",
                     copyable(opts.doc)
                 ));
+            }
+            if e.hints.is_empty() {
+                e.hints.push(if proof.bindings().is_none_or(|bindings| bindings.is_empty()) {
+                    "add a binding for a listed operation or choose a document that binds the intended operation".into()
+                } else {
+                    crate::names::CHOOSE_OPERATION.into()
+                });
             }
             return Err(e);
         }
@@ -856,13 +867,11 @@ async fn select<'a, 'ctx: 'a>(
                 text::visible(op.key())
             ),
         );
+        let hint = reason
+            .hint(opts.doc)
+            .unwrap_or_else(|| crate::sources::check_source_hint(opts.doc, binding.source_key()));
         error.details.push(reason.describe(false));
-        return Err(error
-            .hint(crate::sources::check_source_hint(
-                opts.doc,
-                binding.source_key(),
-            ))
-            .into());
+        return Err(error.hint(hint).into());
     }
     let mut passed_over = String::new();
     let binding = if !named.is_empty() {
@@ -891,6 +900,11 @@ async fn select<'a, 'ctx: 'a>(
         if candidates.callable.len() != 1 {
             return Err(candidates.selection(registry, op, opts, None).into());
         }
+        let hints: std::collections::BTreeSet<_> = candidates
+            .unavailable
+            .iter()
+            .filter_map(|reason| reason.hint(opts.doc))
+            .collect();
         for reason in candidates
             .unavailable
             .into_iter()
@@ -899,6 +913,10 @@ async fn select<'a, 'ctx: 'a>(
         {
             passed_over.push_str("; ");
             passed_over.push_str(&reason);
+        }
+        for hint in hints {
+            passed_over.push_str("\nhint: ");
+            passed_over.push_str(&hint);
         }
         candidates.callable.pop().expect("one callable binding")
     } else {
@@ -1054,6 +1072,13 @@ async fn execute(
         .await?;
         match outcome {
             None => {
+                for hint in &explanation.hints {
+                    crate::output::diagnostic(
+                        &mut crate::output::stderr(),
+                        "hint",
+                        text::visible(hint),
+                    )?;
+                }
                 if opts.json
                     && let Some(diagnostic) = explanation.success_note
                 {
@@ -1211,7 +1236,7 @@ fn input_hint(opts: &Options<'_>, op: &Operation) -> Option<String> {
         None => (op.key().to_owned(), "its input schema".to_owned()),
     };
     Some(format!(
-        "ob show {} {} shows {what}",
+        "ob show {} {} shows {what}. Supply an input that satisfies it",
         copyable(opts.doc),
         text::shell(&part)
     ))
@@ -1274,16 +1299,22 @@ async fn select_named(
             continue;
         };
         if let Some(reason) = context.unavailable(&binding, provider).await? {
+            let hint = reason.hint(opts.doc).unwrap_or_else(|| {
+                crate::sources::check_source_hint(opts.doc, binding.source_key())
+            });
             skipped.push(reason.describe(true));
-            let source = binding.source_key();
-            if !check_sources.iter().any(|checked| checked == source) {
-                check_sources.push(source.to_owned());
+            if !check_sources.contains(&hint) {
+                check_sources.push(hint);
             }
             continue;
         }
         for reason in skipped {
             passed_over.push_str("; ");
             passed_over.push_str(&reason);
+        }
+        for hint in check_sources {
+            passed_over.push_str("\nhint: ");
+            passed_over.push_str(&hint);
         }
         return Ok(binding);
     }
@@ -1298,10 +1329,7 @@ async fn select_named(
     };
     let mut error = Error::new(NO_BINDING, CODE, message);
     error.details = skipped;
-    error.hints = check_sources
-        .iter()
-        .map(|source| crate::sources::check_source_hint(opts.doc, source))
-        .collect();
+    error.hints = check_sources;
     Err(error.into())
 }
 
@@ -1444,7 +1472,11 @@ struct Candidates {
 
 enum Unavailable {
     Uncallable(String, kinds::Uncallable),
-    Problem(String),
+    Problem {
+        message: String,
+        source: String,
+        hint: Option<String>,
+    },
 }
 
 impl Unavailable {
@@ -1452,10 +1484,23 @@ impl Unavailable {
         let key = text::visible(binding.key());
         match check {
             kinds::BindingCheck::Uncallable(why) => Some(Self::Uncallable(key.into_owned(), why)),
-            kinds::BindingCheck::Problem(problem) => Some(Self::Problem(format!(
-                "this ob cannot invoke {key}: {}",
-                text::visible(&problem.message)
-            ))),
+            kinds::BindingCheck::Problem(problem) => Some(Self::Problem {
+                message: format!(
+                    "this ob cannot invoke {key}: {}",
+                    text::visible(&problem.message)
+                ),
+                source: binding.source_key().to_owned(),
+                hint: problem.hint,
+            }),
+            _ => None,
+        }
+    }
+
+    fn hint(&self, doc: &str) -> Option<String> {
+        match self {
+            Self::Problem { source, hint, .. } => hint
+                .clone()
+                .or_else(|| Some(crate::sources::check_source_hint(doc, source))),
             _ => None,
         }
     }
@@ -1466,7 +1511,7 @@ impl Unavailable {
                 format!("this ob cannot call {key} ({})", why.reason)
             }
             Self::Uncallable(key, why) => why.sentence(&format!("binding {key}'s data")),
-            Self::Problem(message) => message,
+            Self::Problem { message, .. } => message,
         }
     }
 }
@@ -1778,10 +1823,13 @@ impl SaveContext {
         )? {
             context::stored_message(&stored, call.opts.doc, &self.key.source, false, None)?;
         } else {
-            call.warnings.warn(format!(
+            let doc = copyable(call.opts.doc);
+            let source = text::shell(&self.key.source);
+            let part = text::shell(&format!("sources/{}", self.key.source)).into_owned();
+            call.warnings.warn(Warning::new(format!(
                 "the answer for source {} was not stored because ob could no longer confirm the source entry",
                 text::visible(&self.key.source)
-            ));
+            )).hints(vec![format!("check the entry with ob show {doc} {part}, then store the answer with ob context set {doc} {source} -")]));
         }
         Ok(())
     }
@@ -2177,21 +2225,13 @@ impl Call<'_> {
             .provider
             .descriptor()
             .describe_kind(describe, control.clone())
-            .await
-            .map_err(|_| {
-                Error::new(
-                    3,
-                    "ERR_REFUSED",
-                    "cannot read the kind's execution disclosure; nothing was sent",
-                )
-            })?;
-        let invoke = desc.invoke().ok_or_else(|| {
-            Error::new(
-                3,
-                "ERR_REFUSED",
-                "kind did not disclose invocation; nothing was sent",
-            )
-        })?;
+            .await;
+        let invoke = invocation_disclosure(
+            source.kind(),
+            self.binding.key(),
+            self.provider.origin(),
+            desc,
+        )?;
         if invoke.executes() {
             let sentence: Vec<_> = invoke.description().utf16_units().collect();
             let sentence = String::from_utf16_lossy(&sentence);
@@ -2689,7 +2729,7 @@ impl Call<'_> {
             && let Some(original) = self.copy_of.take()
         {
             self.warnings.warn(format!(
-                "context for this entry is stored for {}; ob uses only this document's context",
+                "context for this entry is stored for {}. Invoke the original document or use ob context set to store context for this copy",
                 text::visible(&context::as_typed(&original))
             ));
         }
@@ -3146,7 +3186,7 @@ impl kinds::CallHints for Advice<'_> {
             "the answer supplied for this call".into()
         };
         Some(format!(
-            "the refused destination came from context member {at} in {from}"
+            "the refused destination came from context member {at} in {from}. Correct that member if the service has moved"
         ))
     }
     fn stored_context_repair(&self, member: &str) -> Option<String> {
@@ -3168,6 +3208,10 @@ impl kinds::CallHints for Advice<'_> {
         Some(format!(
             "{repair}. Or ob context remove {doc} {source} removes it"
         ))
+    }
+    fn show(&self, part: &str) -> Option<String> {
+        let doc = self.call.opts.doc;
+        (doc != "-").then(|| format!("ob show {} {}", text::hint_document(doc), text::shell(part)))
     }
     fn check_source(&self) -> String {
         crate::sources::check_source_hint(self.call.opts.doc, self.call.binding.source_key())
@@ -3343,13 +3387,7 @@ fn terminal(
         }
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
-        "ERR_CANCELLED" if !preflight && !call.deadline.dispatches.any() => {
-            (2, format!("{b} cancelled the call; nothing was sent"))
-        }
-        "ERR_CANCELLED" => (
-            if preflight { 4 } else { 1 },
-            format!("{b} cancelled the call"),
-        ),
+        "ERR_CANCELLED" => provider_cancelled(&b, preflight, call.deadline.dispatches.any()),
         "CONTEXT_REQUIRED" => (3, format!("{b} requires context")),
         _ if preflight => (4, format!("{b} could not answer preflight")),
         "ERR_OPERATION_VALIDATION_FAILED" => {
@@ -3385,6 +3423,14 @@ fn terminal(
         None => message,
     };
     let mut error = Error::new(status, e.code(), message);
+    if e.code() == "ERR_CANCELLED" {
+        let step = if !preflight && !call.deadline.dispatches.any() {
+            "retry when the provider is ready"
+        } else {
+            "check the provider before retrying"
+        };
+        error.hints.push(step.into());
+    }
     if let Some(why) = explanation
         && carrier.is_none()
     {
@@ -3406,6 +3452,71 @@ fn terminal(
         );
     }
     error
+}
+
+fn invocation_disclosure(
+    kind: &str,
+    binding: &str,
+    origin: &str,
+    description: std::result::Result<
+        openbindings_kind_description::KindDescription,
+        openbindings_kind_description::KindError<io::Error>,
+    >,
+) -> Result<openbindings_kind_description::InvokeDescription> {
+    let described = description.map_err(|why| {
+        let reason = match &why {
+            openbindings_kind_description::KindError::Provider(error) => error.to_string(),
+            _ => why.to_string(),
+        };
+        Error::new(
+            3,
+            "ERR_REFUSED",
+            format!(
+                "cannot read the execution disclosure for {} through {}: {}. Nothing was sent",
+                text::visible(kind),
+                text::visible(origin),
+                text::visible(&reason)
+            ),
+        )
+        .hint(format!(
+            "check the provider with ob kind {} or choose another binding",
+            text::shell(kind)
+        ))
+    })?;
+    described.invoke().ok_or_else(|| {
+        Error::new(
+            3,
+            "ERR_REFUSED",
+            format!(
+                "kind {} did not disclose invocation for binding {}. Nothing was sent",
+                text::visible(kind),
+                text::visible(binding)
+            ),
+        )
+        .hint("choose another binding or ask the provider to disclose invocation")
+    })
+}
+
+fn provider_cancelled(binding: &str, preflight: bool, dispatched: bool) -> (u8, String) {
+    if !preflight && !dispatched {
+        return (2, format!("{binding} cancelled the call; nothing was sent"));
+    }
+    (
+        if preflight { 4 } else { 1 },
+        format!("{binding} cancelled the call"),
+    )
+}
+
+fn closed_call(binding: &str, effect: &str) -> Error {
+    Error::new(
+        1,
+        "ERR_TRANSPORT_CLOSED",
+        format!(
+            "the call through {} ended without a terminal frame{effect}",
+            text::visible(binding)
+        ),
+    )
+    .hint("check the service for the result before retrying")
 }
 
 async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
@@ -3530,11 +3641,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 } else {
                     TAKEN_EFFECT
                 };
-                return Err(Error::new(
-                    1,
-                    "ERR_TRANSPORT_CLOSED",
-                    format!("the call ended without a terminal frame{effect}"),
-                ));
+                return Err(closed_call(advice.call.binding.key(), effect));
             }
         }
         out.flush().map_err(Error::undelivered)?;
@@ -3637,11 +3744,13 @@ fn invalid_value(
             {
                 // The SDK reports incomplete evidence for other reasons too.
                 let message = if explanation_size(problems) >= SDK_EXPLANATION_PROBLEM_LIMIT {
-                    "the problem list stopped at the evaluator's limit"
+                    format!(
+                        "the problem list stopped at the evaluator's limit of {SDK_EXPLANATION_PROBLEM_LIMIT} problems"
+                    )
                 } else {
-                    "the evaluator could not list every problem"
+                    "the evaluator could not list every problem".into()
                 };
-                details.push(message.into());
+                details.push(message);
             }
             let why = advice.withheld_output(&schemas, keep_context);
             error.report.diagnostic = why.diagnostic;
@@ -3782,7 +3891,10 @@ mod tests {
             );
             // consumer C7: the list is followed by the command that calls one.
             let hints: Vec<String> = if details.is_empty() {
-                vec![]
+                vec![
+                    "add the operation to the document or choose a document that contains it"
+                        .into(),
+                ]
             } else {
                 vec![format!(
                     "ob invoke {} '<operation>' calls one of them",
@@ -3939,4 +4051,67 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_closed_or_cancelled_provider_identifies_the_binding_and_recovery() {
+    let closed = closed_call("my.binding", TAKEN_EFFECT);
+    assert_eq!(closed.code, "ERR_TRANSPORT_CLOSED");
+    assert!(
+        closed
+            .message
+            .contains("my.binding ended without a terminal frame")
+    );
+    assert!(
+        closed
+            .hints
+            .iter()
+            .any(|hint| hint.contains("check the service for the result before retrying"))
+    );
+    for (preflight, dispatched, status, step) in [
+        (false, false, 2, "nothing was sent"),
+        (false, true, 1, "cancelled the call"),
+        (true, false, 4, "cancelled the call"),
+    ] {
+        let (actual, message) = provider_cancelled("my.binding", preflight, dispatched);
+        assert_eq!(actual, status);
+        assert!(message.contains("my.binding cancelled the call") && message.contains(step));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn missing_disclosures_identify_the_provider_binding_and_alternative() {
+    use openbindings_kind_description::{KindDescription, KindError};
+    let failed = invocation_disclosure(
+        "fixture.kind",
+        "remote",
+        "d_1234",
+        Err(KindError::Provider(io::Error::other("service unavailable"))),
+    )
+    .err()
+    .unwrap();
+    assert!(
+        failed
+            .message
+            .contains("fixture.kind through d_1234: service unavailable")
+    );
+    assert!(failed.hints[0].contains("ob kind fixture.kind or choose another binding"));
+    let description = KindDescription::from_json(
+        JsonValue::parse(r#"{"kind":"fixture.kind","description":"fixture","supports":[]}"#)
+            .unwrap(),
+    )
+    .unwrap();
+    let omitted = invocation_disclosure("fixture.kind", "remote", "d_1234", Ok(description))
+        .err()
+        .unwrap();
+    assert!(
+        omitted
+            .message
+            .contains("fixture.kind did not disclose invocation for binding remote")
+    );
+    assert!(omitted.hints.iter().any(|hint| {
+        hint.contains("choose another binding or ask the provider to disclose invocation")
+    }));
 }

@@ -91,7 +91,6 @@ fn a_result_that_cannot_be_written_is_no_verdict_and_no_success() {
         &["validate", one, "--examples"],
         &["validate", one, "--kinds"],
         &[&["validate", one][..], &value].concat(),
-        &[&["validate", one, "-F", "json"][..], &value].concat(),
         &["compat", one, one],
         &["compat", one, one, "-F", "json"],
         &["show", one],
@@ -129,6 +128,16 @@ fn a_result_that_cannot_be_written_is_no_verdict_and_no_success() {
     ] {
         dir.fails(args, "", "");
     }
+    let args = [&["validate", one, "-F", "json"][..], &value].concat();
+    assert_eq!(
+        dir.run(&args, ""),
+        (
+            2,
+            format!(
+                "hint: add the input schema to operation one before checking input values\nerror: {UNWRITTEN}\n"
+            )
+        )
+    );
     dir.fails(&["fmt", "-"], unformatted, "");
     dir.fails(&["merge", "-", one], unformatted, "");
     for (args, summary) in [
@@ -581,8 +590,8 @@ fn a_message_on_standard_error_is_written_at_once() {
     starts(&["fmt", "http://a.invalid/b"], hinted);
     starts(&["show", "one.obi.json", "onw"], hinted);
     let schema = ["show", "one.obi.json", "schemas/Task"];
-    starts(&schema, &[&["error: "]]);
-    starts(&["validate", "nope.obi.json"], &[&["error: "]]);
+    starts(&schema, hinted);
+    starts(&["validate", "nope.obi.json"], hinted);
     let of = ["validate", "one.obi.json", "--operation", "onw"];
     starts(&[&of[..], &["--input", "1"]].concat(), hinted);
     starts(&["bundle", "http://a.invalid/b"], hinted);

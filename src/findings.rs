@@ -284,9 +284,12 @@ pub(crate) fn unreadable(loaded: &Loaded, operand: &str) -> Problem {
             "cannot read {} as an OpenBindings document",
             text::name(&loaded.name)
         ),
-    )
-    .hint(format!("ob validate {operand} lists the findings"));
-    problem.hints.extend(loaded.limit_hint().map(str::to_owned));
+    );
+    if let Some(limit) = loaded.limit_hint() {
+        problem.hints.push(limit);
+    } else {
+        problem.hints.push(format!("correct the reported JSON or give the path to a valid document. ob validate {operand} lists the findings"));
+    }
     let shown = shown(loaded);
     for (line, _) in lines(&shown, &text::name(&loaded.name)).into_iter().take(3) {
         problem.details.push(line);

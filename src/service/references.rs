@@ -23,11 +23,14 @@ pub(super) fn check(op: &Operation, doc: &str) -> Result<()> {
                 )
                 .unwrap_or_else(|| {
                     format!(
-                        "cannot inspect schema references ({}); nothing was sent",
+                        "cannot inspect schema references of {}: {} ({}); nothing was sent",
+                        text::visible(op.key()),
+                        text::visible(&limitation.message),
                         limitation.code
                     )
                 }),
-            ));
+            )
+            .hint("reduce the schema references the document contains before invoking again"));
         }
     };
     let mut details = vec![];

@@ -42,9 +42,16 @@ pub(crate) fn format(doc: &Document) -> Result<String> {
     layout::format(doc, &Style::of(doc))
 }
 
+pub(crate) const REDUCE_EDIT_HINT: &str =
+    "reduce the size of the document before applying the edit";
+
 /// [beyond_limit] for the byte limit, which ob's own writers measure.
-pub(crate) fn past_limit() -> String {
+pub(crate) fn edit_byte_limit() -> String {
     beyond_limit("byte-limit").expect("the byte limit's code")
+}
+
+pub(crate) fn past_limit() -> Error {
+    Error::refused(edit_byte_limit()).hint(REDUCE_EDIT_HINT)
 }
 
 fn finish(result: Result<Status>) -> io::Result<Status> {

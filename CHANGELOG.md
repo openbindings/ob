@@ -526,6 +526,12 @@ and is not kept.
   request could have been written. Earlier requests still count for the
   effect report and the advice on whether to repeat the call.
 
+- Refusals and partial results identify the affected document, source,
+  binding, credential or value. Where ob can identify a recovery step, it
+  prints it on a hint line. Size and work limits identify the work they stop.
+  OpenAPI refusals name the affected member or resource, and a pull that
+  omits an operation declared in another file names that file.
+
 - A refused terminal answer reports that it was not stored. The repair for an unsendable stored credential names the members to carry forward.
 
 - Invoke reports a context store failure after a complete frame on standard error and keeps one terminal frame on standard output.

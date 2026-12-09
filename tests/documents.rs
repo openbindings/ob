@@ -206,7 +206,17 @@ fn j5_show_reads_drafts_marks_bad_shapes_and_keeps_raw_bytes() {
             && r.out().contains("(at /operations/one/aliases/0)")
             && r.out().contains("(at /sources)")
     );
-    assert_eq!(r.err().lines().count(), 1);
+    assert_eq!(
+        r.err()
+            .lines()
+            .filter(|line| line.starts_with("warning:"))
+            .count(),
+        1
+    );
+    assert!(
+        r.err()
+            .contains("hint: make sources an object keyed by entry name")
+    );
 }
 
 #[test]
@@ -254,10 +264,7 @@ fn show_requires_a_readable_object_but_preserves_foreign_versions_even_with_dupl
             let r = d.run(&["show", "-", "-F", format], input);
             r.code(2);
             assert!(r.stdout.is_empty());
-            assert!(
-                r.err()
-                    .contains("hint: ob validate '<obi>' lists the findings")
-            );
+            assert!(r.err().contains("ob validate '<obi>' lists the findings"));
             assert!(r.err().contains("OBI-"));
         }
     }
@@ -375,7 +382,7 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
         .expect(
             1,
             "packed.obi.json\n",
-            "hint: --dry-run shows each change\n",
+            "formatting would change the listed documents\nhint: --dry-run shows each change\n",
         );
     let canonical = || {
         let r = d.run(&["fmt", "--canonical", "packed.obi.json"], "");
@@ -417,7 +424,7 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
         .expect(
             2,
             "billing.obi.json\n",
-            "error: taks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: --dry-run shows each change\n",
+            "error: taks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: check the path, or run ob init taks.obi.json to start a new document\nformatting would change the listed documents\nhint: --dry-run shows each change\n",
         );
 }
 
@@ -521,7 +528,7 @@ fn fmt_reports_each_document_in_json_with_its_exact_name() {
     );
     // Standard error is unchanged by -F (STYLE S1): the errors, no list.
     assert!(r.err().starts_with(
-        "error: missing.json does not exist (ERR_DOCUMENT_UNREADABLE)\nerror: package.json"
+        "error: missing.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: check the path, or run ob init missing.json to start a new document\nerror: package.json"
     ));
     assert_eq!(d.get(newline), MIN);
     // A run that writes says what it applied; standard input checks alike.
@@ -630,7 +637,7 @@ fn a_change_to_a_fifo_is_refused() {
             .unwrap()
             .success()
     );
-    let refused = "error: cannot read pipe: it is not a regular file (ERR_DOCUMENT_UNREADABLE)\n";
+    let refused = "error: cannot read pipe: it is not a regular file (ERR_DOCUMENT_UNREADABLE)\nhint: give a readable document file or pipe its contents to standard input\n";
     for (args, text) in [
         (
             &["fmt", "pipe"][..],
@@ -749,7 +756,7 @@ fn canonical_refusal_locates_the_value_and_hints_for_a_number() {
     .expect(
         3,
         "",
-        "error: RFC 8785 cannot carry this document exactly: a string contains a Unicode noncharacter\n  <stdin>:1:52 (at /x-s/k)\n",
+        "error: RFC 8785 cannot carry this document exactly: a string contains a Unicode noncharacter\n  <stdin>:1:52 (at /x-s/k)\nhint: replace the invalid character or escape with a Unicode character allowed by RFC 8785\n",
     );
 }
 
@@ -1050,7 +1057,7 @@ fn missing_files_and_directories_are_named_alike() {
         d.run(args, "").expect(
             2,
             "",
-            "error: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+            "error: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: check the path, or run ob init nope.json to start a new document\n",
         );
     }
     // What --force cannot replace is not offered it (e2e10-evaluator).
@@ -1069,20 +1076,28 @@ fn missing_files_and_directories_are_named_alike() {
         ]
     };
     for (name, cause) in named {
+        let step = if name == "pipe" {
+            "choose a regular file in a directory you can write"
+        } else {
+            "give a file path inside the directory"
+        };
         for args in [&["init", name][..], &["init", "--force", name]] {
-            d.run(args, "")
-                .expect(2, "", &format!("error: cannot write {name}: {cause}\n"));
+            d.run(args, "").expect(
+                2,
+                "",
+                &format!("error: cannot write {name}: {cause}\nhint: {step}\n"),
+            );
         }
     }
     d.run(&["init", "nodir/a.json"], "").expect(
         2,
         "",
-        "error: cannot write nodir/a.json: the directory nodir does not exist\n",
+        "error: cannot write nodir/a.json: the directory nodir does not exist\nhint: create it first\n",
     );
     d.run(&["init", "tasks.obi.json/a.json"], "").expect(
         2,
         "",
-        "error: cannot write tasks.obi.json/a.json: tasks.obi.json is not a directory\n",
+        "error: cannot write tasks.obi.json/a.json: tasks.obi.json is not a directory\nhint: choose a path inside an existing directory\n",
     );
     d.run(&["bundle", "-", "-F", "json"], MIN).expect(
         2,
@@ -1224,8 +1239,13 @@ fn safe_deep_formatting_preserves_values_or_explains_expansion_beyond_admission(
     // document, in the words ob help documents gives the limit (STYLE S2,
     // S4; e2e6-ci F6).
     let limit = "the result would exceed the admission limit of 32 MiB (33,554,432 bytes); nothing was written";
+    let hint = "reduce the size of the document before applying the edit";
     let r = d.run(&["fmt", "-"], &deep);
-    r.expect(3, "", &format!("error: cannot format <stdin>: {limit}\n"));
+    r.expect(
+        3,
+        "",
+        &format!("error: cannot format <stdin>: {limit}\nhint: {hint}\n"),
+    );
     d.put("deep.obi.json", &deep);
     d.put("deep2.obi.json", &deep);
     let r = d.run(&["fmt", "--check", "deep.obi.json", "deep2.obi.json"], "");
@@ -1233,11 +1253,21 @@ fn safe_deep_formatting_preserves_values_or_explains_expansion_beyond_admission(
         3,
         "",
         &format!(
-            "error: cannot format deep.obi.json: {limit}\nerror: cannot format deep2.obi.json: {limit}\n"
+            "error: cannot format deep.obi.json: {limit}\nhint: {hint}\nerror: cannot format deep2.obi.json: {limit}\nhint: {hint}\n"
         ),
     );
+    d.run(&["fmt", "--check", "-q", "deep.obi.json"], "")
+        .expect(
+            3,
+            "",
+            &format!("error: cannot format deep.obi.json: {limit}\n"),
+        );
     let r = d.run(&["fmt", "deep.obi.json", "-F", "json"], "");
     r.code(3);
+    assert_eq!(
+        r.err(),
+        format!("error: cannot format deep.obi.json: {limit}\nhint: {hint}\n")
+    );
     let report: serde_json::Value = serde_json::from_str(r.out()).unwrap();
     assert_eq!(
         report["documents"][0]["error"],
@@ -1698,7 +1728,9 @@ fn a_url_that_is_not_one_is_named_as_such() {
         run.code(2);
         assert_eq!(
             run.err(),
-            format!("error: cannot fetch {shown}: {cause} (ERR_DOCUMENT_UNREADABLE)\n")
+            format!(
+                "error: cannot fetch {shown}: {cause} (ERR_DOCUMENT_UNREADABLE)\nhint: give the document's final URL or a local document file\n"
+            )
         );
     }
 }
@@ -1730,7 +1762,10 @@ fn a_write_failure_is_in_plain_words() {
     };
     let run = limited(&["fmt", "doc.json"]);
     run.code(2);
-    assert_eq!(run.err(), "error: cannot write doc.json: file too large\n");
+    assert_eq!(
+        run.err(),
+        "error: cannot write doc.json: file too large\nhint: reduce the document size or choose a destination that accepts larger files\n"
+    );
     assert_eq!(d.get("doc.json"), document);
     let run = limited(&["context", "set", "doc.json", "s", "@context.json"]);
     run.code(2);
@@ -1939,10 +1974,11 @@ fn fmt_check_quiet_prints_nothing_and_answers_through_the_exit_status() {
     d.put("package.json", r#"{"name":"not an OBI"}"#);
     d.put("list.json", "[]");
     let files = ["package.json", "list.json", "packed.obi.json"];
-    let errors = "error: package.json declares no OpenBindings version (OBI-03), so ob does not format it (ERR_DOCUMENT_NON_CONFORMANT)\n\
-         error: cannot read list.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  \
-         list.json:1:1: OBI-02: the document must be an object (at /)\n  \
-         list.json:1:1: OBI-03: the document has no field \"openbindings\", which declares its version (at /)\n";
+    let errors = "error: package.json declares no OpenBindings version (OBI-03), so ob does not format it (ERR_DOCUMENT_NON_CONFORMANT)
+error: cannot read list.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)
+  list.json:1:1: OBI-02: the document must be an object (at /)
+  list.json:1:1: OBI-03: the document has no field \"openbindings\", which declares its version (at /)
+";
     d.run(&[&["fmt", "--check", "-q"], &files[..]].concat(), "")
         .expect(2, "", errors);
     let loud = d.run(&[&["fmt", "--check"], &files[..]].concat(), "");
@@ -1954,7 +1990,10 @@ fn fmt_check_quiet_prints_nothing_and_answers_through_the_exit_status() {
         .filter(|line| !line.starts_with("hint: "))
         .map(|line| format!("{line}\n"))
         .collect();
-    assert_eq!(without_hints, errors);
+    assert_eq!(
+        without_hints,
+        format!("{errors}formatting would change the listed documents\n")
+    );
     assert_eq!(loud.err().matches("\nhint: ").count(), 3, "{}", loud.err());
 
     for more in [&[][..], &["--dry-run"], &["-F", "json"], &["--canonical"]] {
@@ -2145,7 +2184,7 @@ fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
         assert_eq!(
             r.err(),
             format!(
-                "error: cannot read big.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  big.obi.json:1:{}: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values\nhint: ob validate big.obi.json lists the findings\nhint: ob help documents gives the limits\n",
+                "error: cannot read big.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  big.obi.json:1:{}: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values\nhint: ob help documents gives the limits\n",
                 values.len() + 32
             ),
             "{args:?}"
@@ -2206,7 +2245,7 @@ fn fmt_names_what_it_changed_field_order_whitespace_or_both() {
             Some(_) => d.run(&["fmt", "--check", file], "").expect(
                 1,
                 &format!("{file}\n"),
-                "hint: --dry-run shows each change\n",
+                "formatting would change the listed documents\nhint: --dry-run shows each change\n",
             ),
             None => d.run(&["fmt", "--check", file], "").expect(0, "", ""),
         }

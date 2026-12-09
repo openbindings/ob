@@ -72,6 +72,11 @@ fn invocation_problem(refusal: &openbindings_openapi::Refusal) -> BindingProblem
         at: "/path",
         message: format!("{code}: {}", refusal.message().unwrap_or(code)),
         code: qualified(code),
+        hint: (refusal.remedy().kind() == "context").then(|| {
+            let target = crate::text::visible(refusal.remedy().target());
+            let member = if target == "/server/baseUrl" { "server.baseUrl" } else { &target };
+            format!("supply context member {member} with --context @FILE or store it with ob context set")
+        }),
     }
 }
 
@@ -203,6 +208,7 @@ impl Checks {
                 at,
                 message,
                 code: qualified(code),
+                hint: None,
             })
         };
         let warning = |at| {

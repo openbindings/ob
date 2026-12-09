@@ -23,13 +23,29 @@ pub(crate) struct Loaded {
 }
 
 impl Loaded {
-    pub(crate) fn limit_hint(&self) -> Option<&'static str> {
+    pub(crate) fn limit_hint(&self) -> Option<String> {
         self.validation
             .report()
             .findings
             .iter()
-            .any(|f| crate::findings::admission_limit(f.code).is_some())
-            .then_some(openbindings_cli::text::DOCUMENT_LIMIT_HINT)
+            .find_map(|f| crate::findings::admission_limit(f.code))
+            .map(|bound| {
+                if self
+                    .validation
+                    .report()
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == "depth-limit")
+                {
+                    format!(
+                        "reduce the nesting to stay within {}. {}",
+                        bound.limit,
+                        openbindings_cli::text::DOCUMENT_LIMIT_HINT
+                    )
+                } else {
+                    openbindings_cli::text::DOCUMENT_LIMIT_HINT.to_owned()
+                }
+            })
     }
 }
 
@@ -378,7 +394,13 @@ pub(crate) fn unreadable(argument: &str, error: &io::Error) -> Problem {
         argument
     };
     let message = format!("cannot read {}: {}", text::name(source), reason(error));
-    unread(Unread::NotReadable, None, message)
+    unread(Unread::NotReadable, None, message).hint(
+        match error.kind() {
+            io::ErrorKind::IsADirectory => "give the path of a document inside the directory",
+            _ => "give a readable document file or pipe its contents to standard input",
+        }
+        .into(),
+    )
 }
 
 /// A document argument that names no file, which reads one way in every
@@ -406,6 +428,10 @@ pub(crate) fn missing(path: &str) -> Problem {
         None,
         format!("{} does not exist", text::name(path)),
     )
+    .hint(format!(
+        "check the path, or run ob init {} to start a new document",
+        text::hint_document(path)
+    ))
 }
 
 /// The scheme of an argument written as a URL whose scheme is neither http

@@ -13,10 +13,19 @@ use std::collections::HashMap;
 struct NoVerdict {
     reason: &'static str,
     message: String,
+    hint: Option<&'static str>,
 }
 impl NoVerdict {
     fn new(reason: &'static str, message: String) -> Self {
-        Self { reason, message }
+        Self {
+            reason,
+            message,
+            hint: None,
+        }
+    }
+    fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
     }
 }
 type Schema = Result<Option<crate::kind_data::KindSchema>, NoVerdict>;
@@ -44,8 +53,14 @@ impl Schemas {
         warnings: &mut Vec<Warning>,
     ) -> Self {
         let shown = text::visible(kind);
-        let unsupported =
-            || NoVerdict::new("kind-unsupported", format!("no provider describes {shown}"));
+        let unsupported = || {
+            NoVerdict::new(
+                "kind-unsupported",
+                format!(
+                    "no provider describes {shown}"
+                ),
+            ).hint("run ob kind to list available kinds or register a delegate for it with ob delegate add")
+        };
         let Some(provider) = registry.get(kind) else {
             let ids: Vec<_> = registry
                 .unasked()
@@ -62,7 +77,8 @@ impl Schemas {
                         if n == 1 { "delegate" } else { "delegates" },
                         text::series(&ids, "and")
                     ),
-                ),
+                )
+                .hint("restore the delegate and retry ob validate --kinds"),
             };
             return Self::unavailable(None, why);
         };
@@ -79,8 +95,8 @@ impl Schemas {
             Ok(desc) => desc,
             Err(error) => {
                 use crate::install::bridge;
-                let (warning, _) = bridge::undescribed(origin, kind, &error);
-                warnings.push(Warning::new(warning));
+                let (warning, hint) = bridge::undescribed(origin, kind, &error);
+                warnings.push(Warning::new(warning).hints(vec![hint]));
                 let why = NoVerdict::new(
                     "delegate-unavailable",
                     format!(
@@ -106,7 +122,7 @@ impl Schemas {
                         format!(
                             "the {part}-data schema {giver} gives for {shown} is not one ob can use: {why}"
                         ),
-                    )
+                    ).hint("ask its owner to correct that schema in describeKind")
                 })
         };
         Self {
@@ -264,6 +280,7 @@ impl Checks {
                                     SourceFinding::Check {
                                         code: &problem.code,
                                         message: &message,
+                                        remedy: None,
                                     },
                                     held.as_ref().map(openbindings::JsonValue::view),
                                     &SourceCommands::new(argument, source),
@@ -289,7 +306,11 @@ impl Checks {
                                 loaded.shown(),
                                 uncallable.sentence(&format!("binding {key}'s data"))
                             );
-                            checks.warnings.push(Warning::new(text::visible(&warning)));
+                            checks
+                                .warnings
+                                .push(Warning::new(text::visible(&warning)).hints(vec![
+                                "use a supported binding mapping or choose another invoker".into(),
+                            ]));
                             warnings.push((at(uncallable.at), uncallable.sentence("the data")));
                         } else if listing.is_some()
                             && let (BindingCheck::NotChecked(unchecked), Some((source, held))) =
@@ -323,6 +344,7 @@ impl Checks {
                                         SourceFinding::Check {
                                             code,
                                             message: &unchecked.why,
+                                            remedy: None,
                                         },
                                         held.as_ref().map(openbindings::JsonValue::view),
                                         &SourceCommands::new(argument, source),
@@ -356,23 +378,39 @@ impl Checks {
                             // the kind: a warning, as the kind's input
                             // mapping may change.
                             let warning = format!(
-                                "{}: {}; ob kind {} shows the input mapping",
+                                "{}: {}",
                                 loaded.shown(),
                                 mismatch.sentence(&format!("binding {key}'s target")),
-                                text::shell(&kind)
                             );
-                            checks.warnings.push(Warning::new(text::visible(&warning)));
+                            checks.warnings.push(Warning::new(text::visible(&warning)).hints(vec![
+                                format!("correct the binding input mapping or the operation input schema. ob kind {} shows the input mapping", text::shell(&kind)),
+                            ]));
                             warnings.push((data, mismatch.sentence("the target")));
                         }
                     }
                     ValueOutcome::Fails { problems, .. } => {
                         issues.extend(failures(data, &problems))
                     }
-                    _ => {
+                    outcome => {
+                        let (cause, location) = match &outcome {
+                            ValueOutcome::NoVerdict { detail, .. } => {
+                                (detail.message.as_ref(), detail.location.as_ref())
+                            }
+                            ValueOutcome::Undefined { detail, .. } => {
+                                (detail.message.as_str(), detail.location.as_ref())
+                            }
+                            _ => ("the evaluator gave no verdict", None),
+                        };
+                        let at = location
+                            .map(|l| format!(" at {}", text::at(&l.pointer)))
+                            .unwrap_or_default();
                         reason = Some(NoVerdict::new(
                             "schema-undetermined",
-                            format!("the descriptor schema for {kind} could not decide"),
-                        ));
+                            format!(
+                                "the descriptor schema for {kind} could not decide{at}: {}",
+                                text::visible(cause)
+                            ),
+                        ).hint("ask the provider to correct the schema or supply the referenced resource"));
                     }
                 },
             }
@@ -402,8 +440,18 @@ impl Checks {
                 }
             }
             // Members in section 5's order: outcome, then what explains it.
-            if let Some(NoVerdict { reason, message }) = reason {
+            if let Some(NoVerdict {
+                reason,
+                message,
+                hint,
+            }) = reason
+            {
                 checks.unchecked += 1;
+                if let Some(hint) = hint
+                    && !checks.hints.iter().any(|held| held == hint)
+                {
+                    checks.hints.push(hint.into());
+                }
                 // The finding shape (R7), so every --kinds line locates its
                 // entry: no verdict in prose, its reason in parentheses.
                 let at = loaded.place(&entry.location());
@@ -796,7 +844,8 @@ mod tests {
         assert_eq!(
             crate::output::lines(&checks.warnings),
             [
-                "warning: t.obi.json: binding op.s's data satisfies its kind's schema, but this ob cannot call it (test.adaptation-unimplemented)"
+                "warning: t.obi.json: binding op.s's data satisfies its kind's schema, but this ob cannot call it (test.adaptation-unimplemented)",
+                "hint: use a supported binding mapping or choose another invoker"
             ]
         );
         let rows: Vec<serde_json::Value> = (checks.rows.iter())

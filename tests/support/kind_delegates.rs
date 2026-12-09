@@ -169,8 +169,7 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
     );
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(v["kinds"].as_array().unwrap().len(), 2);
-    let down = "its openbindings.kind-descriptor.listKinds answer is not what the operation \
-         returns: test unavailable";
+    let down = "its openbindings.kind-descriptor.listKinds answer is not what the operation returns: test unavailable";
     assert_eq!(
         v["unasked"],
         json!([
@@ -181,7 +180,9 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
     // d_other was skipped, with its cause, when the registry was assembled.
     assert_eq!(
         String::from_utf8(err.clone()).unwrap(),
-        format!("warning: delegate d_down could not be asked: {down}\n")
+        format!(
+            "warning: delegate d_down could not be asked: {down}\nhint: ask the owner of d_down to correct the operation's answer\n"
+        )
     );
     out.clear();
     err.clear();

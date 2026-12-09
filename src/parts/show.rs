@@ -97,6 +97,37 @@ pub(super) fn run(parts: &Parts<'_>, part: &str, json: bool, warnings: &Warnings
 /// The refusal of a part named in a map no document has, with the map meant
 /// when one is close, such as `schemas/Task` for `schema/Task`.
 fn unknown_map(parts: &Parts<'_>, part: &str, map: &str) -> String {
+    if part.starts_with('/') && part.parse::<openbindings::Pointer>().is_ok() {
+        let operand = hint_document(parts.argument);
+        let document = text::visible(&parts.loaded.name);
+        let mut cursor = parts.root();
+        for token in part[1..].split('/') {
+            if cursor.members().is_none() && cursor.elements().is_none() {
+                return format!(
+                    "{} tries to select a member of a scalar in {document}\nhint: ob show {operand} -F json shows the document's values",
+                    quoted(part)
+                );
+            }
+            let Some(next) = cursor.at(&format!("/{token}")) else {
+                return format!(
+                    "{} does not exist in {document}\nhint: ob show {operand} lists its parts; give the map and an existing key",
+                    quoted(part)
+                );
+            };
+            cursor = next;
+        }
+        if let Some(meant) = parts.meant(part) {
+            return format!(
+                "{} is a JSON Pointer in {document}\nhint: did you mean {}?",
+                quoted(part),
+                text::visible(&meant)
+            );
+        }
+        return format!(
+            "{} selects a value outside the named parts of {document}\nhint: ob show {operand} -F json shows the document's values",
+            quoted(part)
+        );
+    }
     let mut message = format!(
         "no part named {} in {}; a part is <map>/<key>, the map one of operations, bindings, sources, dependencies and schemas",
         quoted(part),

@@ -6,11 +6,7 @@ use openbindings_context::Context;
 
 /// The kind data `arg` gives as `option`.
 pub(super) fn read_value(arg: &str, option: &str) -> Result<JsonValue> {
-    values::one(arg, option, values::Takes::Object).map_err(|unread| {
-        let mut error = Error::usage(unread.message);
-        error.hints.extend(unread.hint);
-        error
-    })
+    Ok(values::one(arg, option, values::Takes::Object)?)
 }
 /// The --context of this run, read as every command reads one.
 pub(super) fn supplied(m: &ArgMatches) -> Result<Option<Context>> {
@@ -32,18 +28,18 @@ pub(super) fn same(a: Option<JsonRef<'_>>, b: Option<JsonRef<'_>>) -> bool {
         _ => false,
     }
 }
-fn kind(source: JsonRef<'_>) -> Result<&str> {
-    source
-        .get("kind")
-        .and_then(JsonRef::as_str)
-        .ok_or_else(|| Error::refuse("source has no exact kind"))
+fn kind<'a>(source: JsonRef<'a>, id: &str) -> Result<&'a str> {
+    source.get("kind").and_then(JsonRef::as_str).ok_or_else(|| {
+        Error::refuse(format!("source {} has no exact kind", text::visible(id)))
+            .hint("set its kind to the original kind name")
+    })
 }
 
 fn key(path: &str, id: &str, source: JsonRef<'_>) -> Result<crate::service::store::Key> {
     Ok(crate::service::store::Key::new(
         path,
         id,
-        kind(source)?,
+        kind(source, id)?,
         source.get("data"),
     )?)
 }
@@ -55,7 +51,7 @@ pub(super) fn load(path: &str, id: &str, source: JsonRef<'_>) -> Result<Option<C
     Ok(crate::service::store::Store::configured()?.get(
         path,
         id,
-        kind(source)?,
+        kind(source, id)?,
         source.get("data"),
     )?)
 }
@@ -67,7 +63,7 @@ pub(super) fn record(
     Ok(crate::service::store::Store::configured()?.get_record(
         path,
         id,
-        kind(source)?,
+        kind(source, id)?,
         source.get("data"),
     )?)
 }

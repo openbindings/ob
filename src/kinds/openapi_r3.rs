@@ -9,7 +9,7 @@ pub(super) use response::ResponseFacts;
 pub use response::{repeat_hint, safe_method};
 mod validation;
 
-use super::{Exchange, KindFailure, Provider, ProviderError, Registry, Takes};
+use super::{Exchange, KindFailure, Provider, ProviderError, Registry, SourceNote, Takes};
 use openbindings::{JsonRef, JsonValue};
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, InvocationError, ProviderIo,
@@ -169,11 +169,11 @@ fn public_scheme(name: &str, mask: &MessageMask) -> String {
     mask.words(public.as_deref().unwrap_or(name))
 }
 
-fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<String> {
+fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<SourceNote> {
     let mut warnings: Vec<_> = invalid_credential_origins(context)
         .map(|key| {
             let key = crate::text::quoted(&key);
-            format!("credentials-origin-invalid: credentials key {key} is not a canonical origin (OA31-129)")
+            SourceNote::new(format!("credentials-origin-invalid: credentials key {key} is not a canonical origin (OA31-129)"))
         })
         .collect();
     let credentials = context.get("credentials");
@@ -206,9 +206,14 @@ fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<Str
     for name in stored {
         if !declared.contains(name) {
             let name = crate::text::quoted(&public_scheme(name, &mask));
-            warnings.push(format!(
-                "no operation of this source declares credential scheme {name}"
-            ));
+            warnings.push(
+                SourceNote::new(format!(
+                    "no operation of this source declares credential scheme {name}"
+                ))
+                .hints(vec![
+                    "remove that credential member or refresh the source description".into(),
+                ]),
+            );
         }
     }
     warnings
@@ -454,7 +459,15 @@ fn qualified(code: &str) -> String {
 
 impl ProviderError for Error {
     fn into_io(self) -> io::Error {
-        io::Error::other(KindFailure::new(qualified(self.code()), self.to_string()))
+        let remedy = self.remedy().and_then(|remedy| {
+            JsonValue::from_serializable(
+                &serde_json::json!({"kind":remedy.kind(), "target":remedy.target()}),
+            )
+            .ok()
+        });
+        io::Error::other(
+            KindFailure::new(qualified(self.code()), self.to_string()).with_remedy(remedy),
+        )
     }
 }
 

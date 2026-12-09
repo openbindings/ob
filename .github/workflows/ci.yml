@@ -48,6 +48,10 @@ jobs:
       - name: Replay CLI journeys on loopback
         run: cargo test --locked --test journeys -- --ignored --skip known_failure_ --test-threads=4 --nocapture
       - run: cargo build --locked --release
+      # The catalog includes Darwin Keychain diagnostics, POSIX PTYs and file modes.
+      - name: Replay the refusal catalog against the release binary
+        if: runner.os == 'macOS'
+        run: python3 -B tests/refusals/check.py target/release/ob
       - name: Exercise the release binary and verify publication remains disabled
         shell: bash
         run: |

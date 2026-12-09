@@ -1,6 +1,6 @@
 //! Presentation of exact SDK tokens. The flat width of each subtree is
 //! computed once, bottom up. Neither pass recurses on user-controlled depth.
-use super::{Error, Result, Style};
+use super::{Result, Style};
 use crate::text::offset;
 use openbindings::{Document, JsonKind, JsonLimits, JsonRef};
 use std::ops::Range;
@@ -267,7 +267,7 @@ impl<'a> Writer<'a> {
     /// any change it cannot admit is.
     fn reserve(&self, n: usize) -> Result<()> {
         if self.output.len().saturating_add(n) > self.max_bytes {
-            return Err(Error::refused(super::past_limit()));
+            return Err(super::past_limit());
         }
         Ok(())
     }

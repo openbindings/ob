@@ -8,7 +8,11 @@ use openbindings::{JsonLimits, JsonRef, JsonValue};
 use std::collections::BTreeMap;
 
 pub(super) fn value(text: &str) -> Result<JsonValue> {
-    JsonValue::parse(text).map_err(|e| refused(format!("cannot construct the merged entry: {e}")))
+    JsonValue::parse(text).map_err(|e| {
+        refused(format!(
+            "cannot construct the merged entry: {e}\nhint: merge that entry in your editor"
+        ))
+    })
 }
 
 const OP_ORDER: [&str; 7] = [
@@ -52,7 +56,7 @@ fn reindent(value: &str, indent: &str, newline: &str) -> Result<String> {
             .saturating_add(newline.len() + line.len() + indent.len())
             > JsonLimits::default().max_bytes
         {
-            return Err(refused(crate::documents::past_limit()));
+            return Err(crate::documents::past_limit().into());
         }
         out.push_str(newline);
         if !line.trim().is_empty() {
@@ -73,14 +77,14 @@ fn splice(source: &str, mut edits: Vec<Splice>) -> Result<String> {
         n.saturating_sub(s.end - s.at).saturating_add(s.value.len())
     });
     if size > JsonLimits::default().max_bytes {
-        return Err(refused(crate::documents::past_limit()));
+        return Err(crate::documents::past_limit().into());
     }
     let mut result = String::with_capacity(size);
     let mut cursor = 0;
     for s in edits {
         let gap = source
             .get(cursor..s.at)
-            .ok_or_else(|| refused("overlapping changes in the merge"))?;
+            .ok_or_else(|| refused(format!("overlapping changes in the merge at bytes {} to {cursor}\nhint: apply the entries separately", s.at)))?;
         result.push_str(gap);
         result.push_str(&s.value);
         cursor = s.end;
@@ -206,7 +210,7 @@ fn render_members(fields: Vec<Member>, indent: &str, newline: &str, sep: &str) -
             .saturating_add(key.len() + value.len() + sep.len() + 2)
             > JsonLimits::default().max_bytes
         {
-            return Err(refused(crate::documents::past_limit()));
+            return Err(crate::documents::past_limit().into());
         }
         if !pairs.is_empty() {
             pairs.push_str(sep);
@@ -328,4 +332,33 @@ pub(super) fn document(original: &Document, source: &Document, edits: &Edits) ->
         }
     }
     Ok(crate::documents::write(doc, &changes)?)
+}
+
+#[cfg(test)]
+#[test]
+fn overlapping_splices_name_both_ends_and_the_separate_edit() {
+    let change = |at, end| Splice {
+        at,
+        end,
+        value: String::new(),
+    };
+    let Err(Error::Diagnostic(_, message)) = splice("1234", vec![change(0, 3), change(1, 2)])
+    else {
+        panic!("accepted overlapping edits")
+    };
+    assert!(message.contains("bytes 1 to 3"), "{message}");
+    assert!(
+        message.contains("\nhint: apply the entries separately"),
+        "{message}"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn unreadable_merged_value_names_the_editor_step() {
+    let Err(Error::Diagnostic(_, message)) = value("{") else {
+        panic!("accepted an incomplete merge entry")
+    };
+    assert!(message.contains("cannot construct the merged entry:"));
+    assert!(message.contains("\nhint: merge that entry in your editor"));
 }

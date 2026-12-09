@@ -659,9 +659,7 @@ fn a_malformed_frame_is_named_by_where_it_fails_the_frame_schema() {
         });
     assert_eq!(
         failure,
-        "its openbindings.binding-invoker.invokeBinding answer fails the operation's output \
-         schema\n  at /: required: \"value\" is missing; in oneOf/0 at /, the closest of 4 \
-         failing alternatives"
+        "its openbindings.binding-invoker.invokeBinding answer fails the operation's output schema\n  at /: required: \"value\" is missing; in oneOf/0 at /, the closest of 4 failing alternatives"
     );
 }
 
@@ -1240,7 +1238,14 @@ fn every_could_not_be_asked_warning_says_why() {
                 )
             })
             .collect();
-        assert_eq!(causes, warnings);
+        assert_eq!(
+            causes,
+            warnings
+                .lines()
+                .filter(|line| !line.starts_with("hint: "))
+                .map(|line| format!("{line}\n"))
+                .collect::<String>()
+        );
         let coded = |c: &serde_json::Value| {
             let message = c["message"].as_str().unwrap_or_default();
             c.get("code").is_some() == message.contains(" call failed") && !message.ends_with(')')
@@ -1250,6 +1255,10 @@ fn every_could_not_be_asked_warning_says_why() {
             "{report}"
         );
         warnings
+            .lines()
+            .filter(|line| !line.starts_with("hint: "))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
     };
     let listing = "openbindings.kind-descriptor.listKinds";
     assert_eq!(
@@ -1277,9 +1286,9 @@ fn every_could_not_be_asked_warning_says_why() {
             "warning: delegate d_0001 could not be asked: no binding of its {listing} uses a kind this ob invokes built in\n\
              warning: delegate d_0002 could not be asked: it did not answer within 5 seconds\n\
              warning: delegate d_0003 could not be asked: its {listing} call failed (ERR_EXECUTION_FAILED)\n\
-             warning: delegate d_0005 could not be asked: its {listing} call failed: Could not connect to 127.0.0.1:9, so the request was not sent. (fixture.openapi.unreachable)\n\
-             warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare. (fixture.openapi.status)\n\
-             warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived. (fixture.openapi.http)\n\
+             warning: delegate d_0005 could not be asked: its {listing} call failed: Could not connect to 127.0.0.1:9, so the request was not sent (fixture.openapi.unreachable)\n\
+             warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare (fixture.openapi.status)\n\
+             warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived (fixture.openapi.http)\n\
              warning: delegate d_0008 could not be asked: its {listing} call failed: the test transport carries no call without a value (ERR_REFUSED)\n\
              warning: delegate d_0009 could not be asked: its {listing} call failed: nothing was sent to http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n\
              warning: delegate d_0010 could not be asked: its {listing} call failed: http://127.0.0.1:9 answered with status 500 (test.status)\n"
@@ -1587,7 +1596,7 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
                         "could not describe test.remote@1 through delegate d_0001: {}",
                         fails(DESCRIBE_KIND)
                     ),
-                    "ob delegate list shows registration d_0001".to_owned()
+                    "ask the owner of d_0001 to correct the operation's answer".to_owned()
                 )
             );
             assert_eq!(bridge::undescribed_details(&error).len(), 3);

@@ -35,7 +35,7 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
                 }
                 if let Some(report) = &mut report {
                     let changed = done.changes.any();
-                    let entry = Json::Object(vec![
+                    let fields = vec![
                         ("document", Json::string(path.as_str())),
                         (
                             "change",
@@ -46,8 +46,8 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
                             Json::Array(done.changes.tokens().map(Json::string).collect()),
                         ),
                         ("applied", Json::Bool(done.applied)),
-                    ]);
-                    let entered = report.entry(entry, warnings);
+                    ];
+                    let entered = report.entry(Json::Object(fields), warnings);
                     entered.map_err(|e| output::after(e, output::written(&written)))?;
                 }
                 done.status
@@ -70,9 +70,11 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         let finished = report.finish(warnings);
         finished.map_err(|e| output::after(e, output::written(&written)))?;
     }
-    if listed {
+    if listed && !quiet {
         // --check lists names; the change itself is one option away.
-        crate::output::diagnostic(&mut output::stderr(), "hint", "--dry-run shows each change")?;
+        let mut stderr = output::stderr();
+        output::summary(&mut stderr, "formatting would change the listed documents")?;
+        output::diagnostic(&mut stderr, "hint", "--dry-run shows each change")?;
     }
     Ok(result)
 }
@@ -99,18 +101,26 @@ impl Failed {
                 // (STYLE S2), each without its indent (section 5).
                 let mut lines = message.lines();
                 let line = lines.next().unwrap_or_default();
-                let details = lines
-                    .take_while(|line| !line.starts_with("hint: "))
-                    .map(|detail| Json::string(detail.strip_prefix("  ").unwrap_or(detail)))
-                    .collect();
+                let mut text = line.to_owned();
+                let mut details = Vec::new();
+                let mut hints = Vec::new();
+                for line in lines {
+                    if let Some(hint) = line.strip_prefix("hint: ") {
+                        hints.push(hint.to_owned());
+                    } else {
+                        text.push('\n');
+                        text.push_str(line);
+                        details.push(Json::string(line.strip_prefix("  ").unwrap_or(line)));
+                    }
+                }
                 Self {
                     status,
                     error: Json::Line(vec![
                         ("message", Json::string(line)),
                         ("details", Json::Array(details)),
                     ]),
-                    text: message,
-                    hints: Vec::new(),
+                    text,
+                    hints,
                 }
             }
             Error::Output(_) => unreachable!("an output error ends the run"),
