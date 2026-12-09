@@ -484,6 +484,13 @@ fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<Strin
         .operations()
         .map(|op| ((op.path().to_owned(), op.method()), op))
         .collect::<HashMap<_, _>>();
+    let root_servers = |doc: &OpenApi| doc.root().get("servers").and_then(|servers| JsonValue::parse(servers.raw()).ok());
+    let (old_root, new_root) = (root_servers(&before), root_servers(&after));
+    let roots = (old_root.as_ref().map(JsonValue::view), new_root.as_ref().map(JsonValue::view));
+    if let Some(note) = root_server_change(roots.0, roots.1, bases, verb) {
+        return Some(note);
+    }
+    let mut changes = OperationServers::default();
     for op in after.operations() {
         let Some(prior) = operations.get(&(op.path().to_owned(), op.method())) else {
             continue;
@@ -497,9 +504,10 @@ fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<Strin
         let prior = prior.iter().map(choice).collect::<Vec<_>>();
         let now = now.iter().map(choice).collect::<Vec<_>>();
         if let Some(note) = server_choices_changed(&prior, &now, bases, verb) {
-            return Some(note);
+            changes.record(note, op.method().as_str(), op.path());
         }
     }
+    if let Some(note) = changes.note(verb) { return Some(note); }
     let before = before.root().get("servers");
     let after = after.root().get("servers");
     let same = match (before, after) {
@@ -531,6 +539,10 @@ fn direct_server_change(
     let old_root = before.get("servers");
     let new_root = after.get("servers");
     let same_root = same_member(old_root, new_root);
+    if let Some(note) = root_server_change(old_root, new_root, bases, verb) {
+        return Some(Some(note));
+    }
+    let mut changes = OperationServers::default();
     // Compare only operations present in both descriptions.
     for path in new_paths.members()? {
         let Some(name) = path.name.as_str().filter(|name| name.starts_with('/')) else {
@@ -569,11 +581,39 @@ fn direct_server_change(
                 continue;
             };
             if let Some(note) = server_choices_changed(&prior, &now, bases, verb) {
-                return Some(Some(note));
+                changes.record(note, method, name);
             }
         }
     }
-    Some((!same_root).then(|| format!("server declarations {verb}")))
+    Some(changes.note(verb).or_else(|| (!same_root).then(|| format!("server declarations {verb}"))))
+}
+
+fn root_server_change(old: Option<JsonRef<'_>>, new: Option<JsonRef<'_>>, bases: (Option<&str>, Option<&str>), verb: &str) -> Option<String> {
+    if bases.0 == bases.1 && same_member(old, new) {
+        return None;
+    }
+    server_choices_changed(&server_choices(old)?, &server_choices(new)?, bases, verb)
+}
+
+#[derive(Default)]
+struct OperationServers {
+    count: usize,
+    first: String,
+}
+impl OperationServers {
+    fn record(&mut self, note: String, method: &str, path: &str) {
+        if self.count == 0 {
+            self.first = format!("{note} for 1 operation ({} {})", method.to_ascii_uppercase(), text::visible(path));
+        }
+        self.count += 1;
+    }
+    fn note(self, verb: &str) -> Option<String> {
+        match self.count {
+            0 => None,
+            1 => Some(self.first),
+            n => Some(format!("servers {verb} for {n} operations")),
+        }
+    }
 }
 
 fn same_member(a: Option<JsonRef<'_>>, b: Option<JsonRef<'_>>) -> bool {
@@ -1160,7 +1200,7 @@ pub(super) fn bundle_hint(
             " with the same location",
             format!(" --location {}", text::hint_url(location)),
         ),
-        None => ("", String::new()),
+        None => (" with its description URL as the location", " --location '<url>'".into()),
     };
     let command = add(&format!(" --from '<file>'{location} --replace --pull"));
     format!("{instruction}{same}:\n    {command}")

@@ -495,8 +495,11 @@ fn changing_only_the_location_does_not_move_an_absolute_server() {
             api("3.1.0", server, json!({"/read":{"get":empty("read")}})).to_string(),
         );
         j.run(&located, 0);
+        let preview = j.run(&[&args[..], &["--dry-run"]].concat(), 0);
+        preview.says(&["would drop its recorded location https://example.org/api/openapi.json", "--location https://example.org/api/openapi.json"]);
         for command in [&args[..], &located[..]] {
             let report = j.run(command, 0);
+            assert_eq!(report.err.contains("drops its recorded location"), command == &args[..]);
             assert_eq!(
                 report.err.contains("server changed from"),
                 moves,
@@ -542,7 +545,7 @@ fn replacement_compares_path_and_operation_servers() {
     let preview = j.run(&[&args[..], &["--dry-run"]].concat(), 0).json();
     assert_eq!(
         preview["replacementNotes"],
-        json!(["server would change from https://path.example to https://new-path.example"])
+        json!(["server would change from https://path.example to https://new-path.example for 1 operation (POST /stock)"])
     );
     j.run(&args, 0);
 
@@ -551,8 +554,12 @@ fn replacement_compares_path_and_operation_servers() {
     let written = j.run(&args, 0).json();
     assert_eq!(
         written["replacementNotes"],
-        json!(["server changed from https://operation.example to https://new-operation.example"])
+        json!(["server changed from https://operation.example to https://new-operation.example for 1 operation (GET /stock)"])
     );
+    spec["paths"]["/stock"].as_object_mut().unwrap().remove("servers");
+    spec["paths"]["/stock"]["get"].as_object_mut().unwrap().remove("servers");
+    j.file("service.json", spec.to_string());
+    assert_eq!(j.run(&args, 0).json()["replacementNotes"], json!(["servers changed for 2 operations"]));
     j.finish();
 }
 

@@ -24,8 +24,9 @@ pub(super) fn run(
         return Err(refusal);
     }
     // A built-in reader identifies the kind before ob asks for its provider.
+    let old = doc.value().get("sources").and_then(|s| s.get(key));
     let from = arg(m, "from")
-        .map(|from| from::ingest(m, from, warnings, &crate::installed_kinds::builtins()))
+        .map(|from| from::ingest(m, from, warnings, &crate::installed_kinds::builtins(), old))
         .transpose()?;
     let named = from
         .as_ref()
@@ -69,7 +70,6 @@ pub(super) fn run(
         }
         None => (proposed_data(provider, desc.source_data(), m)?, vec![]),
     };
-    let old = doc.value().get("sources").and_then(|s| s.get(key));
     // Without --replace or a terminal to confirm at, a source already under
     // the key is replaced by nothing: an identical one is no change, and any
     // other is refused. The same kind and data as given is identical without

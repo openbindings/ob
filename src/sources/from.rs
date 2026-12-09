@@ -131,6 +131,7 @@ pub(super) fn ingest(
     from: &str,
     warnings: &Warnings,
     builtins: &Registry,
+    prior: Option<JsonRef<'_>>,
 ) -> Result<Source> {
     if let Some(source) = copied(m, from)? {
         return Ok(source);
@@ -229,8 +230,17 @@ pub(super) fn ingest(
             Ok(Some(Ingested {
                 kind,
                 data,
-                warnings,
+                mut warnings,
             })) => {
+                if local.is_some() && from != "-" && chosen.is_none()
+                    && let Some(old_url) = prior.and_then(|source| source.get("data")?.get("location")?.as_str()).filter(|url| obi::is_url(url))
+                {
+                    let action = if preview(m) { "would drop" } else { "drops" };
+                    warnings.push(crate::kinds::SourceNote::new(format!(
+                        "replacing source {} from a file {action} its recorded location {}",
+                        text::visible(input.key), text::public_url(old_url)
+                    )).hints(vec![format!("to retain that location, give --location {}", text::hint_url(old_url))]));
+                }
                 return Ok(Source {
                     kind: kind.to_owned(),
                     data: Some(data),

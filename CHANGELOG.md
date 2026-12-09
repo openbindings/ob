@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- A replacement scopes server changes to the affected operations and reports a location dropped on a file import. Bundle commands show the location option.
+
 - Source add names a missing destination directory and tells the user to create it.
 
 - With -F json, end of input at the replacement question ends standard error with a JSON refusal and the --replace hint.
