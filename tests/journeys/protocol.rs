@@ -26,12 +26,78 @@ fn a_response_over_the_value_limit_offers_a_smaller_response() {
             Reply::new(200, body.as_bytes()).field("Content-Type", JSON),
         );
         let failure = call(&j, "read", flags, 1);
-        failure.says(&["ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."]);
+        failure.says(&[
+            "exceeds the limit of 1,000,000 JSON values",
+            "ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter.",
+        ]);
         assert!(!failure.err.contains("limit: limits.nodes"));
         if !flags.is_empty() {
             let report: serde_json::Value =
                 serde_json::from_str(failure.err.lines().last().unwrap()).unwrap();
             assert_eq!(report["diagnostic"]["limit"], "limits.nodes");
+        }
+    }
+    j.finish();
+}
+
+#[test]
+fn input_enum_failure_shows_a_bounded_value() {
+    let j = Journey::new("show what failed an enum", 0);
+    let mut op = empty("read");
+    op["parameters"] =
+        json!([{"name":"mode","in":"query","required":true,"schema":{"enum":["warm","cold"]}}]);
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            "https://kiln.example.test",
+            json!({"/read":{"get":op}}),
+        ),
+    );
+    let distinct_tail = "outside-the-preview";
+    let value = format!("{}{distinct_tail}", "é".repeat(70));
+    for flags in [&[][..], &["-Fjson"][..]] {
+        let input = json!({"mode":value}).to_string();
+        let report = call(&j, "read", &[&["--input", &input], flags].concat(), 3);
+        report.says(&[&format!(
+            "{}... is not one of",
+            format_args!("\"{}", "é".repeat(63))
+        )]);
+        assert!(!report.err.contains(distinct_tail));
+    }
+    j.finish();
+}
+
+#[test]
+fn context_set_names_the_add_command_and_counts_removed_credentials() {
+    let mut j = Journey::new("set context for a source with one nested credential", 0);
+    j.protect(&["private-user", "private-password"]);
+    let args = ["context", "set", DOC, "kiln", "-"];
+    j.input(&args, Some("{}"), 2).says(&[
+        "it has no sources",
+        &format!("ob source add {DOC} kiln --from <description>"),
+    ]);
+    let mut spec = api(
+        "3.1.2",
+        "https://kiln.example.test",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{"basic":{"type":"http","scheme":"basic"}}});
+    spec["security"] = json!([{"basic":[]}]);
+    add(&j, &spec);
+    j.input(
+        &args,
+        Some(r#"{"server":{"baseUrl":"https://other.example.test"},"credentials":{"https://kiln.example.test":{"basic":{"username":"private-user","password":"private-password"}}}}"#),
+        0,
+    );
+    for args in [&[&args[..], &["--dry-run"]].concat()[..], &args[..]] {
+        let removed = j.input(args, Some("{}"), 0);
+        removed.says(&[
+            "removed 1 credential: /credentials/https:~1~1kiln.example.test/basic",
+            "removed 1 member: server",
+        ]);
+        for nested in ["/password", "/username", "/server/baseUrl"] {
+            assert!(!removed.err.contains(nested));
         }
     }
     j.finish();
@@ -50,6 +116,15 @@ fn selection_explains_why_no_binding_can_be_called() {
     add(&j, &spec);
     let mut doc = j.obi();
     doc["bindings"]["read.kiln"]["data"]["input"] = json!("$");
+    j.file(DOC, doc.to_string());
+    let sole = call(&j, "read", &["--frames", "-Fjson"], 2);
+    sole.says(&[
+        "read has no binding this ob can invoke",
+        "read.kiln",
+        "adaptation-unimplemented",
+        &format!("ob source pull {DOC} kiln --check"),
+    ]);
+    assert_eq!(sole.json()["error"]["code"], "ERR_BINDING_NOT_FOUND");
     let mut mixed = doc.clone();
     mixed["sources"]["unknown"] = json!({"kind":"example.unknown"});
     mixed["bindings"]["second"] = json!({"operation":"read","source":"unknown"});
@@ -120,6 +195,141 @@ fn selection_explains_why_no_binding_can_be_called() {
 }
 
 #[test]
+#[ignore = "requires loopback to check which ordered binding makes the call"]
+fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
+    let j = Journey::new("select the first callable named binding", 1);
+    let service = &j.servers[0];
+    let spec = api(
+        "3.1.0",
+        &service.url,
+        json!({"/read":{"get":empty("read")},"/second":{"get":empty("second")}}),
+    );
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["sources"]["unknown"] = json!({"kind":"example.unknown"});
+    doc["bindings"]["foreign"] = json!({"operation":"read","source":"unknown"});
+    doc["bindings"]["unusable"] = doc["bindings"]["read.kiln"].clone();
+    doc["bindings"]["unusable"]["data"]["input"] = json!("$");
+    doc["bindings"]["backup"] = doc["bindings"]["second.kiln"].clone();
+    doc["bindings"]["backup"]["operation"] = json!("read");
+    j.file(DOC, doc.to_string());
+
+    let flags = [
+        "--binding",
+        "foreign",
+        "--binding",
+        "unusable",
+        "--binding",
+        "read.kiln",
+        "--binding",
+        "backup",
+    ];
+    for status in [204, 500] {
+        service.expect(Wire::new("GET", "/read", "*/*"), Reply::new(status, ""));
+        let result = call(&j, "read", &flags, if status == 204 { 0 } else { 1 });
+        result.says(&[
+            "using binding read.kiln",
+            "foreign, whose kind is example.unknown",
+            "unusable (adaptation-unimplemented",
+        ]);
+        assert!(result.err.find("foreign").unwrap() < result.err.find("unusable").unwrap());
+    }
+    service.expect(Wire::new("GET", "/second", "*/*"), Reply::new(204, ""));
+    call(
+        &j,
+        "read",
+        &["--binding", "backup", "--binding", "read.kiln"],
+        0,
+    );
+    let forecast = call(&j, "read", &[&flags[..], &["--preflight"]].concat(), 0);
+    assert_eq!(forecast.json()["binding"], "read.kiln");
+    for selector in [&flags[..4], &flags[2..4]] {
+        let failed = call(&j, "read", &[selector, &["--frames", "-Fjson"]].concat(), 2);
+        assert_eq!(failed.json()["error"]["code"], "ERR_BINDING_NOT_FOUND");
+        assert!(failed.json().get("binding").is_none());
+        failed.says(&["unusable", "adaptation-unimplemented"]);
+        assert_eq!(failed.err.contains("example.unknown"), selector.len() == 4);
+    }
+    j.finish();
+}
+
+#[test]
+fn malformed_inline_input_and_usage_end_in_error_frames() {
+    let j = Journey::new("read terminal frames for failures before dispatch", 0);
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            "https://kiln.example.test",
+            json!({"/read":{"get":empty("read")}}),
+        ),
+    );
+    for (args, code) in [
+        (&["--input", "{\"bad\":}"][..], "ERR_INPUT_UNREADABLE"),
+        (&["--timeout", "zero"][..], "ERR_USAGE"),
+        (&["--unknown"][..], "ERR_USAGE"),
+    ] {
+        let result = call(&j, "read", &[args, &["--frames", "-Fjson"]].concat(), 2);
+        let stderr: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(result.json()["error"]["code"], code);
+        assert_eq!(stderr["code"], code);
+    }
+    j.finish();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires terminal consent and a loopback response before storage fails"]
+fn a_store_error_after_completion_does_not_print_an_error_frame() {
+    let j = Journey::new(
+        "fail to save a consented answer after a no-output completion",
+        1,
+    );
+    let service = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &service.url,
+        json!({"/read":{"get":empty("read")}}),
+    );
+    spec["components"] =
+        json!({"securitySchemes":{"tag":{"type":"apiKey","in":"header","name":"X-Kiln-Key"}}});
+    spec["security"] = json!([{"tag":[]}]);
+    add(&j, &spec);
+
+    j.input(&["context", "set", DOC, "kiln", "-"], Some("{}"), 0);
+    let contexts = j.path("config/contexts");
+    service.expect(
+        Wire::new("GET", "/read", "*/*").field("x-kiln-key", "journey-test-save"),
+        Reply::new(204, "").before_send(move || {
+            std::fs::rename(&contexts, contexts.with_extension("previous")).unwrap();
+            std::fs::write(contexts, "").unwrap();
+        }),
+    );
+    let result = j.terminal(
+        &["invoke", DOC, "read", "--frames", "-Fjson"],
+        &[
+            ("tag (not echoed):", "journey-test-save"),
+            ("once used? [Y/n] ", "y"),
+        ],
+        2,
+    );
+    let frames: Vec<serde_json::Value> = result
+        .out
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let terminal: Vec<_> = frames
+        .iter()
+        .filter(|f| matches!(f["kind"].as_str(), Some("complete" | "error")))
+        .collect();
+    assert_eq!(terminal.len(), 1, "{}", result.out);
+    assert_eq!(terminal[0]["kind"], "complete");
+    result.says(&["ERR_USAGE", "contexts"]);
+    j.finish();
+}
+
+#[test]
 fn undeclared_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
     const ORIGIN: &str = "https://kiln.example.test";
     const SECRET: &str = "private-credential-value";
@@ -154,7 +364,7 @@ fn undeclared_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
     );
     for args in [vec![], vec!["--preflight"]] {
         let text = call(&j, "read", &args, 3);
-        let detail = r#"  stored credential scheme names for this origin that this operation does not declare: "old\u202eKey", "otherKey", "parkedKey". This operation declares "bearKey", "cert""#;
+        let detail = r#"  stored credential scheme names for this origin that this operation does not declare: "old\u202eKey", "otherKey", "parkedKey""#;
         assert_eq!(
             text.err.lines().filter(|s| *s == detail).count(),
             1,
@@ -232,6 +442,8 @@ fn undeclared_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
     for i in 0..13 {
         many[format!("held{i:02}")] = json!(SECRET);
     }
+    let long = format!("a{}", "é".repeat(100));
+    many[&long] = json!(SECRET);
     let stored = json!({"credentials":{(ORIGIN):many}});
     j.input(
         &["context", "set", DOC, "kiln", "-"],
@@ -239,15 +451,23 @@ fn undeclared_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
         0,
     );
     let result = call(&j, "read", &[], 3);
+    let scheme_line = result
+        .err
+        .lines()
+        .find(|line| line.contains("scheme names for this origin"))
+        .unwrap();
+    assert!(scheme_line.ends_with(&format!(
+        r#""a{}...", "held00", "held01" and 11 more"#,
+        "é".repeat(63)
+    )));
+    assert!(!scheme_line.contains(&long));
     let hint = result
         .err
         .lines()
         .find(|line| line.starts_with("hint:"))
         .unwrap();
-    assert!(hint.contains(&format!(
-        r#"stored credentials to carry forward: "held00" for "{ORIGIN}""#
-    )));
-    assert!(hint.contains(&format!(r#""held09" for "{ORIGIN}" and 3 more"#)));
+    assert!(hint.contains(&format!(r#""held00" for "{ORIGIN}""#)));
+    assert!(hint.contains(&format!(r#""held08" for "{ORIGIN}" and 4 more"#)));
     assert!(!hint.contains("held10"));
 
     let copied = format!("{SECRET}-copy");
@@ -1650,18 +1870,26 @@ fn exchange_failures() {
             .unwrap()
             .contains("more than 20 redirects")
     );
-    host.expect(
-        Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
-        Reply::new(200, "example")
-            .field("Content-Type", JSON)
-            .field("Content-Encoding", "\u{009b}31mbr"),
-    );
-    call(&j, "read", &[], 1).says(&[
-        "status 200",
-        "openbindings.openapi.response",
-        "\n  response Content-Encoding: \\u009b31mbr. ob removes gzip and x-gzip\n",
-    ]);
     for args in [&[][..], &["-Fjson"][..]] {
+        host.expect(
+            Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
+            Reply::new(200, "example")
+                .field("Content-Type", JSON)
+                .field("Content-Encoding", "\u{009b}31mbr"),
+        );
+        let coding = call(&j, "read", args, 1);
+        let line = r"response Content-Encoding: \u009b31mbr. ob removes gzip and x-gzip";
+        if args.is_empty() {
+            coding.says(&[
+                "status 200",
+                "openbindings.openapi.response",
+                &format!("\n  {line}\n"),
+            ]);
+        } else {
+            let report: serde_json::Value =
+                serde_json::from_str(coding.err.lines().last().unwrap()).unwrap();
+            assert!(report["details"].as_array().unwrap().contains(&json!(line)));
+        }
         host.expect(
             Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
             Reply::new(406, ""),
@@ -1676,7 +1904,9 @@ fn exchange_failures() {
                 serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
             assert_eq!(report["diagnostic"]["sentAccept"], JSON);
             assert_eq!(report["diagnostic"]["sentAcceptEncoding"], "gzip, identity");
-            assert!(!report["details"].to_string().contains("Accept-Encoding"));
+            assert!(report["details"].as_array().unwrap().contains(&json!(
+                "request sent Accept: application/json, Accept-Encoding: gzip, identity"
+            )));
         }
     }
     host.expect(
@@ -2461,9 +2691,7 @@ fn gzip_descriptions_are_bounded() {
                     error["details"]
                         .as_array()
                         .unwrap()
-                        .contains(&json!(format!(
-                            "invalid gzip response body. response Content-Encoding: {coding}"
-                        )))
+                        .contains(&json!(format!("response Content-Encoding: {coding}")))
                 );
             }
         }

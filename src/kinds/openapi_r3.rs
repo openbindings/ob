@@ -118,6 +118,12 @@ fn public_choice(name: &str, value: JsonRef<'_>) -> Option<JsonValue> {
     }
 }
 
+/// Where a request's carried credential lives in the context.
+pub fn credential_path(origin: &str, scheme: &str) -> String {
+    let escape = |token: &str| token.replace('~', "~0").replace('/', "~1");
+    format!("/credentials/{}/{}", escape(origin), escape(scheme))
+}
+
 fn invalid_credential_origins(context: &JsonValue) -> impl Iterator<Item = String> + '_ {
     context
         .get("credentials")
@@ -313,6 +319,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
         let explain = api.clone();
         let project = api.clone();
         let preflight = api.clone();
+        let invocation_check = validation::invocation_rule(api.clone(), check.clone());
         let provider = Provider::new(kind, "built-in", api.clone())
             .with_checker(api.clone())
             .with_puller(api.clone(), 0)
@@ -324,9 +331,11 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             // OA31-128 binds credentials to their origin. The adapter's preflight
             // examines the description without entering its transport.
             .marked_bound_credentials()
+            .with_context_summary_group("credentials", 3, "credential")
             .marked_local_preflight()
             .marked_own_errors()
             .with_binding_check(check.clone())
+            .with_invocation_binding_check(invocation_check)
             .with_binding_notes(validation::notes)
             .with_binding_diagnostic(explanation::binding_diagnostic)
             .with_input_omissions(Rc::new(move |binding, names, control| {
@@ -338,6 +347,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                 }),
                 explanation::stored_entries,
             )
+            .with_protected_choice(explanation::protect_security)
             .with_context_warnings(context_warnings)
             .with_target_input(Rc::new(|_, data| {
                 data.get("input").is_none().then(|| Takes {

@@ -538,10 +538,10 @@ fn an_unusable_response_media_cannot_be_kept() {
         assert_eq!(j.obi(), before);
     }
     for options in [&["-Fjson"][..], &["--preflight", "-Fjson"][..]] {
-        let report = call(&j, "reading", options, 3);
+        let report = call(&j, "reading", options, 2);
         report.says(&[
-            "response-media-unmatched",
-            "refusal class: unusable",
+            "ERR_BINDING_NOT_FOUND",
+            "matches no content key for a 2xx response (OA31-105)",
             &format!("ob source pull {DOC} kiln --check shows proposals and unmatched bindings"),
         ]);
     }

@@ -28,6 +28,7 @@ struct Options<'a> {
     inputs: Vec<String>,
     context: Option<&'a str>,
     frames: bool,
+    terminal_sent: Cell<bool>,
     json: bool,
     /// Selected binding until the first caller-visible frame, including across retries.
     first_binding: Cell<Option<String>>,
@@ -36,6 +37,7 @@ struct Options<'a> {
     yes: bool,
     /// Ask nothing, even at a terminal (choice 79).
     no_input: bool,
+    context_note_printed: Cell<bool>,
     timeout: Option<&'a str>,
 }
 
@@ -64,10 +66,12 @@ impl<'a> Options<'a> {
             first_binding: Cell::default(),
             selected_binding: Cell::default(),
             frames: m.get_flag("frames"),
+            terminal_sent: Cell::default(),
             json: arg(m, "format") == "json",
             preflight: m.get_flag("preflight"),
             yes: m.get_flag("yes"),
             no_input: m.get_flag("no-input"),
+            context_note_printed: Cell::default(),
             timeout: m.get_one::<String>("timeout").map(String::as_str),
         }
     }
@@ -76,6 +80,9 @@ impl<'a> Options<'a> {
     /// standard input is not a terminal.
     fn may_ask(&self) -> bool {
         !self.no_input && prompt::interactive()
+    }
+    fn context_note<'s>(&self, note: Option<&'s String>) -> Option<&'s String> {
+        note.filter(|_| !self.context_note_printed.replace(true))
     }
     fn command(&self, binding: Option<&str>) -> String {
         let mut cmd = format!(
@@ -241,6 +248,7 @@ pub(super) fn run(
         })
         .map_err(|mut error| {
             error.frame.binding = opts.first_binding.take();
+            error.frame.ended = opts.terminal_sent.get();
             if let Some(binding) = opts.selected_binding.take() {
                 error.report.binding = Some(binding.key);
                 error.report.source = Some(binding.source);
@@ -713,9 +721,38 @@ fn select<'a>(
     warnings: &'a Warnings,
 ) -> Result<Call<'a>> {
     let named = named_bindings(registry, op, &bindings, opts)?;
+    if named.is_empty()
+        && let [binding] = bindings.as_slice()
+        && let Some(provider) = registry.for_invoke(binding.source().kind())
+        && let Some(reason) = Unavailable::from_check(
+            binding,
+            provider.check_invocation_binding(binding.document(), binding.key()),
+        )
+    {
+        let mut error = Error::new(
+            NO_BINDING,
+            "ERR_BINDING_NOT_FOUND",
+            format!(
+                "{} has no binding this ob can invoke",
+                text::visible(op.key())
+            ),
+        );
+        error.details.push(reason.describe(false));
+        return Err(error.hint(crate::sources::check_source_hint(
+            opts.doc,
+            binding.source_key(),
+        )));
+    }
     let mut passed_over = String::new();
-    let binding = if named.is_empty()
-        && bindings.len() > 1
+    let binding = if !named.is_empty() {
+        let selected = select_named(registry, op, opts, &named, &mut passed_over)?;
+        invoker
+            .select(
+                op.document(),
+                &OperationAddress::Binding(selected.key().into()),
+            )
+            .map_err(|e| selection_error(registry, op, opts, &named, e.code()))?
+    } else if bindings.len() > 1
         && bindings
             .iter()
             .any(|b| registry.can_act_on(b.source().kind()))
@@ -740,11 +777,11 @@ fn select<'a>(
                 op.document(),
                 &OperationAddress::Operation {
                     name: op.key().into(),
-                    selection: (!named.is_empty()).then(|| named.clone()),
+                    selection: None,
                 },
             )
             .map_err(|e| {
-                let mut error = selection_error(registry, op, opts, &named, e.code());
+                let mut error = selection_error(registry, op, opts, &[], e.code());
                 if opts.frames && e.code() != "ERR_BINDING_SELECTION_REQUIRED" {
                     error.frame.data = e.data().cloned();
                 }
@@ -835,7 +872,7 @@ async fn execute(
         .map_err(|e| Error::usage(e.to_string()))?;
         let sent = input::Sent::new();
         let observed = invocation.control();
-        let (outcome, mut explanation) = kinds::observe_call(
+        let (outcome, mut explanation) = kinds::observe_attempt(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
             async {
@@ -866,7 +903,13 @@ async fn execute(
                 if let Some(pending) = held.pending.take()
                     && !matches!(&result, Ok((Some(e), _)) if e.code() == "CONTEXT_REQUIRED")
                 {
-                    pending.save(call)?;
+                    if pending.was_used() {
+                        pending.save(call)?;
+                    } else if matches!(&result, Ok((Some(e), _)) if e.code() == "ERR_REFUSED") {
+                        call.warnings.warn(Warning::new(
+                            "the answer was not stored because no request carried it",
+                        ));
+                    }
                 }
                 let (outcome, outputs) = result?;
                 let end = kinds::CallEnd::Invocation {
@@ -954,6 +997,10 @@ async fn execute(
                             e.report.diagnostic = explanation.diagnostic;
                             if !e.report.terminal_eof {
                                 e.report.text_details.extend(explanation.text_details);
+                                e.report.text_details.extend(
+                                    opts.context_note(explanation.context_note.as_ref())
+                                        .cloned(),
+                                );
                             }
                             e.hints.extend(explanation.hints);
                             e.details.extend(
@@ -1067,6 +1114,67 @@ fn named_bindings(
     }
     Ok(named)
 }
+/// Admit the whole list, then examine its bindings in caller order.
+fn select_named(
+    registry: &Registry,
+    op: &Operation,
+    opts: &Options<'_>,
+    named: &[String],
+    passed_over: &mut String,
+) -> Result<Binding> {
+    const CODE: &str = "ERR_BINDING_NOT_FOUND";
+    let binding = |name: &String| {
+        op.document()
+            .binding(name)
+            .filter(|binding| binding.operation_key() == op.key())
+    };
+    let Some(bindings) = named.iter().map(binding).collect::<Option<Vec<_>>>() else {
+        return Err(selection_error(registry, op, opts, named, CODE));
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut skipped = Vec::new();
+    let mut check_sources = Vec::new();
+    for binding in bindings {
+        if !seen.insert(binding.key().to_owned()) {
+            continue;
+        }
+        let Some(provider) = invoke_provider(registry, &binding) else {
+            skipped.push(unsupported_binding(&binding));
+            continue;
+        };
+        let check = provider.check_invocation_binding(binding.document(), binding.key());
+        if let Some(reason) = Unavailable::from_check(&binding, check) {
+            skipped.push(reason.describe(true));
+            let source = binding.source_key();
+            if !check_sources.iter().any(|checked| checked == source) {
+                check_sources.push(source.to_owned());
+            }
+            continue;
+        }
+        for reason in skipped {
+            passed_over.push_str("; ");
+            passed_over.push_str(&reason);
+        }
+        return Ok(binding);
+    }
+    if check_sources.is_empty() {
+        return Err(selection_error(registry, op, opts, named, CODE));
+    }
+    let key = text::visible(op.key());
+    let message = if op.bindings().len() == 1 {
+        format!("{key} has no binding this ob can invoke")
+    } else {
+        format!("this ob cannot invoke any of the named bindings of {key}")
+    };
+    let mut error = Error::new(NO_BINDING, CODE, message);
+    error.details = skipped;
+    error.hints = check_sources
+        .iter()
+        .map(|source| crate::sources::check_source_hint(opts.doc, source))
+        .collect();
+    Err(error)
+}
+
 /// The status of ERR_BINDING_NOT_FOUND, one for every case (STYLE S13): the
 /// operation has no binding ob can use, as named or as the document gives
 /// them, so ob could not do what was asked as given, like a name that
@@ -1210,6 +1318,18 @@ enum Unavailable {
 }
 
 impl Unavailable {
+    fn from_check(binding: &Binding, check: kinds::BindingCheck) -> Option<Self> {
+        let key = text::visible(binding.key());
+        match check {
+            kinds::BindingCheck::Uncallable(why) => Some(Self::Uncallable(key.into_owned(), why)),
+            kinds::BindingCheck::Problem(problem) => Some(Self::Problem(format!(
+                "this ob cannot invoke {key}: {}",
+                text::visible(&problem.message)
+            ))),
+            _ => None,
+        }
+    }
+
     fn describe(self, selecting: bool) -> String {
         match self {
             Self::Uncallable(key, why) if selecting => {
@@ -1221,33 +1341,33 @@ impl Unavailable {
     }
 }
 
+fn invoke_provider<'a>(registry: &'a Registry, binding: &Binding) -> Option<&'a Provider> {
+    registry
+        .for_invoke(binding.source().kind())
+        .filter(|provider| provider.invoker().is_some())
+}
+
+fn unsupported_binding(binding: &Binding) -> String {
+    format!(
+        "this ob cannot invoke {}, whose kind is {}",
+        text::visible(binding.key()),
+        text::visible(binding.source().kind())
+    )
+}
+
 impl Candidates {
     fn of(registry: &Registry, bindings: impl IntoIterator<Item = Binding>) -> Self {
         let mut result = Self::default();
         for binding in bindings {
-            let key = text::visible(binding.key());
-            let source = binding.source();
-            let Some(provider) = registry
-                .for_invoke(source.kind())
-                .filter(|p| p.invoker().is_some())
-            else {
-                result.unsupported.push(format!(
-                    "this ob cannot invoke {key}, whose kind is {}",
-                    text::visible(source.kind())
-                ));
+            let Some(provider) = invoke_provider(registry, &binding) else {
+                result.unsupported.push(unsupported_binding(&binding));
                 continue;
             };
-            match provider.check_binding(binding.document(), binding.key()) {
-                kinds::BindingCheck::Uncallable(why) => result
-                    .unavailable
-                    .push(Unavailable::Uncallable(key.into_owned(), why)),
-                kinds::BindingCheck::Problem(problem) => {
-                    result.unavailable.push(Unavailable::Problem(format!(
-                        "this ob cannot invoke {key}: {}",
-                        text::visible(&problem.message)
-                    )))
-                }
-                _ => result.callable.push(binding),
+            let check = provider.check_binding(binding.document(), binding.key());
+            if let Some(reason) = Unavailable::from_check(&binding, check) {
+                result.unavailable.push(reason);
+            } else {
+                result.callable.push(binding);
             }
         }
         result
@@ -1500,6 +1620,12 @@ struct SaveContext {
     acquired_renewals: store::AcquiredRenewals,
 }
 
+impl SaveContext {
+    fn was_used(&self) -> bool {
+        kinds::Exchange::sent_with_answer(self.rest.value().value()).unwrap_or(true)
+    }
+}
+
 fn retry_refused(code: &str, challenge: bool, why: &kinds::Explanation, place: &str) -> bool {
     code == "ERR_REFUSED"
         || challenge
@@ -1520,7 +1646,7 @@ impl SaveContext {
             choice,
             &self.acquired_renewals,
         )? {
-            context::stored_message(&stored, call.opts.doc, &self.key.source, false)?;
+            context::stored_message(&stored, call.opts.doc, &self.key.source, false, None)?;
         } else {
             call.warnings.warn(format!(
                 "the answer for source {} was not stored because ob could no longer confirm the source entry",
@@ -2053,6 +2179,11 @@ impl Call<'_> {
                                             error.report.diagnostic = why.diagnostic;
                                             if !error.report.terminal_eof {
                                                 error.report.text_details.extend(why.text_details);
+                                                error.report.text_details.extend(
+                                                    self.opts
+                                                        .context_note(why.context_note.as_ref())
+                                                        .cloned(),
+                                                );
                                             }
                                             error.report.challenge =
                                                 Some(ch.value().value().clone());
@@ -2094,6 +2225,9 @@ impl Call<'_> {
                     err.report.challenge = Some(ch.value().value().clone());
                     err.report.diagnostic = why.diagnostic;
                     err.report.text_details = why.text_details;
+                    err.report
+                        .text_details
+                        .extend(self.opts.context_note(why.context_note.as_ref()).cloned());
                     err.details.splice(0..0, unchosen);
                     return Err(err);
                 }
@@ -2346,6 +2480,7 @@ impl Call<'_> {
     async fn renew(
         &self,
         challenge: &ContextChallenge,
+        question: &ContextChallenge,
         sent: &Context,
         places: &[String],
         held: &mut Held,
@@ -2376,7 +2511,7 @@ impl Call<'_> {
             use openbindings_invocation::BindingInvoker;
             let supplied = context::renewed(sent, place, access)?;
             let (answer, _) = prompt::held(
-                challenge,
+                question,
                 Some(&supplied),
                 self.binding.document(),
                 self.provider.choices(),
@@ -2446,11 +2581,30 @@ impl Call<'_> {
     ) -> Result<Context> {
         let rejection = explanation.request_rejected;
         let refused = explanation.context_refused || explanation.rejected.is_some();
+        let protected = if rejection {
+            self.candidates
+                .get()
+                .and_then(|choices| choices.get(&self.operation))
+                .zip(explanation.rejected.as_ref())
+                .and_then(|(choice, rejected)| {
+                    self.provider
+                        .protected_choice(ch, choice.value().value(), rejected)
+                })
+        } else {
+            None
+        };
+        let question = protected
+            .as_ref()
+            .map_or(Some(ch), |choice| choice.reask.as_ref());
         let rejected = match &explanation.rejected {
-            Some(Rejected { said, held: places }) => {
+            Some(Rejected {
+                said, held: places, ..
+            }) => {
+                // Renewal replaces the rejected credential in the same choice.
                 if rejection
                     && let Some(sent) = context
-                    && let Some(next) = self.renew(ch, sent, places, held).await?
+                    && let Some(question) = question
+                    && let Some(next) = self.renew(ch, question, sent, places, held).await?
                 {
                     return Ok(next);
                 }
@@ -2462,13 +2616,28 @@ impl Call<'_> {
         if let Some(moved) = self.moved(held).await? {
             return Ok(moved);
         }
-        let (given, choice) = match self.unasked(ch, held) {
+        let missing = |rejected, refused, unanswered| {
+            let mut err = self.missing(ch, context, rejected, rejection, refused, unanswered);
+            if protected.is_some() {
+                err.hints.push(format!(
+                    "{} replaces the stored choice for this operation",
+                    self.choice_set()
+                ));
+            }
+            err
+        };
+        let unasked = if protected.is_some() {
+            Unasked::Lacking
+        } else {
+            self.unasked(ch, held)
+        };
+        let (given, choice) = match unasked {
             Unasked::Next(answer) => {
                 self.say_replaced(ch, context, &answer, rejected.is_some());
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {
-                let mut err = self.missing(ch, context, rejected, rejection, true, None);
+                let mut err = missing(rejected, true, None);
                 err.details.insert(0, changes(&place));
                 return Err(err);
             }
@@ -2477,11 +2646,11 @@ impl Call<'_> {
             Unasked::Lacking => (false, None),
         };
         let refused = refused || given || choice.is_some();
-        if !self.opts.may_ask() {
-            return Err(self.missing(ch, context, rejected, rejection, refused, None));
-        }
+        let Some(question) = question.filter(|_| self.opts.may_ask()) else {
+            return Err(missing(rejected, refused, None));
+        };
         if self.asked.get() >= ASKS {
-            let mut err = self.missing(ch, context, rejected, rejection, refused, None);
+            let mut err = missing(rejected, refused, None);
             err.details.push(format!(
                 "ob asked {ASKS} times in this call and asks no more"
             ));
@@ -2508,7 +2677,12 @@ impl Call<'_> {
         for detail in choice.iter().chain(&rejected) {
             writeln!(crate::output::stderr(), "  {detail}")?;
         }
-        for line in explanation.details.iter().chain(&explanation.text_details) {
+        for line in explanation
+            .details
+            .iter()
+            .chain(&explanation.text_details)
+            .chain(self.opts.context_note(explanation.context_note.as_ref()))
+        {
             writeln!(crate::output::stderr(), "  {}", text::visible(line))?;
         }
         // A delegate gets the answer itself, and once (ob delegate --help).
@@ -2522,23 +2696,17 @@ impl Call<'_> {
         // An answer made of what ob holds that the binding was given and
         // asked again for is wanted otherwise: nothing ob holds is used.
         let reused = held.values.as_ref().filter(|_| !given);
-        let mut answer = match prompt::acquire(ch, &from, self.binding.document(), reused).await {
-            // No value was given: nothing is sent or stored, and the call
-            // stops with the challenge and how to supply it.
-            Err(unanswered)
-                if unanswered.report.terminal_eof || unanswered.code == prompt::UNANSWERED =>
-            {
-                return Err(self.missing(
-                    ch,
-                    context,
-                    rejected,
-                    rejection,
-                    refused,
-                    Some(unanswered),
-                ));
-            }
-            answer => answer?,
-        };
+        let mut answer =
+            match prompt::acquire(question, &from, self.binding.document(), reused).await {
+                // No value was given: nothing is sent or stored, and the call
+                // stops with the challenge and how to supply it.
+                Err(unanswered)
+                    if unanswered.report.terminal_eof || unanswered.code == prompt::UNANSWERED =>
+                {
+                    return Err(missing(rejected, refused, Some(unanswered)));
+                }
+                answer => answer?,
+            };
         drop(_asking);
         if answer.acquired
             && let Some(key) = self.key()?
@@ -2848,6 +3016,26 @@ impl kinds::CallHints for Advice<'_> {
             "the refused destination came from context member {at} in {from}"
         ))
     }
+    fn stored_context_repair(&self, member: &str) -> Option<String> {
+        let stored = self
+            .call
+            .stored
+            .get()?
+            .value()
+            .value()
+            .get(member)?
+            .to_owned();
+        let given = self.context()?.get(member)?.to_owned();
+        if given.semantic_eq(&stored) != Some(true) {
+            return None;
+        }
+        let doc = copyable(self.call.opts.doc);
+        let source = text::shell(self.call.binding.source_key());
+        let repair = self.call.set_stores(None, true);
+        Some(format!(
+            "{repair}. Or ob context remove {doc} {source} removes it"
+        ))
+    }
     fn check_source(&self) -> String {
         crate::sources::check_source_hint(self.call.opts.doc, self.call.binding.source_key())
     }
@@ -3145,7 +3333,9 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     value + "\n"
                 };
                 let written = display(&mut out, line, advice.call.warnings);
-                if let Some(answer) = pending.take() {
+                if let Some(answer) = pending.take()
+                    && answer.was_used()
+                {
                     answer.save(advice.call)?;
                 }
                 written.map_err(Error::undelivered)?;
@@ -3156,6 +3346,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     // its answer.
                     let written = writeln!(out, "{{\"kind\":\"complete\"{}}}", binding());
                     crate::output::unless_gone(written).map_err(Error::undelivered)?;
+                    opts.terminal_sent.set(true);
                 }
                 return Ok((None, outputs));
             }
@@ -3375,6 +3566,7 @@ mod tests {
         why.request_rejected = true;
         why.rejected = Some(Rejected {
             said: String::new(),
+            carried: vec![],
             held: vec!["/b".into()],
         });
         assert!(!discard(&why));

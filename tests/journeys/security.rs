@@ -13,6 +13,345 @@ const BASIC: &str = "journey-pass";
 const ENCODED: &str = "dXNlcjpqb3VybmV5LXBhc3M=";
 
 #[test]
+#[ignore = "requires loopback for a redirect that drops the query credential"]
+fn a_same_origin_redirect_explains_a_dropped_query_credential() {
+    let mut j = Journey::new("explain the query credential omitted on a redirect", 1);
+    j.protect(&[QUERY, TOKEN]);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.0", &host.url, json!({"/read":{"get":empty("read")}}));
+    spec["components"] = json!({"securitySchemes":{
+        "key":{"type":"apiKey","in":"query","name":"key"},
+        "bear":{"type":"http","scheme":"bearer"}
+    }});
+    for send_bearer in [false, true] {
+        spec["security"] = if send_bearer {
+            json!([{"key":[],"bear":[]}])
+        } else {
+            json!([{"key":[]}])
+        };
+        let doc = if send_bearer { "both.obi.json" } else { DOC };
+        if send_bearer {
+            j.run(&["init", doc], 0);
+        }
+        j.file("service.json", spec.to_string());
+        j.run(
+            &[
+                "source",
+                "add",
+                doc,
+                "kiln",
+                "--from",
+                "service.json",
+                "--pull",
+            ],
+            0,
+        );
+        j.input(
+            &["context", "set", doc, "kiln", "-"],
+            Some(&json!({"credentials":{(&host.url):{"key":QUERY,"bear":TOKEN}}}).to_string()),
+            0,
+        );
+        let add_bearer = |wire: Wire| {
+            if send_bearer {
+                wire.field("authorization", format!("Bearer {TOKEN}"))
+            } else {
+                wire
+            }
+        };
+        for flags in [&[][..], &["-Fjson"][..]] {
+            host.expect(
+                add_bearer(Wire::new("GET", format!("/read?key={QUERY}"), "*/*")),
+                Reply::new(302, "").field("Location", "/next"),
+            );
+            host.expect(
+                add_bearer(Wire::new("GET", "/next", "*/*")),
+                Reply::new(401, ""),
+            );
+            let result = j.run(&[&["invoke", doc, "read", "--no-input"], flags].concat(), 1);
+            let what = if send_bearer {
+                "no query credential"
+            } else {
+                "no credential"
+            };
+            let detail = format!(
+                "{what} was sent to {}: query credentials are not sent again after a redirect (OA31-115)",
+                host.url
+            );
+            if flags.is_empty() {
+                result.says(&[&detail]);
+            } else {
+                let report: serde_json::Value =
+                    serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+                assert!(
+                    report["details"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(detail))
+                );
+                assert_eq!(report["diagnostic"]["credentialSent"], send_bearer);
+            }
+        }
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback for two credentialed attempts"]
+fn a_second_rejection_masks_the_first_attempts_credential() {
+    let mut j = Journey::new("mask both credentials across a retry", 1);
+    j.protect(&[HEADER, TOKEN]);
+    let service = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &service.url,
+        json!({"/read":{"get":empty("read")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{
+        "tag":{"type":"apiKey","in":"header","name":"X-Kiln-Key"},
+        "bear":{"type":"http","scheme":"bearer"}
+    }});
+    spec["security"] = json!([{"tag":[]},{"bear":[]}]);
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(
+            &json!({"security":["tag"],"credentials":{(&service.url):{"tag":HEADER,"bear":TOKEN}}})
+                .to_string(),
+        ),
+        0,
+    );
+    for args in [&[][..], &["-Fjson", "--frames"][..]] {
+        service.expect(
+            Wire::new("GET", "/read", "*/*").field("x-kiln-key", HEADER),
+            Reply::new(401, format!("rejected {HEADER}")),
+        );
+        service.expect(
+            Wire::new("GET", "/read", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+            Reply::new(401, format!("rejected {HEADER} and {TOKEN}")),
+        );
+        let result = call(&j, "read", args, 3);
+        result.says(&["content: rejected <masked> and <masked>"]);
+        if !args.is_empty() {
+            let report: serde_json::Value =
+                serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+            assert_eq!(
+                report["diagnostic"]["content"],
+                "rejected <masked> and <masked>"
+            );
+            let frame: serde_json::Value =
+                serde_json::from_str(result.out.lines().last().unwrap()).unwrap();
+            assert_eq!(frame["error"]["code"], "CONTEXT_REQUIRED");
+        }
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback for a rejection of a stored operation choice"]
+fn a_rejected_operation_choice_does_not_switch_credentials() {
+    let mut j = Journey::new(
+        "keep the operation's election after a rejected credential",
+        1,
+    );
+    const REPLACEMENT: &str = "journey-test-new-key";
+    j.protect(&[HEADER, TOKEN, REPLACEMENT]);
+    let service = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &service.url,
+        json!({"/pets/{petId}":{"get":empty("getPetById")}}),
+    );
+    spec["paths"]["/pets/{petId}"]["get"]["parameters"] =
+        json!([{"name":"petId","in":"path","required":true,"schema":{"type":"integer"}}]);
+    spec["components"] = json!({"securitySchemes":{
+        "api_key":{"type":"apiKey","in":"header","name":"api_key"},
+        "petstore_auth":{"type":"http","scheme":"bearer"}
+    }});
+    spec["security"] = json!([{"petstore_auth":[]},{"api_key":[]}]);
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(
+            &json!({
+                "server":{"baseUrl":service.url},
+                "security":["petstore_auth"],
+                "credentials":{(&service.url):{"api_key":HEADER,"petstore_auth":TOKEN}}
+            })
+            .to_string(),
+        ),
+        0,
+    );
+    j.input(
+        &[
+            "context",
+            "set",
+            DOC,
+            "kiln",
+            "--operation",
+            "getPetById",
+            "-",
+        ],
+        Some(r#"{"security":["api_key"]}"#),
+        0,
+    );
+    let request = ["invoke", DOC, "getPetById", "--input", r#"{"petId":3}"#];
+    let reject = || {
+        service.expect(
+            Wire::new("GET", "/pets/3", "*/*").field("api_key", HEADER),
+            Reply::new(401, format!("rejected {HEADER}")),
+        );
+    };
+    let check_repairs = |result: super::runner::Report| {
+        result.says(&[
+            "CONTEXT_REQUIRED",
+            "rejected the credentials for api_key",
+            "content: rejected <masked>",
+            &format!("ob context set {DOC} kiln - replaces the stored object"),
+            &format!(
+                "ob context set {DOC} kiln --operation getPetById - replaces the stored choice"
+            ),
+        ]);
+        assert!(
+            !result
+                .err
+                .contains("rejected the credentials for petstore_auth")
+        );
+    };
+    reject();
+    let result = j.run(&[&request[..], &["-Fjson", "--frames"]].concat(), 3);
+    let report: serde_json::Value =
+        serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["diagnostic"]["schemes"], json!(["api_key"]));
+    assert_eq!(
+        report["challenge"]["schema"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let frame: serde_json::Value =
+        serde_json::from_str(result.out.lines().last().unwrap()).unwrap();
+    assert_eq!(frame["error"]["code"], "CONTEXT_REQUIRED");
+    check_repairs(result);
+
+    j.file(
+        "explicit.json",
+        json!({
+            "security":["api_key"],
+            "credentials":{(&service.url):{"api_key":HEADER,"petstore_auth":TOKEN}}
+        })
+        .to_string(),
+    );
+    reject();
+    let explicit = j.run(
+        &[&request[..], &["--context", "@explicit.json"]].concat(),
+        3,
+    );
+    explicit.says(&[
+        "rejected the credentials for api_key",
+        "correct the object in explicit.json",
+    ]);
+    assert!(!explicit.err.contains("ob context set"));
+
+    #[cfg(unix)]
+    {
+        reject();
+        check_repairs(j.terminal(&[&request[..], &["--no-input"]].concat(), &[], 3));
+        reject();
+        service.expect(
+            Wire::new("GET", "/pets/3", "*/*").field("api_key", REPLACEMENT),
+            Reply::new(204, ""),
+        );
+        let result = j.terminal(
+            &request,
+            &[
+                ("api_key (not echoed):", REPLACEMENT),
+                ("once used? [Y/n] ", "y"),
+            ],
+            0,
+        );
+        result.says(&["rejected the credentials for api_key", "stored context"]);
+        assert!(!result.err.contains("1) "));
+        assert!(!result.err.contains("petstore_auth (not echoed):"));
+        service.expect(
+            Wire::new("GET", "/pets/3", "*/*").field("api_key", REPLACEMENT),
+            Reply::new(204, ""),
+        );
+        j.run(&request, 0);
+    }
+    j.finish();
+}
+
+fn add_bearer_read(j: &Journey) {
+    let mut spec = api(
+        "3.1.0",
+        &j.servers[0].url,
+        json!({"/read":{"get":empty("read")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{"bear":{"type":"http","scheme":"bearer"}}});
+    spec["security"] = json!([{"bear":[]}]);
+    add(j, &spec);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a terminal and a loopback origin for bearer credentials"]
+fn an_unsendable_terminal_answer_reports_it_was_not_stored() {
+    let mut j = Journey::new("refuse an unsendable terminal credential", 1);
+    j.protect(&[TOKEN]);
+    add_bearer_read(&j);
+    let invalid = format!("{TOKEN} ");
+    j.terminal(
+        &["invoke", DOC, "read"],
+        &[("not echoed):", &invalid), ("once used? [Y/n] ", "y")],
+        3,
+    )
+    .says(&[
+        "credential-unsendable",
+        "the answer was not stored because no request carried it",
+    ]);
+    let report = j.run(&["context", "list", DOC, "kiln", "-Fjson"], 0).json();
+    assert_eq!(report["contexts"], json!([]));
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to verify the repaired context reaches the stored destination"]
+fn the_stored_credential_repair_keeps_other_members() {
+    let mut j = Journey::new(
+        "repair a stored credential and preserve the server choice",
+        1,
+    );
+    j.protect(&[TOKEN]);
+    add_bearer_read(&j);
+    let service = &j.servers[0];
+    let invalid = format!("{TOKEN} ");
+    let args = ["context", "set", DOC, "kiln", "-"];
+    let stored = |token: &str| {
+        json!({
+            "server":{"baseUrl":format!("{}/override", service.url)},
+            "credentials":{(&service.url):{"bear":token}},
+        })
+        .to_string()
+    };
+    j.input(&args, Some(&stored(&invalid)), 0);
+    let repair = call(&j, "read", &[], 3);
+    repair.says(&[
+        "credential-unsendable",
+        &format!("ob context set {DOC} kiln - replaces the stored object"),
+        r#"Carry forward the parts of "credentials" and "server" the replacement should keep"#,
+        &format!("ob context remove {DOC} kiln removes it"),
+    ]);
+    j.input(&args, Some(&stored(TOKEN)), 0);
+    service.expect(
+        Wire::new("GET", "/override/read", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+        Reply::new(204, ""),
+    );
+    call(&j, "read", &[], 0);
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for credentialed operations"]
 fn context_and_schemes() {
     let mut j = Journey::new("store credentials and choose security per operation", 1);
@@ -356,7 +695,10 @@ fn redirected_operations() {
                     error["diagnostic"]["credentialSent"].as_bool(),
                     (status == 401).then_some(false)
                 );
-                assert!(!error["details"].to_string().contains("no credential"));
+                let present = error["details"]
+                    .as_array()
+                    .is_some_and(|lines| lines.contains(&json!(line)));
+                assert_eq!(present, status == 401);
             }
         }
         for status in [301, 302, 303, 307, 308] {
@@ -439,6 +781,12 @@ fn redirected_operations() {
                     error["diagnostic"]["clientCause"]["reason"],
                     "body-resend-needs-confirmation"
                 );
+                assert_eq!(
+                    error["diagnostic"]["clientCause"]["code"],
+                    "RedirectResendNotConfirmed"
+                );
+                assert_eq!(error["diagnostic"]["origin"], origin);
+                assert_eq!(error["diagnostic"]["redirectOrigin"], other.url);
             } else {
                 other.expect(Wire::new("GET", "/new", "*/*"), Reply::new(204, ""));
                 let report = call(&j, "write", &["--input", r#"{"payload":8}"#], 0);
@@ -483,6 +831,33 @@ fn terminal_credential() {
         3,
     )
     .says(&["401", "asked 3 times"]);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"credentials":{(&service.url):{"typo":"unused-value"}}}).to_string()),
+        0,
+    );
+    for _ in 0..2 {
+        service.expect(wire(), Reply::new(401, "expired"));
+    }
+    let repeated = j.terminal(
+        &args,
+        &[
+            ("not echoed):", TOKEN),
+            ("[Y/n] ", "n"),
+            ("not echoed):", TOKEN),
+            ("[Y/n] ", "n"),
+            ("not echoed):", "<Ctrl-D>"),
+        ],
+        3,
+    );
+    assert_eq!(
+        repeated
+            .err
+            .matches("stored credential scheme names for this origin")
+            .count(),
+        1
+    );
+    j.run(&["context", "remove", DOC, "kiln"], 0);
     service.expect(wire(), Reply::new(401, "expired"));
     j.terminal(
         &args,
@@ -1305,7 +1680,7 @@ fn pulled_sign_in_and_basic_prompts() {
         "answer the Basic and OAuth challenges of a pulled source",
         1,
     );
-    j.protect(&[BASIC, ENCODED, TOKEN]);
+    j.protect(&[BASIC, ENCODED, TOKEN, "fixture-authorization-code"]);
     let kind_help = j.run(&["help", "openapi"], 0).out;
     for detail in [
         "under oauth-client-ids in its per-user config",
@@ -1472,6 +1847,30 @@ assert connection.getresponse().status == 200
         "token exchange at {}/token failed: the OAuth response holds no JSON value",
         host.url
     )]);
+
+    host.expect(
+        Wire::new("POST", "/token", "*/*").form(&[("code", "fixture-authorization-code")]),
+        Reply::new(
+            400,
+            json!({
+                "error":"invalid_grant",
+                "error_description":"The code fixture-authorization-code expired.\nTry again."
+            })
+            .to_string(),
+        )
+        .field("Content-Type", JSON),
+    );
+    j.terminal_with_env(
+        &["invoke", DOC, "login"],
+        &[
+            ("for login? [y/N] ", "y"),
+            (r#"(Enter to use "other-client"): "#, ""),
+            ("login (not echoed):", "<Ctrl-D>"),
+        ],
+        3,
+        &[("BROWSER", "python3 browser.py"), ("JOURNEY_OAUTH_CLIENT", "other-client")],
+    )
+    .says(&[r#"the OAuth server answered HTTP 400; error="invalid_grant"; error_description="The code <masked> expired.\nTry again.""#]);
 
     // A different endpoint on the same server, or the same endpoint
     // paired with a different token origin, gets no remembered ID.

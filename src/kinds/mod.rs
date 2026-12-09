@@ -51,16 +51,16 @@ pub use diagnosed::{
 
 pub use exchange::{
     Bound, CONNECT_FAILED, Carried, Dispatches, Exchange, Hop, MaskedRequest, Response,
-    dispatch_started, field_display, may_ask, observe_call, unconnected,
+    dispatch_started, field_display, may_ask, observe_attempt, observe_call, unconnected,
 };
 pub use input::{InputMismatch, Takes};
-pub use openapi_r3::options as openapi_options;
 pub use openapi_r3::sending_notice as openapi_sending_notice;
+pub use openapi_r3::{credential_path as openapi_credential_path, options as openapi_options};
 pub use openapi_r3::{repeat_hint as openapi_repeat_hint, safe_method as safe_openapi_method};
 pub use provider::{
     BindingCheck, BindingProblem, CallEnd, CallHints, Carrier, Explained, Explanation, KindFailure,
-    Provider, ProviderError, Rejected, Uncallable, Unchecked, explanation, invocation_error,
-    kind_code,
+    ProtectedChoice, Provider, ProviderError, Rejected, Uncallable, Unchecked, explanation,
+    invocation_error, kind_code,
 };
 
 #[derive(Clone, Default)]

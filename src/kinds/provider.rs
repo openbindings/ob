@@ -56,6 +56,9 @@ pub trait CallHints {
     }
     fn destination(&self) -> Option<String>;
     fn supplied_destination(&self) -> Option<String>;
+    fn stored_context_repair(&self, _member: &str) -> Option<String> {
+        None
+    }
     fn check_source(&self) -> String;
     fn add_source(&self) -> Option<String>;
     fn apply_binding(&self) -> String;
@@ -90,6 +93,7 @@ type StoredChallenge = Rc<
         &CancellationToken,
     ) -> Option<(ContextChallenge, Context)>,
 >;
+type ProtectChoice = fn(&ContextChallenge, &JsonValue, &Rejected) -> Option<ProtectedChoice>;
 type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
 type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<String>;
 type InputOmissions = Rc<
@@ -126,8 +130,16 @@ pub struct Carrier {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rejected {
     pub said: String,
+    /// Names of the rejected values, including any without a context pointer.
+    pub carried: Vec<String>,
     /// JSON Pointers into the context carried by this attempt.
     pub held: Vec<String>,
+}
+
+/// The rejected operation choice still governs the call.
+pub struct ProtectedChoice {
+    /// A challenge that asks only for replacements within this choice, when available.
+    pub reask: Option<ContextChallenge>,
 }
 
 /// A kind's local explanation of one ended call. Only the provider interprets
@@ -143,6 +155,8 @@ pub struct Explanation {
     pub json_details: Vec<String>,
     /// Detail lines for the text report. The kind supplies their machine form in `diagnostic`.
     pub text_details: Vec<String>,
+    /// A text detail the host prints only once across context questions.
+    pub context_note: Option<String>,
     pub hints: Vec<String>,
     /// How to read a fresh description for the withheld-output comparison.
     pub compare_source: Option<String>,
@@ -278,6 +292,7 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
+    invocation_binding_check: Option<BindingRule>,
     binding_notes: Option<BindingNotes>,
     binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
@@ -293,8 +308,10 @@ pub struct Provider {
     unaccepted_choice: Option<UnacceptedChoice>,
     show_choice: Option<PublicChoice>,
     stored_challenge: Option<StoredChallenge>,
+    protect_choice: Option<ProtectChoice>,
     stored_entries: Option<StoredEntries>,
     context_warnings: Option<ContextWarnings>,
+    context_summary_group: Option<(&'static str, usize, &'static str)>,
     input_omissions: Option<InputOmissions>,
     preview: bool,
     one_value: bool,
@@ -396,6 +413,7 @@ impl Provider {
             invoke: None,
             preflight: None,
             binding_check: None,
+            invocation_binding_check: None,
             binding_notes: None,
             binding_diagnostic: None,
             explain: None,
@@ -411,8 +429,10 @@ impl Provider {
             unaccepted_choice: None,
             show_choice: None,
             stored_challenge: None,
+            protect_choice: None,
             stored_entries: None,
             context_warnings: None,
+            context_summary_group: None,
             input_omissions: None,
             preview: false,
             one_value: false,
@@ -488,6 +508,21 @@ impl Provider {
 
     pub fn credentials_stay_bound(&self) -> bool {
         self.origin == "built-in" && self.credentials_bound
+    }
+
+    /// A context object whose nested changes are counted at the given path depth.
+    pub fn with_context_summary_group(
+        mut self,
+        member: &'static str,
+        depth: usize,
+        noun: &'static str,
+    ) -> Self {
+        self.context_summary_group = Some((member, depth, noun));
+        self
+    }
+
+    pub fn context_summary_group(&self) -> Option<(&'static str, usize, &'static str)> {
+        self.context_summary_group
     }
 
     /// The invoker can preflight a binding without sending anything.
@@ -569,6 +604,24 @@ impl Provider {
         self.binding_check
             .as_ref()
             .map_or(BindingCheck::Met, |check| check(document, binding))
+    }
+
+    #[must_use]
+    pub fn with_invocation_binding_check(mut self, check: BindingRule) -> Self {
+        self.invocation_binding_check = Some(check);
+        self
+    }
+
+    /// Check a single selected binding, able to reuse preparation for the call.
+    pub fn check_invocation_binding(
+        &self,
+        document: &ConformantDocument,
+        binding: &str,
+    ) -> BindingCheck {
+        match &self.invocation_binding_check {
+            Some(check) => check(document, binding),
+            None => self.check_binding(document, binding),
+        }
     }
 
     #[must_use]
@@ -879,6 +932,21 @@ impl Provider {
         control: &CancellationToken,
     ) -> Option<(ContextChallenge, Context)> {
         self.stored_challenge.as_ref()?(binding, challenge, stored, control)
+    }
+
+    pub fn with_protected_choice(mut self, protect: ProtectChoice) -> Self {
+        self.protect_choice = Some(protect);
+        self
+    }
+
+    /// Decide whether the rejected choice the operation stored still governs the call.
+    pub fn protected_choice(
+        &self,
+        challenge: &ContextChallenge,
+        choice: &JsonValue,
+        rejected: &Rejected,
+    ) -> Option<ProtectedChoice> {
+        (self.protect_choice?)(challenge, choice, rejected)
     }
 
     pub fn stored_entries(&self, challenge: &ContextChallenge, stored: &JsonValue) -> Vec<String> {

@@ -96,7 +96,7 @@ pub fn dispatch_started(
     }
 }
 
-/// Isolate one attempt's observations and masking, including nested delegate
+/// Isolate a call's observations and masking, including nested delegate
 /// calls, holding the context the call carries ([Exchange::hold]).
 pub fn observe_call<F: Future>(
     may_ask: bool,
@@ -104,6 +104,18 @@ pub fn observe_call<F: Future>(
     call: F,
 ) -> impl Future<Output = F::Output> {
     Exchange::scope(may_ask, context, call)
+}
+
+/// Keep the invocation's credentials when starting a fresh attempt.
+pub fn observe_attempt<F: Future>(
+    may_ask: bool,
+    context: Option<JsonValue>,
+    call: F,
+) -> impl Future<Output = F::Output> {
+    let credentials = CURRENT
+        .try_with(|record| Rc::clone(&record.credentials))
+        .unwrap_or_default();
+    CURRENT.scope(Record::new(may_ask, context, credentials), call)
 }
 
 pub fn may_ask() -> bool {
@@ -123,10 +135,9 @@ struct Record {
     held: RefCell<Option<JsonValue>>,
     unconfigured_source: RefCell<Option<UnconfiguredSource>>,
     credential_location: Cell<Option<&'static str>>,
-    /// What the call's requests carried as credentials beyond what the
-    /// context held, such as a header's whole value. Never part of the
+    /// Credentials held or carried by any attempt, never part of the
     /// [Exchange] ob reads.
-    withheld: RefCell<Vec<String>>,
+    credentials: Rc<RefCell<Vec<String>>>,
     /// What the call's requests sent in a header, cookie or query
     /// parameter, which a response can echo as it echoes a credential.
     /// Never part of the [Exchange] ob reads.
@@ -141,12 +152,25 @@ pub(super) struct UnconfiguredSource {
 }
 
 impl Record {
+    fn new(may_ask: bool, held: Option<JsonValue>, credentials: Rc<RefCell<Vec<String>>>) -> Self {
+        Self {
+            exchange: RefCell::default(),
+            response: RefCell::default(),
+            may_ask,
+            held: RefCell::new(held),
+            unconfigured_source: RefCell::default(),
+            credential_location: Cell::default(),
+            credentials,
+            sent: RefCell::default(),
+        }
+    }
+
     /// Every credential the call held or its requests carried: each string
     /// the held context has at `held`, where the kind keeps credentials, or
     /// where a request's credential came from, and what the requests
     /// carried whole.
     fn credentials(&self, held: Option<&str>) -> Vec<String> {
-        let mut values = self.withheld.borrow().clone();
+        let mut values = self.credentials.borrow().clone();
         if let Some(context) = self.held.borrow().as_ref() {
             let exchange = self.exchange.borrow();
             let carried = (exchange.hops.iter())
@@ -462,19 +486,7 @@ impl Exchange {
         held: Option<JsonValue>,
         call: F,
     ) -> impl Future<Output = F::Output> {
-        CURRENT.scope(
-            Record {
-                exchange: RefCell::default(),
-                response: RefCell::default(),
-                may_ask,
-                held: RefCell::new(held),
-                unconfigured_source: RefCell::default(),
-                credential_location: Cell::default(),
-                withheld: RefCell::default(),
-                sent: RefCell::default(),
-            },
-            call,
-        )
+        CURRENT.scope(Record::new(may_ask, held, Default::default()), call)
     }
 
     /// Record why the first request of this attempt has no context for its source.
@@ -500,10 +512,13 @@ impl Exchange {
     }
 
     /// Hold the context the call carries, where its requests' credentials
-    /// come from, so what ob keeps of a response never shows them. Nothing
-    /// outside a record.
+    /// come from, retaining those credentials for diagnostics across attempts.
     pub fn hold(context: Option<JsonValue>, credential_location: &'static str) {
         let _ = CURRENT.try_with(|record| {
+            let mut credentials = record.credentials.borrow_mut();
+            if let Some(context) = &context {
+                strings(context.at(credential_location), &mut credentials);
+            }
             *record.held.borrow_mut() = context;
             record.credential_location.set(Some(credential_location));
         });
@@ -512,7 +527,29 @@ impl Exchange {
     /// Note values a request of the call carried as credentials beyond what
     /// its context held, so what ob keeps of a response never shows them.
     pub fn withhold(values: impl IntoIterator<Item = String>) {
-        let _ = CURRENT.try_with(|record| record.withheld.borrow_mut().extend(values));
+        let _ = CURRENT.try_with(|record| record.credentials.borrow_mut().extend(values));
+    }
+
+    /// With dispatch observations, check that a request using the answer was
+    /// sent. A credential answer must have been carried by that request.
+    pub fn sent_with_answer(answer: &JsonValue) -> Option<bool> {
+        CURRENT
+            .try_with(|record| {
+                let location = record.credential_location.get()?;
+                let credential_answer = answer.at(location).is_some();
+                Some(record.exchange.borrow().hops.iter().any(|hop| {
+                    (hop.dispatched || hop.status.is_some())
+                        && (!credential_answer
+                            || hop.credentials.iter().any(|carried| {
+                                carried
+                                    .context
+                                    .as_deref()
+                                    .is_some_and(|at| answer.at(at).is_some())
+                            }))
+                }))
+            })
+            .ok()
+            .flatten()
     }
 
     /// Note values a request of the call sent in a header, cookie or query
@@ -595,6 +632,7 @@ impl Exchange {
                     self.shown_origin(&hop.origin, &MessageMask::for_call(None)),
                     hop.status.expect("answered")
                 )),
+                carried: schemes.into_iter().map(str::to_owned).collect(),
                 held: hop
                     .credentials
                     .iter()
@@ -652,6 +690,16 @@ impl Exchange {
                 .expect("a string is UTF-8")
                 .line()
         }
+    }
+
+    /// Mask a value supplied by another service against both the invocation's
+    /// credentials and secrets from the exchange that produced it.
+    pub fn masked_field(text: &str, extra: &[&str], bound: usize) -> Shown {
+        let mut forms = CURRENT
+            .try_with(|record| record.mask_forms(None))
+            .unwrap_or_default();
+        forms.extend(extra.iter().flat_map(|value| diagnosed::forms(value)));
+        Shown::of(text.as_bytes(), &forms, bound).expect("a string is UTF-8")
     }
 
     pub fn current() -> Option<Self> {

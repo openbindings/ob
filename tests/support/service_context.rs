@@ -525,6 +525,91 @@ fn requests(d: &Dir) -> Vec<String> {
     log.lines().map(str::to_owned).collect()
 }
 
+#[test]
+fn a_rejected_operation_choice_with_partial_tracking_stops() {
+    rejected_operation_choice_stops("partial", true);
+}
+
+#[test]
+fn a_rejected_operation_choice_missing_from_the_challenge_stops() {
+    rejected_operation_choice_stops("unoffered", false);
+}
+
+fn rejected_operation_choice_stops(operation: &str, offered: bool) {
+    let d = Dir::new();
+    d.api_of_kind(
+        kinds::REJECTION_KIND,
+        &[(operation, "secured:api_key+label|bearer")],
+    );
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"credentials":{"https://api.test":{"api_key":"bad-key","label":"bad-label","bearer":"good-token"}}}"#,
+    )
+    .exact(0, "", "stored context for api s\n");
+    let stored = d.run(
+        &["context", "set", "api", "s", "--operation", operation, "-"],
+        r#"{"security":["api_key","label"]}"#,
+    );
+    assert_eq!(stored.code, 0, "{}", stored.err);
+
+    let rejected = "https://api.test api_key+label 401";
+    let check = |result: Run| {
+        assert_eq!(result.code, 3, "{}", result.err);
+        assert!(result.out.is_empty());
+        let report: serde_json::Value =
+            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "CONTEXT_REQUIRED");
+        assert!(
+            result
+                .err
+                .contains("rejected the credentials for api_key and label")
+        );
+        assert!(
+            result
+                .err
+                .contains("ob context set api s - replaces the stored object")
+        );
+        assert!(result.err.contains(&format!(
+            "ob context set api s --operation {operation} - replaces the stored choice"
+        )));
+        let schema = &report["challenge"]["schema"];
+        let branches: Vec<_> = schema["oneOf"]
+            .as_array()
+            .map_or_else(|| vec![schema], |branches| branches.iter().collect());
+        let schemes: Vec<_> = branches
+            .iter()
+            .map(|branch| {
+                branch
+                    .pointer("/properties/security/items/enum")
+                    .unwrap()
+                    .clone()
+            })
+            .collect();
+        assert_eq!(
+            schemes,
+            if offered {
+                vec![
+                    serde_json::json!(["api_key", "label"]),
+                    serde_json::json!(["bearer"]),
+                ]
+            } else {
+                vec![serde_json::json!(["bearer"])]
+            }
+        );
+        assert!(!result.err.contains("(not echoed):"));
+    };
+    let args = ["invoke", "api", operation, "-Fjson"];
+    let result = d.run(&args, "");
+    assert_eq!(requests(&d), [rejected]);
+    check(result);
+    #[cfg(unix)]
+    {
+        let result = terminal(&d, &args, &[]);
+        assert_eq!(requests(&d), [rejected, rejected]);
+        check(result);
+    }
+}
+
 /// I08 (panel-ob ruling 5): after a server rejects a request, ob withholds
 /// exactly the credentials that request carried from what it reuses,
 /// keeps everything else, and never sends a rejected credential again

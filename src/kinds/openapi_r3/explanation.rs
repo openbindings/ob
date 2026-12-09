@@ -1,11 +1,15 @@
 use super::{qualified, response::RedirectLocation};
 use crate::kinds::{CONNECT_FAILED, CONTENT_SHOWN, Hop, exchange::MessageMask};
-use crate::kinds::{CallEnd, CallHints, Content, Exchange, Explanation, Response};
+use crate::kinds::{
+    CallEnd, CallHints, Content, Exchange, Explanation, ProtectedChoice, Rejected, Response,
+};
+use openbindings::{Document, JsonRef, JsonValue};
+use openbindings_context::ContextChallenge;
 use openbindings_openapi::{
     Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, Transport, diagnostics::Code,
 };
 use serde_json::{Map, json};
-use std::{error::Error, ops::Range};
+use std::{collections::BTreeSet, error::Error, ops::Range};
 
 pub(super) fn binding_diagnostic(
     data: openbindings::JsonRef<'_>,
@@ -59,14 +63,8 @@ pub(super) fn explain<T: Transport>(
                     origin: response.origin(),
                     status: response.status(),
                     // The native decoder explains this case more precisely below.
-                    reason: (!invalid_body).then(|| {
-                        masked_reason(
-                            &diagnostic.to_string(),
-                            diagnostic.message_spans(),
-                            &mask,
-                            CONTENT_SHOWN,
-                        )
-                    }),
+                    reason: (!invalid_body)
+                        .then(|| diagnostic_message(diagnostic, &mask, CONTENT_SHOWN)),
                     retry_after: response.retry_after(),
                     content: response.content(),
                     proxy,
@@ -201,6 +199,7 @@ pub(super) fn explain<T: Transport>(
         .chain(&mut explained.outcome)
         .chain(&mut explained.notes)
         .chain(&mut explained.text_details)
+        .chain(&mut explained.context_note)
         .chain(&mut explained.json_details)
         .chain(&mut explained.details)
         .chain(&mut explained.hints)
@@ -244,6 +243,23 @@ fn masked_reason(
     mask.show(text, ranges.as_deref(), limit)
 }
 
+fn diagnostic_message(
+    diagnostic: &OpenApiDiagnostic,
+    mask: &MessageMask,
+    bound: usize,
+) -> crate::kinds::Shown {
+    let raw = diagnostic.to_string();
+    let mut shown = masked_reason(&raw, diagnostic.message_spans(), mask, bound);
+    if diagnostic.limit() == Some("limits.nodes") && diagnostic.response().is_some() {
+        let maximum = super::options().limits.nodes;
+        shown.text = shown.text.replace(
+            &format!("{maximum} JSON values"),
+            &format!("{} JSON values", crate::text::grouped(maximum)),
+        );
+    }
+    shown
+}
+
 fn set_challenge_reason(explanation: &mut Explanation, reason: &'static str) {
     explanation.context_refused = matches!(reason, "security-not-offered" | "rejected");
     explanation
@@ -263,7 +279,6 @@ fn branches(root: openbindings::JsonRef<'_>) -> impl Iterator<Item = openbinding
 }
 
 fn offered_schemes(security: openbindings::JsonRef<'_>) -> impl Iterator<Item = &str> {
-    use openbindings::JsonRef;
     security
         .at("/items/enum")
         .and_then(JsonRef::elements)
@@ -278,7 +293,6 @@ fn undeclared_credential_schemes(
     mask: &MessageMask,
     explanation: &mut Explanation,
 ) {
-    use std::collections::BTreeSet;
     let Some(hints) = hints else { return };
     let Some(credentials) = hints.context().and_then(|c| c.get("credentials")) else {
         return;
@@ -322,22 +336,84 @@ fn undeclared_credential_schemes(
         .iter()
         .map(|name| super::public_scheme(name, mask))
         .collect();
-    let quoted = |names: &BTreeSet<String>| {
-        names
-            .iter()
-            .map(|name| crate::text::quoted(name))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    explanation.text_details.push(format!(
-        "stored credential scheme names for this origin that this operation does not declare: {}. This operation declares {}",
-        quoted(&undeclared),
-        quoted(&declared)
+    let shown = undeclared
+        .iter()
+        .take(3)
+        .map(|name| {
+            if let Some((end, _)) = name.char_indices().nth(64) {
+                crate::text::quoted(&format!("{}...", &name[..end]))
+            } else {
+                crate::text::quoted(name)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = undeclared
+        .len()
+        .checked_sub(3)
+        .filter(|n| *n != 0)
+        .map(|n| format!(" and {n} more"))
+        .unwrap_or_default();
+    explanation.context_note = Some(format!(
+        "stored credential scheme names for this origin that this operation does not declare: {shown}{more}"
     ));
     explanation.diagnostic.get_or_insert_with(Map::new).insert(
         "credentialSchemes".into(),
         json!({"undeclared":undeclared,"declared":declared}),
     );
+}
+
+pub(super) fn protect_security(
+    challenge: &ContextChallenge,
+    choice: &JsonValue,
+    rejected: &Rejected,
+) -> Option<ProtectedChoice> {
+    let elected: BTreeSet<_> = choice
+        .get("security")?
+        .elements()?
+        .map(JsonRef::as_str)
+        .collect::<Option<_>>()?;
+    rejected
+        .carried
+        .iter()
+        .any(|name| elected.contains(name.as_str()))
+        .then(|| ProtectedChoice {
+            reask: reask_security(challenge, &elected, &rejected.held),
+        })
+}
+
+/// Re-ask only when the challenge offers the elected set and ob can set
+/// aside each credential that it is about to ask for.
+fn reask_security(
+    challenge: &ContextChallenge,
+    elected: &BTreeSet<&str>,
+    held: &[String],
+) -> Option<ContextChallenge> {
+    if elected.len() != held.len() {
+        return None;
+    }
+    let schema = challenge.schema();
+    let root = schema.value().view();
+    let branch = branches(root).find(|branch| {
+        branch
+            .at("/properties/security")
+            .is_some_and(|security| offered_schemes(security).collect::<BTreeSet<_>>() == *elected)
+    })?;
+    let origin = branch.at("/properties/credentials/required/0")?.as_str()?;
+    if elected
+        .iter()
+        .any(|name| !held.contains(&super::credential_path(origin, name)))
+    {
+        return None;
+    }
+    if root.get("oneOf").is_none() {
+        return Some(challenge.clone());
+    }
+    let only = JsonValue::parse(format!("[{}]", branch.text())).ok()?;
+    let revised = Document::from_json(challenge.value().value().clone())
+        .set("/schema/oneOf", &only)
+        .ok()?;
+    ContextChallenge::from_json(revised.value().clone().as_object().ok()?).ok()
 }
 
 /// Ask the adapter what this operation needs without a stored, unoffered choice.
@@ -633,7 +709,7 @@ fn explain_negotiation(
             explanation.notes.push(line);
             &mut explanation.success_note
         } else {
-            explanation.text_details.push(line);
+            explanation.details.push(line);
             &mut explanation.diagnostic
         }
         .get_or_insert_with(|| exchange_fields(exchange));
@@ -652,18 +728,16 @@ fn explain_negotiation(
             ));
             let cause = "invalid gzip response body";
             let coding = format!("response Content-Encoding: {}", encoding.field);
-            let detail = format!("{cause}. {coding}");
             if let Some(message) = explanation.outcome.as_mut().or(explanation.words.as_mut()) {
                 message.push_str(": ");
                 message.push_str(cause);
-                explanation.text_details.push(coding);
-                explanation.json_details.push(detail);
+                explanation.details.push(coding);
             } else {
-                explanation.details.push(detail);
+                explanation.details.push(format!("{cause}. {coding}"));
             }
         } else {
             explanation
-                .text_details
+                .details
                 .push(super::negotiation::unremoved(&encoding.field));
         }
         fields.insert("contentEncoding".into(), encoding.field.into());
@@ -671,22 +745,71 @@ fn explain_negotiation(
 }
 
 fn explain_redirected_401(explanation: &mut Explanation, exchange: &Exchange) {
-    let Some((last, earlier)) = exchange.hops.split_last() else {
+    let [first, .., last] = exchange.hops.as_slice() else {
         return;
     };
-    if last.status == Some(401)
-        && last.credentials.is_empty()
-        && earlier
-            .iter()
-            .any(|hop| hop.dispatched && !hop.credentials.is_empty() && hop.origin != last.origin)
-    {
-        let origin = exchange.shown_origin(&last.origin, &MessageMask::for_call(None));
-        explanation.text_details.push(format!("no credential was sent to {origin}: none is sent after a redirect to another origin (OA31-115)"));
-        explanation
-            .diagnostic
-            .get_or_insert_with(|| exchange_fields(exchange))
-            .insert("credentialSent".into(), false.into());
+    if last.status != Some(401) || first.credentials.is_empty() {
+        return;
     }
+    let origin = exchange.shown_origin(&last.origin, &MessageMask::for_call(None));
+    let crossed_origins = exchange.hops.iter().any(|hop| hop.origin != last.origin);
+    let sent = !last.credentials.is_empty();
+    let line = if crossed_origins && !sent {
+        format!(
+            "no credential was sent to {origin}: none is sent after a redirect to another origin (OA31-115)"
+        )
+    } else if !crossed_origins
+        && first
+            .credentials
+            .iter()
+            .any(|c| !last.credentials.contains(c))
+    {
+        explanation.hints.push("use a binding for the redirect destination directly, or ask the service to avoid the redirect when it requires a query credential".into());
+        let what = if sent {
+            "no query credential"
+        } else {
+            "no credential"
+        };
+        format!(
+            "{what} was sent to {origin}: query credentials are not sent again after a redirect (OA31-115)"
+        )
+    } else {
+        return;
+    };
+    explanation.details.push(line);
+    explanation
+        .diagnostic
+        .get_or_insert_with(|| exchange_fields(exchange))
+        .insert("credentialSent".into(), sent.into());
+}
+
+fn describe_resend_stop(
+    exchange: &Exchange,
+    mask: &MessageMask,
+    fields: &mut Map<String, serde_json::Value>,
+    reason: &str,
+) {
+    if let Some((stopped, earlier)) = exchange.hops.split_last() {
+        let origin = |hop: &Hop| exchange.shown_origin(&hop.origin, mask);
+        fields.insert("redirectOrigin".into(), origin(stopped).into());
+        if let Some(sent) = earlier
+            .iter()
+            .rfind(|hop| hop.dispatched || hop.status.is_some())
+        {
+            fields.insert("origin".into(), origin(sent).into());
+            if earlier
+                .first()
+                .is_some_and(|first| first.origin == sent.origin)
+            {
+                fields.remove("redirectedFrom");
+            }
+        }
+    }
+    fields.insert("clientCause".into(), json!({
+        "code": "RedirectResendNotConfirmed",
+        "reason": reason,
+        "message": "the redirect would resend the request body to another origin without confirmation"
+    }));
 }
 
 fn explain_authentication(explanation: &mut Explanation, exchange: &Exchange) {
@@ -780,7 +903,7 @@ fn describe(
 ) {
     let mut fields = exchange_fields(exchange);
     let raw_message = diagnostic.to_string();
-    let message = masked_reason(&raw_message, diagnostic.message_spans(), mask, usize::MAX).text;
+    let message = diagnostic_message(diagnostic, mask, usize::MAX).text;
     let mut words = message.clone();
     if let Some(refusal) = diagnostic.refusal() {
         let code = refusal.code();
@@ -810,6 +933,11 @@ fn describe(
                 | "part-media-unmatched"
                 | "response-media-unmatched"
                 | "location-document-unusable" => explanation.hints.push(hints.check_source()),
+                "credential-unsendable" => {
+                    explanation
+                        .hints
+                        .extend(hints.stored_context_repair("credentials"));
+                }
                 "security-unusable" => {
                     let base = hints
                         .context()
@@ -837,13 +965,16 @@ fn describe(
     if let Some(limit) = diagnostic.limit() {
         fields.insert("limit".into(), limit.into());
         if limit == "limits.nodes" && diagnostic.response().is_some() {
-            explanation.hints.push("ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter.".into());
+            let maximum = crate::text::grouped(super::options().limits.nodes);
+            explanation.hints.push(format!("ob reads at most {maximum} JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."));
         }
     }
     let client_cause = diagnostic
         .source()
         .and_then(|e| e.downcast_ref::<Diagnostic>());
-    if let Some(cause) = client_cause {
+    if let Some(reason) = exchange.stop_reason {
+        describe_resend_stop(exchange, mask, &mut fields, reason);
+    } else if let Some(cause) = client_cause {
         let code = format!("{:?}", cause.code());
         // The adapter words the client's code and structured reason for a
         // person, without raw host data.
@@ -861,11 +992,7 @@ fn describe(
         let mut client = json!({"code": code, "message": cause});
         // The native client supplies these fixed categories beside its error.
         // Other host detail can contain arbitrary text.
-        let reason = exchange
-            .hops
-            .last()
-            .and_then(Hop::failure_reason)
-            .or(exchange.stop_reason);
+        let reason = exchange.hops.last().and_then(Hop::failure_reason);
         if let Some(reason) = reason {
             client["reason"] = reason.into();
         }

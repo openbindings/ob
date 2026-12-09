@@ -353,7 +353,7 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
             "",
             "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '<value>'\n",
         );
-    // An ordered list passes over only bindings ob cannot invoke.
+    // An ordered list explains the entry it passed over.
     d.invoke(&[
         "createTask",
         "--binding",
@@ -366,7 +366,7 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
     .exact(
         0,
         "{\"id\":\"t_4\",\"title\":\"Plan\",\"done\":false}\n",
-        "using binding createTask.http\n",
+        "using binding createTask.http; this ob cannot invoke createTask.mcp, whose kind is example.mcp@1\n",
     );
     d.invoke(&["createTask","--binding","createTask.htp","--input",input]).exact(2,"","error: createTask has no binding named \"createTask.htp\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean createTask.http?\n");
     let json_error = |args: &[&str]| -> serde_json::Value {
@@ -895,7 +895,7 @@ fn preflight_outcomes_execution_disclosure_and_frames() {
     );
 }
 #[test]
-fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
+fn ordered_list_admits_its_tail_and_explains_unsupported_kinds() {
     let d = Dir::new();
     let invalid = d.invoke(&[
         "createTask",
@@ -928,7 +928,7 @@ fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
     .exact(
         0,
         "{\"id\":\"t_2\",\"title\":\"ok\",\"done\":false}\n",
-        "using binding createTask.http\n",
+        "using binding createTask.http; this ob cannot invoke createTask.mcp, whose kind is example.mcp@1\n",
     );
     d.invoke(&["createTask", "--binding", "createTask.mcp"]).exact(
         2,
@@ -1672,8 +1672,7 @@ fn service_documents_share_the_version_conformance_and_source_boundaries() {
 /// error line with it and, under --frames, prints the error frame that
 /// carries it (ob invoke --help, Errors): a document ob cannot read and an
 /// origin that publishes no OBI as well as a refused document and an
-/// unknown binding. A failure with no code, such as an input value that is
-/// not JSON, prints no frame.
+/// unknown binding. A failure with no portable code uses ob's own code.
 #[test]
 fn every_coded_invoke_failure_prints_its_error_frame() {
     let d = Dir::new();
@@ -1752,9 +1751,13 @@ fn every_coded_invoke_failure_prints_its_error_frame() {
             assert_eq!(r.out, if frames { frame.as_str() } else { "" }, "{argv:?}");
         }
     }
-    let uncoded = d.invoke(&["listTasks", "--input", "{", "--frames"]);
-    assert_eq!((uncoded.code, uncoded.out.as_str()), (2, ""));
-    assert!(uncoded.err.starts_with("error: --input is not JSON"));
+    let unreadable = d.invoke(&["listTasks", "--input", "{", "--frames"]);
+    assert_eq!(unreadable.code, 2);
+    assert_eq!(
+        unreadable.out,
+        "{\"kind\":\"error\",\"binding\":\"listTasks.http\",\"error\":{\"code\":\"ERR_INPUT_UNREADABLE\"}}\n"
+    );
+    assert!(unreadable.err.starts_with("error: --input is not JSON"));
 }
 
 #[test]
@@ -2807,11 +2810,10 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
         "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n",
         &fails(1),
     );
-    // What is not JSON sends nothing either, and has no code or frame; a
-    // value the input ends inside is not JSON.
+    // What is not JSON sends nothing either and ends with an error frame.
     echo(&["--input", "-", "--frames"], " {x").exact(
         2,
-        "",
+        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_INPUT_UNREADABLE\"}}\n",
         "error: --input is not JSON: expected a quoted object member name at byte 2\n",
     );
     let ended = echo(&["--input", "-"], "[1,");
@@ -3820,7 +3822,7 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     );
     // A name close to none: the sources there are to store context for.
     let unknown = "error: no source named \"billing\" in tasks.obi.json; it has 2 sources\n  httpApi\n  mcpServer\n";
-    set("tasks.obi.json", "billing").exact(2, "", unknown);
+    set("tasks.obi.json", "billing").exact(2, "", &format!("{unknown}hint: ob source add tasks.obi.json billing --from <description> adds the source before you set its context\n"));
     // consumer F10, C1, C2: remove names a source as set does, and
     // nothing stored for a source the document has is already absent
     // (choice 73).
@@ -3846,7 +3848,7 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     set("unbound.obi.json", "billing").exact(
         2,
         "",
-        "error: no source named \"billing\" in unbound.obi.json; it has no sources\n",
+        "error: no source named \"billing\" in unbound.obi.json; it has no sources\nhint: ob source add unbound.obi.json billing --from <description> adds the source before you set its context\n",
     );
     // consumer C7: a binding of another operation gets the next step, the
     // call through each of the operation's own bindings.

@@ -40,15 +40,14 @@ than one oneOf alternative matches, ob reports that as well.
 Choosing a binding: --binding names one, by its key or by its source's
 key, which names the operation's binding through that source (when there
 are several there, ob lists them and stops, exit 3). Repeat it to give an
-ordered list: ob uses the first one whose kind it can invoke and says
-which one carried the call. The list is not failover: ob chooses before
-the call, and when the call through the chosen binding fails, it does not
-try the next one. A binding of another operation, a list with none ob can
-invoke, and an operation with no binding ob can invoke are all
-ERR_BINDING_NOT_FOUND (exit 2); for an operation the document only
-uses as a dependency, the message names that dependency; any other key
-gets the close one or the list. Given --binding, ob uses only a binding
-you name.
+ordered list: ob uses the first callable binding and gives the reason for
+each unsupported kind or failed binding check it skips. ob chooses before
+dispatch. A dispatched call uses the chosen binding alone.
+A binding of another operation, a list with none callable, and an
+operation with no callable binding give ERR_BINDING_NOT_FOUND (exit 2).
+For an operation the document only uses as a dependency, the message names
+that dependency. An unknown key gets the close one or the list.
+Given --binding, ob uses only a binding you name.
 Without --binding, ob uses the operation's only binding it can invoke; if
 there are several, it lists them (ERR_BINDING_SELECTION_REQUIRED, exit 3).
 Preference and deprecation are shown, never used to choose; ob warns
@@ -105,11 +104,12 @@ bindings. Argument errors may have no code. ob names the chosen binding
 on standard error.
 
 --frames prints every frame of the call on standard output instead of the
-output values, one JSON object per line, as the interfaces define them and
-with nothing added: each output, the binding closing its input early, and
-the final complete or error frame. Every failure with a code ends with its
-error frame, carrying the code and any data, such as a CONTEXT_REQUIRED
-challenge, but not ob's message; one with none prints no frame.
+output values, one JSON object per line, in the format the interfaces define:
+each output, the binding closing its input early, and
+one final complete or error frame. A failure before completion ends in an
+error frame even if no call opened. The frame carries the code and any data,
+such as a CONTEXT_REQUIRED challenge. Standard error describes the failure,
+including a context store failure after completion.
 
 With -F json, a failure ends standard error with one JSON error object.
 It gives the call's code, or ob's own code for an error such as malformed

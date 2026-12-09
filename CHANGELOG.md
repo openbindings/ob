@@ -515,6 +515,36 @@ and is not kept.
 
 ### Fixed
 
+- A refused terminal answer reports that it was not stored. The repair for an unsendable stored credential names the members to carry forward.
+
+- Invoke reports a context store failure after a complete frame on standard error and keeps one terminal frame on standard output.
+
+- Context set counts a removed top-level member once.
+
+- When a service rejects credentials for a choice stored for the operation, invoke asks for their replacement at a terminal if it can ask for those credentials alone. Otherwise it returns the challenge with both context repair commands.
+
+- Invoke reports the unsupported kinds and unusable bindings it skips in an ordered binding list and selects the first callable binding.
+
+- Invoke explains a query credential dropped by a same-origin redirect. Redirect and response negotiation details now also appear in JSON errors.
+
+- Cross-origin redirects that need consent to resend the body give a distinct diagnostic cause and name the origin that received the request.
+
+- Failed OAuth token exchanges show the error code and description the server returned, with credentials masked.
+
+- Context set suggests adding a missing source and counts removed OpenAPI credentials by origin and scheme.
+
+- Invoke lists at most three undeclared credential scheme names once, bounds long names, and formats the response JSON value limit consistently.
+
+- Invoke shows a bounded preview of input rejected by an enum.
+
+- Invoke with --frames ends failures with an error frame, including malformed input and invalid arguments.
+
+- Invoke reports ERR_BINDING_NOT_FOUND (exit 2) when the operation's single binding fails the kind's check. The error gives the reason and the source comparison command.
+
+- Invoke masks credentials from earlier attempts in later diagnostics, including the text content line and JSON details and diagnostic content.
+
+- Invoke stores a terminal credential only after an attempt sent it. A stored credential refused before sending gets the commands to replace or remove its context.
+
 - OpenAPI help lists the 1,000,000-value JSON response limit beside the 32 MiB body limit and describes diagnostic.limit as a bound.
 
 - On Unix, invoke catches SIGHUP, SIGINT and SIGTERM when they have their default action. A caught SIGHUP reports ERR_CANCELLED and exits 129. An invocation started under nohup keeps ignoring SIGHUP. The invoke, invoking and exit-codes help pages list the status.

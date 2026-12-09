@@ -190,13 +190,17 @@ async fn within(
             )))
         })
 }
-async fn response_json(mut response: Response) -> Result<JsonValue> {
+async fn response_json(response: Response) -> Result<JsonValue> {
     if !response.status().is_success() {
         return Err(refused(&format!(
             "the OAuth server answered HTTP {}",
             response.status().as_u16()
         )));
     }
+    read_response_json(response).await
+}
+
+async fn read_response_json(mut response: Response) -> Result<JsonValue> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -352,12 +356,51 @@ async fn exchange(
             .send()
             .await
             .map_err(|error| refused(&crate::network::transport(error).message))?;
-        response_json(response).await
+        let status = response.status();
+        let body = read_response_json(response).await;
+        let failed = !status.is_success();
+        if failed
+            || body
+                .as_ref()
+                .is_ok_and(|value| value.get("error").is_some())
+        {
+            let mut message = if failed {
+                format!("the OAuth server answered HTTP {}", status.as_u16())
+            } else {
+                "the OAuth server refused the request".into()
+            };
+            if let Ok(body) = body {
+                let field = |name| body.get(name).and_then(JsonRef::as_str);
+                let secrets: Vec<_> = form
+                    .iter()
+                    .filter(|(name, _)| matches!(*name, "code" | "code_verifier" | "refresh_token"))
+                    .map(|(_, value)| *value)
+                    .chain(
+                        ["access_token", "refresh_token", "id_token"]
+                            .into_iter()
+                            .filter_map(field),
+                    )
+                    .collect();
+                for (name, bound) in [
+                    ("error", crate::kinds::FIELD_SHOWN),
+                    ("error_description", crate::kinds::CONTENT_SHOWN),
+                ] {
+                    if let Some(value) = field(name) {
+                        let shown = crate::kinds::Exchange::masked_field(value, &secrets, bound);
+                        let cut = shown.cut();
+                        let mut value = shown.text;
+                        if cut {
+                            value.push_str("...");
+                        }
+                        message.push_str(&format!("; {name}={}", quoted(&value)));
+                    }
+                }
+            }
+            return Err(refused(&message));
+        }
+        body
     })
     .await?;
-    if response.get("error").is_some() {
-        return Err(refused("the OAuth server refused the request"));
-    }
     let field = |name| {
         response
             .get(name)

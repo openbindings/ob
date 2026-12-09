@@ -741,7 +741,8 @@ fn help_describes_renewal_and_the_choices_an_operation_accepts() {
         "Plain HTTP keeps none, even on loopback",
         "renews it once at the original",
         "Local removal leaves the provider's grant in effect",
-        "is refused if the operation does not offer it",
+        "ob asks again at a terminal if it can ask for those credentials alone. Otherwise it returns the challenge.",
+        "refuses it if the operation does not offer it",
         "does not wait on Retry-After",
     ] {
         assert!(openapi.contains(phrase), "{phrase}");
@@ -826,8 +827,8 @@ fn root_help_topic_descriptions_align() {
 /// The pages describe what the round-three service and compare seats
 /// changed: ERR_BINDING_NOT_FOUND and an unreachable service exit 2, a
 /// file's input values, and a stream's first (choice 75), are checked
-/// before the call opens, an error frame carries no message of ob's, context set lists sources instead
-/// of hinting ob source add, compat's JSON issue carries its pointer, and
+/// before the call opens, an error frame carries its code and data, context set
+/// lists sources, compat's JSON issue carries its pointer, and
 /// validate shares one line among rules.
 #[test]
 fn pages_describe_the_merged_service_and_compare_behaviour() {
@@ -843,14 +844,15 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(invoking.contains(
         "Inline values, a file's values and the\nfirst value from -, a pipe or a device are checked before"
     ));
-    assert!(invoking.contains(
-        "Every failure with a code ends with its\nerror frame, carrying the code and any data"
-    ));
-    assert!(invoking.contains("but not ob's message"));
+    assert!(invoking.contains("error frame even if no call opened."));
+    assert!(invoking.contains("including a context store failure after completion."));
+    assert!(invoking.contains("ob uses the first callable binding and gives the reason for\neach unsupported kind or failed binding check it skips."));
     assert!(invoking.contains("binding listTasks.httpApi"));
     let set = page_text(&["context", "set"]);
     assert!(!set.contains("which the hint names"));
     assert!(set.contains("lists the document's\nsources"));
+    assert!(set.contains("counts a removed top-level member once."));
+    assert!(set.contains("source-wide choice can adapt to each operation."));
 
     let compatibility = topic("compatibility").unwrap();
     assert!(!compatibility.contains("detail carries it verbatim"));
@@ -901,6 +903,7 @@ fn the_context_pages_say_what_each_command_prints_when_it_stops() {
             .join(" ")
     };
     let set = words(&["context", "set"]);
+    assert!(set.contains("suggests the command that adds the missing source"));
     assert!(!set.contains("ob invoke, ob source add and ob source pull print"));
     assert!(set.contains(
         "ob invoke --preflight prints it, ob source add and ob source pull print it when they stop for want of context, and ob invoke, when it stops, gives the --preflight command"
