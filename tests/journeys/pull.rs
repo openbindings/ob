@@ -844,6 +844,21 @@ fn a_check_counts_a_reused_operation_only_after_its_binding_is_stored() {
 }
 
 #[test]
+fn a_prefix_hint_counts_offers_even_when_one_reuses_an_operation() {
+    let j = Journey::new("count an offered binding and a key conflict", 0);
+    let spec = api("3.1.0", "https://example.test", json!({
+        "/read":{"get":empty("read")}, "/write":{"post":output("write",JSON,json!({"type":"string"}))}
+    }));
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["bindings"] = json!({});
+    doc["operations"]["write"]["output"] = json!({"type":"boolean"});
+    j.file(DOC, doc.to_string());
+    j.run(&["source","pull",DOC,"kiln","--check"],0).says(&["1 remaining binding addition and 1 named operation conflict"]);
+    j.finish();
+}
+
+#[test]
 fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
     for twin in [false, true] {
         let j = Journey::new("pull the binding the ambiguity hint identifies", 0);

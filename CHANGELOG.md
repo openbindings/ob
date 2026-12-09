@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- When a prefixed pull cannot predict an exact total, its hint counts the reported binding additions and named operation conflicts.
+
 - When a reported rename candidate was omitted, pull names the candidate, the omission reason and any conflicting entry.
 
 - A replacement scopes server changes to the affected operations and reports a location dropped on a file import. Bundle commands show the location option.

@@ -390,11 +390,7 @@ pub(super) fn render(
             }
             if key_collision {
                 let command = hints.pull(" --prefix '<prefix>'");
-                let scope = match remaining_operations(p, mode, doc) {
-                    Some(1) => " (1 operation and the schemas it needs)".into(),
-                    Some(n) => format!(" ({n} operations and the schemas they need)"),
-                    None => String::new(),
-                };
+                let scope = remaining_operations(p, mode, doc);
                 notes.hint(format!(
                     "a pull with --prefix writes every remaining addition of source {key} under prefixed keys{scope}:\n    {command}\n  with --dry-run it lists the prefixed keys. With --add '<binding>' it takes only the additions you name"
                 ));
@@ -1080,10 +1076,12 @@ pub(super) fn completeness(report: &PullReport, through: &str, sentence: Option<
 }
 /// A prefixed pull still offers targets whose bindings were left out. A
 /// preview leaves every target available, including any its plan selected.
-fn remaining_operations(p: &Pulled, mode: Mode, doc: &Document) -> Option<usize> {
+fn remaining_operations(p: &Pulled, mode: Mode, doc: &Document) -> String {
     let report = if mode.written() { latest(p) } else { &p.report };
     let bindings = doc.value().get("bindings");
     let mut operations = BTreeSet::new();
+    let mut offers = 0;
+    let mut exact = report.exhaustive();
     for entry in report.added() {
         if mode.written()
             && bindings
@@ -1094,21 +1092,30 @@ fn remaining_operations(p: &Pulled, mode: Mode, doc: &Document) -> Option<usize>
         }
         // A reused operation may have been found by an alias. Its stored
         // key does not tell us the key the source would give the new target.
-        if entry.reused() {
-            return None;
-        }
+        offers += 1;
+        exact &= !entry.reused();
         operations.insert(word(entry.operation()));
     }
+    let mut conflicts = BTreeSet::new();
     for loss in report.omitted().into_iter().flatten() {
-        // Only named operation conflicts tell us exactly what a fresh
-        // prefix releases. Other omissions can depend on the chosen keys.
-        if loss.status() != OmittedStatus::Conflict {
-            return None;
+        let op = loss.item().and_then(|item| item.as_str()?.strip_prefix("operations/"));
+        if let Some(op) = op.filter(|_| loss.status() == OmittedStatus::Conflict) {
+            conflicts.insert(op.to_owned());
+        } else {
+            exact = false;
         }
-        let item = word(loss.item()?);
-        operations.insert(item.strip_prefix("operations/")?.to_owned());
     }
-    report.exhaustive().then_some(operations.len())
+    if exact {
+        operations.extend(conflicts);
+        match operations.len() {
+            1 => " (1 operation and the schemas it needs)".into(),
+            n => format!(" ({n} operations and the schemas they need)"),
+        }
+    } else {
+        format!(" (this report has {} and {})",
+            crate::documents::count(offers, "remaining binding addition"),
+            crate::documents::count(conflicts.len(), "named operation conflict"))
+    }
 }
 
 /// The additions of the pull and of a pull run again after applying.
