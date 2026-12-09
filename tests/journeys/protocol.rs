@@ -471,9 +471,22 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         let ended = j.terminal(&args, &[("key (not echoed):", "<Ctrl-D>")], 3);
         let report: serde_json::Value =
             serde_json::from_str(ended.err.lines().last().unwrap()).unwrap();
-        assert_eq!(report["code"], "ERR_REFUSED");
+        assert_eq!(report["code"], "CONTEXT_REQUIRED");
         assert_eq!(report["message"], "terminal input ended");
-        assert!(report["diagnostic"].get("credentialOrigins").is_none());
+        assert!(report["challenge"]["schema"].is_object());
+        assert_eq!(
+            report["diagnostic"]["reason"],
+            "openbindings.openapi.credential-origin"
+        );
+        assert_eq!(
+            report["diagnostic"]["credentialOrigins"][0]["neededFor"],
+            host.url
+        );
+        ended.says(&[
+            "--no-input --preflight",
+            "--context @FILE",
+            &format!("ob context set {DOC} kiln -"),
+        ]);
 
         let unmet = j.terminal(&args, &blanks, 3);
         let report: serde_json::Value =
@@ -634,14 +647,14 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     host.expect(wire(), Reply::new(200, "{}").advertised_length(20));
     let cut = call(&j, "read", &["--context", "@ctx", "-Fjson"], 1);
     cut.says(&[
-        "the status arrived and reading the content failed",
+        "the status arrived, but the connection closed before the whole body arrived.",
         "The request asked for no change and can be sent again.",
     ]);
     assert!(!cut.err.contains("may have taken effect"));
     let error: serde_json::Value = serde_json::from_str(cut.err.lines().last().unwrap()).unwrap();
     assert_eq!(
         error["diagnostic"]["clientCause"]["reason"],
-        "response-body-delivery"
+        "response-body-incomplete"
     );
 
     let content = format!("{}{}", "x".repeat(1020), SECRET);
@@ -1280,6 +1293,7 @@ fn repeat_advice_follows_the_request_method() {
         for reply in [
             Reply::disconnect(),
             Reply::new(200, "x").advertised_length(12),
+            Reply::new(200, "bad").field("Content-Encoding", "gzip"),
         ] {
             host.expect(
                 Wire::new(method.to_uppercase().as_str(), format!("/{method}"), "*/*"),
@@ -1308,7 +1322,12 @@ fn repeat_advice_follows_the_request_method() {
     doc["bindings"]["fallback"] = doc["bindings"]["post.kiln"].clone();
     j.file(DOC, doc.to_string());
     for (reply, args) in [
-        (Reply::new(200, "x").advertised_length(12), vec!["-Fjson"]),
+        (
+            Reply::new(200, "x")
+                .field("Content-Encoding", "gzip")
+                .advertised_length(12),
+            vec!["-Fjson"],
+        ),
         (
             Reply::new(204, "").delayed(Duration::from_secs(2)),
             vec!["-Fjson", "--timeout", "1s"],
@@ -1329,6 +1348,13 @@ fn repeat_advice_follows_the_request_method() {
             serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
         assert_eq!(report["diagnostic"]["request"], "GET /done");
         assert_eq!(report["mayHaveTakenEffect"], true);
+        if args.len() == 1 {
+            assert_eq!(
+                report["diagnostic"]["clientCause"]["reason"],
+                "response-body-incomplete"
+            );
+            assert!(report["diagnostic"].get("invalidGzip").is_none());
+        }
         result.says(&["Check the service's state before sending it again"]);
         assert!(!result.err.contains("asked for no change"));
         assert!(!result.err.contains("--binding fallback"));
@@ -2398,6 +2424,7 @@ fn gzip_descriptions_are_bounded() {
                     .field("Content-Type", JSON),
             );
             let corrupt = call(&j, "read", args, 1);
+            corrupt.says(&["hint: the status arrived and the content does not decode as its Content-Encoding says. The request asked for no change and can be sent again. If it fails again, the service must correct it."]);
             assert!(
                 !corrupt.err.contains("host did not remove"),
                 "{}",

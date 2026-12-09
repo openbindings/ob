@@ -110,6 +110,7 @@ struct ErrorFrame {
 /// Local facts for ob's stderr report, independent of the portable frame.
 #[derive(Default)]
 struct ReportFacts {
+    terminal_eof: bool,
     text_details: Vec<String>,
     code: Option<&'static str>,
     binding: Option<String>,

@@ -540,6 +540,9 @@ impl Hop {
             Some(CONNECT_FAILED) => Some("connection-or-tls"),
             Some("request deadline exceeded") => Some("request-deadline"),
             Some("response body deadline exceeded") => Some("response-body-deadline"),
+            Some("the connection closed before the whole body arrived") => {
+                Some("response-body-incomplete")
+            }
             Some("response body delivery failed") => Some("response-body-delivery"),
             _ => None,
         }
@@ -561,6 +564,10 @@ fn transport_hint(
                 Exchange::response_facts().repeat_hint
             ))
         }
+        Some("the connection closed before the whole body arrived") => Some(format!(
+            "the status arrived, but the connection closed before the whole body arrived. {}",
+            Exchange::response_facts().repeat_hint
+        )),
         Some("response body delivery failed") => Some(format!(
             "the status arrived and reading the content failed. {}",
             Exchange::response_facts().repeat_hint
@@ -639,6 +646,10 @@ fn explain_negotiation(
             .get_or_insert_with(|| exchange_fields(exchange));
         if encoding.invalid_gzip {
             fields.insert("invalidGzip".into(), true.into());
+            explanation.hints.push(format!(
+                "the status arrived and the content does not decode as its Content-Encoding says. {} If it fails again, the service must correct it.",
+                facts.repeat_hint
+            ));
             let cause = "invalid gzip response body";
             let coding = format!("response Content-Encoding: {}", encoding.field);
             let detail = format!("{cause}. {coding}");
@@ -866,7 +877,11 @@ fn describe(
     if let Some(response) = diagnostic.response() {
         if let Some(reason) = diagnostic.response_reason() {
             fields.insert("reason".into(), qualified(reason.code()).into());
-            if reason == openbindings_openapi::ResponseReason::MalformedJson {
+            if reason == openbindings_openapi::ResponseReason::ResponseMediaUndeclared {
+                explanation
+                    .hints
+                    .push(undeclared_media_hint(response.status(), hints));
+            } else if reason == openbindings_openapi::ResponseReason::MalformedJson {
                 explanation.hints.push("the service labelled this content as JSON, but it is not well-formed JSON. The service needs to correct it. No binding member, including responseMedia, changes how labelled content is read".into());
             }
         }
@@ -929,6 +944,43 @@ fn describe(
         _ => {}
     }
     explanation.diagnostic = Some(fields);
+}
+
+fn undeclared_media_hint(status: u16, hints: Option<&dyn CallHints>) -> String {
+    let facts = Exchange::response_facts();
+    let media = facts
+        .media_type
+        .as_deref()
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)
+        .unwrap_or("the received media type");
+    let mut hint = format!(
+        "if the service is right and the description wrong, correct a copy to declare {media} for status {status}"
+    );
+    if let Some(hints) = hints
+        && let Some(add) = hints.add_source()
+        && let Some(binding) = hints.binding()
+    {
+        let data = binding.source().data();
+        let location = data
+            .as_ref()
+            .and_then(|data| data.get("location")?.as_str())
+            .map(|url| format!(" --location {}", crate::text::hint_url(url)))
+            .unwrap_or_default();
+        hint.push_str(&format!(
+            ", then:\n    {add} --from '<file>'{location} --replace"
+        ));
+        if binding
+            .data()
+            .is_some_and(|data| data.get("responseMedia").is_some())
+        {
+            hint.push_str(&format!(
+                "\n  If the correction requires a binding proposal, apply it with:\n    {}",
+                hints.apply_binding()
+            ));
+        }
+    }
+    hint
 }
 
 /// The source command supplies a quoted location and its other operands.

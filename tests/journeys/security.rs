@@ -1788,3 +1788,60 @@ fn failed_discovery_offers_the_token_prompt() {
     )]);
     j.finish();
 }
+
+#[test]
+fn replacement_groups_bindings_that_share_a_context_command() {
+    let j = Journey::new("supply context after a source replacement", 0);
+    let mut paths = json!({});
+    for n in 0..12 {
+        let name = format!("read{n:02}");
+        paths[format!("/{name}")] = json!({"get":empty(&name)});
+    }
+    let mut spec = api("3.1.0", "https://example.test", paths);
+    add(&j, &spec);
+    spec["components"] =
+        json!({"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}});
+    spec["security"] = json!([{"key":[]}]);
+    j.file("service.json", spec.to_string());
+    for (flags, verb) in [
+        (vec!["--dry-run"], "would newly need"),
+        (vec![], "newly need"),
+    ] {
+        let report = j.run(
+            &[
+                &[
+                    "source",
+                    "add",
+                    DOC,
+                    "kiln",
+                    "--from",
+                    "service.json",
+                    "--replace",
+                    "-Fjson",
+                ][..],
+                &flags,
+            ]
+            .concat(),
+            0,
+        );
+        let line = report
+            .err
+            .lines()
+            .find(|line| line.contains("context according to preflight"))
+            .unwrap();
+        let command = format!("ob context set {DOC} kiln -");
+        assert!(line.starts_with(&format!("12 bindings of source kiln {verb} context according to preflight: read00.kiln, read01.kiln")), "{line}");
+        assert!(
+            line.ends_with(&format!(
+                "read09.kiln, and 2 more. Supply it with {command}"
+            )),
+            "{line}"
+        );
+        assert_eq!(report.err.matches(&command).count(), 1);
+        let json = report.json();
+        let changes = json["contextChanges"].as_array().unwrap();
+        assert_eq!(changes.len(), 12);
+        assert!(changes.iter().all(|entry| entry["command"] == command));
+    }
+    j.finish();
+}

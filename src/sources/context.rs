@@ -153,3 +153,23 @@ pub(super) fn commit(
     // The store reports a removal; only a forgotten entry is one.
     Ok(removed && !edit.forgotten.is_empty())
 }
+
+pub(super) fn replacement_note(context: JsonRef<'_>) -> String {
+    let mut members: Vec<_> = context
+        .members()
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            let name = m.name.as_str().unwrap_or(m.name.text());
+            text::member_without_userinfo(name).unwrap_or_else(|| text::visible(name).into_owned())
+        })
+        .collect();
+    if members.is_empty() {
+        return "replaces the empty stored object".into();
+    }
+    members.sort();
+    format!(
+        "replaces the stored object, which holds {} (include the members you want to keep)",
+        text::series(&members, "and")
+    )
+}

@@ -355,7 +355,22 @@ fn selected_success_media() {
     let mut image = output("image", "image/jpeg", json!({"type":"string"}));
     image["responses"]["200"]["content"]["image/png"] = json!({});
     let paths = json!({"/stream":{"get":op}, "/image":{"get":image}});
-    let pulled = add(&j, &api("3.1.1", &host.url, paths));
+    j.file("service.json", api("3.1.1", &host.url, paths).to_string());
+    let location = format!("{}/description", host.url);
+    let pulled = j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--location",
+            &location,
+            "--pull",
+        ],
+        0,
+    );
     pulled.says(&[r#"Pull chose "application/json" for successful response content. The other declared media are "application/x-ndjson"."#]);
     assert!(
         !pulled.err.contains(r#"Pull chose "image/"#),
@@ -409,12 +424,24 @@ fn selected_success_media() {
         error["diagnostic"]["reason"],
         "openbindings.openapi.response-media-mismatch"
     );
+    assert!(!refused.err.contains("correct a copy"));
     host.expect(
         get(),
         Reply::new(200, "42").field("Content-Type", "text/csv"),
     );
-    call(&j, "stream", &[], 1)
-        .says(&["The service sent a media type its description does not declare for this status."]);
+    let undeclared = call(&j, "stream", &["-Fjson"], 1);
+    let error: serde_json::Value =
+        serde_json::from_str(undeclared.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        error["diagnostic"]["reason"],
+        "openbindings.openapi.response-media-undeclared"
+    );
+    undeclared.says(&[
+        "The service sent a media type its description does not declare for this status.",
+        "correct a copy to declare text/csv for status 200",
+        &format!("ob source add {DOC} kiln --from '<file>' --location {location} --replace"),
+        &format!("ob source pull {DOC} kiln --apply=bindings/stream.kiln"),
+    ]);
     doc["bindings"]["image.kiln"]["data"]["responseMedia"] = json!("image/jpeg");
     j.file(DOC, doc.to_string());
     host.expect(
@@ -535,7 +562,7 @@ fn an_unusable_response_media_cannot_be_kept() {
     assert!(mismatch.out.is_empty());
     mismatch.says(&[
         "Only the media parameters differ.",
-        r#"To accept this response, keep "application/json; charset=utf-8" as the binding's responseMedia"#,
+        r#"To accept this response, set responseMedia to "application/json; charset=utf-8""#,
     ]);
     let mut broader = j.obi();
     broader["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!(JSON);
@@ -606,5 +633,48 @@ fn explicit_structured_suffix_media() {
         Reply::new(204, ""),
     );
     call(&j, "publish", &["--input", r#"{"payload":{"id":3}}"#], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback for the service's undeclared response"]
+fn a_corrected_description_and_binding_admit_the_received_response() {
+    let j = Journey::new("repair a description that declares the wrong response", 1);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/hello":{"get":output("hello", JSON, json!({"type":"object"}))}}),
+    );
+    let location = format!("{}/spec", host.url);
+    j.file("service.json", spec.to_string());
+    let add = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "service.json",
+        "--location",
+        &location,
+    ];
+    j.run(&[&add[..], &["--pull"]].concat(), 0);
+    let reply = || Reply::new(200, "hello").field("Content-Type", "text/html; charset=utf-8");
+    host.expect(Wire::new("GET", "/hello", JSON), reply());
+    let first = call(&j, "hello", &[], 1);
+    first.says(&[
+        "correct a copy to declare text/html for status 200",
+        &format!("ob source add {DOC} kiln --from '<file>' --location {location} --replace"),
+        &format!("ob source pull {DOC} kiln --apply=bindings/hello.kiln"),
+    ]);
+    spec["paths"]["/hello"]["get"] = output("hello", "text/html", json!({"type":"string"}));
+    j.file("service.json", spec.to_string());
+    j.run(&[&add[..], &["--replace"]].concat(), 0);
+    j.run(
+        &["source", "pull", DOC, "kiln", "--apply=bindings/hello.kiln"],
+        0,
+    );
+    host.expect(Wire::new("GET", "/hello", "text/html"), reply());
+    assert_eq!(call(&j, "hello", &[], 0).json(), "hello");
     j.finish();
 }

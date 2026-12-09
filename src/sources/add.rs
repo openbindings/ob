@@ -845,7 +845,7 @@ fn write_checked(
         .explicit
         .take()
         .or_else(|| acquired.clone())
-        .or(kept_context);
+        .or_else(|| kept_context.clone());
     if acquired.is_some()
         && path != "-"
         && !preview(m)
@@ -900,6 +900,7 @@ fn write_checked(
         plan,
         key,
         pulling.as_ref(),
+        kept_context.as_ref(),
         m,
         checked.registry,
         warnings,
@@ -1023,22 +1024,11 @@ fn kept_context_warnings(
         if messages.is_empty() {
             return;
         }
-        let mut members: Vec<_> = context
-            .members()
-            .into_iter()
-            .flatten()
-            .map(|m| {
-                let name = m.name.as_str().unwrap_or(m.name.text());
-                text::member_without_userinfo(name)
-                    .unwrap_or_else(|| text::visible(name).into_owned())
-            })
-            .collect();
-        members.sort();
         let hint = format!(
-            "ob context set {} {}{select} - replaces the stored object, which holds {} (include the members you want to keep)",
+            "ob context set {} {}{select} - {}",
             hint_document(path),
             text::shell(key),
-            text::series(&members, "and")
+            context::replacement_note(context)
         );
         let mut messages = messages.into_iter().peekable();
         while let Some(message) = messages.next() {

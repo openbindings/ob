@@ -223,6 +223,7 @@ fn admission_hints_distinguish_the_description_from_its_obi() {
         "32 MiB",
         "1,000,000 values",
         "limit names the bound that stopped the call",
+        "openbindings.openapi.response-media-undeclared",
     ]);
     assert!(help.out.lines().count() <= 150);
     assert!(help.out.lines().all(|line| line.chars().count() <= 80));
@@ -561,6 +562,10 @@ fn unreadable_descriptions_name_the_yaml_cause() {
     let before = j.obi();
     for (input, why) in [
         ("", "the input is empty"),
+        (
+            "openapi: 3.1.0\ninfo:\n  title: Acc\u{9f}ounts\n",
+            "line 3, column 13, invalid YAML: unexpected character U+009F (C1 control character)",
+        ),
         (
             "openapi: 3.1.0\ninfo:\n  title: 'a long\n title'\n",
             "a continuation line in a quoted YAML scalar is under-indented",
@@ -1351,5 +1356,99 @@ fn recover_a_description_from_its_location() {
         0,
     );
     assert_eq!(j.obi()["sources"]["api"]["data"]["location"], location);
+    j.finish();
+}
+
+#[test]
+fn a_replaceable_server_default_is_offered_and_names_the_variable_at_call_time() {
+    let j = Journey::new("replace a server variable default before sending", 0);
+    let mut spec = api(
+        "3.1.0",
+        "https://{agent_url}",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    spec["servers"][0]["variables"] = json!({"agent_url":{"default":"{your-agent-url}"}});
+    add(&j, &spec).says(&["added       operations/read, bindings/read.kiln"]);
+    call(&j, "read", &[], 3).says(&["server-url-unsendable", "set server.variables.agent_url"]);
+    j.finish();
+}
+
+#[test]
+fn a_path_parameters_exclusion_quotes_its_required_value() {
+    let j = Journey::new("read a malformed parameter in the pull report", 0);
+    let mut op = empty("read");
+    op["parameters"] =
+        json!([{"in":"path","name":"id","required":"yes","schema":{"type":"string"}}]);
+    let pulled = add(
+        &j,
+        &api(
+            "3.1.0",
+            "https://example.test",
+            json!({"/items/{id}":{"get":op}}),
+        ),
+    );
+    pulled.says(&[r#"declares required as the string "yes", not true"#]);
+    j.finish();
+}
+
+#[test]
+fn kind_describes_the_input_and_output_member_maps() {
+    let j = Journey::new("inspect member maps before authoring a binding", 0);
+    let shown = j.run(&["kind", KIND31], 0);
+    for phrase in [
+        "A member map names the input member",
+        "A member map puts the body in a member",
+    ] {
+        assert!(shown.out.contains(phrase), "{}", shown.out);
+    }
+    j.finish();
+}
+
+#[test]
+fn a_relative_server_warning_names_the_example_and_stored_members_once() {
+    let j = Journey::new("correct a server URL missing its scheme", 0);
+    let spec = api(
+        "3.1.0",
+        "api.example.test/api/v1",
+        json!({
+            "/a": {"get": empty("first")}, "/b": {"get": empty("second")}
+        }),
+    );
+    j.file("service.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--location",
+            "https://kiln.example/spec",
+        ],
+        0,
+    );
+    let pull = ["source", "pull", DOC, "kiln", "--dry-run"];
+    let command = format!("ob context set {DOC} kiln -");
+    let expected = format!(
+        r#"hint: if the URL lacks its scheme, store the service's base URL, for example {{"server":{{"baseUrl":"https://api.example.test/api/v1"}}}}, with {command}"#
+    );
+    let initial = j.run(&pull, 0);
+    initial.says(&[
+        "The context member server.baseUrl sets another base URL.",
+        &expected,
+    ]);
+    assert_eq!(initial.err.matches(&expected).count(), 1);
+    assert!(!initial.err.contains("replaces the stored object"));
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(r#"{"server":{"baseUrl":"https://other.example"},"note":"private-note"}"#),
+        0,
+    );
+    let stored = j.run(&pull, 0);
+    stored.says(&[&format!(
+        "{expected} replaces the stored object, which holds note and server (include the members you want to keep)"
+    )]);
+    assert!(!stored.err.contains("private-note"));
     j.finish();
 }

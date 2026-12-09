@@ -148,7 +148,9 @@ pub(crate) async fn line(question: &str, hide: bool, eof_hint: &str) -> Result<S
     loop {
         let mut chunk = reader.next().await?;
         if chunk.is_empty() && line.is_empty() {
-            return Err(Error::new(3, "ERR_REFUSED", "terminal input ended").hint(eof_hint));
+            let mut error = Error::new(3, "ERR_REFUSED", "terminal input ended").hint(eof_hint);
+            error.report.terminal_eof = true;
+            return Err(error);
         }
         let complete = chunk.is_empty() || chunk.contains(&b'\n');
         if let Some(n) = chunk.iter().position(|b| *b == b'\n') {

@@ -224,7 +224,7 @@ impl Row<'_> {
                         && !report.is_complete()
                     {
                         let commands = SourceCommands {
-                            keep_context: pull.keep_context,
+                            keep_context: pull.keep_context.as_ref(),
                             ..SourceCommands::new(one(m, "obi"), &self.key)
                         };
                         error

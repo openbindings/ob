@@ -35,13 +35,35 @@ pub(super) fn explain(
         },
         SourceFinding::Loss {
             code: "openbindings.openapi.operation-id-not-used",
+            ..
         } => {
             explained.sentence = Some("use a key other than the operationId".into());
         }
         SourceFinding::Loss {
             code: "openbindings.openapi.form-member-octets",
+            ..
         } => {
             explained.sentence = Some("have form members that take canonical Base64".into());
+        }
+        SourceFinding::Loss {
+            code: "openbindings.openapi.relative-server-url",
+            message,
+        } => {
+            // This loss quotes the server as JSON. It has no separate URL member.
+            let server = message.strip_prefix("The server URL ").and_then(|rest| {
+                serde_json::Deserializer::from_str(rest)
+                    .into_iter::<String>()
+                    .next()?
+                    .ok()
+            });
+            if let Some(server) = server {
+                let base = format!(
+                    "https://{}",
+                    server.split(['?', '#']).next().unwrap_or(&server)
+                );
+                let example = serde_json::json!({"server":{"baseUrl":base}});
+                explained.hints.push(format!("if the URL lacks its scheme, store the service's base URL, for example {example}, with {}", hints.set_context()));
+            }
         }
         SourceFinding::Loss { .. } => {}
         SourceFinding::BindingNotice(notice) => {

@@ -105,6 +105,7 @@ fn ledger_finding(
     match finding {
         crate::kinds::SourceFinding::Loss {
             code: "ledger.field",
+            ..
         } => {
             explained.sentence = Some("lost a field".into());
             explained.hints.push(hints.check());

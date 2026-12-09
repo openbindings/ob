@@ -14,6 +14,7 @@ pub enum SourceFinding<'a> {
     },
     Loss {
         code: &'a str,
+        message: &'a str,
     },
     Omission(&'a OmittedEntry),
     BindingNotice(&'a PullNotice),
@@ -26,6 +27,7 @@ pub enum SourceFinding<'a> {
 }
 
 pub trait SourceHints {
+    fn set_context(&self) -> String;
     fn source(&self) -> &str;
     fn check(&self) -> String;
     fn add(&self, options: &str) -> String;
