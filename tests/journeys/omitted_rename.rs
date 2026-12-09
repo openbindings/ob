@@ -9,7 +9,7 @@ fn a_reported_rename_retains_its_omission_reason() {
         "binding":"b","status":"unmatched","reasonCode":"target-absent","message":"target removed",
         "details":{"renameCandidates":["operations/new"]}}], "omitted":[{
         "item":"operations/new","status":"conflict","existing":"schemas/Item","offered":{},
-        "reasonCode":"shape-conflict","message":"The shapes differ."}]}),
+        "reasonCode":"shape-conflict","message":"The shapes differ.\nRepair the schema."}]}),
         json!({}),
     );
     let mut doc = s.doc();
@@ -25,7 +25,7 @@ fn a_reported_rename_retains_its_omission_reason() {
     );
     assert!(
         report.stderr.contains(
-            "operations/new was omitted at schemas/Item: The shapes differ. (shape-conflict)"
+            r"operations/new was omitted at schemas/Item: The shapes differ.\u000aRepair the schema. (shape-conflict)"
         ),
         "{}",
         report.stderr

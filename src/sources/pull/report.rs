@@ -560,11 +560,15 @@ pub(super) fn rename_hints(
                         .existing()
                         .map(|entry| format!(" at {}", word(entry)))
                         .unwrap_or_default();
-                    omitted.entry(word(key)).or_default().insert(format!(
+                    let reason = format!(
                         "{label} was omitted{existing}: {} ({})",
                         word(loss.message()),
                         word(loss.reason_code())
-                    ));
+                    );
+                    omitted
+                        .entry(word(key))
+                        .or_default()
+                        .insert(text::visible(&reason).into_owned());
                 }
             }
         }
@@ -572,7 +576,7 @@ pub(super) fn rename_hints(
     let blocked = omitted.into_iter().map(|(key, reasons)| {
         let reasons: Vec<_> = reasons.into_iter().collect();
         let shown = crate::output::capped(&reasons, |n| format!("and {n} more"));
-        format!("for bindings/{key}, the source reports a possible rename. Resolve the omission before adding its binding:\n    {}", shown.join("\n    "))
+        format!("for bindings/{}, the source reports a possible rename. Resolve the omission before adding its binding:\n    {}", text::visible(&key), shown.join("\n    "))
     });
     alternatives
         .into_iter()
