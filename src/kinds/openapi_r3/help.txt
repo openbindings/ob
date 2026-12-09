@@ -83,9 +83,9 @@ needs separate confirmation at a terminal, even with --yes. The earlier
 request was already sent. For a script, refresh the source if the publisher
 moved, or set server.baseUrl to the new base URL in context.
 
---timeout replaces the 30-second limit on each request. The 10-second
-connection limit (including TLS) and 32 MiB response body limit after gzip
-removal still apply. JSON responses can hold 1,000,000 values.
+With --timeout, the call's deadline replaces the 30-second limit on each
+request. Each still has 10 seconds to connect (including TLS) and a 32 MiB
+response body limit, including after gzip removal. JSON allows 1,000,000 values.
 If a deadline or signal stops setup before any request was sent, ob says so.
 Calls and description fetches accept gzip and identity. A 406 report shows the
 Accept and Accept-Encoding sent. ob names unremoved codings and removes gzip
