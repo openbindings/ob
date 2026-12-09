@@ -73,9 +73,26 @@ pub(super) fn explain(
         }
         SourceFinding::Omission(loss) => match loss.reason_code().as_str() {
             Some("openbindings.openapi.operation-description-unavailable") => {
-                explained.omission_at = loss
-                    .details()
-                    .and_then(|d| Some(d.get("declaration")?.as_str()?.to_owned()));
+                explained.omission_at = loss.details().and_then(|d| {
+                    let pointer = d.get("declaration")?.as_str()?;
+                    let resource = |raw: &str| {
+                        let file = raw.split(['?', '#']).next()?;
+                        (!file.is_empty()).then(|| text::public_url(file).into_owned())
+                    };
+                    let file = data.and_then(|data| {
+                        let doc = data.get("document")?;
+                        if doc.as_str().is_some() {
+                            let parsed = embedded(data)?;
+                            resource(parsed.root().pointer(pointer).ok()?.as_str()?)
+                        } else {
+                            resource(doc.at(pointer)?.as_str()?)
+                        }
+                    });
+                    Some(match file {
+                        Some(file) => format!("{pointer} (refers to {file})"),
+                        None => pointer.to_owned(),
+                    })
+                });
             }
             Some("openbindings.openapi.webhook-excluded") => {
                 if let Some(name) = loss.details().and_then(webhook_name) {

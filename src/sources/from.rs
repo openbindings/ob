@@ -101,14 +101,14 @@ fn copied(m: &ArgMatches, from: &str) -> Result<Option<Source>> {
         .and_then(|s| s.get(&key))
         .ok_or_else(|| {
             Error::usage(format!(
-                "no source named {} in {}",
+                "no source named {} in {}. Use ob show to list its sources and give --from FILE#/sources/KEY",
                 json::quoted(&key),
                 text::name(path)
             ))
         })?;
     let kind = entry.get("kind").and_then(JsonRef::as_str).ok_or_else(|| {
         Error::usage(format!(
-            "source {} in {} lacks a kind name",
+            "source {} in {} lacks a kind name. Set its kind to a name listed by ob kind",
             json::quoted(&key),
             text::name(path)
         ))
@@ -144,7 +144,7 @@ pub(super) fn ingest(
     // before ingestion moved behind the kinds.
     let unrecognised = || {
         Error::usage(format!(
-            "no built-in kind recognises {shown} as a source description; nothing was written"
+            "no built-in kind recognises {shown} as a source description; nothing was written. Run ob kind to choose a supported kind and give its description with --from"
         ))
     };
     if readers.is_empty() {
@@ -407,7 +407,10 @@ fn local(from: &str, limit: usize) -> Result<Bytes> {
             .take(limit)
             .read_to_end(&mut bytes)
             .map_err(|e| {
-                Error::usage(format!("cannot read standard input: {}", obi::reason(&e)))
+                Error::usage(format!(
+                    "cannot read standard input: {}. Give --from a readable description file",
+                    obi::reason(&e)
+                ))
             })?;
         None
     } else {
@@ -494,7 +497,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             error.message,
-            "no built-in kind recognises missing as a source description; nothing was written"
+            "no built-in kind recognises missing as a source description; nothing was written. Run ob kind to choose a supported kind and give its description with --from"
         );
     }
     #[test]
@@ -518,7 +521,7 @@ mod tests {
             assert_eq!(
                 error.message,
                 format!(
-                    "no built-in kind recognises {} as a source description; nothing was written",
+                    "no built-in kind recognises {} as a source description; nothing was written. Run ob kind to choose a supported kind and give its description with --from",
                     text::name(name)
                 )
             );

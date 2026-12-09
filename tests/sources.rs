@@ -860,7 +860,7 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
         r.stderr.contains(
             "\ntext   example.text@1   skipped: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked\n"
         ) && r.stderr.ends_with(
-            "\nhint: ob delegate list shows the registrations\n"
+            "\nhint: ob delegate list shows the registrations. Restore the unavailable delegate before retrying the pull\n"
         ),
         "{}",
         r.stderr

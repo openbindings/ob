@@ -37,7 +37,7 @@ pub(super) fn run(
     let provider = select(m, named, registry, &rt)?;
     if flag(m, "keep-context") && !provider.credentials_stay_bound() {
         return Err(Error::usage(format!(
-            "--keep-context requires a kind whose source data cannot redirect a stored credential from its bound destination, such as the built-in OpenAPI kinds; {} context is stored for one exact entry",
+            "--keep-context requires a kind whose source data cannot redirect a stored credential from its bound destination, such as the built-in OpenAPI kinds; {} context is stored for one exact entry. Omit --keep-context and supply context for the replacement",
             text::visible(provider.kind())
         )));
     }
@@ -57,7 +57,12 @@ pub(super) fn run(
                     let prepared = prompt::prepare(provider, schema)?;
                     prompt::validate(provider, &prepared, data, None)?;
                 }
-                (None, Some(_)) => return Err(Error::usage("this kind's sources carry no data")),
+                (None, Some(_)) => {
+                    return Err(Error::usage(format!(
+                        "sources of {} carry no data. Remove data from the copied source or omit --data",
+                        text::visible(provider.kind())
+                    )));
+                }
                 _ => {}
             }
             (
@@ -386,7 +391,10 @@ fn unrouted(delegate: &Provider, cause: &crate::kinds::Cause) -> Error {
         text::visible(delegate.kind()),
         cause.message()
     ))
-    .hint(crate::install::bridge::registration_hint(id))
+    .hint(format!(
+        "{}. Give checkSource a binding that uses a built-in invokable kind",
+        crate::install::bridge::registration_hint(id)
+    ))
 }
 /// The command that makes this attempt again, as given (STYLE S6): the
 /// data inline or as @FILE, as typed, and `'<data>'` for data read from
@@ -750,7 +758,7 @@ fn write_checked(
         let fields: Vec<String> = fields.collect();
         let would = if preview(m) { "would take" } else { "takes" };
         result.warnings.push(Warning::new(format!(
-            "source {} {would} the {} {} gives in place of its own, which {} not kept",
+            "source {} {would} the {} {} gives in place of its own, which {} not kept. Copy the original extension values if you need to retain them",
             text::visible(key),
             text::series(&fields, "and"),
             text::visible(checked.provider.kind()),
@@ -1008,7 +1016,11 @@ fn unbound(
     for line in failing {
         warning.detail(line);
     }
-    Some(warning)
+    Some(warning.hints(vec![format!(
+        "check the replacement with ob source pull {} {} --check and update the listed bindings",
+        hint_document(one(m, "obi")),
+        text::shell(key)
+    )]))
 }
 /// Check the source context and each stored choice against its operation targets.
 fn kept_context_warnings(
@@ -1218,20 +1230,23 @@ fn checked(
             ctx.as_ref().filter(|_| prompted),
         )
         .map_err(|e| Error::refuse(e.to_string()))?;
-        Ok(rt.block_on(crate::install::answer::run(
-            answer,
-            provider.descriptor().check_source_with_limits(
-                request,
-                CancellationToken::new(),
-                limits,
-            ),
-        )))
+        Ok((
+            rt.block_on(crate::install::answer::run(
+                answer,
+                provider.descriptor().check_source_with_limits(
+                    request,
+                    CancellationToken::new(),
+                    limits,
+                ),
+            )),
+            limits,
+        ))
     };
     let failure = format!("{} could not check the source", text::visible(kind));
     // An answer that is not what checkSource returns (choice 73).
     let unusable =
         |why: &str| super::unusable(&failure, provider, CHECK_SOURCE, "check result", why);
-    let mut result = call(context, false)?;
+    let (mut result, mut limits) = call(context, false)?;
     let mut acquired = None;
     loop {
         match result {
@@ -1250,11 +1265,14 @@ fn checked(
                     )
                 };
                 let ctx = prompt::challenge(c.challenge(), provider, key, hint)?;
-                result = call(Some(ctx.clone()), true)?;
+                (result, limits) = call(Some(ctx.clone()), true)?;
                 acquired = Some(ctx);
             }
             Err(KindError::Cancelled | KindError::Provider(CheckFailure::Cancelled)) => {
-                return Err(Error::cancelled());
+                return Err(Error::cancelled(
+                    provider.kind(),
+                    &format!("the check of source {}", text::visible(key)),
+                ));
             }
             // The kind's words follow ob's sentence after a colon, and its
             // code closes the line (STYLE S4).
@@ -1286,14 +1304,26 @@ fn checked(
                 ))
                 .coded(code);
                 error.hints.extend(explained.hints);
+                if error.hints.is_empty() {
+                    error.hints.push(format!(
+                        "ask the provider for {} which source entry to supply",
+                        text::visible(kind)
+                    ));
+                }
                 return Err(error);
             }
             Err(KindError::Provider(CheckFailure::Operational(e))) => {
                 return Err(failed(failure, &e, provider, CHECK_SOURCE));
             }
-            Err(KindError::KindMismatch) => return Err(unusable("names another kind")),
+            Err(KindError::KindMismatch) => {
+                return Err(unusable(
+                    "names another kind. Return the requested kind in checkSource",
+                ));
+            }
             Err(KindError::LimitExceeded(resource)) => {
-                return Err(unusable(&format!("exceeds ob's {resource} limit")));
+                return Err(unusable(&crate::install::bridge::description_bound(
+                    resource, limits,
+                )));
             }
             _ => return Err(unusable("is not a check result ob can use")),
         }
@@ -1322,4 +1352,26 @@ fn check_request(
     body.push('}');
     CheckSourceRequest::from_json(crate::documents::parse_for_source_check(body)?)
         .map_err(|e| Error::usage(e.to_string()))
+}
+
+#[cfg(test)]
+#[test]
+fn a_builtin_without_a_source_check_offers_an_editor_and_validation() {
+    let registry = Registry::default();
+    let provider = Provider::new(
+        "fixture.kind",
+        "built-in",
+        std::rc::Rc::new(crate::install_fake::Local::default()),
+    );
+    let description = KindDescription::from_json(
+        JsonValue::parse(r#"{"kind":"fixture.kind","description":"fixture","supports":[]}"#)
+            .unwrap(),
+    )
+    .unwrap();
+    let error = no_check(&provider, &description, &registry, &runtime().ok().unwrap());
+    assert!(error.message.contains("cannot run for fixture.kind"));
+    assert!(
+        error.hints[0].contains("write it in your editor")
+            && error.hints[0].contains("ob validate --kinds")
+    );
 }

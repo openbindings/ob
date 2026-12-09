@@ -260,8 +260,11 @@ fn unconfirmed(key: &str) -> Skip {
 // account for the lists ob expands to describe shared and contested edits.
 fn reserve(remaining: &mut usize, bytes: usize) -> Result<()> {
     *remaining = remaining.checked_sub(bytes).ok_or_else(|| {
-        Error::refuse("the combined pull report exceeds the memory limit")
-            .hint("pull fewer sources at a time")
+        Error::refuse(format!(
+            "the combined pull report exceeds the {} MiB memory limit",
+            PullLimits::default().max_relationship_allocation_bytes >> 20
+        ))
+        .hint("pull fewer sources at a time")
     })?;
     Ok(())
 }
@@ -487,7 +490,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         })
     {
         return Err(Error::usage(format!(
-            "--keep found no existing {} named {} in the pulled sources",
+            "--keep found no existing {} named {} in the pulled sources. Run the pull with --check to choose an existing entry",
             entry.noun(),
             json::quoted(name)
         )));
@@ -618,7 +621,7 @@ pub(super) fn after_add(
     let validation = plan
         .doc
         .validate()
-        .map_err(|_| Error::refuse("the added source leaves a document ob cannot read"))?;
+        .map_err(|e| Error::refuse(format!("after adding source {}, the document declares unsupported version {}. Restore its supported openbindings version", text::visible(key), text::visible(e.declared()))))?;
     let added = Loaded {
         name: loaded.name.clone(),
         text: plan.doc.as_bytes().into(),
@@ -1106,11 +1109,38 @@ fn unbound_after_prune<'a>(
     }
     unbound
 }
+fn pull_request(doc: &ConformantDocument, key: &str, prefix: Option<&str>) -> Result<PullRequest> {
+    let request = PullRequest::new(doc.clone(), key);
+    match prefix {
+        Some(value) => request.with_key_prefix(value).map_err(|e| Error::usage(format!("cannot set the prefix for source {}: {e}. Correct --prefix or the stored source prefix", text::visible(key)))),
+        None => Ok(request),
+    }
+}
 fn conformant(doc: &Document) -> Result<ConformantDocument> {
-    doc.validate()
-        .ok()
-        .and_then(|v| v.conformant())
-        .ok_or_else(|| Error::refuse("the selected changes do not produce a conformant document"))
+    let checked = doc.validate().map_err(|e| {
+        Error::refuse(format!(
+            "the selected changes declare OpenBindings {}. Keep the document on the supported line",
+            text::visible(e.declared())
+        ))
+    })?;
+    checked.conformant().ok_or_else(|| {
+        let mut problem =
+            Error::refuse("the selected changes do not produce a conformant document");
+        if let Some(finding) = checked.report().findings.first() {
+            let at = finding
+                .location
+                .as_ref()
+                .and_then(|l| l.pointer.as_ref())
+                .map(text::at)
+                .unwrap_or_else(|| "/".into());
+            problem.details.push(format!(
+                "{} at {at}: {}",
+                finding.rule,
+                text::visible(&finding.message)
+            ));
+        }
+        problem.hint("inspect the entries with --check -F json and select compatible changes")
+    })
 }
 
 /// How a pull gets its context: the first pull of a source in a command
@@ -1204,19 +1234,22 @@ impl Command<'_> {
             None
         };
         let prefix = arg(m, "prefix").or(prefix(source.value(), key).map_err(unreadable)?);
-        let mut request = PullRequest::new(doc.clone(), key);
-        if let Some(value) = prefix {
-            request = request
-                .with_key_prefix(value)
-                .map_err(|e| unreadable(Error::usage(e.to_string())))?;
-        }
+        let request = pull_request(doc, key, prefix).map_err(unreadable)?;
         let mut acquired = None;
         loop {
             let used = ctx.clone();
             let mut request = request.clone();
-            let answer =
-                crate::install::answer::Answer::pull(provider.origin(), &request, ctx.as_ref())
-                    .map_err(|e| unreadable(Error::refuse(e.to_string())))?;
+            let answer = crate::install::answer::Answer::pull(
+                provider.origin(),
+                &request,
+                ctx.as_ref(),
+            )
+            .map_err(|e| {
+                unreadable(Error::refuse(format!(
+                    "cannot prepare the pull for source {}: {e}. Reduce the source input and retry",
+                    text::visible(key)
+                )))
+            })?;
             if let Some(value) = ctx.take() {
                 request = request.with_context(value);
             }
@@ -1264,8 +1297,14 @@ impl Command<'_> {
                     }
                     ctx = Some(v);
                 }
-                Err(PullError::Cancelled) => {
-                    return Err(Skip::new("cancelled", Error::cancelled()));
+                Err(PullError::Cancelled | PullError::Provider(PullFailure::Cancelled)) => {
+                    return Err(Skip::new(
+                        "cancelled",
+                        Error::cancelled(
+                            kind,
+                            &format!("the pull of source {}", text::visible(key)),
+                        ),
+                    ));
                 }
                 Err(PullError::Validation(PullValidationError::Prospective(after))) => {
                     return Err(refused_result(
@@ -1311,7 +1350,7 @@ impl Command<'_> {
                 }
                 _ => {
                     return Err(unreadable(Error::usage(format!(
-                        "{} could not read source {}",
+                        "{} could not read source {}. Check its data with ob validate --kinds and ask the provider to check the pull",
                         text::visible(kind),
                         text::visible(key)
                     ))));
@@ -1327,7 +1366,12 @@ impl Command<'_> {
 /// where the SDK locates it; the source could not be read.
 fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationError) -> Skip {
     let why = match error {
-        PullValidationError::Cancelled => return Skip::new("cancelled", Error::cancelled()),
+        PullValidationError::Cancelled => {
+            return Skip::new(
+                "cancelled",
+                Error::cancelled(kind, &format!("the pull of source {}", text::visible(key))),
+            );
+        }
         PullValidationError::Relationship(e) => {
             let mut why = contradiction(e.kind(), &text::visible(key));
             if let Some(pointer) = e.pointer() {
@@ -1335,7 +1379,35 @@ fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationErro
             }
             why
         }
-        PullValidationError::LimitExceeded(resource) => format!("exceeds ob's {resource} limit"),
+        PullValidationError::LimitExceeded(resource) => {
+            let limits = PullLimits::default();
+            let bound = match resource {
+                "request-bytes" => Some(limits.max_request_bytes),
+                "response-bytes" => Some(limits.max_response_bytes),
+                "relationship-allocation-bytes" => Some(limits.max_relationship_allocation_bytes),
+                "entries" => Some(limits.max_entries),
+                "relationship-work" => limits.max_relationship_work,
+                _ => None,
+            };
+            match bound {
+                Some(bound) => format!(
+                    "exceeds ob's {resource} limit of {bound}. Split the source or return a smaller proposal"
+                ),
+                None => format!(
+                    "exceeds ob's {resource} limit. Split the source or return a smaller proposal"
+                ),
+            }
+        }
+        PullValidationError::MissingSource => format!(
+            "names missing source {}. Use a source key from the document",
+            text::visible(key)
+        ),
+        PullValidationError::Edit(e) => {
+            format!("cannot apply the proposed edit: {e}. Correct the proposal before pulling")
+        }
+        PullValidationError::Version(e) => {
+            format!("produces an unsupported document version: {e}. Keep the supported version")
+        }
         _ => "is not a pull result ob can use".into(),
     };
     unusable(kind, key, provider, &why)
@@ -1487,7 +1559,9 @@ fn unsupported(registry: &Registry, kind: &str, key: &str) -> Skip {
             skip
         }
         Some(cause) => Skip::refusal("delegate-unavailable", cause, ", so nothing was written")
-            .hint(SHOWS_REGISTRATIONS),
+            .hint(format!(
+                "{SHOWS_REGISTRATIONS}. Restore the unavailable delegate before retrying the pull"
+            )),
     }
 }
 /// The one titled alternative of the kind's source-data schema (`oneOf` or
@@ -1537,7 +1611,7 @@ fn prune_refusal(
     commands: &SourceCommands,
 ) -> Error {
     let mut error = Error::refuse(format!(
-        "cannot prune {}: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written",
+        "cannot prune {}: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written. Check the omitted entries with --check -F json before removing bindings in your editor",
         text::visible(&row.key)
     ));
     let explained = row.explain(SourceFinding::Pull { report, can_add }, commands);
@@ -1887,4 +1961,50 @@ fn apply(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn combined_reports_name_the_limit_and_how_to_split_the_pull() {
+    let mut left = 0;
+    let error = reserve(&mut left, 1).unwrap_err();
+    let mib = PullLimits::default().max_relationship_allocation_bytes >> 20;
+    assert!(
+        error
+            .message
+            .contains(&format!("combined pull report exceeds the {mib} MiB"))
+    );
+    assert_eq!(error.hints, ["pull fewer sources at a time"]);
+}
+
+#[cfg(test)]
+#[test]
+fn incompatible_selected_changes_name_the_rule_and_review_command() {
+    let doc =
+        Document::parse(r#"{"openbindings":"0.2.0","operations":{"op":{"input":{"type":123}}}}"#)
+            .unwrap();
+    let error = conformant(&doc).err().unwrap();
+    assert!(
+        error
+            .details
+            .iter()
+            .any(|d| d.contains("OBI-10") && d.contains("/operations/op/input/type"))
+    );
+    assert!(
+        error.hints[0].contains("--check -F json")
+            && error.hints[0].contains("select compatible changes")
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn invalid_source_prefix_names_its_key_and_both_places_to_correct_it() {
+    let doc = Document::new().validate().unwrap().conformant().unwrap();
+    let error = pull_request(&doc, "origin", Some("")).err().unwrap();
+    assert!(
+        error.message.contains("prefix for source origin")
+            && error
+                .message
+                .contains("Correct --prefix or the stored source prefix")
+    );
 }

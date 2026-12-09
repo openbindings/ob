@@ -21,7 +21,11 @@ const SOURCE_HINT: &str =
     "answer at a terminal, or give the options that answer the question (see --help)";
 fn line(label: &str, hidden: bool, eof_hint: &str) -> Result<String> {
     if !terminal() {
-        return Err(Error::refuse("a terminal is required for this answer"));
+        return Err(Error::refuse(format!(
+            "a terminal is required to answer {}",
+            text::visible(label)
+        ))
+        .hint(eof_hint));
     }
     ask(answers::line(
         &format!("{} ", text::visible(label)),
@@ -90,7 +94,10 @@ pub(super) fn choose(options: &[&str], label: &str) -> Result<usize> {
 /// it, shown under its title.
 fn choose_described(options: &[(&str, Option<&str>)], label: &str) -> Result<usize> {
     if options.is_empty() {
-        return Err(Error::refuse("no choices are available"));
+        return Err(Error::refuse(format!(
+            "no choices are available for {}. Supply a value explicitly or ask the provider to correct its choices",
+            text::visible(label)
+        )));
     }
     let width = options.len().to_string().len();
     for (i, (word, description)) in options.iter().enumerate() {
@@ -197,9 +204,9 @@ impl<'a> Form<'a> {
                 }
             } else if let Some(properties) = schema.get("properties").and_then(JsonRef::members) {
                 let mut members = Vec::new();
-                for p in properties {
+                for (index, p) in properties.enumerate() {
                     let name = p.name.as_str().ok_or_else(|| {
-                        Error::usage("the schema property name is not Unicode text")
+                        Error::usage(format!("property {} in {}/properties has a name that is not Unicode text. Ask the kind provider to correct the property name", index + 1, text::visible(&self.at)))
                     })?;
                     let required = schema
                         .get("required")
@@ -298,7 +305,7 @@ pub(super) fn prepare(provider: &Provider, schema: &JsonValue) -> Result<KindSch
     crate::kind_data::prepare(schema.clone()).map_err(|why| {
         unchecked(
             provider,
-            &format!("the schema is not one ob can use: {why}"),
+            &format!("the schema is not one ob can use: {why}. Ask the provider to correct its source-data schema"),
         )
     })
 }
@@ -390,4 +397,52 @@ pub(super) fn challenge(
         .and_then(|v| v.conformant())
         .ok_or_else(|| Error::refuse("cannot check the answers"))?;
     ask(answers::acquire(challenge, &origin, &document, None)).map(|answer| answer.value)
+}
+
+#[cfg(test)]
+#[test]
+fn an_empty_choice_names_the_question_and_an_explicit_value() {
+    let error = choose_described(&[], "source kind").unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("no choices are available for source kind")
+    );
+    assert!(error.message.contains("Supply a value explicitly"));
+}
+
+#[cfg(test)]
+#[test]
+fn an_unrepresentable_property_identifies_its_position_in_the_form() {
+    let schema = JsonValue::parse(r#"{"properties":{"\ud800":{}}}"#).unwrap();
+    let error = data(&schema).err().unwrap();
+    assert!(
+        error
+            .message
+            .contains("property 1 in /properties has a name that is not Unicode text")
+    );
+    assert!(
+        error
+            .message
+            .contains("Ask the kind provider to correct the property name")
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn a_missing_terminal_names_the_question_and_its_noninteractive_answer() {
+    if terminal() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "sources::prompt::a_missing_terminal_names_the_question_and_its_noninteractive_answer"])
+            .stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(out.status.success());
+        return;
+    }
+    let error = line("Source URL?", false, "give the location with --location").unwrap_err();
+    assert!(
+        error
+            .text()
+            .contains("terminal is required to answer Source URL?")
+    );
+    assert!(error.hints.iter().any(|h| h.contains("--location")));
 }

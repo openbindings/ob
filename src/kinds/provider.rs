@@ -256,7 +256,7 @@ impl Uncallable {
     /// lowercase, no final period.
     pub fn sentence(&self, subject: &str) -> String {
         format!(
-            "{subject} satisfies its kind's schema, but this ob cannot call it ({})",
+            "{subject} satisfies its kind's schema, but this ob cannot call it ({}). Use a supported binding mapping or choose another invoker",
             self.reason
         )
     }
@@ -1044,11 +1044,15 @@ impl SourceChecker for Provider {
     fn handle_check_source(&self, r: CheckSourceRequest, c: CancellationToken) -> Self::Check<'_> {
         match &self.check {
             Some(check) => check(r, c),
-            None => Box::pin(async {
-                Err(CheckFailure::Operational(io::Error::other(
-                    "provider does not check sources",
-                )))
-            }),
+            None => {
+                let kind = crate::text::visible(self.kind());
+                let reason = format!(
+                    "kind {kind} has no source check implementation. Run ob kind {kind} to see its supported operations"
+                );
+                Box::pin(std::future::ready(Err(CheckFailure::Operational(
+                    io::Error::other(reason),
+                ))))
+            }
         }
     }
 }
@@ -1058,11 +1062,15 @@ impl SourcePuller for Provider {
     fn handle_pull_source(&self, r: PullRequest, c: CancellationToken) -> Self::Pull<'_> {
         match &self.pull {
             Some((_, pull)) => pull(r, c),
-            None => Box::pin(async {
-                Err(PullFailure::Operational(io::Error::other(
-                    "provider does not pull",
-                )))
-            }),
+            None => {
+                let kind = crate::text::visible(self.kind());
+                let reason = format!(
+                    "kind {kind} has no source pull implementation. Run ob kind {kind} to see its supported operations"
+                );
+                Box::pin(std::future::ready(Err(PullFailure::Operational(
+                    io::Error::other(reason),
+                ))))
+            }
         }
     }
 }

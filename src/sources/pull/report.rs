@@ -419,7 +419,15 @@ pub(super) fn render(
         sources.push(Json::Object(fields));
     }
     if rows.is_empty() {
-        writeln!(report(io, m), "no sources to pull")?;
+        writeln!(
+            report(io, m),
+            "no sources to pull in {}",
+            obi::label(one(m, "obi"))
+        )?;
+        notes.hint(format!(
+            "add a source with ob source add {} <source> --from FILE",
+            hint_document(one(m, "obi"))
+        ));
     }
     steps.write(&mut notes, m);
     // With nothing to check, a check says no more than that.
@@ -562,7 +570,7 @@ pub(super) fn rename_hints(
                         .map(|entry| format!(" at {}", word(entry)))
                         .unwrap_or_default();
                     let reason = format!(
-                        "{label} was omitted{existing}: {} ({})",
+                        "{label} was omitted{existing}: {} ({}). Resolve the omission before choosing this replacement",
                         word(loss.message()),
                         word(loss.reason_code())
                     );
@@ -2571,7 +2579,7 @@ fn warnings(
     let additions = p.after.as_ref().map_or(&p.additions, |a| &a.additions);
     for label in &additions.unneeded {
         notes.warn(format!(
-            "{key} returned {}, which no added binding or proposal needs; it {} written",
+            "{key} returned {}, which no added binding or proposal needs; it {} written. To keep it, add the entry in your editor",
             text::visible(label),
             if dry || flag(m, "check") {
                 "would not be"
@@ -2600,7 +2608,7 @@ fn warnings(
     }
     for d in &p.dropped {
         notes.warn(format!(
-            "the proposal for {} has no place for the {} written at {}, so it {} kept",
+            "the proposal for {} has no place for the {} written at {}, so it {} kept. Copy the annotation from the original document if it still applies",
             d.entry,
             text::visible(&d.keyword),
             text::visible(&d.pointer),
