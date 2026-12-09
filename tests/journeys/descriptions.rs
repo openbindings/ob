@@ -55,7 +55,11 @@ fn a_missing_document_names_init_only_for_source_add() {
     let nested = "new/absent.obi";
     let args = ["source", "add", nested, "api", "--from", "source.json"];
     let no_parent = j.run(&args, 2);
-    no_parent.says(&["directory new does not exist", "ERR_DOCUMENT_UNREADABLE", "create the directory"]);
+    no_parent.says(&[
+        "directory new does not exist",
+        "ERR_DOCUMENT_UNREADABLE",
+        "create the directory",
+    ]);
     assert!(!no_parent.err.contains("ob init"), "{}", no_parent.err);
     std::fs::create_dir(j.path("new")).unwrap();
     j.run(&args, 2).says(&[&format!(
@@ -496,10 +500,23 @@ fn changing_only_the_location_does_not_move_an_absolute_server() {
         );
         j.run(&located, 0);
         let preview = j.run(&[&args[..], &["--dry-run"]].concat(), 0);
-        preview.says(&["would drop its recorded location https://example.org/api/openapi.json", "--location https://example.org/api/openapi.json"]);
+        preview.says(&[
+            "would drop its recorded location https://example.org/api/openapi.json",
+            "--location https://example.org/api/openapi.json",
+        ]);
         for command in [&args[..], &located[..]] {
             let report = j.run(command, 0);
-            assert_eq!(report.err.contains("drops its recorded location"), command == &args[..]);
+            if command == &args[..] {
+                j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
+                    .says(&[
+                        "If the description needs a base URL",
+                        "--from '<file>' --location '<url>' --replace --dry-run",
+                    ]);
+            }
+            assert_eq!(
+                report.err.contains("drops its recorded location"),
+                command == &args[..]
+            );
             assert_eq!(
                 report.err.contains("server changed from"),
                 moves,
@@ -545,7 +562,9 @@ fn replacement_compares_path_and_operation_servers() {
     let preview = j.run(&[&args[..], &["--dry-run"]].concat(), 0).json();
     assert_eq!(
         preview["replacementNotes"],
-        json!(["server would change from https://path.example to https://new-path.example for 1 operation (POST /stock)"])
+        json!([
+            "server would change from https://path.example to https://new-path.example for 1 operation (POST /stock)"
+        ])
     );
     j.run(&args, 0);
 
@@ -554,12 +573,23 @@ fn replacement_compares_path_and_operation_servers() {
     let written = j.run(&args, 0).json();
     assert_eq!(
         written["replacementNotes"],
-        json!(["server changed from https://operation.example to https://new-operation.example for 1 operation (GET /stock)"])
+        json!([
+            "server changed from https://operation.example to https://new-operation.example for 1 operation (GET /stock)"
+        ])
     );
-    spec["paths"]["/stock"].as_object_mut().unwrap().remove("servers");
-    spec["paths"]["/stock"]["get"].as_object_mut().unwrap().remove("servers");
+    spec["paths"]["/stock"]
+        .as_object_mut()
+        .unwrap()
+        .remove("servers");
+    spec["paths"]["/stock"]["get"]
+        .as_object_mut()
+        .unwrap()
+        .remove("servers");
     j.file("service.json", spec.to_string());
-    assert_eq!(j.run(&args, 0).json()["replacementNotes"], json!(["servers changed for 2 operations"]));
+    assert_eq!(
+        j.run(&args, 0).json()["replacementNotes"],
+        json!(["servers changed for 2 operations"])
+    );
     j.finish();
 }
 
@@ -614,6 +644,35 @@ fn truncated_json_keeps_its_position_and_file_repair_hint() {
                 "correct the description file and add it again",
             ]);
     }
+    j.finish();
+}
+
+#[test]
+#[ignore = "uses loopback to read a malformed description"]
+fn an_invalid_escape_keeps_its_position_over_stdin_and_url() {
+    let j = Journey::new("read a malformed JSON escape", 1);
+    let origin = &j.servers[0];
+    let invalid = "{\n \"a\":\"\\q\"}";
+    let why = r"line 2, column 8, invalid JSON escape \q";
+    j.input(
+        &["source", "add", DOC, "api", "--from", "-"],
+        Some(invalid),
+        2,
+    )
+    .says(&[why, "correct the text"]);
+    origin.expect(description_request("/bad.json"), Reply::new(200, invalid));
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "api",
+            "--from",
+            &format!("{}/bad.json", origin.url),
+        ],
+        2,
+    )
+    .says(&[why, "correct a copy of the description"]);
     j.finish();
 }
 
@@ -688,7 +747,8 @@ fn check_names_the_missing_path_item_file_without_a_location() {
         1
     );
     let prune = j.run(&["source", "pull", DOC, "kiln", "--prune"], 3);
-    let bundle = format!("ob source add {DOC} kiln --from '<file>' --replace --pull");
+    let bundle =
+        format!("ob source add {DOC} kiln --from '<file>' --location '<url>' --replace --pull");
     prune.says(&["parts/paths.yaml", "redocly bundle", &bundle]);
     assert!(!prune.err.contains("--keep-context"));
     j.input(

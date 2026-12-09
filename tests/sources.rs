@@ -721,7 +721,7 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     assert!(
         r.stdout
             .ends_with("\nfound nothing stale, unmatched or in conflict; 1 omitted\n")
-            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds; to compare a newer copy of the description, re-add it from its file with --dry-run:\n    ob source add e.json httpApi --from '<file>' --replace --dry-run\n"),
+            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds; to compare a newer copy of the description, re-add it from its file with --dry-run:\n    ob source add e.json httpApi --from '<file>' --replace --dry-run\n    If the description needs a base URL, give its location:\n    ob source add e.json httpApi --from '<file>' --location '<url>' --replace --dry-run\n"),
         "{}\n{}",
         r.stdout,
         r.stderr

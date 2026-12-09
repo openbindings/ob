@@ -484,30 +484,34 @@ fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<Strin
         .operations()
         .map(|op| ((op.path().to_owned(), op.method()), op))
         .collect::<HashMap<_, _>>();
-    let root_servers = |doc: &OpenApi| doc.root().get("servers").and_then(|servers| JsonValue::parse(servers.raw()).ok());
-    let (old_root, new_root) = (root_servers(&before), root_servers(&after));
-    let roots = (old_root.as_ref().map(JsonValue::view), new_root.as_ref().map(JsonValue::view));
-    if let Some(note) = root_server_change(roots.0, roots.1, bases, verb) {
-        return Some(note);
-    }
     let mut changes = OperationServers::default();
     for op in after.operations() {
         let Some(prior) = operations.get(&(op.path().to_owned(), op.method())) else {
             continue;
         };
-        let (Ok(prior), Ok(now)) = (prior.servers(), op.servers()) else {
+        let (Ok(prior_servers), Ok(now)) = (prior.servers(), op.servers()) else {
             continue;
         };
         fn choice(server: &ServerDescription) -> ServerChoice<'_> {
             (&*server.url, server.variables.as_ref().map(|v| v.raw()))
         }
-        let prior = prior.iter().map(choice).collect::<Vec<_>>();
+        let old_choices = prior_servers.iter().map(choice).collect::<Vec<_>>();
         let now = now.iter().map(choice).collect::<Vec<_>>();
-        if let Some(note) = server_choices_changed(&prior, &now, bases, verb) {
+        if let Some(note) = server_choices_changed(&old_choices, &now, bases, verb) {
+            let inherits_root = |op: &dynamic_openapi_client::Operation| {
+                op.inspect()
+                    .servers
+                    .is_none_or(|s| s.location().pointer == "/servers")
+            };
+            if inherits_root(prior) && inherits_root(&op) {
+                return Some(note);
+            }
             changes.record(note, op.method().as_str(), op.path());
         }
     }
-    if let Some(note) = changes.note(verb) { return Some(note); }
+    if let Some(note) = changes.note(verb) {
+        return Some(note);
+    }
     let before = before.root().get("servers");
     let after = after.root().get("servers");
     let same = match (before, after) {
@@ -539,9 +543,6 @@ fn direct_server_change(
     let old_root = before.get("servers");
     let new_root = after.get("servers");
     let same_root = same_member(old_root, new_root);
-    if let Some(note) = root_server_change(old_root, new_root, bases, verb) {
-        return Some(Some(note));
-    }
     let mut changes = OperationServers::default();
     // Compare only operations present in both descriptions.
     for path in new_paths.members()? {
@@ -567,7 +568,8 @@ fn direct_server_change(
             }
             let old_servers = prior.get("servers").or(old_path_servers);
             let new_servers = op.value.get("servers").or(new_path_servers);
-            if bases.0 == bases.1 && old_servers.is_none() && new_servers.is_none() && same_root {
+            let inherits_root = old_servers.is_none() && new_servers.is_none();
+            if bases.0 == bases.1 && inherits_root && same_root {
                 continue;
             }
             let old_servers = old_servers.or(old_root);
@@ -581,18 +583,18 @@ fn direct_server_change(
                 continue;
             };
             if let Some(note) = server_choices_changed(&prior, &now, bases, verb) {
+                if inherits_root {
+                    return Some(Some(note));
+                }
                 changes.record(note, method, name);
             }
         }
     }
-    Some(changes.note(verb).or_else(|| (!same_root).then(|| format!("server declarations {verb}"))))
-}
-
-fn root_server_change(old: Option<JsonRef<'_>>, new: Option<JsonRef<'_>>, bases: (Option<&str>, Option<&str>), verb: &str) -> Option<String> {
-    if bases.0 == bases.1 && same_member(old, new) {
-        return None;
-    }
-    server_choices_changed(&server_choices(old)?, &server_choices(new)?, bases, verb)
+    Some(
+        changes
+            .note(verb)
+            .or_else(|| (!same_root).then(|| format!("server declarations {verb}"))),
+    )
 }
 
 #[derive(Default)]
@@ -603,7 +605,11 @@ struct OperationServers {
 impl OperationServers {
     fn record(&mut self, note: String, method: &str, path: &str) {
         if self.count == 0 {
-            self.first = format!("{note} for 1 operation ({} {})", method.to_ascii_uppercase(), text::visible(path));
+            self.first = format!(
+                "{note} for 1 operation ({} {})",
+                method.to_ascii_uppercase(),
+                text::visible(path)
+            );
         }
         self.count += 1;
     }
@@ -804,10 +810,16 @@ fn invalid_json(diagnostic: &Diagnostic, bytes: &[u8]) -> String {
                 if let Some(raw) = at.checked_sub(5).and_then(|i| bytes.get(i..=at))
                     && raw.starts_with(b"\\u")
                 {
-                    return format!("invalid JSON escape {}", text::visible(&String::from_utf8_lossy(raw)));
+                    return format!(
+                        "invalid JSON escape {}",
+                        text::visible(&String::from_utf8_lossy(raw))
+                    );
                 }
-                if at > 0 && bytes.get(at - 1) == Some(&b'\\')
-                    && let Some(ch) = bytes.get(at..).and_then(|s| std::str::from_utf8(s).ok()?.chars().next())
+                if at > 0
+                    && bytes.get(at - 1) == Some(&b'\\')
+                    && let Some(ch) = bytes
+                        .get(at..)
+                        .and_then(|s| std::str::from_utf8(s).ok()?.chars().next())
                 {
                     return format!("invalid JSON escape \\{}", text::visible(&ch.to_string()));
                 }
@@ -1200,7 +1212,10 @@ pub(super) fn bundle_hint(
             " with the same location",
             format!(" --location {}", text::hint_url(location)),
         ),
-        None => (" with its description URL as the location", " --location '<url>'".into()),
+        None => (
+            ". If the description needs a base URL, give its URL as --location. Otherwise omit that option",
+            " --location '<url>'".into(),
+        ),
     };
     let command = add(&format!(" --from '<file>'{location} --replace --pull"));
     format!("{instruction}{same}:\n    {command}")

@@ -68,7 +68,20 @@ impl SourceHints for SourceCommands<'_> {
         )
     }
     fn readd(&self, options: &str) -> String {
-        readd_command(&self.add(""), options, self.keep_context.is_some())
+        let add = self.add("");
+        let command = |options: &str| readd_command(&add, options, self.keep_context.is_some());
+        let plain = command(options);
+        if let Some(flags) = options.strip_prefix(" --from '<file>' --replace") {
+            // Once the location has been dropped there is no URL to repeat.
+            let located = command(&format!(
+                " --from '<file>' --location '<url>' --replace{flags}"
+            ));
+            format!(
+                "{plain}\n    If the description needs a base URL, give its location:\n    {located}"
+            )
+        } else {
+            plain
+        }
     }
     fn readd_note(&self) -> &'static str {
         readd_note(self.keep_context.is_some())
@@ -464,8 +477,12 @@ fn dispatch(
                 ));
             }
             if matches!(parent.try_exists(), Ok(false)) {
-                problem.message = format!("directory {} does not exist", text::visible(&parent.to_string_lossy()));
-                return problem.hint("create the directory before initializing the document".into());
+                problem.message = format!(
+                    "directory {} does not exist",
+                    text::visible(&parent.to_string_lossy())
+                );
+                return problem
+                    .hint("create the directory before initializing the document".into());
             }
         }
         problem
