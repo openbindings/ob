@@ -207,7 +207,7 @@ fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<Str
         if !declared.contains(name) {
             let name = crate::text::quoted(&public_scheme(name, &mask));
             warnings.push(format!(
-                "no operation of this source declares credential scheme {name}"
+                "no operation of this source declares credential scheme {name}. Remove that credential member or refresh the source description"
             ));
         }
     }

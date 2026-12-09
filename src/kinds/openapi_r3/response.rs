@@ -269,7 +269,9 @@ fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<EmptyNote>
     Some(EmptyNote {
         status,
         declared,
-        sentence: format!("status {status} returned no content ({declaration})"),
+        sentence: format!(
+            "status {status} returned no content ({declaration}). Check the service response or update the description if an empty response is intended"
+        ),
     })
 }
 

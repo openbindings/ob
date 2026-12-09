@@ -16,7 +16,11 @@ pub(super) fn document_key(name: &str) -> Result<String> {
 }
 
 pub(super) fn parse_url(s: &str) -> Result<Url> {
-    let bad = || Error::usage("expected an absolute http:// or https:// URL without credentials");
+    let bad = || {
+        Error::usage(
+            "invalid document URL. Give an absolute http:// or https:// URL without credentials",
+        )
+    };
     let url = Url::parse(s).map_err(|_| bad())?;
     let rest = s.split_once("://").map_or("", |(_, rest)| rest);
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
@@ -73,7 +77,7 @@ pub(super) fn deadline_while_reading(name: &str) -> Error {
         2,
         "ERR_DOCUMENT_UNREADABLE",
         format!(
-            "cannot read {}: the --timeout deadline passed while ob was reading it; nothing was sent",
+            "cannot read {}: the --timeout deadline passed while ob was reading it; nothing was sent. Give a longer --timeout or a local document",
             obi::label(name)
         ),
     )

@@ -131,7 +131,8 @@ class State:
 
 
 def server(stack, state, tls):
-    instance = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = (19905 if tls else 19906) if os.environ.get("OB_TEST_REFUSAL_PORTS") else 0
+    instance = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     stack.callback(instance.server_close)
     instance.state = state
     if tls:
@@ -229,7 +230,7 @@ def exercise(binary, stack, scenario):
 
     ob("init", doc)
     source("--pull")
-    warning = "could not renew the stored credential for api; its renewal token was removed"
+    warning = "could not renew the stored credential for api. Its renewal token was removed. Sign in again or replace the credential with ob context set"
 
     @contextmanager
     def delayed_rejection(*, warns=False):
@@ -441,7 +442,7 @@ def exercise(binary, stack, scenario):
     def failed_renewal(**options):
         _, err = ob(*invoke, steps=fallback, code=3, **options)
         assert err.count(warning) == 1
-        assert err.index(warning) < err.index("needs different context") < err.index("Sign in")
+        assert err.index(warning) < err.index("needs different context") < err.index("Sign in through your browser")
 
     failed_renewal()
     state.saw("Bearer " + fresh, "refresh")
@@ -524,7 +525,7 @@ def exercise(binary, stack, scenario):
     source("--replace")
     _, err = ob(*invoke, steps=[("for login? [y/N] ", "y"), ("): ", "public-client"),
                                ("not echoed):", "<Ctrl-D>")], code=3)
-    assert f"token exchange at {flow['tokenUrl']} failed: its certificate could not be verified" in err
+    assert "cannot reach tokenUrl at " + issuer.replace("127.0.0.1", "localhost") in err and "its certificate could not be verified" in err
     state.saw("authorize")
     listed(False)
 

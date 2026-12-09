@@ -1002,6 +1002,11 @@ fn describe(
         }
     }
     if let Some(response) = diagnostic.response() {
+        if response.status() >= 400 {
+            explanation.hints.push(
+                "check the response with the service operator before sending the call again".into(),
+            );
+        }
         if let Some(reason) = diagnostic.response_reason() {
             fields.insert("reason".into(), qualified(reason.code()).into());
             if reason == openbindings_openapi::ResponseReason::ResponseMediaUndeclared {
@@ -1018,23 +1023,12 @@ fn describe(
             exchange.shown_origin(response.origin(), mask).into(),
         );
         let facts = Exchange::response_facts();
-        match (
+        if let Some(step) = redirect_step(
             client_cause.map(Diagnostic::code),
             facts.redirect_location,
-            response.redirect_origin(),
+            response.redirect_origin().is_some(),
         ) {
-            // The client rejected the grant, or the adapter stopped a sendable
-            // Location after leaving the granted origin (OA31-115).
-            (Some(Code::CredentialOrigin), _, _)
-            | (None, Some(RedirectLocation::Sendable), Some(_)) => {
-                explanation.hints.push("if the publisher confirms the service moved there, refresh the source or set server.baseUrl to its new base URL. Credentials in context are specific to that origin".into());
-            }
-            (None, Some(RedirectLocation::Unusable), _) => {
-                explanation
-                    .hints
-                    .push("the service needs to correct the redirect it sent".into());
-            }
-            _ => {}
+            explanation.hints.push(step.into());
         }
         if let Some(origin) = response.redirect_origin() {
             let origin = Exchange::field_display_with_limit(usize::MAX)(origin);
@@ -1073,6 +1067,23 @@ fn describe(
     explanation.diagnostic = Some(fields);
 }
 
+fn redirect_step(
+    cause: Option<Code>,
+    location: Option<RedirectLocation>,
+    moved: bool,
+) -> Option<&'static str> {
+    match (cause, location, moved) {
+        (Some(Code::CredentialOrigin), _, _) | (None, Some(RedirectLocation::Sendable), true) => {
+            Some(
+                "if the publisher confirms the service moved there, refresh the source or set server.baseUrl to its new base URL. Credentials in context are specific to that origin",
+            )
+        }
+        (None, Some(RedirectLocation::Unusable), _) => {
+            Some("the service needs to correct the redirect it sent")
+        }
+        _ => None,
+    }
+}
 fn undeclared_media_hint(status: u16, hints: Option<&dyn CallHints>) -> String {
     let facts = Exchange::response_facts();
     let media = facts
@@ -1205,4 +1216,18 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn credentials_for_a_redirected_origin_name_the_source_repair() {
+    for step in [
+        redirect_step(Some(Code::CredentialOrigin), None, false),
+        redirect_step(None, Some(RedirectLocation::Sendable), true),
+    ] {
+        let step = step.unwrap();
+        assert!(step.contains("Credentials in context are specific to that origin"));
+        assert!(step.contains("refresh the source or set server.baseUrl to its new base URL"));
+    }
+    assert!(redirect_step(None, Some(RedirectLocation::Sendable), false).is_none());
 }

@@ -59,7 +59,9 @@ components:
     for (reference, expected) in [
         (
             "#/components/pathItems/selected",
-            vec![r#"no operation of this source declares credential scheme "global""#],
+            vec![
+                r#"no operation of this source declares credential scheme "global". Remove that credential member or refresh the source description"#,
+            ],
         ),
         ("missing.yaml#/selected", vec![]),
     ] {

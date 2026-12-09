@@ -63,7 +63,7 @@ pub(super) async fn prepare(
                 .map_err(|e| Error::usage(values::unreadable("--input", path, &e)))?;
             if meta.is_dir() {
                 return Err(Error::usage(format!(
-                    "cannot read {}: it is a directory",
+                    "cannot read {}: it is a directory. Give the path of a readable file",
                     text::visible(path)
                 )));
             }
@@ -193,6 +193,9 @@ fn check(
     err.report.value = Some(position);
     err.hints
         .extend(values::scalar_hint(&outcome, "input", operation.key()));
+    if err.hints.is_empty() && !matches!(outcome, Outcome::Fails { .. }) {
+        err.hints.push(format!("correct the reported input schema of {op} and check the input with ob validate before invoking"));
+    }
     diagnose(&mut outcome);
     err.details = details(outcome, &mut err.report);
     Err(err)

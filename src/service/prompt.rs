@@ -40,9 +40,11 @@ impl Drop for Echo {
 #[cfg(unix)]
 pub(crate) fn hidden(hide: bool) -> Result<Echo> {
     let hidden = hide.then(crate::terminal::Hidden::new).transpose();
-    hidden
-        .map(Echo)
-        .map_err(|_| Error::usage("cannot disable terminal echo"))
+    hidden.map(Echo).map_err(|e| {
+        Error::usage(format!(
+            "cannot disable terminal echo: {e}. Supply context with --context @FILE"
+        ))
+    })
 }
 #[cfg(windows)]
 pub(crate) use super::windows::hidden;
@@ -89,7 +91,7 @@ impl TerminalInput {
             .expect("installed terminal reader")
             .await;
         self.pending = None;
-        next.map_err(|_| Error::usage("terminal reader stopped"))?
+        next.map_err(|_| Error::usage("terminal reader stopped before returning an answer. Supply context with --context @FILE"))?
     }
 }
 pub(super) async fn terminal_chunk() -> Result<Vec<u8>> {
@@ -157,16 +159,39 @@ pub(crate) async fn line(question: &str, hide: bool, eof_hint: &str) -> Result<S
             open.0 = false;
             reader.remaining = chunk.split_off(n + 1);
         }
-        if line.len() + chunk.len() > openbindings::JsonLimits::default().max_bytes {
-            return Err(Error::usage("terminal value exceeds the JSON size limit"));
-        }
-        line.extend_from_slice(&chunk);
+        append_answer(
+            &mut line,
+            &chunk,
+            question,
+            openbindings::JsonLimits::default().max_bytes,
+        )?;
         if complete {
             break;
         }
     }
-    let text = String::from_utf8(line).map_err(|_| Error::usage("terminal input is not UTF-8"))?;
+    let text = String::from_utf8(line)
+        .map_err(|_| Error::usage("terminal input is not UTF-8. Enter a UTF-8 answer"))?;
     Ok(text.trim_end_matches(['\r', '\n']).into())
+}
+fn append_answer(line: &mut Vec<u8>, chunk: &[u8], question: &str, limit: usize) -> Result<()> {
+    if line.len() + chunk.len() > limit {
+        return Err(Error::usage(format!(
+            "the answer to {question} exceeds the JSON size limit of {limit} bytes. Give a shorter answer"
+        )));
+    }
+    line.extend_from_slice(chunk);
+    Ok(())
+}
+fn append_member(json: &mut String, member: &str, value: &str, limit: usize) -> Result<()> {
+    if json.len() + member.len() + value.len() + 2 > limit {
+        return Err(Error::usage(format!(
+            "context exceeds the JSON size limit of {limit} bytes. Keep only the required members"
+        )));
+    }
+    json.push_str(member);
+    json.push(':');
+    json.push_str(value);
+    Ok(())
 }
 /// Said before ob reads `what` from a terminal until its end, so a wait is
 /// not silence (STYLE S4); `how` says how, after the place.
@@ -672,14 +697,12 @@ impl<'a> Walk<'a> {
                     json.push(',');
                 }
                 let member = quoted(member);
-                if json.len() + member.len() + asked.text.len() + 2
-                    > openbindings::JsonLimits::default().max_bytes
-                {
-                    return Err(Error::usage("context exceeds the JSON size limit"));
-                }
-                json.push_str(&member);
-                json.push(':');
-                json.push_str(&asked.text);
+                append_member(
+                    &mut json,
+                    &member,
+                    &asked.text,
+                    openbindings::JsonLimits::default().max_bytes,
+                )?;
             }
             json.push('}');
             // An object the schema closes to other members is one whole.
@@ -1238,4 +1261,70 @@ async fn property(
             )?;
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_closed_terminal_reader_offers_private_file_input() {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    drop(send);
+    let mut reader = TerminalInput {
+        remaining: Vec::new(),
+        pending: Some(receive),
+    };
+    let error = reader.next().await.expect_err("closed terminal reader");
+    assert!(
+        error
+            .message
+            .contains("terminal reader stopped before returning an answer")
+    );
+    assert!(error.message.contains("--context @FILE"));
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_boundaries_name_the_question_or_object_and_its_limit() {
+    let mut answer = vec![b'x'];
+    assert!(append_answer(&mut answer, b"123", "Tenant", 4).is_ok());
+    let error = append_answer(&mut answer, b"5", "Tenant", 4).err().unwrap();
+    assert!(error.message.contains(
+        "answer to Tenant exceeds the JSON size limit of 4 bytes. Give a shorter answer"
+    ));
+    let mut object = "{".to_owned();
+    let error = append_member(&mut object, r#""id""#, "123", 9)
+        .err()
+        .unwrap();
+    assert!(error.message.contains(
+        "context exceeds the JSON size limit of 9 bytes. Keep only the required members"
+    ));
+    assert_eq!(object, "{");
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn unavailable_terminal_echo_offers_private_file_input() {
+    if std::env::var_os("OB_TEST_CLOSED_ECHO").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "service::prompt::unavailable_terminal_echo_offers_private_file_input",
+            ])
+            .env("OB_TEST_CLOSED_ECHO", "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed")
+        );
+        return;
+    }
+    let Err(error) = hidden(true) else {
+        panic!("expected non-terminal input")
+    };
+    assert!(
+        error.message.contains("cannot disable terminal echo")
+            && error
+                .message
+                .contains("Supply context with --context @FILE")
+    );
 }

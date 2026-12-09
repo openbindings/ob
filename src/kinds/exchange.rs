@@ -699,13 +699,13 @@ impl Exchange {
                 });
             }
         }
-        if let Some(hints) = hints {
-            if explanation.attempt_timed_out {
-                explanation.hints.push("--timeout gives the call a deadline of its own, such as --timeout 2m, in place of ob's limit on a request".into());
-            }
-            if unsent.is_some_and(|h| h.unconnected() && h.proxy.is_none()) {
-                explanation.hints.extend(hints.destination());
-            }
+        if explanation.attempt_timed_out {
+            explanation.hints.push("--timeout gives the call a deadline of its own, such as --timeout 2m, in place of ob's limit on a request".into());
+        }
+        if let Some(hints) = hints
+            && unsent.is_some_and(|h| h.unconnected() && h.proxy.is_none())
+        {
+            explanation.hints.extend(hints.destination());
         }
         explanation
     }
@@ -1182,6 +1182,18 @@ mod tests {
             assert_eq!(exchange.said().as_deref(), Some(said));
         }
         assert_eq!(waited.bound(), Some(Bound::Request(s(30))));
+        let explained = waited.explanation(
+            Some(&openbindings_invocation::InvocationError::execution_failed()),
+            false,
+            None,
+        );
+        assert!(explained.words.unwrap().contains("within 30 seconds"));
+        assert!(
+            explained
+                .hints
+                .iter()
+                .any(|s| s.contains("such as --timeout 2m"))
+        );
         assert_eq!(
             Bound::Body(1000).words(true),
             "its body exceeds 1000 bytes, ob's limit on a response body"

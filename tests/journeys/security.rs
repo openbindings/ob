@@ -1436,7 +1436,7 @@ fn move_and_refresh_context() {
         let args = [&["invoke", "copy.obi", "seal", "--no-input"][..], flags].concat();
         let missing = j.run(&args, 3);
         let warning = format!(
-            "warning: context for this entry is stored for {DOC}; ob uses only this document's context"
+            "warning: context for this entry is stored for {DOC}. Invoke the original document or use ob context set to store context for this copy"
         );
         assert!(
             missing.err.find(&warning).unwrap() < missing.err.find("CONTEXT_REQUIRED").unwrap()
@@ -1450,7 +1450,7 @@ fn move_and_refresh_context() {
     #[cfg(unix)]
     {
         let warning = format!(
-            "warning: context for this entry is stored for {DOC}; ob uses only this document's context"
+            "warning: context for this entry is stored for {DOC}. Invoke the original document or use ob context set to store context for this copy"
         );
         for (steps, code) in [
             (vec![("not echoed):", "<Ctrl-D>")], 3),
@@ -1870,7 +1870,7 @@ assert connection.getresponse().status == 200
         3,
         &[("BROWSER", "python3 browser.py"), ("JOURNEY_OAUTH_CLIENT", "other-client")],
     )
-    .says(&[r#"the OAuth server answered HTTP 400; error="invalid_grant"; error_description="The code <masked> expired.\nTry again.""#]);
+    .says(&[r#"answered HTTP 400; error="invalid_grant"; error_description="The code <masked> expired.\nTry again.""#]);
 
     // A different endpoint on the same server, or the same endpoint
     // paired with a different token origin, gets no remembered ID.

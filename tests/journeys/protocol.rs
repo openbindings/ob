@@ -549,7 +549,13 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         let report: serde_json::Value =
             serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
         assert_eq!(report["code"], "ERR_CANCELLED");
-        assert_eq!(report["message"], "cancelled; nothing was sent");
+        assert_eq!(
+            report["message"],
+            format!(
+                "cancelled; nothing was sent ({})",
+                if status == 130 { "SIGINT" } else { "SIGHUP" }
+            )
+        );
         assert_eq!(report["mayHaveTakenEffect"], false);
         assert_eq!(report["diagnostic"], json!({"kind":KIND31,"method":"GET"}));
     }
@@ -823,7 +829,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         cancelled.says(&["answering 401", "WWW-Authenticate", "expired <masked>"]);
         let report: serde_json::Value =
             serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
-        assert_eq!(report["message"], "cancelled; nothing took effect");
+        assert_eq!(report["message"], "cancelled; nothing took effect (SIGINT)");
         assert_eq!(report["mayHaveTakenEffect"], false);
         assert_eq!(report["diagnostic"]["status"], 401);
         assert_eq!(report["diagnostic"]["content"], "expired <masked>");
@@ -2242,7 +2248,7 @@ fn only_an_unexpected_empty_success_gets_a_note() {
                     "binding":format!("{id}.kiln"),
                     "diagnostic":{
                         "kind":KIND31,
-                        "note":format!("{method} {path}: status {status} returned no content ({words})"),
+                        "note":format!("{method} {path}: status {status} returned no content ({words}). Check the service response or update the description if an empty response is intended"),
                         "status":status,
                         "statusDeclared":words == "the description declares content for this status",
                         "mediaType":JSON,

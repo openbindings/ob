@@ -359,10 +359,12 @@ impl Error {
     fn undelivered(error: io::Error) -> Self {
         let mut error = Self::output(error);
         error.status = 1;
-        if !error.message.is_empty() {
-            error.message.push_str("; the call may have taken effect");
+        if error.message.is_empty() {
+            error.message = "the output reader closed before ob could deliver the result".into();
         }
-        error
+        error.report.may_have_taken_effect = Some(true);
+        error.message.push_str("; the call may have taken effect");
+        error.hint("keep the output reader open and check the service before retrying")
     }
 }
 /// A document argument in a command ob prints for copying: standard input,
@@ -453,9 +455,11 @@ fn reader_job<T: Send + 'static>(
 async fn read_on_worker<T: Send + 'static>(
     read: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    reader_job(read)?
-        .await
-        .map_err(|_| Error::usage("input reader stopped"))?
+    reader_job(read)?.await.map_err(|_| {
+        Error::usage(
+            "input reader stopped before returning a value. Give a readable file or stream",
+        )
+    })?
 }
 
 #[cfg(all(test, unix))]
@@ -466,4 +470,19 @@ mod tests {
         super::no_core_dumps();
         assert_eq!(getrlimit(Resource::Core).current, Some(0));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn failed_input_worker_offers_a_readable_file() {
+    let result = runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(read_on_worker::<()>(|| panic!("fixture worker stopped")));
+    let error = result.unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("input reader stopped before returning a value")
+    );
+    assert!(error.message.contains("Give a readable file or stream"));
 }

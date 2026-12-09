@@ -980,7 +980,7 @@ fn naming_a_binding_with_an_absent_target_fails_selection() {
             assert_eq!(
                 report["details"],
                 json!([
-                    "this ob cannot invoke read.http: the embedded OpenAPI document has no path /missing"
+                    "this ob cannot invoke read.http: the embedded OpenAPI document has no path /missing. Correct the binding or check its source with ob source pull --check"
                 ])
             );
             if options == ["--frames"] {
