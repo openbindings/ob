@@ -1801,7 +1801,7 @@ fn the_first_pull_reports_deprecation_beneath_the_added_binding() {
     let spec = api(
         "3.1.0",
         "https://example.test",
-        json!({"/retire":{"put":op}}),
+        json!({"/retire":{"put":op}, "/wait":{"get":{"operationId":"wait","deprecated":true,"responses":{"204":{"description":"done"}}}}}),
     );
     j.file("service.json", spec.to_string());
     j.run(&["source", "add", DOC, "kiln", "--from", "service.json"], 0);
@@ -1816,11 +1816,15 @@ fn the_first_pull_reports_deprecation_beneath_the_added_binding() {
             "message":"The source marks PUT /retire deprecated."
         }])
     );
+    let before = j.obi();
     for (flags, label) in [
         (vec!["--dry-run", "--add", "retire.kiln"], "would add"),
+        (vec!["--add", "retire.kiln"], "added"),
         (vec![], "added"),
     ] {
+        j.file(DOC, before.to_string());
         let report = j.run(&[&source[..], &flags].concat(), 0);
+        assert_eq!(report.err.contains("GET /wait deprecated"), flags.is_empty(), "{}", report.err);
         let mut lines = report
             .err
             .lines()

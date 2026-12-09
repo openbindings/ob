@@ -1288,7 +1288,9 @@ fn entries(
                 addition_label(&a),
             ));
         }
-        added_notices(&mut rows, &a);
+        if !selective_add {
+            added_notices(&mut rows, &a);
+        }
     }
     if more > 0 {
         rows.push(("", format!("and {more} more; -F json lists them all")));

@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- A selective pull shows addition notices only for selected bindings. JSON retains the notices on every offer.
+
 - When a prefixed pull cannot predict an exact total, its hint counts the reported binding additions and named operation conflicts.
 
 - When a reported rename candidate was omitted, pull names the candidate, the omission reason and any conflicting entry.
