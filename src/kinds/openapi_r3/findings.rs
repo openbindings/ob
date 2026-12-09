@@ -62,6 +62,9 @@ pub(super) fn explain(
                 explained.target_absent = true;
                 explained.hints.push(hints.check());
             }
+            "openbindings.openapi.adaptation-unimplemented" => {
+                explained.unusable_binding = Some(message.to_owned());
+            }
             "openbindings.openapi.document-retrieval-unimplemented" => {
                 if let Some(url) = url {
                     let public = text::public_url(url);
@@ -179,17 +182,28 @@ pub(super) fn explain(
             explained.hints.push(format!("if the target moved, edit the path and method in the data of bindings/{} to name its new target, keeping its input mapping and public operation, then run {}", text::visible(key), hints.pull(" --check")));
         }
         SourceFinding::ReAdd { check } => {
-            if data.and_then(|d| d.get("document")).is_some() {
-                explained.hints.extend(readd(
+            if data.and_then(|d| d.get("document")).is_some()
+                && let Some(mut hint) = readd(
                     location,
                     if check { Readd::Check } else { Readd::Refresh },
                     &|options| hints.readd(options),
                     hints.readd_note(),
-                ));
+                )
+            {
+                if !check {
+                    let review = hints.pull(" --check");
+                    let apply = hints.pull(" --apply='bindings/<key>'");
+                    let add = hints.pull(" --add='<binding>'");
+                    hint.push_str(&format!(
+                        "\n    --pull adds every operation the pull offers. For a curated document, run the add command with --replace and omit --pull. Then review with {review}. Write a named proposal with {apply}, or add a named binding with {add}."
+                    ));
+                }
+                explained.hints.push(hint);
             }
         }
         SourceFinding::Pull { report, can_add } => {
             explained.counted_binding_notice = Some("openbindings.openapi.wildcard-response-json");
+            explained.preserved_binding_notice = Some("openbindings.openapi.deprecated-operation");
             explained.ambiguous_schemas = report
                 .existing()
                 .into_iter()
@@ -247,11 +261,27 @@ pub(super) fn explain(
     }
     if let SourceFinding::Omission(loss) = finding
         && let Some(details) = loss.details()
-        && details.at("/remedy/kind").and_then(JsonRef::as_str) == Some("description")
-        && let Some(message) = loss.message().as_str()
-        && let Some((cause, _)) = message.rsplit_once(". Correct the description at ")
     {
-        explained.omission_group = Some(cause.to_owned());
+        match details.at("/remedy/kind").and_then(JsonRef::as_str) {
+            Some("resource") => {
+                if let Some(message) = loss.message().as_str() {
+                    let (cause, _) = message
+                        .rsplit_once(" Supply the resource at ")
+                        .unwrap_or((message, ""));
+                    explained.bundled_omission_cause = Some(cause.to_owned());
+                }
+            }
+            Some("description") => {
+                if let Some((cause, _)) = loss
+                    .message()
+                    .as_str()
+                    .and_then(|message| message.rsplit_once(". Correct the description at "))
+                {
+                    explained.omission_group = Some(format!("{cause}."));
+                }
+            }
+            _ => {}
+        }
     }
     explained
 }

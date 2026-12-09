@@ -37,6 +37,9 @@ class Server(http.server.BaseHTTPRequestHandler):
             body = b"echoed hdr%20secret%2fValue9 and hdr+secret%2FValue9"
         elif route == "/description":
             body = json.dumps(SPEC).encode()
+        elif route == "/description-forbidden-basic":
+            status = 403
+            headers["WWW-Authenticate"] = 'Basic realm="description"'
         elif route == "/bad-description":
             body = b'{"openapi":"3.1.0","bad":"\\q"}'
         elif route == "/bad-json":

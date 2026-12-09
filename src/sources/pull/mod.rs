@@ -1652,13 +1652,19 @@ fn prune_refusal(
             explained.sentence.as_deref(),
         ));
     }
+    let has_bundle = explained
+        .warning
+        .as_ref()
+        .is_some_and(|w| !w.hints.is_empty());
     if let Some(warning) = explained.warning {
         error
             .details
             .extend_from_slice(&crate::output::capped(&warning.details, |n| {
-                format!("and {n} more")
+                format!("and {n} more resources; --check -F json lists them all")
             }));
         error.hints.extend(warning.hints);
+    } else {
+        error.hints.extend(explained.hints);
     }
     let losses: Vec<_> = report
         .omitted()
@@ -1667,19 +1673,26 @@ fn prune_refusal(
         .filter(|loss| loss.status() == OmittedStatus::ImplementationUnsupported)
         .collect();
     let (shown, more) = crate::output::shown_items(&losses);
-    error.details.extend(shown.iter().map(|loss| {
+    for loss in shown {
         let explanation = row.explain(SourceFinding::Omission(loss), commands);
-        report::omitted(loss, explanation.omission_at.as_deref())
-    }));
-    if more > 0 {
-        error.details.push(format!("and {more} more"));
-    }
-    for loss in &losses {
-        for hint in row.explain(SourceFinding::Omission(loss), commands).hints {
-            if !error.hints.contains(&hint) {
-                error.hints.push(hint);
+        let shared_cause = explanation.bundled_omission_cause.filter(|_| has_bundle);
+        error.details.push(report::omitted(
+            loss,
+            explanation.omission_at.as_deref(),
+            shared_cause.as_deref(),
+        ));
+        if shared_cause.is_none() {
+            for hint in explanation.hints {
+                if !error.hints.contains(&hint) {
+                    error.hints.push(hint);
+                }
             }
         }
+    }
+    if more > 0 {
+        error.details.push(format!(
+            "and {more} more omissions; --check -F json lists them all"
+        ));
     }
     error
 }

@@ -453,7 +453,7 @@ fn j16_partial_apply_all_and_repull() {
         .code(0)
         .stderr,
         format!(
-            "{header}  applied     bindings/completeTask.http: target moved to POST /tasks/{{id}}/done (non-breaking)\n{STALE_CREATE}  current     bindings/listTasks.http\n  current     bindings/deleteTask.httpApi\npreflight for completeTask through completeTask.http: unknown whether context is newly required\napplied 1 proposal; 1 proposal left as it is\n{APPLY_CREATE}"
+            "{header}  applied     bindings/completeTask.http: target moved to POST /tasks/{{id}}/done (non-breaking)\n{STALE_CREATE}  current     bindings/listTasks.http\n  current     bindings/deleteTask.httpApi\npreflight for completeTask through completeTask.http: unknown whether context is newly required\napplied 1 proposal\n{APPLY_CREATE}"
         )
     );
     let doc: Value = serde_json::from_str(&s.text(file)).unwrap();
@@ -758,10 +758,22 @@ fn what_executes_is_attributed_and_a_refusal_says_what_it_left_undone() {
         for format in [&[][..], &["-F", "json"]] {
             let pull = ["pull", "doc", "x"];
             let r = s.cmd(&[&pull[..], format].concat()).code(3);
-            assert_eq!(
-                (r.stdout.as_str(), r.stderr),
-                ("", format!("{}{refusal}", says("pull")))
-            );
+            assert!(r.stdout.is_empty());
+            if format.is_empty() {
+                assert_eq!(r.stderr, format!("{}{refusal}", says("pull")));
+            } else {
+                assert!(r.stderr.starts_with(&says("pull")));
+                let report: Value = serde_json::from_str(r.stderr.lines().last().unwrap()).unwrap();
+                assert_eq!(report["code"], "ERR_REFUSED");
+                assert_eq!(
+                    report["message"],
+                    "execution was not confirmed; nothing was written"
+                );
+                assert_eq!(
+                    report["hints"],
+                    json!(["give --yes to confirm the disclosed execution"])
+                );
+            }
         }
         let r = s.cmd(&["pull", "doc", "x", "--yes"]).code(0);
         assert!(
@@ -1058,14 +1070,17 @@ fn the_context_hint_of_add_repeats_the_attempt_with_its_data() {
         "-F",
         "json",
     ]);
+    let hinted = hint(r);
     assert_eq!(
-        hint(r),
+        hinted.lines().next().unwrap(),
         format!(
-            "ob source add doc p --kind private@1 --data {} --dry-run -F json --context {}\n",
+            "ob source add doc p --kind private@1 --data {} --dry-run -F json --context {}",
             at("data.json"),
             at("FILE")
         )
     );
+    let report: Value = serde_json::from_str(hinted.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "CONTEXT_REQUIRED");
     // The copied command, with a file for @FILE, adds the source. No word
     // of it holds a quote or a space but those that quote a whole word.
     let words: Vec<&str> = copied.trim_end().split(' ').collect();
@@ -1873,7 +1888,17 @@ fn a_quiet_check_answers_through_the_exit_status() {
             let r = s
                 .cmd(&[&["pull", "doc", "--check", "-q"], args, format].concat())
                 .code(status);
-            assert_eq!((r.stdout.as_str(), r.stderr.as_str()), ("", stderr));
+            assert!(r.stdout.is_empty());
+            if status == 3 && !format.is_empty() {
+                let report: Value = serde_json::from_str(&r.stderr).unwrap();
+                assert_eq!(report["code"], "ERR_REFUSED");
+                assert_eq!(
+                    report["message"],
+                    stderr.trim().strip_prefix("error: ").unwrap()
+                );
+            } else {
+                assert_eq!(r.stderr, stderr);
+            }
         }
     };
     s.put_result(
@@ -2555,7 +2580,7 @@ fn add_refuses_a_taken_key_before_the_check() {
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: source s already exists; give --replace to replace it\n"
+        "error: source s already exists\nhint: give --replace to replace this source\n"
     );
     let r = s
         .cmd(&[
@@ -2632,7 +2657,7 @@ fn re_adding_the_same_source_is_no_change_even_when_the_kind_rewrites_its_data()
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: source api already exists; give --replace to replace it\n"
+        "error: source api already exists\nhint: give --replace to replace this source\n"
     );
     assert_eq!(s.text("doc"), saved);
 }
@@ -3798,7 +3823,7 @@ fn add_and_apply_take_the_labels_the_report_shows() {
         assert!(listed.contains(&format!("bindings/{key}: ")));
         assert_eq!(listed.contains(&format!("bindings/n{key}\n")), i < 10);
     }
-    assert!(listed.contains("and 11 more; -F json lists them all"));
+    assert!(listed.contains("and 11 more binding additions; -F json lists them all"));
     let full = s
         .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
         .code(1)
@@ -3840,8 +3865,7 @@ fn an_add_of_a_binding_already_pulled_is_no_change() {
         let r = s.cmd(&["pull", "doc", "s", "--add", name]).code(0);
         assert!(
             r.stderr.contains("  current            bindings/kept\n")
-                && r.stderr.contains("\nno change; 1 proposal left as it is;")
-                && r.stderr.contains("; 1 unassessed entry left as it was"),
+                && r.stderr.contains("\nno change\n"),
             "{}",
             r.stderr
         );
@@ -3913,7 +3937,7 @@ fn an_apply_of_an_entry_the_report_finds_current_is_no_change() {
         let r = s.cmd(&["pull", "doc", "s", &apply]).code(0);
         assert!(
             r.stderr.contains(&format!("  current     {entry}\n"))
-                && r.stderr.contains("\nno change; 1 proposal left as it is;"),
+                && r.stderr.contains("\nno change\n"),
             "{}",
             r.stderr
         );
@@ -3959,7 +3983,7 @@ fn an_apply_of_an_entry_the_report_finds_current_is_no_change() {
     ];
     let r = s.cmd(&apply).code(0);
     assert!(
-        r.stderr.contains("\nadded 1 schema; applied 1 proposal;"),
+        r.stderr.contains("\nadded 1 schema; applied 1 proposal\n"),
         "{}",
         r.stderr
     );
@@ -4246,10 +4270,7 @@ fn the_closing_line_says_what_a_bare_apply_held_back() {
     assert_eq!(closing(&["--apply"]), held);
     assert_eq!(closing(&["--apply", "--dry-run"]), held);
     assert_eq!(closing(&["--apply", "-F", "json"]), held);
-    assert_eq!(
-        closing(&["--apply=bindings/b", "--dry-run"]),
-        "would apply 1 proposal (1 breaking); 1 proposal left as it is"
-    );
+    assert_eq!(closing(&["--apply=bindings/b", "--dry-run"]), "");
     // Contested between the sources of one run.
     let source = |value: Value| json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[{"schema":"Item","status":"stale","change":"non-breaking","proposal":{"schema":value}}]}}}});
     let doc = json!({"openbindings":"0.2.0","operations":{},"schemas":{"Item":{"type":"integer"}},"sources":{"a":source(json!(true)),"b":source(json!(false))}});
@@ -4372,7 +4393,7 @@ fn plain_apply_also_leaves_a_dangerous_proposal_others_rely_on() {
     let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema (dangerous)\n  stale       bindings/c: new binding data (proposal, non-breaking)\npreflight for op through b: unknown whether context is newly required\napplied 1 proposal (1 dangerous); 1 proposal left as it is\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema (dangerous)\n  stale       bindings/c: new binding data (proposal, non-breaking)\npreflight for op through b: unknown whether context is newly required\napplied 1 proposal (1 dangerous)\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     assert_eq!(s.doc()["operations"]["op"]["input"], false);
 }
@@ -4943,7 +4964,7 @@ fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_s
     s.put("doc", &before.to_string());
     let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
     assert!(
-        r.stderr.contains("\napplied 1 proposal; 1 proposal left as it is\nwarning: the proposal for bindings/b changed report's input, which cons consumes and the alias acme.report names; check that the change is right for report\n"),
+        r.stderr.contains("\napplied 1 proposal\nwarning: the proposal for bindings/b changed report's input, which cons consumes and the alias acme.report names; check that the change is right for report\n"),
         "{}",
         r.stderr
     );
@@ -5212,7 +5233,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     let r = s.cmd(&["pull", "doc", "--apply=bindings/ba"]).code(0);
     assert_eq!(s.doc(), own);
     assert!(
-        r.stderr.ends_with("\nno change; 2 proposals left as they are\nwarning: bindings/ba is contested by another proposal of a; make the change you choose in your editor\nwarning: bindings/bb is contested by another proposal of a; make the change you choose in your editor\n"),
+        r.stderr.ends_with("\nno change\nwarning: bindings/ba is contested by another proposal of a; make the change you choose in your editor\nwarning: bindings/bb is contested by another proposal of a; make the change you choose in your editor\n"),
         "{}",
         r.stderr
     );

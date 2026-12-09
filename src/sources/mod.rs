@@ -470,7 +470,34 @@ pub(crate) fn execute(
             // -q keeps the error line, which is no answer, and its details,
             // and no hint, as validate's does (STYLE S11).
             let hints = if flag(m, "quiet") { &[] } else { &e.hints[..] };
-            let _ = crate::output::message(&mut io.err(), "error", e.text(), &[], hints);
+            if e.status == Status::Refused && one(m, "format") == "json" {
+                let mut fields = vec![
+                    ("formatVersion", Json::Number(1)),
+                    (
+                        "code",
+                        Json::string(if e.code.is_empty() {
+                            "ERR_REFUSED"
+                        } else {
+                            &e.code
+                        }),
+                    ),
+                    ("message", Json::string(&e.message)),
+                ];
+                if let [key] = many(m, "key").as_slice() {
+                    fields.push(("source", Json::string(*key)));
+                }
+                if !e.details.is_empty() {
+                    fields.push(("details", strings(&e.details)));
+                }
+                fields.push(("hints", strings(&e.hints)));
+                let mut err = io.err();
+                for hint in hints {
+                    let _ = writeln!(err, "hint: {hint}");
+                }
+                let _ = writeln!(err, "{}", Json::Object(fields).compact());
+            } else {
+                let _ = crate::output::message(&mut io.err(), "error", e.text(), &[], hints);
+            }
             e.status
         }
     }

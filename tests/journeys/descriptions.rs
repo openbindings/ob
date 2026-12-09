@@ -3,7 +3,7 @@ use super::{
     openapi::*,
     runner::{DOC, Journey},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[test]
 fn an_omitted_operation_ref_gives_the_publishers_bundle_hint_once() {
@@ -260,6 +260,7 @@ fn admission_hints_distinguish_the_description_from_its_obi() {
         "1,000,000 values",
         "limit names the bound that stopped the call",
         "openbindings.openapi.response-media-undeclared",
+        "including default when it can cover an unlisted 2xx",
     ]);
     assert!(help.out.lines().count() <= 150);
     assert!(help.out.lines().all(|line| line.chars().count() <= 80));
@@ -393,7 +394,10 @@ fn acquire_and_repair() {
         2,
     )
     .says(&["--from", &url]);
-    host.expect(description_request(path), Reply::new(401, "sign in"));
+    host.expect(
+        description_request(path),
+        Reply::new(401, "sign in").field("WWW-Authenticate", "Bearer"),
+    );
     j.run(&args, 2).says(&["401", "sign-in", "--from -"]);
     let mut doc = api(
         "3.1.1",
@@ -784,26 +788,219 @@ fn an_invalid_escape_keeps_its_position_over_stdin_and_url() {
 fn prune_caps_its_missing_files_and_omissions_separately() {
     let j = Journey::new("prune a source with many unread Path Items", 0);
     let mut paths = json!({});
-    for i in 0..30 {
-        paths[format!("/part{i:02}")] = json!({"$ref":format!("part{i:02}.yaml")});
+    for i in 0..177 {
+        paths[format!("/part{i:03}")] = json!({"$ref":format!("part{i:03}.yaml")});
     }
     add(&j, &api("3.1.0", "https://example.org", paths));
     let before = j.obi();
     let refused = j.run(&["source", "pull", DOC, "kiln", "--prune"], 3);
-    assert_eq!(
-        refused.err.matches("and 20 more").count(),
-        2,
-        "{}",
-        refused.err
-    );
-    refused.says(&["part09.yaml", "redocly bundle"]);
+    refused.says(&[
+        "part009.yaml",
+        "and 167 more resources; --check -F json lists them all",
+        "and 167 more omissions; --check -F json lists them all",
+        "redocly bundle",
+    ]);
+    assert_eq!(refused.err.matches("    ob source add ").count(), 1);
+    assert!(!refused.err.contains("Supply the resource at"));
+    assert!(!refused.err.contains("hint: ask the publisher to supply"));
     assert!(
         !refused
             .err
             .lines()
-            .any(|line| line.trim().ends_with("/part10.yaml"))
+            .any(|line| line.trim().ends_with("/part010.yaml"))
+    );
+    let report = j
+        .run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0)
+        .json();
+    let omitted = report["sources"][0]["report"]["omitted"]
+        .as_array()
+        .unwrap();
+    assert_eq!(omitted.len(), 177);
+    assert!(
+        omitted
+            .iter()
+            .any(|entry| entry.to_string().contains("part176.yaml"))
     );
     assert_eq!(j.obi(), before);
+    j.finish();
+}
+
+#[test]
+#[ignore = "uses loopback to distinguish access refusal from a challenge"]
+fn a_description_sign_in_example_requires_a_challenge() {
+    let j = Journey::new("read a forbidden description", 1);
+    let host = &j.servers[0];
+    let args = [
+        "source",
+        "add",
+        DOC,
+        "api",
+        "--from",
+        &format!("{}/spec.json", host.url),
+    ];
+    let before = j.obi();
+    host.expect(
+        description_request("/spec.json"),
+        Reply::new(403, "forbidden"),
+    );
+    let refused = j.run(&args, 2);
+    refused.says(&[
+        "refused access (HTTP 403)",
+        "check your access to the description",
+        "--from FILE --location URL",
+    ]);
+    assert!(!refused.err.contains("sign-in"));
+    assert!(!refused.err.contains("curl"));
+    host.expect(
+        description_request("/spec.json"),
+        Reply::new(403, "").field("WWW-Authenticate", "Basic realm=\"test\""),
+    );
+    let basic = j.run(&args, 2);
+    basic.says(&["asks for sign-in (403)", "with a tool that can sign in"]);
+    assert!(!basic.err.contains("Bearer"));
+    host.expect(
+        description_request("/spec.json"),
+        Reply::new(401, "").field("WWW-Authenticate", "Bearer realm=\"test\""),
+    );
+    j.run(&args, 2)
+        .says(&["asks for sign-in (401)", "Authorization: Bearer"]);
+    assert_eq!(j.obi(), before);
+    j.finish();
+}
+
+#[test]
+fn a_scripted_replacement_refusal_ends_with_a_json_error() {
+    let j = Journey::new("refuse replacing a source without consent", 0);
+    let mut description = api(
+        "3.1.0",
+        "https://example.test",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    add(&j, &description);
+    let before = std::fs::read(j.path(DOC)).unwrap();
+    description["info"]["version"] = json!("2");
+    j.file("replacement.json", description.to_string());
+    let refused = j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "replacement.json",
+            "-Fjson",
+        ],
+        3,
+    );
+    assert!(refused.out.is_empty());
+    let report: Value = serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "ERR_REFUSED");
+    assert_eq!(report["source"], "kiln");
+    assert_eq!(report["message"], "source kiln already exists");
+    assert_eq!(
+        report["hints"],
+        json!(["give --replace to replace this source"])
+    );
+    assert_eq!(std::fs::read(j.path(DOC)).unwrap(), before);
+    j.finish();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "uses loopback to order two concurrent source writes"]
+fn a_scripted_source_write_reports_a_changed_document() {
+    let j = Journey::new("lose a source write to a concurrent replacement", 1);
+    let host = &j.servers[0];
+    let mut description = api(
+        "3.1.0",
+        "https://example.test",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    add(&j, &description);
+    description["info"]["version"] = json!("winner");
+    j.file("winner.json", description.to_string());
+    let directory = j.path(DOC).parent().unwrap().to_path_buf();
+    description["info"]["version"] = json!("loser");
+    host.expect(
+        description_request("/spec.json"),
+        json_reply(&description).before_send(move || {
+            let winner = std::process::Command::new(env!("CARGO_BIN_EXE_ob"))
+                .args([
+                    "source",
+                    "add",
+                    DOC,
+                    "kiln",
+                    "--from",
+                    "winner.json",
+                    "--replace",
+                ])
+                .current_dir(&directory)
+                .env("OB_CONFIG_DIR", directory.join("winner-config"))
+                .output()
+                .unwrap();
+            assert!(
+                winner.status.success(),
+                "{}",
+                String::from_utf8_lossy(&winner.stderr)
+            );
+        }),
+    );
+    let lost = j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            &format!("{}/spec.json", host.url),
+            "--replace",
+            "-Fjson",
+        ],
+        3,
+    );
+    assert!(lost.out.is_empty());
+    let report: Value = serde_json::from_str(lost.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "ERR_DOCUMENT_CHANGED");
+    assert!(
+        report["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing was written")
+    );
+    assert_eq!(
+        report["hints"],
+        json!(["run the same command again to start from the file as it is now"])
+    );
+    assert_eq!(
+        j.obi()["sources"]["kiln"]["data"]["document"]["info"]["version"],
+        "winner"
+    );
+    j.finish();
+}
+
+#[test]
+fn replacement_preview_preserves_the_server_template() {
+    let j = Journey::new("preview the spelling of a relative server template", 0);
+    let mut description = api(
+        "3.1.0",
+        "/api/{region}/%7Bliteral%7D",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    description["servers"][0]["variables"] = json!({"region":{"default":"west"}});
+    j.file("spec.json", description.to_string());
+    let args = ["source", "add", DOC, "api", "--from", "spec.json"];
+    j.run(
+        &[&args[..], &["--location", "https://example.test/spec.json"]].concat(),
+        0,
+    );
+    let line = "server would change from https://example.test/api/{region}/%7Bliteral%7D to /api/{region}/%7Bliteral%7D";
+    let preview = j.run(
+        &[&args[..], &["--replace", "--dry-run", "-Fjson"]].concat(),
+        0,
+    );
+    assert_eq!(preview.json()["replacementNotes"], json!([line]));
+    j.run(&[&args[..], &["--replace"]].concat(), 0)
+        .says(&[&line.replace("would change", "changed")]);
     j.finish();
 }
 

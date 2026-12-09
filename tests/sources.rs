@@ -301,7 +301,7 @@ fn add_refuses_a_taken_key_unless_the_entry_is_identical() {
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: source httpApi already exists; give --replace to replace it\n"
+        "error: source httpApi already exists\nhint: give --replace to replace this source\n"
     );
     assert_eq!(s.text("taken.json"), before);
     // e2e2-provider: the same command again is no change, though the
@@ -567,7 +567,7 @@ fn a_named_apply_settles_the_conflict_and_leaves_the_new_offer_for_a_plain_pull(
         r.stderr
             .contains("  applied            schemas/Task: The proposed schema adds \"/properties/dueDate\". (dangerous)\n")
             && r.stderr.contains(
-                "  a pull would add   operations/searchTasks, bindings/searchTasks.httpApi\napplied 1 proposal (1 dangerous); 1 omitted\n"
+                "  a pull would add   operations/searchTasks, bindings/searchTasks.httpApi\napplied 1 proposal (1 dangerous)\n"
             ),
         "{}",
         r.stderr

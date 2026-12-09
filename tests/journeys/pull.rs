@@ -31,7 +31,7 @@ fn current_rows_are_capped_in_text_and_complete_in_json() {
             .count(),
         10
     );
-    text.says(&["and 2 more; -F json lists them all"]);
+    text.says(&["and 2 more current entries; -F json lists them all"]);
     let json = j.run(&[&args[..], &["-Fjson"]].concat(), 0).json();
     assert_eq!(
         json["sources"][0]["report"]["existing"]
@@ -435,6 +435,24 @@ fn refuse_expression() {
     doc["bindings"]["read.kiln"]["data"]["input"] =
         Value::String(r#"{"query":{"native":tray}}"#.into());
     j.file(DOC, doc.to_string());
+    call(&j, "read", &["--input", r#"{"tray":4}"#], 2).says(&[
+        "ERR_BINDING_NOT_FOUND",
+        "An input member map fills request slots",
+    ]);
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 4)
+        .says(&[
+            "--keep only records the drift for later checks",
+            "Edit the binding to use a supported mapping before invoking it",
+        ]);
+    j.run(
+        &["source", "pull", DOC, "kiln", "--keep=bindings/read.kiln"],
+        0,
+    );
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
+        .says(&[
+            "kept, not assessed",
+            "--keep only records the drift for later checks",
+        ]);
     call(&j, "read", &["--input", r#"{"tray":4}"#], 2).says(&[
         "ERR_BINDING_NOT_FOUND",
         "An input member map fills request slots",
@@ -1988,5 +2006,47 @@ fn the_first_pull_reports_deprecation_beneath_the_added_binding() {
             "notice bindings/retire.kiln: The source marks PUT /retire deprecated. (openbindings.openapi.deprecated-operation)"
         );
     }
+    j.finish();
+}
+
+#[test]
+fn deprecations_follow_visible_rows_and_named_apply_reports_its_selection() {
+    let j = Journey::new("inspect deprecations and apply a named proposal", 0);
+    let mut paths = json!({});
+    for n in 0..12 {
+        let key = format!("read{n:02}");
+        let mut op = output(&key, JSON, json!({"type":"string"}));
+        op["deprecated"] = json!(true);
+        paths[format!("/{key}")] = json!({"get":op});
+    }
+    let spec = api("3.1.0", "https://example.test", paths);
+    j.file("spec.json", spec.to_string());
+    j.run(&["source", "add", DOC, "kiln", "--from", "spec.json"], 0);
+    let pull = ["source", "pull", DOC, "kiln"];
+    let check = [&pull[..], &["--check"]].concat();
+    let offered = j.run(&check, 0);
+    offered.says(&["and 2 more binding additions; -F json lists them all"]);
+    assert_eq!(offered.out.matches("deprecated-operation").count(), 10);
+    assert!(!offered.out.contains("read11.kiln"));
+    j.run(&pull, 0);
+    let current = j.run(&check, 0);
+    current.says(&["and 2 more current entries; -F json lists them all"]);
+    assert_eq!(current.out.matches("deprecated-operation").count(), 10);
+    let full = j.run(&[&check[..], &["-Fjson"]].concat(), 0).json();
+    let entries = full["sources"][0]["report"]["existing"].as_array().unwrap();
+    assert_eq!(entries.len(), 12);
+    assert!(entries.iter().all(|entry| entry["notices"][0]["code"] == "openbindings.openapi.deprecated-operation"));
+    let mut doc = j.obi();
+    for key in ["read00", "read01"] {
+        doc["operations"][key]["output"] = json!({"type":"integer"});
+    }
+    j.file(DOC, doc.to_string());
+    let applied = j.run(&[&pull[..], &["--apply=bindings/read00.kiln"]].concat(), 0);
+    applied.says(&["applied 1 proposal", "GET /read00 deprecated"]);
+    assert_eq!(applied.err.matches("deprecated-operation").count(), 1);
+    assert!(!applied.err.contains("1 proposal left"));
+    let after = j.obi();
+    assert_eq!(after["operations"]["read00"]["output"]["type"], "string");
+    assert_eq!(after["operations"]["read01"]["output"]["type"], "integer");
     j.finish();
 }

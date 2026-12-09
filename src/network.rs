@@ -242,6 +242,7 @@ pub(crate) enum Reason {
     Gated {
         status: u16,
         place: String,
+        bearer: bool,
     },
     /// The origin's well-known path answered 404.
     NotPublished,
@@ -300,6 +301,9 @@ impl Failure {
                 "the server reported an error; try again later".into()
             }
             (Reason::TimedOut, _) => "try again later".into(),
+            (Reason::Other(Unread::HttpStatus), Some(401 | 403)) => {
+                "check your access to the description".into()
+            }
             (Reason::Other(Unread::NotFound), _)
             | (Reason::Other(Unread::HttpStatus), Some(400..=499)) => "check the URL".into(),
             _ => return None,
@@ -683,13 +687,14 @@ impl Hops {
             n => format!("{asked} (after {n} redirects, at {last})"),
         }
     }
-    fn gated(&self, purpose: Purpose, status: u16) -> Failure {
+    fn gated(&self, purpose: Purpose, status: u16, bearer: bool) -> Failure {
         let place = self.place();
         Failure::new(
             purpose,
             Reason::Gated {
                 status,
                 place: place.clone(),
+                bearer,
             },
             format!("{place} asks for sign-in ({status}), which ob does not supply"),
         )
@@ -772,24 +777,26 @@ where
             current = next;
             continue;
         }
-        check_status(&hops.borrow(), purpose, status).map_err(|mut failure| {
-            if matches!(purpose, Purpose::Description(_))
-                && matches!(status, 429 | 500..=599)
-                && let Some(header) = response
-                    .headers
-                    .iter()
-                    .find(|h| h.name.eq_ignore_ascii_case("retry-after"))
-                && let Some(value) = retry_after(
-                    &header.value,
-                    prior.iter().map(String::as_str).chain([current.as_str()]),
-                )
-            {
-                failure
-                    .message
-                    .push_str(&format!(", Retry-After: {}", text::visible(&value.line())));
-            }
-            failure.answered(status)
-        })?;
+        check_status(&hops.borrow(), purpose, status, &response.headers).map_err(
+            |mut failure| {
+                if matches!(purpose, Purpose::Description(_))
+                    && matches!(status, 429 | 500..=599)
+                    && let Some(header) = response
+                        .headers
+                        .iter()
+                        .find(|h| h.name.eq_ignore_ascii_case("retry-after"))
+                    && let Some(value) = retry_after(
+                        &header.value,
+                        prior.iter().map(String::as_str).chain([current.as_str()]),
+                    )
+                {
+                    failure
+                        .message
+                        .push_str(&format!(", Retry-After: {}", text::visible(&value.line())));
+                }
+                failure.answered(status)
+            },
+        )?;
         let length = response
             .headers
             .iter()
@@ -954,9 +961,37 @@ pub(crate) fn sent_pair(values: &mut Vec<String>, pair: &str) {
     }
 }
 
-fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failure> {
+fn check_status(
+    hops: &Hops,
+    purpose: Purpose,
+    status: u16,
+    headers: &[Header],
+) -> Result<(), Failure> {
     if matches!(status, 401 | 403) {
-        return Err(hops.gated(purpose, status));
+        let mut challenged = false;
+        let mut bearer = false;
+        if matches!(purpose, Purpose::Description(_)) {
+            for header in headers
+                .iter()
+                .filter(|h| h.name.eq_ignore_ascii_case("www-authenticate"))
+            {
+                if let Some(scheme) = std::str::from_utf8(&header.value)
+                    .ok()
+                    .and_then(|value| value.split_ascii_whitespace().next())
+                {
+                    challenged = true;
+                    bearer |= scheme.eq_ignore_ascii_case("bearer");
+                }
+            }
+            if !challenged {
+                return Err(Failure::other(
+                    purpose,
+                    Unread::HttpStatus,
+                    format!("{} refused access (HTTP {status})", hops.place()),
+                ));
+            }
+        }
+        return Err(hops.gated(purpose, status, bearer));
     }
     // R1: a URL other than an origin that answers 404 is not found, like a
     // missing file. A description names the response for its author.
@@ -1142,7 +1177,7 @@ where
             ));
         }
         DiscoveryOutcome::Gated => {
-            return Err(hops.gated(purpose, answered.unwrap_or(401)));
+            return Err(hops.gated(purpose, answered.unwrap_or(401), false));
         }
         DiscoveryOutcome::HttpStatus => {
             let status = answered.unwrap_or(0);
@@ -1810,8 +1845,11 @@ mod tests {
         );
         for status in [401, 403] {
             let problem = obi::Problem::from(read(status).unwrap_err());
-            assert!(problem.message.contains("asks for sign-in"));
-            assert_eq!(problem.hints, [description_policy().sign_in]);
+            assert!(
+                problem
+                    .message
+                    .contains(&format!("refused access (HTTP {status})"))
+            );
         }
     }
 

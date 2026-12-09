@@ -176,7 +176,7 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
             let keep = report.stderr.find("hint: --keep-context").unwrap();
             let count = report
                 .stderr
-                .find("3 bindings of source api would newly need context")
+                .find("3 bindings of source api would need context because the replacement would remove stored context")
                 .unwrap();
             assert!(summary < warning && warning < keep && keep < count);
             assert!(report.stderr.contains(
@@ -192,11 +192,9 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
     let data: Value = serde_json::from_str(&report.stdout).unwrap();
     let changes = data["contextChanges"].as_array().unwrap();
     assert_eq!(changes.len(), 3);
-    assert!(
-        report
-            .stderr
-            .contains("3 bindings of source api newly need context")
-    );
+    assert!(report.stderr.contains(
+        "3 bindings of source api need context because the replacement removed stored context"
+    ));
     assert!(!report.stderr.contains("-F json lists each binding"));
     assert!(report.stderr.contains("Supply it with ob context set doc api -\n    or per operation, such as: ob context set doc api --operation choose -"));
     assert_eq!(report.stderr.matches("--operation").count(), 1);

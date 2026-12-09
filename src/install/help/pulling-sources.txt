@@ -141,7 +141,7 @@ ID), appliedProposals, appliedAdditions, prefixProposals, pruned, affected,
 contested, compatibility, differs, reportAfterApply (the pull after --apply),
 droppedAnnotations and skipped, with its code; --check has no change or patch.
 
-Pull and --check show each notice by entry and count repeated omissions.
+Pull and --check show notices with their rows and count repeated omissions.
 kept lists each entry (the binding label) and whether its proposal or
 observation matches the record (matches). A matching observation adds note
 ("kept, not assessed"). passedUnassessed lists bindings that pass a check

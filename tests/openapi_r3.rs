@@ -2594,7 +2594,7 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
     );
     let said = notes(&work.run(&args, 0)).to_owned();
     assert!(
-        said.contains(&format!("\nwarning: api: excluded 12 items under OA31-027: The Paths keys {} are equal once template names are disregarded. No binding can call these paths (OA31-027). Correct the description at /paths/~1p~1{{p00}}.\n  operations/g00\n", keys.join(", "))),
+        said.contains(&format!("\nwarning: api: excluded 12 items under OA31-027: The Paths keys {} are equal once template names are disregarded. No binding can call these paths (OA31-027).\n  Correct the description at the representative location /paths/~1p~1{{p00}}.\n  operations/g00\n", keys.join(", "))),
         "{said}"
     );
     assert!(
@@ -3109,7 +3109,7 @@ fn from_reads_a_description_by_url_as_the_kinds_retrieve_one() {
             "/partial" => Reply::new(206, yaml.clone()),
             "/empty" => Reply::new(204, vec![]),
             "/coded" => Reply::new(200, yaml.clone()).field("Content-Encoding", "br"),
-            "/private.json" => Reply::new(401, vec![]),
+            "/private.json" => Reply::new(401, vec![]).field("WWW-Authenticate", "Bearer"),
             _ => Reply::new(404, vec![]),
         }
     });

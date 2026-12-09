@@ -349,9 +349,16 @@ fn fetch(url: &str, policy: &'static Retrieval, sign_in: impl FnOnce() -> String
     let read = network::Session::default()
         .description(url, policy)
         .map_err(|failure| match &failure.reason {
-            network::Reason::Gated { status, place } => {
-                obi::gated_with_hint(place, *status, sign_in()).into()
-            }
+            network::Reason::Gated {
+                status,
+                place,
+                bearer: true,
+            } => obi::gated_with_hint(place, *status, sign_in()).into(),
+            network::Reason::Gated {
+                status,
+                place,
+                bearer: false,
+            } => obi::gated_with_hint(place, *status, policy.sign_in.to_owned()).into(),
             _ => Error::from(obi::Problem::from(failure)),
         })?;
     Ok(Bytes {

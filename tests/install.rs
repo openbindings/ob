@@ -2513,7 +2513,7 @@ fn an_add_says_why_a_listed_check_cannot_be_called() {
         );
         assert_eq!(
             add(3),
-            "error: source t already exists; give --replace to replace it\n"
+            "error: source t already exists\nhint: give --replace to replace this source\n"
         );
     }
     assert!(!paths.lock().unwrap().contains(&"/checkSource".to_owned()));

@@ -36,6 +36,16 @@ def check_witness(result, check, needs_hint):
         if (not frames or frames[-1].get("kind") != "error" or
                 frames[-1].get("error", {}).get("code") != check["terminalCode"]):
             return "missing terminal error frame"
+    if "stderrCode" in check:
+        try:
+            report = json.loads(result["stderr"].splitlines()[-1])
+        except (IndexError, ValueError):
+            return "missing JSON error report at the end of stderr"
+        if (not isinstance(report, dict) or report.get("formatVersion") != 1
+                or report.get("code") != check["stderrCode"]):
+            return f"wrong JSON error report: {report}"
+        result = {**result, "message": report.get("message", ""),
+                  "hints": report.get("hints", []), "details": report.get("details", [])}
     if "hintCount" in check:
         count = sum(line.startswith("hint: ") for line in result["stderr"].splitlines())
         if count != check["hintCount"]:

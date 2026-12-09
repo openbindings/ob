@@ -535,6 +535,26 @@ and is not kept.
 
 - Piped context lists have more room for member names while terminal and configured widths continue to govern.
 
+- Prune shows capped resource and omission lists, gives one bundle command and points to the full JSON check report.
+
+- Refused source edits report a JSON code and recovery under -F json, including replacement refusals and a lost concurrent edit.
+
+- Source previews and writes display server templates with their authored braces.
+
+- Description reads report denied access and give sign-in advice when the response carries a challenge.
+
+- Refresh advice names the additions --pull writes and shows how to review and write named entries.
+
+- Replacement reports distinguish context that was removed from newly required context.
+
+- Grouped omissions give the repair on its own line and label representative locations.
+
+- Deprecation notices follow the displayed binding rows and selective summaries describe the selected edits.
+
+- Pull explains that keeping an expression binding only records drift and that invoking it requires editing its mapping.
+
+- OpenAPI help explains when a default response participates in the common-output check.
+
 - Unmapped OpenAPI statuses point to the service response. For a 401 after a
   redirect dropped credentials, ob shows the adapter's step once. For a Bearer
   403 reporting insufficient scope after a credential was sent, ob also shows

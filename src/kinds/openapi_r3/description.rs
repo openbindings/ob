@@ -700,6 +700,27 @@ fn server_choices_changed(
             .map(|url| url.to_string())
             .unwrap_or_else(|| url.to_owned())
     };
+    let shown = |authored: &str, resolved: &str, base: Option<&str>| {
+        let Some(base) = base else {
+            return text::public_url(authored).into_owned();
+        };
+        if !authored.contains(['{', '}']) {
+            return text::public_url(resolved).into_owned();
+        }
+        // Resolve the template without letting the URL parser escape its
+        // braces. An already escaped brace in the URL keeps its spelling.
+        let mut marker = "ob-server-template-".to_owned();
+        while resolved.contains(&marker) || authored.contains(&marker) || base.contains(&marker) {
+            marker.push('-');
+        }
+        let open = format!("{marker}open");
+        let close = format!("{marker}close");
+        let escaped = authored.replace('{', &open).replace('}', &close);
+        let url = effective(&escaped, Some(base));
+        text::public_url(&url)
+            .replace(&open, "{")
+            .replace(&close, "}")
+    };
     for ((old, a_variables), (new, b_variables)) in prior.iter().zip(now) {
         let a = effective(old, old_base);
         let b = effective(new, new_base);
@@ -710,8 +731,8 @@ fn server_choices_changed(
                 // Without a base, show the absolute URL as the author wrote it.
                 return Some(format!(
                     "server {verb} from {} to {}",
-                    text::public_url(if old_base.is_some() { &a } else { old }),
-                    text::public_url(if new_base.is_some() { &b } else { new })
+                    shown(old, &a, old_base),
+                    shown(new, &b, new_base)
                 ));
             }
             return Some(format!("server choices {verb}"));

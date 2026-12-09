@@ -357,16 +357,14 @@ pub(super) fn report(
         }
         if !lost.is_empty() {
             let noun = crate::documents::count(lost.len(), "binding");
-            let verb = if preview(m) {
-                "would newly need"
-            } else if lost.len() == 1 {
-                "newly needs"
-            } else {
-                "newly need"
+            let (verb, removal) = match (preview(m), lost.len()) {
+                (true, _) => ("would need", "would remove"),
+                (false, 1) => ("needs", "removed"),
+                (false, _) => ("need", "removed"),
             };
             write!(
                 io.err(),
-                "{noun} of source {} {verb} context according to preflight: {}. ",
+                "{noun} of source {} {verb} context because the replacement {removal} stored context: {}. ",
                 text::visible(source),
                 binding_names(lost.into_iter())
             )?;
