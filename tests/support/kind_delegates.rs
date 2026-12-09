@@ -169,8 +169,7 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
     );
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(v["kinds"].as_array().unwrap().len(), 2);
-    let down = "its openbindings.kind-descriptor.listKinds answer is not what the operation \
-         returns: test unavailable";
+    let down = "its openbindings.kind-descriptor.listKinds answer is not what the operation returns: test unavailable. Ask the delegate owner to correct the openbindings.kind-descriptor.listKinds answer";
     assert_eq!(
         v["unasked"],
         json!([

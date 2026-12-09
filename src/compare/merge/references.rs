@@ -20,8 +20,8 @@ impl Inventory {
                 )
                 .unwrap_or_else(|| {
                     format!(
-                        "cannot establish which schemas the merge reaches: {} ({})",
-                        limitation.message, limitation.code
+                        "cannot establish which schemas the merge reaches in {}: {} ({}). Correct the reference and retry the merge",
+                        text::visible(name), limitation.message, limitation.code
                     )
                 }),
             )),
@@ -591,4 +591,17 @@ fn differing(merge: &Merge<'_>, e: &Edits, r: &Reference, holder: &str) -> Confl
         .places
         .extend(Location::new(merge.from, &r.location.pointer.to_string()));
     merge.both(conflict)
+}
+
+#[cfg(test)]
+#[test]
+fn an_uninspectable_merge_operand_names_the_document_and_repair() {
+    let doc = Document::parse(r#"{"openbindings":"9.0.0","operations":{}}"#).unwrap();
+    let Err(Error::Diagnostic(_, message)) = Inventory::new(&doc, "candidate.obi") else {
+        panic!("expected incomplete inventory")
+    };
+    assert!(
+        message.contains("schemas the merge reaches in candidate.obi")
+            && message.contains("Correct the reference and retry the merge")
+    );
 }

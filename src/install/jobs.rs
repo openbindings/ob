@@ -235,7 +235,7 @@ pub(super) fn admit(
         } else if !found.undecided.is_empty() {
             let mut warning = Warning::new(format!(
                 "could not establish compatibility of {named} with {name} for {job}; \
-                 accepting the delegate's correspondence claim"
+                 accepting the delegate's correspondence claim. Compare the listed schemas with the job before relying on it"
             ));
             for line in found.undecided {
                 warning.detail(line);
@@ -270,7 +270,7 @@ pub(super) fn admit(
                 .map(|line| format!("{indent}{line}")),
         );
     }
-    Err(problem)
+    Err(problem.hint("make the listed inputs accept the job inputs and restrict the outputs to those allowed by the job, then register the corrected document".into()))
 }
 
 #[cfg(test)]

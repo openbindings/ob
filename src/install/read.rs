@@ -49,7 +49,7 @@ pub(super) fn document(
         } else {
             format!("{} lists the findings", validate(argument, placeholder))
         });
-        problem.hints.extend(loaded.limit_hint().map(str::to_owned));
+        problem.hints.extend(loaded.limit_hint());
         problem
     })?;
     Ok((document, loaded))

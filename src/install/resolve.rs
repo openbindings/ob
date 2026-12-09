@@ -115,7 +115,9 @@ struct PassedOver {
 impl PassedOver {
     fn warning(&self, kind: &str) -> Option<String> {
         match &self.why {
-            Why::Undescribed(sentence) => Some(sentence.clone()),
+            Why::Undescribed(sentence) => Some(format!(
+                "{sentence}. Check the delegate service and retry the kind lookup"
+            )),
             Why::Lacks { role, listed: true } => lacks(&self.id, kind, *role),
             Why::Lacks { .. } => None,
         }
@@ -126,7 +128,7 @@ impl PassedOver {
 fn lacks(id: &str, kind: &str, role: Role) -> Option<String> {
     let (job, _) = role.job()?;
     Some(format!(
-        "delegate {} lists {} for {job}, but its description does not",
+        "delegate {} lists {} for {job}, but its description does not. Ask its owner to make listKinds and describeKind agree",
         visible(id),
         visible(kind)
     ))

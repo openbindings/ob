@@ -33,7 +33,7 @@ impl Default for SnapshotBudget {
 impl SnapshotBudget {
     fn charge(&mut self, bytes: usize) -> Result<()> {
         self.0 = self.0.checked_sub(bytes).ok_or_else(|| {
-            trouble("the installation snapshot exceeds the aggregate memory limit")
+            trouble("the installation snapshot exceeds the aggregate memory limit of 512 MiB. Reduce the registered documents or their kind lists")
         })?;
         Ok(())
     }
@@ -195,9 +195,39 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|_| trouble("cannot start the delegate runtime"))
+        .map_err(runtime_failure)
 }
 
 #[cfg(test)]
 #[path = "../../tests/support/install_runtime.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn aggregate_snapshot_refuses_before_retaining_more_documents() {
+    let mut budget = SnapshotBudget(3);
+    budget.charge(3).unwrap();
+    let error = budget.charge(1).unwrap_err();
+    assert_eq!(error.code, "ERR_DELEGATE");
+    assert!(error.message.contains("aggregate memory limit of 512 MiB"));
+    assert!(
+        error
+            .message
+            .contains("Reduce the registered documents or their kind lists")
+    );
+}
+
+fn runtime_failure(e: io::Error) -> Problem {
+    trouble(format!(
+        "cannot start the delegate runtime: {e}. Correct the system error and retry"
+    ))
+}
+#[cfg(test)]
+#[test]
+fn runtime_startup_names_the_host_error_and_repair() {
+    let error = runtime_failure(io::Error::other("thread unavailable"));
+    assert_eq!(
+        error.message,
+        "cannot start the delegate runtime: thread unavailable. Correct the system error and retry"
+    );
+}

@@ -1423,6 +1423,7 @@ fn guard(path: &str, doc: &Document) -> Result<ConformantDocument> {
             error.push_str(&format!("\nhint: {hint}"));
         }
     }
+    error.push_str("\nhint: correct the entries at the reported locations in the incoming document before merging");
     Err(refused(error))
 }
 fn finish(

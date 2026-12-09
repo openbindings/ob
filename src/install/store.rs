@@ -71,17 +71,18 @@ fn name(document: &ConformantDocument) -> String {
 /// rather than read as unset, so a CI job never falls back to the user's
 /// own store.
 pub(crate) fn state_dir() -> std::result::Result<(PathBuf, bool), &'static str> {
-    if let Some(dir) = env::var_os("OB_CONFIG_DIR") {
+    state_dir_with(|name| env::var_os(name))
+}
+fn state_dir_with(
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> std::result::Result<(PathBuf, bool), &'static str> {
+    if let Some(dir) = get("OB_CONFIG_DIR") {
         if dir.is_empty() {
-            return Err("OB_CONFIG_DIR is empty");
+            return Err("OB_CONFIG_DIR is empty. Set it to a private directory");
         }
         return Ok((PathBuf::from(dir), true));
     }
-    let var = |name| {
-        env::var_os(name)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    };
+    let var = |name| get(name).filter(|s| !s.is_empty()).map(PathBuf::from);
     let base = if cfg!(windows) {
         var("APPDATA")
     } else {
@@ -286,7 +287,7 @@ impl Store {
                     .filter(|s| self.record(s).is_some())
                 else {
                     warnings.push(format!(
-                        "ignored {}: its name is not a registration ID, so ob did not write it",
+                        "ignored {}: its name is not a registration ID, so ob did not write it. Move the file out of the registration directory",
                         shown(&path)
                     ));
                     continue;
@@ -303,6 +304,12 @@ impl Store {
     }
     pub fn allocate(&self) -> Result<String> {
         let counter = self.dir.join("sequence");
+        let invalid = || {
+            trouble(format!(
+                "invalid registration sequence in {}. Restore the unsigned decimal counter and its registrations from the same backup",
+                shown(&counter)
+            ))
+        };
         let previous = match opened(&counter, existing_file)? {
             Ok(file) => {
                 let mut text = String::new();
@@ -310,16 +317,16 @@ impl Store {
                     .read_to_string(&mut text)
                     .map_err(failed(&counter, READ))?;
                 if text.len() > 20 {
-                    return Err(trouble("invalid registration sequence"));
+                    return Err(invalid());
                 }
-                text.parse::<u64>()
-                    .map_err(|_| trouble("invalid registration sequence"))?
+                text.parse::<u64>().map_err(|_| invalid())?
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if !self.ids()?.is_empty() {
-                    return Err(trouble(
-                        "registration sequence is missing from the existing store",
-                    ));
+                    return Err(trouble(format!(
+                        "registration sequence is missing from the existing store at {}. Restore the sequence and its registrations from the same backup",
+                        shown(&counter)
+                    )));
                 }
                 0
             }
@@ -327,13 +334,15 @@ impl Store {
         };
         let next = previous
             .checked_add(1)
-            .ok_or_else(|| trouble("registration IDs exhausted"))?;
+            .ok_or_else(|| trouble(format!("registration IDs exhausted: {} has reached {}. This store cannot allocate another ID", shown(&counter), u64::MAX)))?;
         let id = format!("d_{next:04x}");
         let record = self.dir.join(format!("{id}.obi"));
         if record.try_exists().map_err(failed(&self.dir, READ))? {
-            return Err(trouble(
-                "registration sequence conflicts with an existing ID",
-            ));
+            return Err(trouble(format!(
+                "registration sequence conflicts with an existing ID: {} yields {id}, already held by {}. Restore the sequence and its registrations from the same backup",
+                shown(&counter),
+                shown(&record)
+            )));
         }
         self.replace(&counter, |file| write!(file, "{next}"))
             .map_err(failed(&self.dir, WRITE))?;
@@ -439,4 +448,13 @@ fn shown(path: &Path) -> String {
 
 fn sequence(id: &str) -> Option<u64> {
     u64::from_str_radix(id.strip_prefix("d_")?, 16).ok()
+}
+
+#[cfg(test)]
+#[test]
+fn missing_configuration_names_the_private_store_override() {
+    assert_eq!(
+        state_dir_with(|_| None).unwrap_err(),
+        "cannot locate the per-user config directory; set OB_CONFIG_DIR"
+    );
 }

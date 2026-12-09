@@ -659,9 +659,7 @@ fn a_malformed_frame_is_named_by_where_it_fails_the_frame_schema() {
         });
     assert_eq!(
         failure,
-        "its openbindings.binding-invoker.invokeBinding answer fails the operation's output \
-         schema\n  at /: required: \"value\" is missing; in oneOf/0 at /, the closest of 4 \
-         failing alternatives"
+        "its openbindings.binding-invoker.invokeBinding answer fails the operation's output schema. Ask the delegate owner to correct the openbindings.binding-invoker.invokeBinding answer\n  at /: required: \"value\" is missing; in oneOf/0 at /, the closest of 4 failing alternatives"
     );
 }
 
@@ -1276,13 +1274,13 @@ fn every_could_not_be_asked_warning_says_why() {
         format!(
             "warning: delegate d_0001 could not be asked: no binding of its {listing} uses a kind this ob invokes built in\n\
              warning: delegate d_0002 could not be asked: it did not answer within 5 seconds\n\
-             warning: delegate d_0003 could not be asked: its {listing} call failed (ERR_EXECUTION_FAILED)\n\
-             warning: delegate d_0005 could not be asked: its {listing} call failed: Could not connect to 127.0.0.1:9, so the request was not sent. (fixture.openapi.unreachable)\n\
-             warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare. (fixture.openapi.status)\n\
-             warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived. (fixture.openapi.http)\n\
-             warning: delegate d_0008 could not be asked: its {listing} call failed: the test transport carries no call without a value (ERR_REFUSED)\n\
-             warning: delegate d_0009 could not be asked: its {listing} call failed: nothing was sent to http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n\
-             warning: delegate d_0010 could not be asked: its {listing} call failed: http://127.0.0.1:9 answered with status 500 (test.status)\n"
+             warning: delegate d_0003 could not be asked: its {listing} call failed. Check the delegate service before retrying {listing} (ERR_EXECUTION_FAILED)\n\
+             warning: delegate d_0005 could not be asked: its {listing} call failed: Could not connect to 127.0.0.1:9, so the request was not sent. Check the delegate service before retrying {listing} (fixture.openapi.unreachable)\n\
+             warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare. Check the delegate service before retrying {listing} (fixture.openapi.status)\n\
+             warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived. Check the delegate service before retrying {listing} (fixture.openapi.http)\n\
+             warning: delegate d_0008 could not be asked: its {listing} call failed: the test transport carries no call without a value. Check the delegate service before retrying {listing} (ERR_REFUSED)\n\
+             warning: delegate d_0009 could not be asked: its {listing} call failed: nothing was sent to http://127.0.0.1:9: connection or TLS establishment failed. Check the delegate service before retrying {listing} (ERR_EXECUTION_FAILED)\n\
+             warning: delegate d_0010 could not be asked: its {listing} call failed: http://127.0.0.1:9 answered with status 500. Check the delegate service before retrying {listing} (test.status)\n"
         )
     );
     let executing = Local {
@@ -1415,7 +1413,7 @@ fn a_delegate_query_the_carrying_kind_refused_says_its_reason() {
             assert_eq!(
                 bridge::call_failed(PULL_SOURCE, &e),
                 Some(format!(
-                    "its {PULL_SOURCE} call failed: the test transport carries no value (ERR_REFUSED)"
+                    "its {PULL_SOURCE} call failed: the test transport carries no value. Check the delegate service before retrying {PULL_SOURCE} (ERR_REFUSED)"
                 ))
             );
             // The code is still the call's.
@@ -1461,12 +1459,12 @@ fn what_a_delegate_querys_requests_showed_says_whether_it_answered() {
                 (
                     "answered",
                     true,
-                    "http://127.0.0.1:9 answered with status 500 (test.status)",
+                    "http://127.0.0.1:9 answered with status 500. Check the delegate service before retrying openbindings.source-puller.pullSource (test.status)",
                 ),
                 (
                     "unsent",
                     false,
-                    "nothing was sent to http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)",
+                    "nothing was sent to http://127.0.0.1:9: connection or TLS establishment failed. Check the delegate service before retrying openbindings.source-puller.pullSource (ERR_EXECUTION_FAILED)",
                 ),
             ] {
                 let remote = delegate(mode);
@@ -1534,7 +1532,11 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
     );
     // The answer, {"kind": 5, "added": "x"}, fails each schema: each
     // problem, at its pointer within the answer, is a line below.
-    let fails = |op: &str| format!("its {op} answer fails the operation's output schema");
+    let fails = |op: &str| {
+        format!(
+            "its {op} answer fails the operation's output schema. Ask the delegate owner to correct the {op} answer"
+        )
+    };
     runtime()
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(async {

@@ -8,7 +8,11 @@ use openbindings::{JsonLimits, JsonRef, JsonValue};
 use std::collections::BTreeMap;
 
 pub(super) fn value(text: &str) -> Result<JsonValue> {
-    JsonValue::parse(text).map_err(|e| refused(format!("cannot construct the merged entry: {e}")))
+    JsonValue::parse(text).map_err(|e| {
+        refused(format!(
+            "cannot construct the merged entry: {e}. Merge that entry in your editor"
+        ))
+    })
 }
 
 const OP_ORDER: [&str; 7] = [
@@ -80,7 +84,7 @@ fn splice(source: &str, mut edits: Vec<Splice>) -> Result<String> {
     for s in edits {
         let gap = source
             .get(cursor..s.at)
-            .ok_or_else(|| refused("overlapping changes in the merge"))?;
+            .ok_or_else(|| refused(format!("overlapping changes in the merge at bytes {} to {cursor}. Apply the entries separately", s.at)))?;
         result.push_str(gap);
         result.push_str(&s.value);
         cursor = s.end;
@@ -328,4 +332,33 @@ pub(super) fn document(original: &Document, source: &Document, edits: &Edits) ->
         }
     }
     Ok(crate::documents::write(doc, &changes)?)
+}
+
+#[cfg(test)]
+#[test]
+fn overlapping_splices_name_both_ends_and_the_separate_edit() {
+    let change = |at, end| Splice {
+        at,
+        end,
+        value: String::new(),
+    };
+    let Err(Error::Diagnostic(_, message)) = splice("1234", vec![change(0, 3), change(1, 2)])
+    else {
+        panic!("accepted overlapping edits")
+    };
+    assert!(message.contains("bytes 1 to 3"), "{message}");
+    assert!(
+        message.contains("Apply the entries separately"),
+        "{message}"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn unreadable_merged_value_names_the_editor_step() {
+    let Err(Error::Diagnostic(_, message)) = value("{") else {
+        panic!("accepted an incomplete merge entry")
+    };
+    assert!(message.contains("cannot construct the merged entry:"));
+    assert!(message.contains("Merge that entry in your editor"));
 }

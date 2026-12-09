@@ -2202,9 +2202,9 @@ PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS           VERDICT
 a                a           key             realized, consumed   compatible
 big              big         key             realized, consumed   error
   the comparison gives no verdict for callers of b served by a (checked as realized):
-    output: the comparison of big reached ob's fixed work limit, so it gives no verdict
+    output: the comparison of big reached ob's fixed work limit of 1,000,000,000 work units, so it gives no verdict. Compare fewer operations with --operation
   the comparison gives no verdict for callers of a served by b (checked as consumed):
-    output: the comparison of big reached ob's fixed work limit, so it gives no verdict
+    output: the comparison of big reached ob's fixed work limit of 1,000,000,000 work units, so it gives no verdict. Compare fewer operations with --operation
 
 verdict: indeterminate (1 compatible, 1 error; 2 have no binding)
 "
@@ -3203,7 +3203,7 @@ fn merge_past_the_byte_limit_is_declined_in_the_limits_words() {
     let a = format!(r#"{{"openbindings":"0.2.0","operations":{{}},"x-pad":"{pad}"}}"#);
     f.write("a", &a);
     f.json("b", doc(json!({"get":{"description":"d".repeat(300)}})));
-    let refusal = "error: the result would exceed the admission limit of 32 MiB (33,554,432 bytes); nothing was written\n";
+    let refusal = "error: the result would exceed the admission limit of 32 MiB (33,554,432 bytes). Reduce the size of the document before applying the edit. Nothing was written\n";
     for extra in [&[][..], &["--dry-run", "-F", "json"]] {
         let out = f.run(&[&["merge", "a", "b"][..], extra].concat(), 3);
         assert_eq!(stderr(&out), refusal, "{extra:?}");

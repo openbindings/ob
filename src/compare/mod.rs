@@ -147,7 +147,7 @@ fn proof(
         "ob validate {} lists the findings",
         validate::operand(argument, operand.placeholder)
     ));
-    problem.hints.extend(loaded.limit_hint().map(str::to_owned));
+    problem.hints.extend(loaded.limit_hint());
     Err(problem.into())
 }
 fn selected(args: &ArgMatches, side: &profile::Side) -> Result<BTreeSet<String>> {

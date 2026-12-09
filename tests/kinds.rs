@@ -276,7 +276,7 @@ fn binding_checks_warn_when_no_input_can_be_what_the_target_takes() {
     assert_eq!(
         String::from_utf8(result.stderr).unwrap(),
         format!(
-            "warning: tasks.obi.json: binding op.httpApi's {}; ob kind local.openapi-3.1.r3 shows the input mapping\n",
+            "warning: tasks.obi.json: binding op.httpApi's {}; ob kind local.openapi-3.1.r3 shows the input mapping. Correct the binding input mapping or the operation input schema\n",
             &warning["the ".len()..]
         )
     );
@@ -287,7 +287,10 @@ fn binding_checks_warn_when_no_input_can_be_what_the_target_takes() {
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     let row = &report["documents"][0]["kinds"][1];
     assert_eq!(row["outcome"], "satisfies");
-    assert_eq!(row["warnings"][0]["message"], warning);
+    assert_eq!(
+        row["warnings"][0]["message"],
+        format!("{warning}. Correct the binding input mapping or the operation input schema")
+    );
     assert_eq!(
         row["warnings"][0]["location"]["pointer"],
         "/bindings/op.httpApi/data"
