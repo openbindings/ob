@@ -118,6 +118,12 @@ fn public_choice(name: &str, value: JsonRef<'_>) -> Option<JsonValue> {
     }
 }
 
+/// Where a request's carried credential lives in the context.
+pub fn credential_path(origin: &str, scheme: &str) -> String {
+    let escape = |token: &str| token.replace('~', "~0").replace('/', "~1");
+    format!("/credentials/{}/{}", escape(origin), escape(scheme))
+}
+
 fn invalid_credential_origins(context: &JsonValue) -> impl Iterator<Item = String> + '_ {
     context
         .get("credentials")
@@ -341,6 +347,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                 }),
                 explanation::stored_entries,
             )
+            .with_reask_choice(explanation::reask_security)
             .with_context_warnings(context_warnings)
             .with_target_input(Rc::new(|_, data| {
                 data.get("input").is_none().then(|| Takes {

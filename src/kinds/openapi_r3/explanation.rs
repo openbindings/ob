@@ -361,6 +361,50 @@ fn undeclared_credential_schemes(
     );
 }
 
+/// A fresh challenge offers every usable credential alternative. At the
+/// terminal retain only the one the operation elected and the request carried.
+pub(super) fn reask_security(
+    challenge: &openbindings_context::ContextChallenge,
+    choice: &openbindings::JsonValue,
+    rejected: &crate::kinds::Rejected,
+) -> Option<openbindings_context::ContextChallenge> {
+    use openbindings::{Document, JsonRef, JsonValue};
+    use openbindings_context::ContextChallenge;
+    use std::collections::BTreeSet;
+
+    let elected: BTreeSet<_> = choice
+        .get("security")?
+        .elements()?
+        .map(JsonRef::as_str)
+        .collect::<Option<_>>()?;
+    if elected.is_empty() || elected.len() != rejected.held.len() {
+        return None;
+    }
+    let schema = challenge.schema();
+    let root = schema.value().view();
+    let branch = branches(root).find(|branch| {
+        branch
+            .at("/properties/security")
+            .is_some_and(|security| offered_schemes(security).collect::<BTreeSet<_>>() == elected)
+    })?;
+    let origin = branch.at("/properties/credentials/required/0")?.as_str()?;
+    if elected.iter().any(|name| {
+        !rejected
+            .held
+            .contains(&super::credential_path(origin, name))
+    }) {
+        return None;
+    }
+    if root.get("oneOf").is_none() {
+        return Some(challenge.clone());
+    }
+    let only = JsonValue::parse(format!("[{}]", branch.text())).ok()?;
+    let revised = Document::from_json(challenge.value().value().clone())
+        .set("/schema/oneOf", &only)
+        .ok()?;
+    ContextChallenge::from_json(revised.value().clone().as_object().ok()?).ok()
+}
+
 /// Ask the adapter what this operation needs without a stored, unoffered choice.
 pub(super) fn stored_challenge<T>(
     api: &OpenApi<T>,

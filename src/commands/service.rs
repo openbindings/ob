@@ -160,15 +160,15 @@ key, its kind and its data, with absent data distinct from null. A
 source whose key, kind or data changes starts with no stored context,
 and its kind asks again for what it needs. A document read from standard
 input has no key and so no stored context. A binding gets only the context
-stored for its own source's entry. A stored choice can adapt to the
+stored for its own source's entry. A source-wide choice can adapt to the
 alternatives an operation offers. A choice stored for that operation takes
-precedence. When ob checks or pulls the source, its kind gets the source
-object. A source renamed, changed or removed in your editor leaves its
-record unused, never handed to another
-entry: ob context list marks it stale, with the ob context remove command
-that removes it. When a document has nothing stored for a source, and one
-stale record for the same entry is kept under another path, as moving the
-document leaves it, ob invoke at a terminal offers to move that record,
+precedence. If the service rejects its credentials, ob asks for them again
+at a terminal or returns the challenge with both repair commands. Source
+checks and pulls use the source object. Renaming, changing or removing a
+source leaves its record unused. ob context list marks it stale and gives
+the ob context remove command. If this document has no context for a
+source and one stale record holds the same entry under another path, ob
+invoke at a terminal offers to move that record,
 its choices included, the first time the binding asks for context; the
 original of a copy still has the entry, so its record stays. ob source add
 --replace keeps a source's record when the kind and data are unchanged,
@@ -236,20 +236,20 @@ Store the context object for one source of a document: the JSON object a
 challenge's schema described, read from <value>: - for standard input,
 or @FILE. Secrets never go on the command line, where shell history
 keeps them, so inline JSON is refused (exit 2). At a terminal, give -
-and ob reads until the input ends. Storing what is already stored is "no
-change"; storing replaces the whole object, and when it replaces one, the
-summary names the members added, replaced, kept and removed, against what
-was stored, as ob invoke's does. The choices stored for the source's
+and ob reads until the input ends. An identical object gives "no change".
+Otherwise, ob replaces the object and names members added, replaced, kept
+and removed, as ob invoke does. The choices stored for the source's
 operations stay: they are no member of the object, and ob context remove
-removes them with it. The summary names removed nested members by JSON
-Pointer. OpenAPI credentials are counted by origin and scheme.
+removes them with it. The summary counts a removed top-level member once.
+It uses JSON Pointers for nested removals within a member that stays.
+OpenAPI credentials are counted by origin and scheme.
 --dry-run prints the summary without storing, including with --operation.
 
 ob gives the source object to the kind when it checks or pulls the source.
-For a call, a choice stored for the operation takes precedence. A stored
-choice can adapt to the alternatives the operation offers. ob uses an
-explicit --context choice whole and refuses it if the operation does
-not offer it.
+A choice stored for the operation takes precedence. On rejection, ob asks
+for its credentials again at a terminal or returns the challenge. A
+source-wide choice can adapt to each operation. ob uses an explicit
+--context choice whole and refuses it if the operation does not offer it.
 
 The last challenge's schema names the members to supply. ob invoke
 --preflight prints it, ob source add and ob source pull print it

@@ -114,12 +114,10 @@ fn a_second_rejection_masks_the_first_attempts_credential() {
     add(&j, &spec);
     j.input(
         &["context", "set", DOC, "kiln", "-"],
-        Some(&json!({"credentials":{(&service.url):{"tag":HEADER,"bear":TOKEN}}}).to_string()),
-        0,
-    );
-    j.input(
-        &["context", "set", DOC, "kiln", "--operation", "read", "-"],
-        Some(r#"{"security":["tag"]}"#),
+        Some(
+            &json!({"security":["tag"],"credentials":{(&service.url):{"tag":HEADER,"bear":TOKEN}}})
+                .to_string(),
+        ),
         0,
     );
     for args in [&[][..], &["-Fjson", "--frames"][..]] {
@@ -144,6 +142,142 @@ fn a_second_rejection_masks_the_first_attempts_credential() {
                 serde_json::from_str(result.out.lines().last().unwrap()).unwrap();
             assert_eq!(frame["error"]["code"], "CONTEXT_REQUIRED");
         }
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback for a rejection of a stored operation choice"]
+fn a_rejected_operation_choice_does_not_switch_credentials() {
+    let mut j = Journey::new(
+        "keep the operation's election after a rejected credential",
+        1,
+    );
+    const REPLACEMENT: &str = "journey-test-new-key";
+    j.protect(&[HEADER, TOKEN, REPLACEMENT]);
+    let service = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &service.url,
+        json!({"/pets/{petId}":{"get":empty("getPetById")}}),
+    );
+    spec["paths"]["/pets/{petId}"]["get"]["parameters"] =
+        json!([{"name":"petId","in":"path","required":true,"schema":{"type":"integer"}}]);
+    spec["components"] = json!({"securitySchemes":{
+        "api_key":{"type":"apiKey","in":"header","name":"api_key"},
+        "petstore_auth":{"type":"http","scheme":"bearer"}
+    }});
+    spec["security"] = json!([{"petstore_auth":[]},{"api_key":[]}]);
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(
+            &json!({
+                "server":{"baseUrl":service.url},
+                "security":["petstore_auth"],
+                "credentials":{(&service.url):{"api_key":HEADER,"petstore_auth":TOKEN}}
+            })
+            .to_string(),
+        ),
+        0,
+    );
+    j.input(
+        &[
+            "context",
+            "set",
+            DOC,
+            "kiln",
+            "--operation",
+            "getPetById",
+            "-",
+        ],
+        Some(r#"{"security":["api_key"]}"#),
+        0,
+    );
+    let request = ["invoke", DOC, "getPetById", "--input", r#"{"petId":3}"#];
+    let reject = || {
+        service.expect(
+            Wire::new("GET", "/pets/3", "*/*").field("api_key", HEADER),
+            Reply::new(401, format!("rejected {HEADER}")),
+        );
+    };
+    let check_repairs = |result: super::runner::Report| {
+        result.says(&[
+            "CONTEXT_REQUIRED",
+            "rejected the credentials for api_key",
+            "content: rejected <masked>",
+            &format!("ob context set {DOC} kiln - replaces the stored object"),
+            &format!(
+                "ob context set {DOC} kiln --operation getPetById - replaces the stored choice"
+            ),
+        ]);
+        assert!(
+            !result
+                .err
+                .contains("rejected the credentials for petstore_auth")
+        );
+    };
+    reject();
+    let result = j.run(&[&request[..], &["-Fjson", "--frames"]].concat(), 3);
+    let report: serde_json::Value =
+        serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["diagnostic"]["schemes"], json!(["api_key"]));
+    assert_eq!(
+        report["challenge"]["schema"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let frame: serde_json::Value =
+        serde_json::from_str(result.out.lines().last().unwrap()).unwrap();
+    assert_eq!(frame["error"]["code"], "CONTEXT_REQUIRED");
+    check_repairs(result);
+
+    j.file(
+        "explicit.json",
+        json!({
+            "security":["api_key"],
+            "credentials":{(&service.url):{"api_key":HEADER,"petstore_auth":TOKEN}}
+        })
+        .to_string(),
+    );
+    reject();
+    let explicit = j.run(
+        &[&request[..], &["--context", "@explicit.json"]].concat(),
+        3,
+    );
+    explicit.says(&[
+        "rejected the credentials for api_key",
+        "correct the object in explicit.json",
+    ]);
+    assert!(!explicit.err.contains("ob context set"));
+
+    #[cfg(unix)]
+    {
+        reject();
+        check_repairs(j.terminal(&[&request[..], &["--no-input"]].concat(), &[], 3));
+        reject();
+        service.expect(
+            Wire::new("GET", "/pets/3", "*/*").field("api_key", REPLACEMENT),
+            Reply::new(204, ""),
+        );
+        let result = j.terminal(
+            &request,
+            &[
+                ("api_key (not echoed):", REPLACEMENT),
+                ("once used? [Y/n] ", "y"),
+            ],
+            0,
+        );
+        result.says(&["rejected the credentials for api_key", "stored context"]);
+        assert!(!result.err.contains("1) "));
+        assert!(!result.err.contains("petstore_auth (not echoed):"));
+        service.expect(
+            Wire::new("GET", "/pets/3", "*/*").field("api_key", REPLACEMENT),
+            Reply::new(204, ""),
+        );
+        j.run(&request, 0);
     }
     j.finish();
 }

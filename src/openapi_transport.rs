@@ -354,17 +354,12 @@ fn hop(
     bound: Option<Bound>,
     proxy: Option<String>,
 ) -> Hop {
-    let escape = |token: &str| token.replace('~', "~0").replace('/', "~1");
     let credentials = request
         .credential_schemes()
         .iter()
         .map(|scheme| Carried {
             scheme: scheme.clone(),
-            context: Some(format!(
-                "/credentials/{}/{}",
-                escape(&origin),
-                escape(scheme)
-            )),
+            context: Some(crate::kinds::openapi_credential_path(&origin, scheme)),
         })
         .collect();
     let mut hop = Hop {

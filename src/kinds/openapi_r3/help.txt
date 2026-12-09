@@ -6,12 +6,13 @@ APIs respectively. The client reads descriptions nested at most 128 levels deep.
 Credentials
 
 ob invoke <obi> <operation> --preflight --no-input prints the schema of any
-outstanding challenge. Supply the object it describes.
-
-Under credentials, key values by origin and then by OpenAPI scheme name.
-The security array names one alternative's schemes. A stored choice adapts to
-each operation. An explicit --context choice is used whole and is refused
-if the operation does not offer it.
+challenge. Supply the object it describes. Under credentials, key values by
+origin and then by OpenAPI scheme name.
+The security array names one alternative's schemes. Source-wide choices adapt
+to each operation. If the service rejects a stored operation choice's
+credentials, ob asks for them again at a terminal or returns the challenge.
+An explicit --context choice is used whole and is refused if the operation
+does not offer it.
 
 Bearer tokens, including OAuth 2.0 and OpenID Connect access tokens, travel
 over plain HTTP only to loopback hosts (localhost, 127.0.0.0/8 and ::1).
@@ -53,9 +54,8 @@ A path or operation can declare its own servers.
 Set server.baseUrl alone to an absolute http or https URL without userinfo,
 query or fragment. It replaces the whole server URL, including its path.
 
-A server and a security choice can also be stored for a single operation
-with ob context set --operation. The credentials themselves belong
-to the source object. See 'ob help invoking' for how ob uses context.
+Use ob context set --operation to store a server or security choice for one
+operation. Store credentials in the source object. See 'ob help invoking'.
 
 Requests
 

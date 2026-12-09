@@ -2406,6 +2406,7 @@ impl Call<'_> {
     async fn renew(
         &self,
         challenge: &ContextChallenge,
+        reask: Option<&ContextChallenge>,
         sent: &Context,
         places: &[String],
         held: &mut Held,
@@ -2436,7 +2437,7 @@ impl Call<'_> {
             use openbindings_invocation::BindingInvoker;
             let supplied = context::renewed(sent, place, access)?;
             let (answer, _) = prompt::held(
-                challenge,
+                reask.unwrap_or(challenge),
                 Some(&supplied),
                 self.binding.document(),
                 self.provider.choices(),
@@ -2506,11 +2507,24 @@ impl Call<'_> {
     ) -> Result<Context> {
         let rejection = explanation.request_rejected;
         let refused = explanation.context_refused || explanation.rejected.is_some();
+        let reask = if rejection {
+            self.candidates
+                .get()
+                .and_then(|choices| choices.get(&self.operation))
+                .zip(explanation.rejected.as_ref())
+                .and_then(|(choice, rejected)| {
+                    self.provider
+                        .reask_choice(ch, choice.value().value(), rejected)
+                })
+        } else {
+            None
+        };
         let rejected = match &explanation.rejected {
             Some(Rejected { said, held: places }) => {
+                // Renewal replaces the rejected credential in the same choice.
                 if rejection
                     && let Some(sent) = context
-                    && let Some(next) = self.renew(ch, sent, places, held).await?
+                    && let Some(next) = self.renew(ch, reask.as_ref(), sent, places, held).await?
                 {
                     return Ok(next);
                 }
@@ -2522,13 +2536,28 @@ impl Call<'_> {
         if let Some(moved) = self.moved(held).await? {
             return Ok(moved);
         }
-        let (given, choice) = match self.unasked(ch, held) {
+        let missing = |rejected, refused, unanswered| {
+            let mut err = self.missing(ch, context, rejected, rejection, refused, unanswered);
+            if reask.is_some() {
+                err.hints.push(format!(
+                    "{} replaces the stored choice for this operation",
+                    self.choice_set()
+                ));
+            }
+            err
+        };
+        let unasked = if reask.is_some() {
+            Unasked::Lacking
+        } else {
+            self.unasked(ch, held)
+        };
+        let (given, choice) = match unasked {
             Unasked::Next(answer) => {
                 self.say_replaced(ch, context, &answer, rejected.is_some());
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {
-                let mut err = self.missing(ch, context, rejected, rejection, true, None);
+                let mut err = missing(rejected, true, None);
                 err.details.insert(0, changes(&place));
                 return Err(err);
             }
@@ -2538,10 +2567,10 @@ impl Call<'_> {
         };
         let refused = refused || given || choice.is_some();
         if !self.opts.may_ask() {
-            return Err(self.missing(ch, context, rejected, rejection, refused, None));
+            return Err(missing(rejected, refused, None));
         }
         if self.asked.get() >= ASKS {
-            let mut err = self.missing(ch, context, rejected, rejection, refused, None);
+            let mut err = missing(rejected, refused, None);
             err.details.push(format!(
                 "ob asked {ASKS} times in this call and asks no more"
             ));
@@ -2587,23 +2616,18 @@ impl Call<'_> {
         // An answer made of what ob holds that the binding was given and
         // asked again for is wanted otherwise: nothing ob holds is used.
         let reused = held.values.as_ref().filter(|_| !given);
-        let mut answer = match prompt::acquire(ch, &from, self.binding.document(), reused).await {
-            // No value was given: nothing is sent or stored, and the call
-            // stops with the challenge and how to supply it.
-            Err(unanswered)
-                if unanswered.report.terminal_eof || unanswered.code == prompt::UNANSWERED =>
-            {
-                return Err(self.missing(
-                    ch,
-                    context,
-                    rejected,
-                    rejection,
-                    refused,
-                    Some(unanswered),
-                ));
-            }
-            answer => answer?,
-        };
+        let question = reask.as_ref().unwrap_or(ch);
+        let mut answer =
+            match prompt::acquire(question, &from, self.binding.document(), reused).await {
+                // No value was given: nothing is sent or stored, and the call
+                // stops with the challenge and how to supply it.
+                Err(unanswered)
+                    if unanswered.report.terminal_eof || unanswered.code == prompt::UNANSWERED =>
+                {
+                    return Err(missing(rejected, refused, Some(unanswered)));
+                }
+                answer => answer?,
+            };
         drop(_asking);
         if answer.acquired
             && let Some(key) = self.key()?

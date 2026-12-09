@@ -93,6 +93,7 @@ type StoredChallenge = Rc<
         &CancellationToken,
     ) -> Option<(ContextChallenge, Context)>,
 >;
+type ReaskChoice = fn(&ContextChallenge, &JsonValue, &Rejected) -> Option<ContextChallenge>;
 type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
 type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<String>;
 type InputOmissions = Rc<
@@ -299,6 +300,7 @@ pub struct Provider {
     unaccepted_choice: Option<UnacceptedChoice>,
     show_choice: Option<PublicChoice>,
     stored_challenge: Option<StoredChallenge>,
+    reask_choice: Option<ReaskChoice>,
     stored_entries: Option<StoredEntries>,
     context_warnings: Option<ContextWarnings>,
     context_summary_group: Option<(&'static str, usize, &'static str)>,
@@ -419,6 +421,7 @@ impl Provider {
             unaccepted_choice: None,
             show_choice: None,
             stored_challenge: None,
+            reask_choice: None,
             stored_entries: None,
             context_warnings: None,
             context_summary_group: None,
@@ -921,6 +924,21 @@ impl Provider {
         control: &CancellationToken,
     ) -> Option<(ContextChallenge, Context)> {
         self.stored_challenge.as_ref()?(binding, challenge, stored, control)
+    }
+
+    pub(super) fn with_reask_choice(mut self, reask: ReaskChoice) -> Self {
+        self.reask_choice = Some(reask);
+        self
+    }
+
+    /// Limit a live challenge to the rejected choice the operation had stored.
+    pub fn reask_choice(
+        &self,
+        challenge: &ContextChallenge,
+        choice: &JsonValue,
+        rejected: &Rejected,
+    ) -> Option<ContextChallenge> {
+        (self.reask_choice?)(challenge, choice, rejected)
     }
 
     pub fn stored_entries(&self, challenge: &ContextChallenge, stored: &JsonValue) -> Vec<String> {
