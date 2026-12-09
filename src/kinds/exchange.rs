@@ -691,6 +691,16 @@ impl Exchange {
         }
     }
 
+    /// Mask a value supplied by another service against both the invocation's
+    /// credentials and secrets from the exchange that produced it.
+    pub fn masked_field(text: &str, extra: &[&str], bound: usize) -> Shown {
+        let mut forms = CURRENT
+            .try_with(|record| record.mask_forms(None))
+            .unwrap_or_default();
+        forms.extend(extra.iter().flat_map(|value| diagnosed::forms(value)));
+        Shown::of(text.as_bytes(), &forms, bound).expect("a string is UTF-8")
+    }
+
     pub fn current() -> Option<Self> {
         CURRENT
             .try_with(|record| record.exchange.borrow().clone())

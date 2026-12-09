@@ -1488,7 +1488,7 @@ fn pulled_sign_in_and_basic_prompts() {
         "answer the Basic and OAuth challenges of a pulled source",
         1,
     );
-    j.protect(&[BASIC, ENCODED, TOKEN]);
+    j.protect(&[BASIC, ENCODED, TOKEN, "fixture-authorization-code"]);
     let kind_help = j.run(&["help", "openapi"], 0).out;
     for detail in [
         "under oauth-client-ids in its per-user config",
@@ -1655,6 +1655,30 @@ assert connection.getresponse().status == 200
         "token exchange at {}/token failed: the OAuth response holds no JSON value",
         host.url
     )]);
+
+    host.expect(
+        Wire::new("POST", "/token", "*/*").form(&[("code", "fixture-authorization-code")]),
+        Reply::new(
+            400,
+            json!({
+                "error":"invalid_grant",
+                "error_description":"The code fixture-authorization-code expired.\nTry again."
+            })
+            .to_string(),
+        )
+        .field("Content-Type", JSON),
+    );
+    j.terminal_with_env(
+        &["invoke", DOC, "login"],
+        &[
+            ("for login? [y/N] ", "y"),
+            (r#"(Enter to use "other-client"): "#, ""),
+            ("login (not echoed):", "<Ctrl-D>"),
+        ],
+        3,
+        &[("BROWSER", "python3 browser.py"), ("JOURNEY_OAUTH_CLIENT", "other-client")],
+    )
+    .says(&[r#"the OAuth server answered HTTP 400; error="invalid_grant"; error_description="The code <masked> expired.\nTry again.""#]);
 
     // A different endpoint on the same server, or the same endpoint
     // paired with a different token origin, gets no remembered ID.
