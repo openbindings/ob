@@ -61,7 +61,7 @@ def write(path, content):
 @contextlib.contextmanager
 def servers():
     with contextlib.ExitStack() as stack:
-        for port in [19900, 19901, 19902, 19903, 19904]:
+        for port in [19940, 19941, 19942, 19943, 19944]:
             process = subprocess.Popen([sys.executable, HERE / "servers.py", str(port)], stdout=subprocess.PIPE)
             def stop(child, address):
                 child.terminate()

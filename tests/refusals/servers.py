@@ -6,7 +6,7 @@ import socketserver
 import sys
 import time
 from http.server import BaseHTTPRequestHandler
-PORT = 19900
+PORT = 19940
 URL = f"http://127.0.0.1:{PORT}"
 SPEC = {
     "openapi": "3.1.0", "info": {"title": "Local audit", "version": "1"},
@@ -47,7 +47,7 @@ class Server(http.server.BaseHTTPRequestHandler):
         elif route == "/array-schema":
             body = b'[]'
         elif route == "/invalid-schema":
-            body = b'{"$id":"http://127.0.0.1:19900/different","type":"bogus"}'
+            body = b'{"$id":"http://127.0.0.1:19940/different","type":"bogus"}'
         elif route == "/large-json":
             body = b"[" + b"0," * 1000000 + b"0]"
         elif route == "/redirect-loop":
@@ -72,9 +72,9 @@ class Server(http.server.BaseHTTPRequestHandler):
         elif route == "/br":
             headers["Content-Encoding"] = "br"
         elif route == "/body-redirect":
-            status, headers = 307, {"Location": "http://127.0.0.1:19902/ok"}
+            status, headers = 307, {"Location": "http://127.0.0.1:19942/ok"}
         elif route == "/other-origin":
-            status, headers = 302, {"Location": "http://127.0.0.1:19902/401"}
+            status, headers = 302, {"Location": "http://127.0.0.1:19942/401"}
         elif route == "/redirect":
             status, headers = 302, {"Location": "/401"}
         elif route == "/description-hang":
@@ -121,7 +121,7 @@ class FixtureServer(http.server.BaseHTTPRequestHandler):
         route = self.path.split("?", 1)[0]
         status, headers, body = 200, {"Content-Type": "application/json"}, b'"yes"'
         if route == "/wrong-scheme":
-            status, headers, body = 302, {"Location": f"ftp://127.0.0.1:{19903}/file"}, b""
+            status, headers, body = 302, {"Location": f"ftp://127.0.0.1:{19943}/file"}, b""
         elif route == "/unnamed":
             headers = {}
             body = b'{"openbindings":"0.2.0","operations":{}}'
@@ -143,10 +143,10 @@ class FixtureServer(http.server.BaseHTTPRequestHandler):
         elif route == "/metadata-json":
             body = b'{"broken":}'
         elif route == "/metadata-no-token":
-            body = json.dumps({"authorization_endpoint": "http://127.0.0.1:19903" + "/authorize"}).encode()
+            body = json.dumps({"authorization_endpoint": "http://127.0.0.1:19943" + "/authorize"}).encode()
         elif route == "/metadata-reserved":
-            body = json.dumps({"authorization_endpoint": "http://127.0.0.1:19903" + "/authorize?scope=wrong",
-                               "token_endpoint": "http://127.0.0.1:19903" + "/token"}).encode()
+            body = json.dumps({"authorization_endpoint": "http://127.0.0.1:19943" + "/authorize?scope=wrong",
+                               "token_endpoint": "http://127.0.0.1:19943" + "/token"}).encode()
         elif route == "/complex-output":
             body = json.dumps({f"k{i}": 1 for i in range(110)}).encode()
         self.send_response(status)
@@ -253,7 +253,7 @@ class Fixture(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1])
-    handler = {19900: Server, 19901: QuietTLS, 19902: Server, 19903: FixtureServer, 19904: Fixture}[port]
+    handler = {19940: Server, 19941: QuietTLS, 19942: Server, 19943: FixtureServer, 19944: Fixture}[port]
     with LoopbackServer(("127.0.0.1", port), handler) as server:
         print("ready", flush=True)
         server.serve_forever()
