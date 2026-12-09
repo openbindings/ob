@@ -644,7 +644,8 @@ fn append_value(added: &mut String, value: &str, indent: &str, budget: usize) ->
         .saturating_add(value.len())
         > budget
     {
-        return Err(crate::documents::past_limit().into());
+        return Err(Error::refused(crate::documents::edit_byte_limit())
+            .hint(crate::documents::REDUCE_EDIT_HINT));
     }
     let mut lines = value.split_inclusive('\n');
     added.push_str(lines.next().unwrap_or_default());
