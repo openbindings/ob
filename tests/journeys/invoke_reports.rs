@@ -159,6 +159,121 @@ fn request_reports_mask_values_and_keep_query_names() {
 }
 
 #[test]
+#[ignore = "requires loopback requests with echoed values in redirect targets"]
+fn redirect_targets_mask_sent_values_in_paths_and_query_names() {
+    let mut j = Journey::new("mask ordinary values echoed in redirect targets", 1);
+    let note = "ordinary-note-value";
+    j.protect(&[note]);
+    let service = &j.servers[0];
+    let mut read = empty("read");
+    read["parameters"] = json!([{"in":"query","name":"note","schema":{"type":"string"}}]);
+    add(
+        &j,
+        &api("3.1.0", &service.url, json!({"/read":{"get":read}})),
+    );
+    let input = json!({"note":note}).to_string();
+    for (location, masked) in [
+        (format!("/landing/{note}"), "GET /landing/<masked>"),
+        (format!("/landing?{note}=1"), "GET /landing?<masked>=1"),
+    ] {
+        for format in ["text", "json"] {
+            service.expect(
+                Wire::new("GET", format!("/read?note={note}"), "*/*"),
+                Reply::new(302, "").field("Location", &location),
+            );
+            service.expect(Wire::new("GET", &location, "*/*"), Reply::new(500, ""));
+            let result = call(&j, "read", &["--input", &input, "-F", format], 1);
+            if format == "json" {
+                let report: Value =
+                    serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+                assert_eq!(report["diagnostic"]["request"], masked);
+                assert!(report["message"].as_str().unwrap().starts_with(masked));
+            } else {
+                result.says(&[&format!("error: {masked}:")]);
+            }
+        }
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback responses echoing URL-encoded credentials"]
+fn url_and_form_credential_echoes_are_masked_on_each_hop() {
+    let mut j = Journey::new("mask encoded credential echoes in all reports", 1);
+    let credential = "hdr secret/Value9";
+    let lower = "hdr%20secret%2fValue9";
+    let form = "hdr+secret%2FValue9";
+    j.protect(&[credential, lower, form, "hdr+", "hdr%20"]);
+    let service = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &service.url,
+        json!({"/read":{"get":empty("read")}}),
+    );
+    spec["components"] =
+        json!({"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}});
+    spec["security"] = json!([{"key":[]}]);
+    add(&j, &spec);
+    j.file(
+        "context.json",
+        json!({"credentials":{(&service.url):{"key":credential}}}).to_string(),
+    );
+    for echoed in [lower, form] {
+        let landing = format!("/landing/{echoed}");
+        for redirected in [false, true] {
+            for flags in [&[][..], &["-Fjson"], &["--frames", "-Fjson"]] {
+                let wire = |path| Wire::new("GET", path, "*/*").field("x-key", credential);
+                let target = if redirected {
+                    service.expect(
+                        wire("/read"),
+                        Reply::new(302, "").field("Location", &landing),
+                    );
+                    landing.as_str()
+                } else {
+                    "/read"
+                };
+                service.expect(
+                    wire(target),
+                    Reply::new(503, format!("echoed {echoed}"))
+                        .field("Content-Type", "text/plain")
+                        .field("Retry-After", echoed),
+                );
+                let args = [&["--context", "@context.json"][..], flags].concat();
+                let result = call(&j, "read", &args, 1);
+                let request = if redirected {
+                    "GET /landing/<masked>"
+                } else {
+                    "GET /read"
+                };
+                if flags.is_empty() {
+                    result.says(&[&format!("error: {request}:"), "content: echoed <masked>"]);
+                } else {
+                    let report: Value =
+                        serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+                    assert_eq!(report["diagnostic"]["request"], request);
+                    assert_eq!(report["diagnostic"]["retryAfter"], "<masked>");
+                    assert_eq!(report["diagnostic"]["content"], "echoed <masked>");
+                    assert!(
+                        report["details"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|line| line == "content: echoed <masked>")
+                    );
+                    if flags.contains(&"--frames") {
+                        let terminal: Value =
+                            serde_json::from_str(result.out.lines().last().unwrap()).unwrap();
+                        assert_eq!(terminal["kind"], "error");
+                        assert!(terminal["error"].get("message").is_none());
+                    }
+                }
+            }
+        }
+    }
+    j.finish();
+}
+
+#[test]
 fn output_help_distinguishes_service_and_preparation_rejections() {
     let j = Journey::new("read the invocation report fields", 0);
     let help = j.run(&["help", "output"], 0).out;

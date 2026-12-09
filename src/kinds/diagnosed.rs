@@ -76,38 +76,45 @@ impl Shown {
     /// The first `bound` bytes of `value`, with every occurrence of each of
     /// `forms` that begins within them replaced by [MASK] whole, even where
     /// it runs past the bound; nothing else past the bound is kept, and no
-    /// character is split. None when `value` is not UTF-8 text. `forms`
-    /// are tried longest first, so a form inside a longer one never leaves
-    /// the rest of that one shown.
-    pub fn of(value: &[u8], forms: &[String], bound: usize) -> Option<Self> {
+    /// character is split. None when `value` is not UTF-8 text.
+    pub fn of(value: &[u8], forms: &[Form], bound: usize) -> Option<Self> {
         let text = std::str::from_utf8(value).ok()?;
-        let mut forms: Vec<&str> = forms.iter().map(String::as_str).collect();
-        forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+        Some(Self::masked(text, bound, |at| {
+            match_length(forms, &text[at..])
+        }))
+    }
+
+    /// `matched` returns how many bytes of an echo begin at each position.
+    /// Merge overlapping matches before showing any of their bytes.
+    pub(super) fn masked(
+        text: &str,
+        bound: usize,
+        mut matched: impl FnMut(usize) -> usize,
+    ) -> Self {
         let mut kept = String::new();
-        let mut at = 0;
-        while at < text.len() {
-            // A form is UTF-8 and so is the text, so a form found here
-            // begins and ends on a character's boundary.
-            if let Some(form) = forms.iter().find(|form| text[at..].starts_with(**form)) {
-                if at >= bound {
+        let mut shown = 0;
+        let mut covered = 0;
+        for (at, c) in text.char_indices().take_while(|(at, _)| *at < bound) {
+            let bytes = matched(at);
+            if bytes != 0 {
+                if at >= covered {
+                    kept.push_str(MASK);
+                }
+                covered = covered.max(at + bytes);
+                shown = covered;
+            } else if at >= covered {
+                if at + c.len_utf8() > bound {
                     break;
                 }
-                kept.push_str(MASK);
-                at += form.len();
-                continue;
+                kept.push(c);
+                shown = at + c.len_utf8();
             }
-            let c = text[at..].chars().next().expect("at is a boundary");
-            if at + c.len_utf8() > bound {
-                break;
-            }
-            kept.push(c);
-            at += c.len_utf8();
         }
-        Some(Self {
+        Self {
             text: kept,
-            bytes: value.len(),
-            shown: at,
-        })
+            bytes: text.len(),
+            shown,
+        }
     }
 
     /// Whether ob cut it.
@@ -152,11 +159,10 @@ fn flush(line: &mut String, run: &mut String) {
 /// The forms a response most often repeats a credential in: as it was
 /// sent; inside a JSON string, escaped as JSON encoders escape it, with
 /// and without `\/` and `\u` escapes for what is not ASCII;
-/// percent-encoded as the OpenAPI client encodes a query value, which a
-/// server repeating the request's URL shows; and in Base64 and Base64url
+/// URL-encoded as a server repeating a URL or form can show it; and in Base64 and Base64url
 /// (RFC 4648), padded or not, as HTTP Basic carries a credential and as a
 /// server that decodes one may echo it. Empty for an empty value.
-pub fn forms(value: &str) -> Vec<String> {
+pub fn forms(value: &str) -> Vec<Form> {
     use base64::{
         Engine,
         engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
@@ -168,13 +174,16 @@ pub fn forms(value: &str) -> Vec<String> {
     for (solidus, ascii) in [(false, false), (true, false), (false, true), (true, true)] {
         forms.push(json_escaped(value, solidus, ascii));
     }
-    forms.push(percent_encoded(value));
     for engine in [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD] {
         forms.push(engine.encode(value));
     }
     forms.sort();
     forms.dedup();
     forms
+        .into_iter()
+        .map(Form::Literal)
+        .chain([Form::Url(value.to_owned())])
+        .collect()
 }
 
 /// `value` as a JSON string's contents: `"`, `\` and control characters
@@ -203,19 +212,51 @@ fn json_escaped(value: &str, solidus: bool, ascii: bool) -> String {
     out
 }
 
-/// `value` percent-encoded, every byte but the unreserved ones (RFC 3986
-/// 2.3) in upper-case hexadecimal, as the OpenAPI client encodes a query
-/// value.
-fn percent_encoded(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
+/// One way a responder can echo a credential or another sent value.
+pub enum Form {
+    Literal(String),
+    Url(String),
+}
+
+pub(super) fn match_length(forms: &[Form], text: &str) -> usize {
+    forms
+        .iter()
+        .filter_map(|form| match form {
+            Form::Literal(value) => text.starts_with(value).then_some(value.len()),
+            Form::Url(value) => url_prefix(value, text),
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Match one layer of URL or form encoding and keep the byte count in the
+/// original text. Each percent escape can use either case, and a form can
+/// write a space as `+`. Literal characters keep their case.
+fn url_prefix(value: &str, text: &str) -> Option<usize> {
+    let mut tail = text.as_bytes();
+    for expected in value.bytes() {
+        tail = match tail {
+            [b'%', high, low, rest @ ..]
+                if hex(*high)
+                    .zip(hex(*low))
+                    .is_some_and(|(high, low)| (high << 4 | low) == expected) =>
+            {
+                rest
+            }
+            [byte, rest @ ..] if *byte == expected || (*byte == b'+' && expected == b' ') => rest,
+            _ => return None,
+        };
     }
-    out
+    Some(text.len() - tail.len())
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
 }
 
 /// The credential a header carries, beside the header's whole value: the
@@ -236,7 +277,7 @@ pub fn credential_parts(value: &str) -> Vec<Cow<'_, str>> {
 mod tests {
     use super::*;
 
-    fn all(values: &[&str]) -> Vec<String> {
+    fn all(values: &[&str]) -> Vec<Form> {
         values.iter().flat_map(|value| forms(value)).collect()
     }
 
@@ -255,6 +296,7 @@ mod tests {
             r#"a/b+c=\"\u00e9\""#,
             r#"a\/b+c=\"\u00e9\""#,
             "a%2Fb%2Bc%3D%22%C3%A9%22",
+            "%61%2fb%2Bc%3d%22%c3%A9%22",
             "YS9iK2M9IsOpIg==",
             "YS9iK2M9IsOpIg",
         ] {
@@ -264,6 +306,17 @@ mod tests {
             assert!(!shown.cut());
         }
         assert!(forms("").is_empty());
+        let masked = all(&["hdr secret/Value9"]);
+        for echoed in ["hdr%20secret%2fValue9", "hdr+secret%2FValue9"] {
+            assert_eq!(Shown::of(echoed.as_bytes(), &masked, 4).unwrap().text, MASK);
+        }
+        let changed_case = "hdr+secret%2Fvalue9";
+        assert_eq!(
+            Shown::of(changed_case.as_bytes(), &masked, 30)
+                .unwrap()
+                .text,
+            changed_case
+        );
         // A credential whose Base64 and Base64url differ: + and / against
         // - and _.
         let masked = all(&["k3y+with/odd=chars&more?>"]);

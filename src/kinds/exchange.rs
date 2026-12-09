@@ -6,7 +6,7 @@
 //! diagnostics of the response the call ended on. No interface carries it:
 //! the OpenAPI provider interprets it in [super::Provider::explain].
 
-use super::diagnosed::{self, CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Shown};
+use super::diagnosed::{self, CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Form, Shown};
 use openbindings::{JsonRef, JsonValue, Pointer};
 use std::{
     cell::{Cell, RefCell},
@@ -144,16 +144,18 @@ pub fn observe_call<F: Future>(
     Exchange::scope(may_ask, context, call)
 }
 
-/// Keep the invocation's credentials when starting a fresh attempt.
+/// Keep the invocation's credentials and sent values when starting a fresh attempt.
 pub fn observe_attempt<F: Future>(
     may_ask: bool,
     context: Option<JsonValue>,
     call: F,
 ) -> impl Future<Output = F::Output> {
-    let credentials = CURRENT
-        .try_with(|record| Rc::clone(&record.credentials))
-        .unwrap_or_default();
-    CURRENT.scope(Record::new(may_ask, context, credentials), call)
+    let mut record = Record::new(may_ask, context);
+    let _ = CURRENT.try_with(|previous| {
+        record.credentials = Rc::clone(&previous.credentials);
+        record.sent = Rc::clone(&previous.sent);
+    });
+    CURRENT.scope(record, call)
 }
 
 pub fn may_ask() -> bool {
@@ -179,7 +181,7 @@ struct Record {
     /// What the call's requests sent in a header, cookie or query
     /// parameter, which a response can echo as it echoes a credential.
     /// Never part of the [Exchange] ob reads.
-    sent: RefCell<Vec<String>>,
+    sent: Rc<RefCell<Vec<String>>>,
 }
 
 pub(super) struct UnconfiguredSource {
@@ -190,7 +192,7 @@ pub(super) struct UnconfiguredSource {
 }
 
 impl Record {
-    fn new(may_ask: bool, held: Option<JsonValue>, credentials: Rc<RefCell<Vec<String>>>) -> Self {
+    fn new(may_ask: bool, held: Option<JsonValue>) -> Self {
         Self {
             exchange: RefCell::default(),
             response: RefCell::default(),
@@ -198,8 +200,8 @@ impl Record {
             held: RefCell::new(held),
             unconfigured_source: RefCell::default(),
             credential_location: Cell::default(),
-            credentials,
-            sent: RefCell::default(),
+            credentials: Rc::default(),
+            sent: Rc::default(),
         }
     }
 
@@ -224,7 +226,7 @@ impl Record {
         values
     }
 
-    fn mask_forms(&self, held: Option<&str>) -> Vec<String> {
+    fn mask_forms(&self, held: Option<&str>) -> Vec<Form> {
         self.credentials(held)
             .iter()
             .chain(self.sent.borrow().iter())
@@ -237,8 +239,8 @@ impl Record {
 /// inside the original byte ranges supplied by the provider.
 #[derive(Default)]
 pub(super) struct MessageMask {
-    credentials: Vec<String>,
-    sent: Vec<String>,
+    credentials: Vec<Form>,
+    sent: Vec<Form>,
 }
 
 impl MessageMask {
@@ -282,10 +284,7 @@ impl MessageMask {
     /// bytes, so replacements cannot split a credential across two spans.
     pub(super) fn show(&self, text: &str, values: Option<&[Range<usize>]>, limit: usize) -> Shown {
         let mut ranges = values.unwrap_or_default().iter().peekable();
-        let mut shown = String::new();
-        let mut end = 0;
-        let mut covered = 0;
-        for (at, c) in text.char_indices().take_while(|(at, _)| *at < limit) {
+        Shown::masked(text, limit, |at| {
             while ranges.peek().is_some_and(|range| range.end <= at) {
                 ranges.next();
             }
@@ -297,34 +296,9 @@ impl MessageMask {
                     .filter(|range| range.start <= at)
                     .map_or("", |range| &text[at..range.end]),
             };
-            let longest = |forms: &[String], haystack: &str| {
-                forms
-                    .iter()
-                    .filter(|form| haystack.starts_with(form.as_str()))
-                    .map(String::len)
-                    .max()
-                    .unwrap_or(0)
-            };
-            let bytes = longest(&self.credentials, tail).max(longest(&self.sent, value));
-            if bytes > 0 {
-                if at >= covered {
-                    shown.push_str(diagnosed::MASK);
-                }
-                covered = covered.max(at + bytes);
-                end = covered;
-            } else if at >= covered {
-                if at + c.len_utf8() > limit {
-                    break;
-                }
-                shown.push(c);
-                end = at + c.len_utf8();
-            }
-        }
-        Shown {
-            text: shown,
-            bytes: text.len(),
-            shown: end,
-        }
+            diagnosed::match_length(&self.credentials, tail)
+                .max(diagnosed::match_length(&self.sent, value))
+        })
     }
 }
 
@@ -528,7 +502,7 @@ impl Exchange {
         held: Option<JsonValue>,
         call: F,
     ) -> impl Future<Output = F::Output> {
-        CURRENT.scope(Record::new(may_ask, held, Default::default()), call)
+        CURRENT.scope(Record::new(may_ask, held), call)
     }
 
     /// Record why the first request of this attempt has no context for its source.
@@ -799,15 +773,20 @@ impl Exchange {
         });
     }
 
-    /// Mask only value spans for ordinary request values. Credentials can
-    /// occur anywhere, including across the boundaries of those spans.
+    /// The first request's names and path come from the binding. In a
+    /// redirect, the responder chose the whole target and can echo values
+    /// anywhere in it. Credentials are masked throughout either target.
     pub fn request_mask<'a>(
         text: &'a str,
         credentials: &str,
         values: Vec<Range<usize>>,
     ) -> impl Fn(usize) -> Shown + use<'a> {
         let mask = MessageMask::with_location(None, Some(credentials));
-        move |limit| mask.show(text, Some(&values), limit)
+        let values = CURRENT
+            .try_with(|record| record.exchange.borrow().hops.is_empty())
+            .unwrap_or(true)
+            .then_some(values);
+        move |limit| mask.show(text, values.as_deref(), limit)
     }
 
     pub fn status_line(&self, message: String) -> String {
@@ -1081,6 +1060,26 @@ mod tests {
         );
         Exchange::observe(false, async {
             assert!(Exchange::current().unwrap().hops.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_redirect_masks_values_from_a_previous_attempt() {
+        Exchange::observe(false, async {
+            observe_attempt(false, None, async {
+                Exchange::sent(["earlier-value".into()]);
+                Exchange::record(hop("https://api.test", Some(401), true));
+            })
+            .await;
+            observe_attempt(false, None, async {
+                let target = "GET /read?earlier-value=1";
+                let shown = || Exchange::request_mask(target, "/credentials", vec![])(target.len());
+                assert_eq!(shown().text, target);
+                Exchange::record(hop("https://api.test", Some(302), true));
+                assert_eq!(shown().text, "GET /read?<masked>=1");
+            })
+            .await;
         })
         .await;
     }
