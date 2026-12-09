@@ -341,7 +341,7 @@ async fn call(
                     continue;
                 }
             };
-        inputs = input::prepare(&opts.inputs, &op, inputs, |outcome| {
+        inputs = input::prepare(&opts.inputs, &op, inputs, opts.json, |outcome| {
             call.explain_input_omissions(outcome, control);
         })
         .await
@@ -2026,10 +2026,8 @@ impl Call<'_> {
                 let pointer = problem.pointer.as_str()?;
                 let at = if let Some(name) = &problem.forbidden_member {
                     format!("{pointer}/{}", challenge::token(name))
-                } else if matches!(
-                    problem.keyword.as_str(),
-                    "properties" | "additionalProperties"
-                ) && problem.code == "falseSchema"
+                } else if problem.code == "additionalProperties"
+                    || (problem.keyword == "properties" && problem.code == "falseSchema")
                 {
                     pointer.to_owned()
                 } else {
@@ -3202,7 +3200,7 @@ impl Advice<'_> {
             }
             let edit = text::series(&edits, "and");
             why.hints.push(format!(
-                "First compare the operation with the embedded description.\n    {pull} --check\n  {compare}\n  If neither changed, the publisher's description may be wrong, so {edit} and keep the change{end}\n    {pull} {}",
+                "Check the binding's output mapping against the provider's response shape. Compare the operation with the embedded description.\n    {pull} --check\n  {compare}\n  If you intend to change the operation's output contract, {edit} and keep the change{end}\n    {pull} {}",
                 options.join(" ")
             ));
         }
@@ -3803,7 +3801,11 @@ fn invalid_value(
     if schemas.is_empty() {
         schemas.entry(None).or_default().insert(None);
     }
-    let mut details = input::details(outcome, &mut error.report);
+    let mut details = input::details(
+        outcome,
+        &mut error.report,
+        opts.json && failure.direction() == Direction::Input,
+    );
     match failure.direction() {
         Direction::Input => error.details = listed_input(opts, op, details),
         Direction::Output => {
@@ -3831,7 +3833,7 @@ fn invalid_value(
             error.details.extend(why.notes);
             error.hints = why.hints;
             if error.hints.is_empty() {
-                error.hints.push("if the service no longer matches its description, compare its current description with the one used for this binding".into());
+                error.hints.push("check the binding's output mapping against the provider's response shape, and compare the current description with the one used for this binding".into());
             }
         }
     }

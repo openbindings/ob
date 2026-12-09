@@ -2010,7 +2010,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     );
     let nullable = call(&j, "read", &[], 1);
     nullable.says(&[
-        r#"so add "null" to the type at /properties/count in schema Reading and keep the change:"#,
+        r#"add "null" to the type at /properties/count in schema Reading and keep the change:"#,
         "--keep=schemas/Reading",
     ]);
     doc["schemas"]["Reading"]["required"] = json!(["title"]);
@@ -2023,7 +2023,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     mixed.says(&[
         r#"required: "title" is missing"#,
         "at /count",
-        "so edit schema Reading and keep the change.",
+        "edit schema Reading and keep the change.",
         "--keep=schemas/Reading",
     ]);
     doc["schemas"]["Unit"] = json!({"type":"string"});
@@ -2034,26 +2034,29 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         json_reply(&json!({"count":null,"unit":null})),
     );
     call(&j, "read", &[], 1).says(&[
-        r#"so add "null" to the type at / in schema Unit and edit schema Reading"#,
+        r#"add "null" to the type at / in schema Unit and edit schema Reading"#,
         "--keep=schemas/Reading --keep=schemas/Unit",
     ]);
     doc["operations"]["read"]["output"] = json!({"type":"integer"});
     j.file(DOC, doc.to_string());
     start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(null)));
     call(&j, "read", &[], 1).says(&[
-        r#"so add "null" to the type at / in the operation's output and keep the change:"#,
+        r#"add "null" to the type at / in the operation's output and keep the change:"#,
         "--keep=bindings/read.kiln",
     ]);
     j.file(DOC, original.to_string());
     let offline = report
         .err
-        .find("First compare the operation with the embedded description.")
+        .find("Check the binding's output mapping against the provider's response shape.")
         .unwrap();
     let live = report
         .err
         .find("Then compare a newer copy of the description with --dry-run.")
         .unwrap();
-    let publisher = report.err.find("If neither changed").unwrap();
+    let publisher = report
+        .err
+        .find("If you intend to change the operation's output contract")
+        .unwrap();
     assert!(offline < live && live < publisher);
     assert_eq!(
         report
