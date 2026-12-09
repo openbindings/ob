@@ -40,15 +40,14 @@ than one oneOf alternative matches, ob reports that as well.
 Choosing a binding: --binding names one, by its key or by its source's
 key, which names the operation's binding through that source (when there
 are several there, ob lists them and stops, exit 3). Repeat it to give an
-ordered list: ob uses the first one whose kind it can invoke and says
-which one carried the call. The list is not failover: ob chooses before
-the call, and when the call through the chosen binding fails, it does not
-try the next one. A binding of another operation, a list with none ob can
-invoke, and an operation with no binding ob can invoke are all
-ERR_BINDING_NOT_FOUND (exit 2); for an operation the document only
-uses as a dependency, the message names that dependency; any other key
-gets the close one or the list. Given --binding, ob uses only a binding
-you name.
+ordered list: ob uses the first callable binding and gives the reason for
+each unsupported kind or failed binding check it skips. ob chooses before
+dispatch. A dispatched call uses the chosen binding alone.
+A binding of another operation, a list with none callable, and an
+operation with no callable binding give ERR_BINDING_NOT_FOUND (exit 2).
+For an operation the document only uses as a dependency, the message names
+that dependency. An unknown key gets the close one or the list.
+Given --binding, ob uses only a binding you name.
 Without --binding, ob uses the operation's only binding it can invoke; if
 there are several, it lists them (ERR_BINDING_SELECTION_REQUIRED, exit 3).
 Preference and deprecation are shown, never used to choose; ob warns

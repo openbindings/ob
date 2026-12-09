@@ -523,6 +523,8 @@ and is not kept.
 
 - When a service rejects credentials for a choice stored for the operation, invoke asks for their replacement at a terminal or returns the challenge with both context repair commands.
 
+- Invoke reports the unsupported kinds and unusable bindings it skips in an ordered binding list and selects the first callable binding.
+
 - Invoke explains a query credential dropped by a same-origin redirect. Redirect and response negotiation details now also appear in JSON errors.
 
 - Cross-origin redirects that need consent to resend the body give a distinct diagnostic cause and name the origin that received the request.

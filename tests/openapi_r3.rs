@@ -728,12 +728,11 @@ fn a_second_input_value_is_refused_with_its_reason_and_class() {
 }
 
 #[test]
-fn invoke_reports_all_five_refusal_classes_and_preflight_uses_its_prediction() {
+fn invoke_reports_refusal_classes_and_preflight_uses_its_prediction() {
     let work = Work::new();
     let api = |version| json!({"document":api(version,"http://127.0.0.1",json!({"/read":{"get":get()}}))});
     for (source, path, input, class, reason) in [
         (json!({}), "/read", None, "notValid", "document-required"),
-        (api("3.1.2"), "/missing", None, "unusable", "target-absent"),
         (
             api("3.0.4"),
             "/read",
@@ -798,12 +797,21 @@ fn invoke_reports_all_five_refusal_classes_and_preflight_uses_its_prediction() {
         document(
             KIND_30,
             api("3.0.4"),
-            json!({"method":"get","path":"/missing"}),
+            json!({"method":"get","path":"/read"}),
         )
         .to_string(),
     );
     let edition = work.run(
-        &["invoke", "doc", "read", "--binding", "read.http", "-Fjson"],
+        &[
+            "invoke",
+            "doc",
+            "read",
+            "--binding",
+            "read.http",
+            "--input",
+            "1",
+            "-Fjson",
+        ],
         3,
     );
     let report: Value = serde_json::from_str(notes(&edition).lines().last().unwrap()).unwrap();
@@ -831,6 +839,51 @@ fn invoke_reports_all_five_refusal_classes_and_preflight_uses_its_prediction() {
     assert_eq!(report["code"], "ERR_INPUT_UNREADABLE");
     assert_eq!(report["mayHaveTakenEffect"], false);
     assert_eq!(report["diagnostic"], json!({"kind":KIND_30,"method":"GET"}));
+}
+
+#[test]
+fn naming_a_binding_with_an_absent_target_fails_selection() {
+    let work = Work::new();
+    for (kind, version) in [(KIND_31, "3.1.2"), (KIND_30, "3.0.4")] {
+        work.file(
+            "doc",
+            document(
+                kind,
+                json!({"document":api(version, "https://example.test", json!({"/read":{"get":get()}}))}),
+                json!({"method":"get","path":"/missing"}),
+            )
+            .to_string(),
+        );
+        for options in [&["--frames"][..], &["--preflight"][..]] {
+            let args = [
+                &["invoke", "doc", "read", "--binding", "read.http", "-Fjson"][..],
+                options,
+            ]
+            .concat();
+            let output = work.run(&args, 2);
+            assert!(notes(&output).contains("ob source pull doc api --check"));
+            let report: Value =
+                serde_json::from_str(notes(&output).lines().last().unwrap()).unwrap();
+            assert_eq!(report["code"], "ERR_BINDING_NOT_FOUND");
+            assert!(report.get("binding").is_none());
+            assert_eq!(report["mayHaveTakenEffect"], false);
+            assert_eq!(
+                report["details"],
+                json!([
+                    "this ob cannot invoke read.http: the embedded OpenAPI document has no path /missing"
+                ])
+            );
+            if options == ["--frames"] {
+                let frame: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(
+                    frame,
+                    json!({"kind":"error","error":{"code":"ERR_BINDING_NOT_FOUND"}})
+                );
+            } else {
+                assert!(output.stdout.is_empty());
+            }
+        }
+    }
 }
 
 // The listener never forwards a request. It records the received request

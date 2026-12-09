@@ -353,7 +353,7 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
             "",
             "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '<value>'\n",
         );
-    // An ordered list passes over only bindings ob cannot invoke.
+    // An ordered list explains the entry it passed over.
     d.invoke(&[
         "createTask",
         "--binding",
@@ -366,7 +366,7 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
     .exact(
         0,
         "{\"id\":\"t_4\",\"title\":\"Plan\",\"done\":false}\n",
-        "using binding createTask.http\n",
+        "using binding createTask.http; this ob cannot invoke createTask.mcp, whose kind is example.mcp@1\n",
     );
     d.invoke(&["createTask","--binding","createTask.htp","--input",input]).exact(2,"","error: createTask has no binding named \"createTask.htp\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean createTask.http?\n");
     let json_error = |args: &[&str]| -> serde_json::Value {
@@ -895,7 +895,7 @@ fn preflight_outcomes_execution_disclosure_and_frames() {
     );
 }
 #[test]
-fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
+fn ordered_list_admits_its_tail_and_explains_unsupported_kinds() {
     let d = Dir::new();
     let invalid = d.invoke(&[
         "createTask",
@@ -928,7 +928,7 @@ fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
     .exact(
         0,
         "{\"id\":\"t_2\",\"title\":\"ok\",\"done\":false}\n",
-        "using binding createTask.http\n",
+        "using binding createTask.http; this ob cannot invoke createTask.mcp, whose kind is example.mcp@1\n",
     );
     d.invoke(&["createTask", "--binding", "createTask.mcp"]).exact(
         2,

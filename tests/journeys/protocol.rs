@@ -195,6 +195,65 @@ fn selection_explains_why_no_binding_can_be_called() {
 }
 
 #[test]
+#[ignore = "requires loopback to check which ordered binding makes the call"]
+fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
+    let j = Journey::new("select the first callable named binding", 1);
+    let service = &j.servers[0];
+    let spec = api(
+        "3.1.0",
+        &service.url,
+        json!({"/read":{"get":empty("read")},"/second":{"get":empty("second")}}),
+    );
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["sources"]["unknown"] = json!({"kind":"example.unknown"});
+    doc["bindings"]["foreign"] = json!({"operation":"read","source":"unknown"});
+    doc["bindings"]["unusable"] = doc["bindings"]["read.kiln"].clone();
+    doc["bindings"]["unusable"]["data"]["input"] = json!("$");
+    doc["bindings"]["backup"] = doc["bindings"]["second.kiln"].clone();
+    doc["bindings"]["backup"]["operation"] = json!("read");
+    j.file(DOC, doc.to_string());
+
+    let flags = [
+        "--binding",
+        "foreign",
+        "--binding",
+        "unusable",
+        "--binding",
+        "read.kiln",
+        "--binding",
+        "backup",
+    ];
+    for status in [204, 500] {
+        service.expect(Wire::new("GET", "/read", "*/*"), Reply::new(status, ""));
+        let result = call(&j, "read", &flags, if status == 204 { 0 } else { 1 });
+        result.says(&[
+            "using binding read.kiln",
+            "foreign, whose kind is example.unknown",
+            "unusable (adaptation-unimplemented",
+        ]);
+        assert!(result.err.find("foreign").unwrap() < result.err.find("unusable").unwrap());
+    }
+    service.expect(Wire::new("GET", "/second", "*/*"), Reply::new(204, ""));
+    call(
+        &j,
+        "read",
+        &["--binding", "backup", "--binding", "read.kiln"],
+        0,
+    );
+    let forecast = call(&j, "read", &[&flags[..], &["--preflight"]].concat(), 0);
+    assert_eq!(forecast.json()["binding"], "read.kiln");
+    for selector in [&flags[..4], &flags[2..4]] {
+        let failed = call(&j, "read", &[selector, &["--frames", "-Fjson"]].concat(), 2);
+        assert_eq!(failed.json()["error"]["code"], "ERR_BINDING_NOT_FOUND");
+        assert!(failed.json().get("binding").is_none());
+        failed.says(&["unusable", "adaptation-unimplemented"]);
+        assert_eq!(failed.err.contains("example.unknown"), selector.len() == 4);
+    }
+    j.finish();
+}
+
+#[test]
 fn malformed_inline_input_and_usage_end_in_error_frames() {
     let j = Journey::new("read terminal frames for failures before dispatch", 0);
     add(

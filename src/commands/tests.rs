@@ -846,6 +846,7 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     ));
     assert!(invoking.contains("error frame even if no call opened."));
     assert!(invoking.contains("including a context store failure after completion."));
+    assert!(invoking.contains("ob uses the first callable binding and gives the reason for\neach unsupported kind or failed binding check it skips."));
     assert!(invoking.contains("binding listTasks.httpApi"));
     let set = page_text(&["context", "set"]);
     assert!(!set.contains("which the hint names"));

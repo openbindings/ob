@@ -744,8 +744,15 @@ fn select<'a>(
         )));
     }
     let mut passed_over = String::new();
-    let binding = if named.is_empty()
-        && bindings.len() > 1
+    let binding = if !named.is_empty() {
+        let selected = select_named(registry, op, opts, &named, &mut passed_over)?;
+        invoker
+            .select(
+                op.document(),
+                &OperationAddress::Binding(selected.key().into()),
+            )
+            .map_err(|e| selection_error(registry, op, opts, &named, e.code()))?
+    } else if bindings.len() > 1
         && bindings
             .iter()
             .any(|b| registry.can_act_on(b.source().kind()))
@@ -770,11 +777,11 @@ fn select<'a>(
                 op.document(),
                 &OperationAddress::Operation {
                     name: op.key().into(),
-                    selection: (!named.is_empty()).then(|| named.clone()),
+                    selection: None,
                 },
             )
             .map_err(|e| {
-                let mut error = selection_error(registry, op, opts, &named, e.code());
+                let mut error = selection_error(registry, op, opts, &[], e.code());
                 if opts.frames && e.code() != "ERR_BINDING_SELECTION_REQUIRED" {
                     error.frame.data = e.data().cloned();
                 }
@@ -1107,6 +1114,67 @@ fn named_bindings(
     }
     Ok(named)
 }
+/// Admit the whole list, then examine its bindings in caller order.
+fn select_named(
+    registry: &Registry,
+    op: &Operation,
+    opts: &Options<'_>,
+    named: &[String],
+    passed_over: &mut String,
+) -> Result<Binding> {
+    const CODE: &str = "ERR_BINDING_NOT_FOUND";
+    let binding = |name: &String| {
+        op.document()
+            .binding(name)
+            .filter(|binding| binding.operation_key() == op.key())
+    };
+    let Some(bindings) = named.iter().map(binding).collect::<Option<Vec<_>>>() else {
+        return Err(selection_error(registry, op, opts, named, CODE));
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut skipped = Vec::new();
+    let mut check_sources = Vec::new();
+    for binding in bindings {
+        if !seen.insert(binding.key().to_owned()) {
+            continue;
+        }
+        let Some(provider) = invoke_provider(registry, &binding) else {
+            skipped.push(unsupported_binding(&binding));
+            continue;
+        };
+        let check = provider.check_invocation_binding(binding.document(), binding.key());
+        if let Some(reason) = Unavailable::from_check(&binding, check) {
+            skipped.push(reason.describe(true));
+            let source = binding.source_key();
+            if !check_sources.iter().any(|checked| checked == source) {
+                check_sources.push(source.to_owned());
+            }
+            continue;
+        }
+        for reason in skipped {
+            passed_over.push_str("; ");
+            passed_over.push_str(&reason);
+        }
+        return Ok(binding);
+    }
+    if check_sources.is_empty() {
+        return Err(selection_error(registry, op, opts, named, CODE));
+    }
+    let key = text::visible(op.key());
+    let message = if op.bindings().len() == 1 {
+        format!("{key} has no binding this ob can invoke")
+    } else {
+        format!("this ob cannot invoke any of the named bindings of {key}")
+    };
+    let mut error = Error::new(NO_BINDING, CODE, message);
+    error.details = skipped;
+    error.hints = check_sources
+        .iter()
+        .map(|source| crate::sources::check_source_hint(opts.doc, source))
+        .collect();
+    Err(error)
+}
+
 /// The status of ERR_BINDING_NOT_FOUND, one for every case (STYLE S13): the
 /// operation has no binding ob can use, as named or as the document gives
 /// them, so ob could not do what was asked as given, like a name that
@@ -1273,20 +1341,26 @@ impl Unavailable {
     }
 }
 
+fn invoke_provider<'a>(registry: &'a Registry, binding: &Binding) -> Option<&'a Provider> {
+    registry
+        .for_invoke(binding.source().kind())
+        .filter(|provider| provider.invoker().is_some())
+}
+
+fn unsupported_binding(binding: &Binding) -> String {
+    format!(
+        "this ob cannot invoke {}, whose kind is {}",
+        text::visible(binding.key()),
+        text::visible(binding.source().kind())
+    )
+}
+
 impl Candidates {
     fn of(registry: &Registry, bindings: impl IntoIterator<Item = Binding>) -> Self {
         let mut result = Self::default();
         for binding in bindings {
-            let key = text::visible(binding.key());
-            let source = binding.source();
-            let Some(provider) = registry
-                .for_invoke(source.kind())
-                .filter(|p| p.invoker().is_some())
-            else {
-                result.unsupported.push(format!(
-                    "this ob cannot invoke {key}, whose kind is {}",
-                    text::visible(source.kind())
-                ));
+            let Some(provider) = invoke_provider(registry, &binding) else {
+                result.unsupported.push(unsupported_binding(&binding));
                 continue;
             };
             let check = provider.check_binding(binding.document(), binding.key());
