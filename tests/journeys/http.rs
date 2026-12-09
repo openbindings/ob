@@ -3,7 +3,7 @@
 #[path = "../support/http_request.rs"]
 mod http_request;
 use super::runner::masked;
-use http_request::Request;
+pub(super) use http_request::Request;
 use std::{
     collections::VecDeque,
     io::Write,

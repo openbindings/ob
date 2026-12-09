@@ -1025,10 +1025,10 @@ fn elect_servers() {
         help.out
             .contains("ob show DOC sources/SRC -F json | jq .data.document.servers")
     );
-    assert!(
-        help.out
-            .contains("It replaces the whole server URL, including its path.")
-    );
+    assert!(help.out.contains(
+        "Set server.baseUrl alone to replace the whole server URL, even an unusable\n\
+             one. Give an absolute http or https URL without userinfo, query or fragment."
+    ));
     let original = j.obi();
     let mut single = original.clone();
     single["sources"]["kiln"]["data"]["document"]["servers"] = json!([spec["servers"][0]]);

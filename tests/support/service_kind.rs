@@ -599,7 +599,7 @@ fn dispatch() {
         full: "POST /".into(),
         preview: None,
     };
-    crate::kinds::dispatch_started("https://service.test", &request, false, None)(true);
+    crate::kinds::dispatch_started("https://service.test", &request, false, None, || true)(true);
 }
 
 /// A binding whose data is `secured:<alternatives>[@<origin>]` or

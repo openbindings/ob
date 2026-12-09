@@ -30,6 +30,14 @@ type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
+pub(super) type InvocationBindingRule =
+    Rc<dyn Fn(&ConformantDocument, &str, Option<&Context>) -> InvocationBindingCheck>;
+
+pub enum InvocationBindingCheck {
+    Checked(BindingCheck),
+    /// The binding fails without a context that remedies this problem.
+    NeedsContext(BindingProblem),
+}
 /// The completed attempt, or the input-independent check that predicted refusal.
 #[derive(Clone, Copy)]
 pub enum CallEnd<'a> {
@@ -292,7 +300,7 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
-    invocation_binding_check: Option<BindingRule>,
+    invocation_binding_check: Option<InvocationBindingRule>,
     binding_notes: Option<BindingNotes>,
     binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
@@ -607,7 +615,7 @@ impl Provider {
     }
 
     #[must_use]
-    pub fn with_invocation_binding_check(mut self, check: BindingRule) -> Self {
+    pub(super) fn with_invocation_binding_check(mut self, check: InvocationBindingRule) -> Self {
         self.invocation_binding_check = Some(check);
         self
     }
@@ -617,10 +625,11 @@ impl Provider {
         &self,
         document: &ConformantDocument,
         binding: &str,
-    ) -> BindingCheck {
+        context: Option<&Context>,
+    ) -> InvocationBindingCheck {
         match &self.invocation_binding_check {
-            Some(check) => check(document, binding),
-            None => self.check_binding(document, binding),
+            Some(check) => check(document, binding, context),
+            None => InvocationBindingCheck::Checked(self.check_binding(document, binding)),
         }
     }
 

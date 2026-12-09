@@ -500,11 +500,23 @@ fn author_a_binding_for_a_range_only_part_then_apply_its_proposal() {
         ),
     );
     report.says(&[
-        "No binding is written",
+        "No binding is written for this operation (OA31-078).",
         "a matching concrete partMedia",
         &format!("ob source pull {DOC} kiln --check"),
         "--apply='bindings/<key>'",
     ]);
+    let checked = j
+        .run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0)
+        .json();
+    let omitted = checked["sources"][0]["report"]["omitted"]
+        .as_array()
+        .unwrap();
+    assert_eq!(omitted.len(), 1);
+    assert_eq!(
+        omitted[0]["reasonCode"],
+        "openbindings.openapi.form-content-type-unusable"
+    );
+    assert_eq!(omitted[0]["details"]["partMediaRequired"], true);
     let mut doc = j.obi();
     doc["operations"]["upload"] = json!({});
     doc["bindings"]["upload.kiln"] = json!({"operation":"upload","source":"kiln","data":{"path":"/image","method":"put","partMedia":{"image":"image/png"}}});
@@ -938,7 +950,10 @@ fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
         ]);
         assert!(!report.err.contains(&format!("ob source add {DOC} catalog")));
         if twin {
-            report.says(&["schema-reference-ambiguous"]);
+            report.says(&[
+                "schema-reference-ambiguous",
+                "current      schemas/orders.Item",
+            ]);
         } else {
             report.says(&["schemas/Item is contested", "only for operations whose keys carry the source\x27s prefix and whose bindings all belong to that source"]);
             assert!(

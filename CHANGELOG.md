@@ -218,6 +218,12 @@ and is not kept.
 
 ### Changed
 
+- Pull and invoke use the round 10 OpenAPI adapter and client. Pull reports
+  proved server and form schema defects as exclusions, offers multipart bodies
+  that can omit an optional range-only part, and matches more existing schemas
+  and rename candidates. An authored binding can use a caller's base URL
+  when the declared servers are unusable.
+
 - An OpenAPI response cut short after its status arrives reports `response-body-incomplete` in `diagnostic.clientCause.reason`. The hint explains what repeating the original method means. An invalid gzip body gives the same method advice and asks the service to correct a repeated failure.
 
 - When the service sends an undeclared media type, invoke gives `openbindings.openapi.response-media-undeclared`. It explains how to re-add a corrected description and apply the binding proposal if needed.
@@ -515,6 +521,11 @@ and is not kept.
 
 ### Fixed
 
+- An invocation deadline or signal during OpenAPI connection setup reports
+  that the connection was still being set up and nothing was sent when no
+  request could have been written. Earlier requests still count for the
+  effect report and the advice on whether to repeat the call.
+
 - A refused terminal answer reports that it was not stored. The repair for an unsendable stored credential names the members to carry forward.
 
 - Invoke reports a context store failure after a complete frame on standard error and keeps one terminal frame on standard output.
@@ -524,6 +535,8 @@ and is not kept.
 - When a service rejects credentials for a choice stored for the operation, invoke asks for their replacement at a terminal if it can ask for those credentials alone. Otherwise it returns the challenge with both context repair commands.
 
 - Invoke reports the unsupported kinds and unusable bindings it skips in an ordered binding list and selects the first callable binding.
+
+- An OpenAPI binding with an unusable server is callable with a valid `server.baseUrl` in the call's context. Otherwise invoke names the reason and remedy when it skips the binding or reports that none are callable.
 
 - Invoke explains a query credential dropped by a same-origin redirect. Redirect and response negotiation details now also appear in JSON errors.
 

@@ -30,6 +30,7 @@ pub struct InFlight {
     pub origin: String,
     pub request: MaskedRequest,
     pub repeat_hint: Option<&'static str>,
+    pub unsent: bool,
 }
 
 #[derive(Default)]
@@ -37,7 +38,22 @@ struct DispatchState {
     count: Cell<usize>,
     effects: Cell<usize>,
     last_may_have_taken_effect: Cell<bool>,
-    in_flight: RefCell<Option<InFlight>>,
+    in_flight: RefCell<Option<PendingDispatch>>,
+}
+
+struct PendingDispatch {
+    report: InFlight,
+    safe: bool,
+    may_have_sent: Option<Box<dyn FnOnce() -> bool>>,
+}
+
+impl DispatchState {
+    fn unsent(&self) {
+        self.count.set(self.count.get() - 1);
+        if self.last_may_have_taken_effect.replace(false) {
+            self.effects.set(self.effects.get() - 1);
+        }
+    }
 }
 
 impl Dispatches {
@@ -56,7 +72,26 @@ impl Dispatches {
     }
 
     pub fn in_flight(&self) -> Option<InFlight> {
-        self.0.in_flight.borrow().clone()
+        self.0
+            .in_flight
+            .borrow()
+            .as_ref()
+            .map(|flight| flight.report.clone())
+    }
+
+    /// Settle dispatch evidence after the caller dropped the send future.
+    /// Keep the masked request for the interruption report.
+    pub fn interrupted(&self) {
+        if let Some(flight) = self.0.in_flight.borrow_mut().as_mut()
+            && let Some(may_have_sent) = flight.may_have_sent.take()
+            && !may_have_sent()
+        {
+            self.0.unsent();
+            flight.report.unsent = true;
+            if !self.any() || (!flight.safe && !self.may_have_taken_effect()) {
+                flight.report.repeat_hint = None;
+            }
+        }
     }
 
     pub fn observe<F: Future>(&self, call: F) -> impl Future<Output = F::Output> {
@@ -64,33 +99,36 @@ impl Dispatches {
     }
 }
 
-/// Track a transport attempt. The current client supplies dispatch evidence
-/// when it returns, so an interrupted attempt counts as possibly sent.
-pub fn dispatch_started(
+/// Track a transport attempt. If ob drops the send, read the saved evidence
+/// after the future releases it.
+pub fn dispatch_started<F: FnOnce() -> bool + 'static>(
     origin: &str,
     request: &MaskedRequest,
     safe: bool,
     repeat_hint: Option<&'static str>,
-) -> impl FnOnce(bool) + use<> {
+    may_have_sent: F,
+) -> impl FnOnce(bool) + use<F> {
     let state = DISPATCHES.try_with(Rc::clone).ok();
     if let Some(state) = &state {
         state.count.set(state.count.get() + 1);
         state.effects.set(state.effects.get() + usize::from(!safe));
         state.last_may_have_taken_effect.set(!safe);
-        state.in_flight.replace(Some(InFlight {
-            origin: origin.to_owned(),
-            request: request.clone(),
-            repeat_hint,
+        state.in_flight.replace(Some(PendingDispatch {
+            report: InFlight {
+                origin: origin.to_owned(),
+                request: request.clone(),
+                repeat_hint,
+                unsent: false,
+            },
+            safe,
+            may_have_sent: Some(Box::new(may_have_sent)),
         }));
     }
     move |sent| {
         if let Some(state) = state {
             state.in_flight.take();
             if !sent {
-                state.count.set(state.count.get() - 1);
-                if state.last_may_have_taken_effect.replace(false) {
-                    state.effects.set(state.effects.get() - 1);
-                }
+                state.unsent();
             }
         }
     }
@@ -949,7 +987,7 @@ mod tests {
                     full: "write items".into(),
                     preview: None,
                 };
-                let start = || dispatch_started("service", &request, false, None);
+                let start = || dispatch_started("service", &request, false, None, || true);
                 let finish = start();
                 assert_eq!(
                     dispatches.in_flight(),
@@ -957,6 +995,7 @@ mod tests {
                         origin: "service".into(),
                         request: request.clone(),
                         repeat_hint: None,
+                        unsent: false,
                     })
                 );
                 finish(false);
@@ -970,12 +1009,45 @@ mod tests {
                 assert!(!dispatches.may_have_taken_effect());
 
                 start()(true);
-                let safe = dispatch_started("service", &request, true, None);
+                let safe = dispatch_started("service", &request, true, None, || true);
                 assert!(dispatches.any());
                 assert!(dispatches.may_have_taken_effect());
                 safe(true);
                 dispatches.rejected_last();
                 assert!(dispatches.may_have_taken_effect());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_send_keeps_evidence_from_an_earlier_hop() {
+        let request = MaskedRequest {
+            full: "write items".into(),
+            preview: None,
+        };
+        let dispatches = Dispatches::default();
+        dispatches
+            .observe(async {
+                let repeat_hint = Some("check whether the request took effect");
+                let start = || dispatch_started("service", &request, false, repeat_hint, || false);
+
+                // The current request never left.
+                drop(start());
+                dispatches.interrupted();
+                assert!(!dispatches.any());
+                assert!(!dispatches.may_have_taken_effect());
+                let flight = dispatches.in_flight().unwrap();
+                assert_eq!(flight.request, request);
+                assert_eq!(flight.repeat_hint, None);
+                assert!(flight.unsent);
+
+                // An earlier hop was sent before setup stalled on this hop.
+                start()(true);
+                drop(start());
+                dispatches.interrupted();
+                assert!(dispatches.any());
+                assert!(dispatches.may_have_taken_effect());
+                assert_eq!(dispatches.in_flight().unwrap().repeat_hint, repeat_hint);
             })
             .await;
     }

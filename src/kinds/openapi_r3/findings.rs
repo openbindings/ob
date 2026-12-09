@@ -83,13 +83,11 @@ pub(super) fn explain(
                     explained.omission_label = Some(name);
                 }
             }
-            // This code also covers malformed declarations. Only the range-only
-            // omission ends with the adapter's no-binding sentence.
             Some("openbindings.openapi.form-content-type-unusable")
                 if loss
-                    .message()
-                    .as_str()
-                    .is_some_and(|s| s.ends_with(" No binding is written for this operation.")) =>
+                    .details()
+                    .and_then(|details| details.get("partMediaRequired")?.as_bool())
+                    == Some(true) =>
             {
                 let check = hints.pull(" --check");
                 let apply = hints.pull(" --apply='bindings/<key>'");
