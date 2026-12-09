@@ -233,7 +233,6 @@ pub(super) fn ingest(
                 mut warnings,
             })) => {
                 if local.is_some()
-                    && from != "-"
                     && chosen.is_none()
                     && let Some(old_url) = prior
                         .filter(|source| {
@@ -247,10 +246,15 @@ pub(super) fn ingest(
                         .and_then(|source| source.get("data")?.get("location")?.as_str())
                         .filter(|url| obi::is_url(url))
                 {
+                    let origin = if from == "-" {
+                        "standard input"
+                    } else {
+                        "a file"
+                    };
                     let action = if preview(m) { "would drop" } else { "drops" };
                     warnings.push(
                         crate::kinds::SourceNote::new(format!(
-                            "replacing source {} from a file {action} its recorded location {}",
+                            "replacing source {} from {origin} {action} its recorded location {}",
                             text::visible(input.key),
                             text::public_url(old_url)
                         ))

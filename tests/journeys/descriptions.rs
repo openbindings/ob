@@ -535,6 +535,47 @@ fn changing_only_the_location_does_not_move_an_absolute_server() {
 }
 
 #[test]
+fn replacing_from_standard_input_reports_a_dropped_location() {
+    let j = Journey::new("retain the location when replacing from standard input", 0);
+    let spec = api(
+        "3.1.0",
+        "https://service.example",
+        json!({"/read":{"get":empty("read")}}),
+    )
+    .to_string();
+    let url = "https://service.example/openapi.json";
+    let replace = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "-",
+        "--replace",
+        "-Fjson",
+    ];
+    j.input(
+        &[&replace[..], &["--location", url]].concat(),
+        Some(&spec),
+        0,
+    );
+    let before = j.obi();
+    for (flags, action) in [(&["--dry-run"][..], "would drop"), (&[][..], "drops")] {
+        let report = j.input(&[&replace[..], flags].concat(), Some(&spec), 0);
+        report.says(&[
+            &format!("from standard input {action} its recorded location {url}"),
+            &format!("to retain that location, give --location {url}"),
+        ]);
+        if flags.is_empty() {
+            assert!(j.obi()["sources"]["kiln"]["data"].get("location").is_none());
+        } else {
+            assert_eq!(j.obi(), before);
+        }
+    }
+    j.finish();
+}
+
+#[test]
 fn replacement_compares_path_and_operation_servers() {
     let j = Journey::new("replace a description with operation and path servers", 0);
     let mut spec = api(
