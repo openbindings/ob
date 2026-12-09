@@ -7,6 +7,8 @@ mod dispatch;
 mod frameworks;
 #[path = "journeys/http.rs"]
 mod http;
+#[path = "journeys/invoke_reports.rs"]
+mod invoke_reports;
 #[path = "journeys/lifecycle.rs"]
 mod lifecycle;
 #[path = "journeys/media.rs"]

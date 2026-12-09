@@ -40,6 +40,12 @@ def check_witness(result, check, needs_hint):
         count = sum(line.startswith("hint: ") for line in result["stderr"].splitlines())
         if count != check["hintCount"]:
             return f"expected {check['hintCount']} hint lines on stderr, got {count}"
+    for stream, phrase, count in check.get("occurrences", []):
+        value = result[stream]
+        output = normalize("\n".join(value) if isinstance(value, list) else value)
+        actual = output.count(phrase)
+        if actual != count:
+            return f"expected {count} instances of {phrase!r} on {stream}, got {actual}"
     for field in ("cause", "step"):
         if field == "step" and field not in check:
             continue

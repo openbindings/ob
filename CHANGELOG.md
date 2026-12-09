@@ -521,6 +521,20 @@ and is not kept.
 
 ### Fixed
 
+- Invoke and kind validation carry the rule, binding member and remedy for invalid OpenAPI binding data and expressions. Kind validation JSON includes the kind’s reason code.
+
+- Invocation shows the fixed JSON response value bound, masks ordinary request values without obscuring query names, and reserves the JSON request field for a dispatched request.
+
+- Browser reauthorization reports a replaced stored credential when the record changed.
+
+- Withheld output points to the binding’s output mapping and the provider’s response shape before a contract edit. Output help explains how to distinguish rejected context from a preparation refusal.
+
+- Invocation reports tied or incomplete schema alternatives accurately, uses the same name for an extra input member in text and JSON, and gives one bounded input enum list.
+
+- An unknown operation name can suggest a unique suffix of an operation key.
+
+- Piped context lists have more room for member names while terminal and configured widths continue to govern.
+
 - Unmapped OpenAPI statuses point to the service response. For a 401 after a
   redirect dropped credentials, ob shows the adapter's step once. For a Bearer
   403 reporting insufficient scope after a credential was sent, ob also shows
