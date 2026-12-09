@@ -1,6 +1,8 @@
 //! Run the loopback gate as documented in tests/journeys/README.md.
 #[path = "journeys/descriptions.rs"]
 mod descriptions;
+#[path = "journeys/dispatch.rs"]
+mod dispatch;
 #[path = "journeys/frameworks.rs"]
 mod frameworks;
 #[path = "journeys/http.rs"]
