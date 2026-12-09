@@ -817,11 +817,16 @@ impl<'a> StartingContext<'a> {
         &mut self,
         binding: &Binding,
         provider: &Provider,
+        alternatives: bool,
     ) -> SelectionResult<Option<Unavailable>> {
         let check =
             |context| provider.check_invocation_binding(binding.document(), binding.key(), context);
         let check = match check(None) {
             InvocationBindingCheck::Checked(check) => check,
+            InvocationBindingCheck::Refused(why) if alternatives => {
+                kinds::BindingCheck::Uncallable(why)
+            }
+            InvocationBindingCheck::Refused(_) => return Ok(None),
             InvocationBindingCheck::NeedsContext(problem) => {
                 let supplied = if let Some(arg) = self.opts.context {
                     Some(self.supplied(arg).await?.clone())
@@ -860,7 +865,7 @@ async fn select<'a, 'ctx: 'a>(
     if named.is_empty()
         && let [binding] = bindings.as_slice()
         && let Some(provider) = registry.for_invoke(binding.source().kind())
-        && let Some(reason) = context.unavailable(binding, provider).await?
+        && let Some(reason) = context.unavailable(binding, provider, false).await?
     {
         let mut error = Error::new(
             NO_BINDING,
@@ -893,7 +898,7 @@ async fn select<'a, 'ctx: 'a>(
         let mut candidates = Candidates::default();
         for binding in bindings {
             match invoke_provider(registry, &binding) {
-                Some(provider) => match context.unavailable(&binding, provider).await? {
+                Some(provider) => match context.unavailable(&binding, provider, true).await? {
                     Some(reason) => candidates.unavailable.push(reason),
                     None => candidates.callable.push(binding),
                 },
@@ -1290,6 +1295,7 @@ async fn select_named(
     let Some(bindings) = named.iter().map(binding).collect::<Option<Vec<_>>>() else {
         return Err(selection_error(registry, op, opts, named, CODE).into());
     };
+    let alternatives = named.windows(2).any(|pair| pair[0] != pair[1]);
     let mut seen = std::collections::HashSet::new();
     let mut skipped = Vec::new();
     let mut check_sources = Vec::new();
@@ -1302,7 +1308,10 @@ async fn select_named(
             skipped.push(unsupported_binding(&binding));
             continue;
         };
-        if let Some(reason) = context.unavailable(&binding, provider).await? {
+        if let Some(reason) = context
+            .unavailable(&binding, provider, alternatives)
+            .await?
+        {
             let hint = reason.hint(opts.doc).unwrap_or_else(|| {
                 crate::sources::check_source_hint(opts.doc, binding.source_key())
             });
@@ -3337,7 +3346,7 @@ impl kinds::CallHints for Advice<'_> {
         (doc != "-").then(|| format!("ob show {} {}", text::hint_document(doc), text::shell(part)))
     }
     fn check_source(&self) -> String {
-        crate::sources::check_source_hint(self.call.opts.doc, self.call.binding.source_key())
+        format!("{} --check", self.pull_command())
     }
     fn add_source(&self) -> Option<String> {
         let doc = self.call.opts.doc;

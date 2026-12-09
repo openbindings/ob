@@ -37,6 +37,9 @@ pub(super) type InvocationBindingRule =
 
 pub enum InvocationBindingCheck {
     Checked(BindingCheck),
+    /// A source refusal that rules out this candidate when choosing among
+    /// bindings. A call through this binding alone lets the kind report it.
+    Refused(Uncallable),
     /// The binding fails without a context that remedies this problem.
     NeedsContext(BindingProblem),
 }

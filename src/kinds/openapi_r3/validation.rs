@@ -45,6 +45,9 @@ pub(super) fn invocation_rule<T: 'static>(
         if let Some(check) = binding_data_check(document, binding, &refusal) {
             return Checked(check);
         }
+        if let Some(why) = source_refusal(&refusal) {
+            return InvocationBindingCheck::Refused(why);
+        }
         if refusal.code() != "server-url-unusable" || !super::options().caller_base_url {
             return Checked(check(document, binding));
         }
@@ -85,6 +88,47 @@ fn invocation_problem(refusal: &openbindings_openapi::Refusal) -> BindingProblem
         }),
         explanation: None,
     }
+}
+
+fn source_refusal(refusal: &openbindings_openapi::Refusal) -> Option<Uncallable> {
+    let code = refusal.code();
+    if !matches!(
+        code,
+        "path-item-resource-missing" | "security-declaration-unusable"
+    ) {
+        return None;
+    }
+    let at = "/path";
+    let message = refusal.message().unwrap_or(code);
+    let remedy = refusal.remedy();
+    let target = if remedy.kind() == "resource" {
+        crate::text::uncredentialed(remedy.target())
+    } else {
+        remedy.target().into()
+    };
+    let message = if target != remedy.target() {
+        message.replace(remedy.target(), &target)
+    } else {
+        message.to_owned()
+    };
+    Some(Uncallable {
+        at,
+        reason: code.into(),
+        problem: Some(BindingProblem {
+            at,
+            message: message.clone(),
+            code: qualified(code),
+            hint: None,
+            explanation: Some(BindingExplanation {
+                at: at.into(),
+                message,
+                remedy: BindingRemedy {
+                    kind: remedy.kind(),
+                    target: target.into_owned(),
+                },
+            }),
+        }),
+    })
 }
 
 fn binding_data_check(
@@ -268,6 +312,9 @@ impl Checks {
         let code = refusal.code();
         if let Some(check) = binding_data_check(document, key, &refusal) {
             return check;
+        }
+        if let Some(why) = source_refusal(&refusal) {
+            return BindingCheck::Uncallable(why);
         }
         let problem = |at, message| {
             BindingCheck::Problem(BindingProblem {

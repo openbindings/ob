@@ -960,13 +960,17 @@ fn unbound(
         if entry.get("source").and_then(JsonRef::as_str) != Some(key) {
             continue;
         }
-        let crate::kinds::BindingCheck::Problem(problem) = provider.check_binding(&doc, binding)
-        else {
-            continue;
+        let problem = match provider.check_binding(&doc, binding) {
+            crate::kinds::BindingCheck::Problem(problem) => problem,
+            crate::kinds::BindingCheck::Uncallable(crate::kinds::Uncallable {
+                problem: Some(problem),
+                ..
+            }) => problem,
+            _ => continue,
         };
         let data = entry.get("data");
         let node = problem
-            .at
+            .at()
             .parse::<openbindings::Pointer>()
             .ok()
             .and_then(|at| data?.at_pointer(&at))
@@ -988,7 +992,7 @@ fn unbound(
         failing.push(format!(
             "{within}binding {}: {} (at {pointer})",
             text::visible(binding),
-            text::visible(&problem.message)
+            text::visible(problem.message())
         ));
     }
     if failing.is_empty() {

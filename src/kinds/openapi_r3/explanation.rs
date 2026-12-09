@@ -43,6 +43,8 @@ pub(super) fn explain<T: Transport>(
             let diagnostic = diagnostic
                 .as_deref()
                 .and_then(|d| d.downcast_ref::<OpenApiDiagnostic>());
+            let coding_diagnosed = diagnostic.and_then(OpenApiDiagnostic::response_reason)
+                == Some(openbindings_openapi::ResponseReason::InvalidContentCoding);
             let mut facts = Exchange::response_facts();
             let mut exchange = Exchange::current().unwrap_or_default();
             if let Some(diagnostic) = diagnostic
@@ -55,6 +57,7 @@ pub(super) fn explain<T: Transport>(
                     .and_then(|hop| hop.proxy.clone());
                 let invalid_body = error
                     .is_some_and(|e| e.code() == openbindings_openapi::CODE_RESPONSE)
+                    && !coding_diagnosed
                     && facts
                         .unremoved_coding
                         .as_ref()
@@ -62,7 +65,7 @@ pub(super) fn explain<T: Transport>(
                 exchange.diagnosed = Exchange::masked_response(Response {
                     origin: response.origin(),
                     status: response.status(),
-                    // The native decoder explains this case more precisely below.
+                    // The host can still explain the coding if the kind did not.
                     reason: (!invalid_body)
                         .then(|| diagnostic_message(diagnostic, &mask, CONTENT_SHOWN)),
                     retry_after: response.retry_after(),
@@ -135,7 +138,13 @@ pub(super) fn explain<T: Transport>(
                 explanation.details.extend_from_slice(&explanation.notes);
             }
             explain_scope(&mut explanation, &exchange, error.is_none(), diagnostic);
-            explain_negotiation(&mut explanation, &exchange, facts, error.is_none());
+            explain_negotiation(
+                &mut explanation,
+                &exchange,
+                facts,
+                error.is_none(),
+                coding_diagnosed,
+            );
             if error.is_some() {
                 explain_redirected_401(
                     &mut explanation,
@@ -715,6 +724,7 @@ fn explain_negotiation(
     exchange: &Exchange,
     facts: super::ResponseFacts,
     success: bool,
+    coding_diagnosed: bool,
 ) {
     if let Some((accept, encoding)) = facts.sent_accept {
         let line = super::negotiation::sent_accept(Some(&accept), Some(&encoding));
@@ -740,9 +750,13 @@ fn explain_negotiation(
                 "the status arrived and the content does not decode as its Content-Encoding says. {} If it fails again, the service must correct it.",
                 facts.repeat_hint
             ));
-            let cause = "invalid gzip response body";
             let coding = format!("response Content-Encoding: {}", encoding.field);
-            if let Some(message) = explanation.outcome.as_mut().or(explanation.words.as_mut()) {
+            let cause = "invalid gzip response body";
+            if coding_diagnosed {
+                explanation.details.push(coding);
+            } else if let Some(message) =
+                explanation.outcome.as_mut().or(explanation.words.as_mut())
+            {
                 message.push_str(": ");
                 message.push_str(cause);
                 explanation.details.push(coding);
@@ -1330,7 +1344,8 @@ fn undeclared_media_hint(status: u16, hints: Option<&dyn CallHints>) -> String {
             .is_some_and(|data| data.get("responseMedia").is_some())
         {
             hint.push_str(&format!(
-                "\n  If the correction requires a binding proposal, apply it with:\n    {}",
+                "\n  Check the binding's selector with:\n    {}\n  If the check offers a proposal for the binding, apply it with:\n    {}\n  If it offers no proposal and the selector differs from {media}, edit responseMedia in the binding's data to select {media}.",
+                hints.check_source(),
                 hints.apply_binding()
             ));
         }

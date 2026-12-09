@@ -521,6 +521,16 @@ and is not kept.
 
 ### Fixed
 
+- OpenAPI pull and invoke distinguish unread Path Items from absent targets and report remedies for incompatible form media and invalid security declarations. Pull honors selected multipart part media, recommends keeping bindings with unjudged failure mappings, and omits empty query maps when moving their last slot.
+
+- OpenAPI pull identifies unchecked schema constraints and discloses a wildcard response media choice that already selects JSON.
+
+- An OpenAPI response with invalid gzip points to the service in text and JSON. An unsupported content coding still points to the implementation.
+
+- When a description correction offers no binding proposal, invoke explains how to check and edit the binding's responseMedia selector.
+
+- When source add leaves a binding unusable, it shows the kind's explanation and points to the affected member.
+
 - Invoke and kind validation carry the rule, binding member and remedy for invalid OpenAPI binding data and expressions. Kind validation JSON includes the kind’s reason code.
 
 - Invocation shows the fixed JSON response value bound and reserves the JSON request field for a dispatched request.
