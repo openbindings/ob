@@ -471,9 +471,18 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         let ended = j.terminal(&args, &[("key (not echoed):", "<Ctrl-D>")], 3);
         let report: serde_json::Value =
             serde_json::from_str(ended.err.lines().last().unwrap()).unwrap();
-        assert_eq!(report["code"], "ERR_REFUSED");
+        assert_eq!(report["code"], "CONTEXT_REQUIRED");
         assert_eq!(report["message"], "terminal input ended");
-        assert!(report["diagnostic"].get("credentialOrigins").is_none());
+        assert!(report["challenge"]["schema"].is_object());
+        assert_eq!(
+            report["diagnostic"]["reason"],
+            "openbindings.openapi.credential-origin"
+        );
+        assert_eq!(
+            report["diagnostic"]["credentialOrigins"][0]["neededFor"],
+            host.url
+        );
+        ended.says(&["--context @FILE", &format!("ob context set {DOC} kiln -")]);
 
         let unmet = j.terminal(&args, &blanks, 3);
         let report: serde_json::Value =

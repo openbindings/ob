@@ -952,7 +952,9 @@ async fn execute(
                             e.report.context_rejected = context.is_some();
                             e.report.challenge = Some(challenge.value().value().clone());
                             e.report.diagnostic = explanation.diagnostic;
-                            e.report.text_details.extend(explanation.text_details);
+                            if !e.report.terminal_eof {
+                                e.report.text_details.extend(explanation.text_details);
+                            }
                             e.hints.extend(explanation.hints);
                             e.details.extend(
                                 explanation
@@ -2049,7 +2051,9 @@ impl Call<'_> {
                                     .map_err(|mut error| {
                                         if error.code == "CONTEXT_REQUIRED" {
                                             error.report.diagnostic = why.diagnostic;
-                                            error.report.text_details.extend(why.text_details);
+                                            if !error.report.terminal_eof {
+                                                error.report.text_details.extend(why.text_details);
+                                            }
                                             error.report.challenge =
                                                 Some(ch.value().value().clone());
                                         }
@@ -2502,6 +2506,23 @@ impl Call<'_> {
         let mut answer = match prompt::acquire(ch, &from, self.binding.document(), reused).await {
             // No value was given: nothing is sent or stored, and the call
             // stops with the challenge and how to supply it.
+            Err(unanswered) if unanswered.report.terminal_eof => {
+                let mut err = self.missing(ch, context, rejected, rejection, refused);
+                err.message = unanswered.message;
+                err.report.terminal_eof = true;
+                if self.provider.origin() == "built-in" && self.opts.doc != "-" {
+                    let hint = if self.one_call().is_some() {
+                        format!(
+                            "for one call, supply --context @FILE; {} stores context for this source",
+                            self.source_set()
+                        )
+                    } else {
+                        "for one call, supply --context @FILE".into()
+                    };
+                    err.hints.push(hint);
+                }
+                return Err(err);
+            }
             Err(unanswered) if unanswered.code == prompt::UNANSWERED => {
                 let mut err = self.missing(ch, context, rejected, rejection, refused);
                 err.details.insert(0, unanswered.message);
