@@ -225,9 +225,42 @@ pub struct BindingProblem {
     pub code: String,
     /// A JSON Pointer into the binding's data.
     pub at: &'static str,
-    /// What is wrong, in ob's words: lowercase, no final period.
+    /// The check's summary for the host.
     pub message: String,
     pub hint: Option<String>,
+    pub explanation: Option<BindingExplanation>,
+}
+
+impl BindingProblem {
+    pub fn at(&self) -> &str {
+        self.explanation
+            .as_ref()
+            .map_or(self.at, |detail| &detail.at)
+    }
+
+    pub fn message(&self) -> &str {
+        self.explanation
+            .as_ref()
+            .map_or(&self.message, |detail| &detail.message)
+    }
+
+    pub fn remedy(&self) -> Option<&BindingRemedy> {
+        self.explanation.as_ref().map(|detail| &detail.remedy)
+    }
+}
+
+/// The kind's full finding for a caller diagnosing binding data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingExplanation {
+    pub at: String,
+    pub message: String,
+    pub remedy: BindingRemedy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingRemedy {
+    pub kind: &'static str,
+    pub target: String,
 }
 
 /// A kind's answer for binding data against its rule beyond the
@@ -256,12 +289,19 @@ pub struct Uncallable {
     /// Why, as the kind gives it, such as a code it defines, said in a
     /// final parenthesis.
     pub reason: String,
+    pub problem: Option<BindingProblem>,
 }
 
 impl Uncallable {
     /// The sentence about `subject`, such as `binding getNote.http's data`:
     /// lowercase, no final period.
     pub fn sentence(&self, subject: &str) -> String {
+        if let Some(problem) = &self.problem {
+            return format!(
+                "{subject} satisfies its kind's schema, but this ob cannot call it: {}",
+                problem.message()
+            );
+        }
         format!(
             "{subject} satisfies its kind's schema, but this ob cannot call it ({})",
             self.reason

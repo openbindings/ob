@@ -29,7 +29,7 @@
       "properties": { "message": { "type": "string" }, "schema": { "type": "object" } }
     },
     "problems": {
-      "description": "Problems retained by the evaluator. Failed alternatives are marked by their path through the schema, closest first. Each alternative describes a separate way to satisfy the schema.",
+      "description": "Binding checks or problems retained by the evaluator. Failed alternatives are marked by their path through the schema, closest first. Each alternative describes a separate way to satisfy the schema.",
       "type": "array",
       "items": {
         "type": "object",
@@ -59,7 +59,17 @@
             }
           },
           "code": { "type": "string" },
-          "message": { "type": "string" }
+          "message": { "type": "string" },
+          "remedy": {
+            "description": "The binding kind's action and its target for a binding check.",
+            "type": "object",
+            "required": ["kind", "target"],
+            "properties": {
+              "kind": { "type": "string" },
+              "target": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
         },
         "additionalProperties": false
       }

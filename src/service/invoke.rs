@@ -873,7 +873,7 @@ async fn select<'a, 'ctx: 'a>(
         let hint = reason
             .hint(opts.doc)
             .unwrap_or_else(|| crate::sources::check_source_hint(opts.doc, binding.source_key()));
-        error.details.push(reason.describe(false));
+        reason.explain(&mut error);
         return Err(error.hint(hint).into());
     }
     let mut passed_over = String::new();
@@ -1293,6 +1293,7 @@ async fn select_named(
     let mut seen = std::collections::HashSet::new();
     let mut skipped = Vec::new();
     let mut check_sources = Vec::new();
+    let mut problems = Vec::new();
     for binding in bindings {
         if !seen.insert(binding.key().to_owned()) {
             continue;
@@ -1306,6 +1307,7 @@ async fn select_named(
                 crate::sources::check_source_hint(opts.doc, binding.source_key())
             });
             skipped.push(reason.describe(true));
+            problems.extend(reason.report());
             if !check_sources.contains(&hint) {
                 check_sources.push(hint);
             }
@@ -1332,6 +1334,7 @@ async fn select_named(
     };
     let mut error = Error::new(NO_BINDING, CODE, message);
     error.details = skipped;
+    error.report.problems = problems;
     error.hints = check_sources;
     Err(error.into())
 }
@@ -1474,26 +1477,28 @@ struct Candidates {
 }
 
 enum Unavailable {
-    Uncallable(String, kinds::Uncallable),
-    Problem {
-        message: String,
+    Uncallable {
+        key: String,
         source: String,
-        hint: Option<String>,
+        why: kinds::Uncallable,
+    },
+    Problem {
+        key: String,
+        source: String,
+        problem: kinds::BindingProblem,
     },
 }
 
 impl Unavailable {
     fn from_check(binding: &Binding, check: kinds::BindingCheck) -> Option<Self> {
-        let key = text::visible(binding.key());
+        let key = binding.key().to_owned();
+        let source = binding.source_key().to_owned();
         match check {
-            kinds::BindingCheck::Uncallable(why) => Some(Self::Uncallable(key.into_owned(), why)),
+            kinds::BindingCheck::Uncallable(why) => Some(Self::Uncallable { key, source, why }),
             kinds::BindingCheck::Problem(problem) => Some(Self::Problem {
-                message: format!(
-                    "this ob cannot invoke {key}: {}",
-                    text::visible(&problem.message)
-                ),
-                source: binding.source_key().to_owned(),
-                hint: problem.hint,
+                key,
+                source,
+                problem,
             }),
             _ => None,
         }
@@ -1501,21 +1506,80 @@ impl Unavailable {
 
     fn hint(&self, doc: &str) -> Option<String> {
         match self {
-            Self::Problem { source, hint, .. } => hint
+            Self::Problem {
+                source, problem, ..
+            } => problem
+                .hint
                 .clone()
                 .or_else(|| Some(crate::sources::check_source_hint(doc, source))),
+            Self::Uncallable { source, why, .. } if why.problem.is_some() => {
+                Some(crate::sources::check_source_hint(doc, source))
+            }
             _ => None,
         }
     }
 
-    fn describe(self, selecting: bool) -> String {
+    fn describe(&self, selecting: bool) -> String {
         match self {
-            Self::Uncallable(key, why) if selecting => {
-                format!("this ob cannot call {key} ({})", why.reason)
+            Self::Uncallable { key, why, .. } if selecting => {
+                let key = text::visible(key);
+                match &why.problem {
+                    Some(problem) => format!(
+                        "this ob cannot call {key} at {}: {}",
+                        text::visible(text::pointer_text(problem.at())),
+                        text::visible(problem.message())
+                    ),
+                    None => format!("this ob cannot call {key} ({})", why.reason),
+                }
             }
-            Self::Uncallable(key, why) => why.sentence(&format!("binding {key}'s data")),
-            Self::Problem { message, .. } => message,
+            Self::Uncallable { key, why, .. } => {
+                let sentence = why.sentence(&format!("binding {}'s data", text::visible(key)));
+                match &why.problem {
+                    Some(problem) => format!(
+                        "{} (at {})",
+                        text::visible(&sentence),
+                        text::visible(text::pointer_text(problem.at()))
+                    ),
+                    None => sentence,
+                }
+            }
+            Self::Problem { key, problem, .. } => {
+                let key = text::visible(key);
+                let message = text::visible(problem.message());
+                if problem.remedy().is_some() {
+                    format!(
+                        "this ob cannot invoke {key} at {}: {message}",
+                        text::visible(text::pointer_text(problem.at()))
+                    )
+                } else {
+                    format!("this ob cannot invoke {key}: {message}")
+                }
+            }
         }
+    }
+
+    fn report(&self) -> Option<crate::json::Json> {
+        use crate::json::Json;
+        let (key, problem) = match self {
+            Self::Problem { key, problem, .. } => (key, problem),
+            Self::Uncallable { key, why, .. } => (key, why.problem.as_ref()?),
+        };
+        let remedy = problem.remedy()?;
+        let pointer = format!("/bindings/{}/data{}", challenge::token(key), problem.at());
+        Some(Json::Object(vec![
+            (
+                "location",
+                Json::Line(vec![("pointer", Json::string(pointer))]),
+            ),
+            ("code", Json::string(&problem.code)),
+            ("message", Json::string(problem.message())),
+            ("remedy", Json::from(remedy)),
+        ]))
+    }
+
+    fn explain(&self, error: &mut Error) {
+        error.details.push(self.describe(false));
+        error.report.problems.extend(self.report());
     }
 }
 
@@ -1568,11 +1632,15 @@ impl Candidates {
                 "ERR_BINDING_NOT_FOUND",
                 format!("{key} has no binding this ob can invoke{through}"),
             );
-            err.details = self
-                .unavailable
-                .into_iter()
-                .map(|r| r.describe(false))
-                .collect();
+            for reason in self.unavailable {
+                reason.explain(&mut err);
+                if reason.report().is_some()
+                    && let Some(hint) = reason.hint(opts.doc)
+                    && !err.hints.contains(&hint)
+                {
+                    err.hints.push(hint);
+                }
+            }
             err.details.extend(self.unsupported);
             if let Some(source) = source {
                 let others = ordered_bindings(op)
@@ -1608,15 +1676,17 @@ impl Candidates {
             }
         }
         err.details = binding_rows(registry, &self.callable);
-        err.details
-            .extend(self.unavailable.into_iter().map(|r| r.describe(false)));
+        for reason in self.unavailable {
+            reason.explain(&mut err);
+        }
         err.hints = self.callable.iter().map(|b| opts.retry(b)).collect();
         err
     }
 
     fn offer(self, err: &mut Error, opts: &Options<'_>, named: &[Binding]) {
-        err.details
-            .extend(self.unavailable.into_iter().map(|r| r.describe(false)));
+        for reason in self.unavailable {
+            reason.explain(err);
+        }
         for b in self.callable {
             err.report.candidates.push(b.key().to_owned());
             err.hints
@@ -1927,12 +1997,10 @@ fn other_bindings(err: &mut Error, opts: &Options<'_>, used: &Binding, registry:
         .into_iter()
         .filter(|b| b.key() != used.key());
     let candidates = Candidates::of(registry, others);
-    err.details.extend(
-        candidates
-            .unavailable
-            .into_iter()
-            .map(|r| r.describe(false)),
-    );
+    // The report's problems describe the failed attempt. Other bindings
+    // are advice, so keep their explanations among the detail lines.
+    err.details
+        .extend(candidates.unavailable.iter().map(|r| r.describe(false)));
     for b in candidates.callable {
         err.report.candidates.push(b.key().to_owned());
         err.hints.push(format!(

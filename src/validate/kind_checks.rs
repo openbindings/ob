@@ -244,16 +244,17 @@ impl Checks {
                         loaded.shown(),
                         text::visible(&message)
                     )));
-                    warnings.push((node, message));
+                    warnings.push(LocatedFinding::new(node, message));
                 }
             }
             match (schema, value) {
                 (Err(why), _) => reason = Some(why.clone()),
                 (Ok(None), None) => {}
-                (Ok(None), Some(data)) => {
-                    issues.push((data, format!("{part} entries of this kind carry no data")))
-                }
-                (Ok(Some(_)), None) => issues.push((entry, missing(part))),
+                (Ok(None), Some(data)) => issues.push(LocatedFinding::new(
+                    data,
+                    format!("{part} entries of this kind carry no data"),
+                )),
+                (Ok(Some(_)), None) => issues.push(LocatedFinding::new(entry, missing(part))),
                 (Ok(Some(valid)), Some(data)) => match valid.explain(&data.to_owned()) {
                     // The kind's rule beyond its schema, such as a target the
                     // source's embedded document must hold.
@@ -270,7 +271,8 @@ impl Checks {
                         // what the kind left unchecked or of an input no
                         // call can take; the plain check counts what fails.
                         if let BindingCheck::Problem(problem) = check {
-                            let mut message = problem.message;
+                            let node = at(problem.at());
+                            let mut message = problem.message().to_owned();
                             if listing.is_some()
                                 && loaded.within.is_none()
                                 && let (Some(provider), Some((source, held))) =
@@ -294,24 +296,50 @@ impl Checks {
                                     }
                                 }
                             }
-                            issues.push((at(problem.at), message));
+                            issues.push(LocatedFinding::kind(node, message, &problem));
                         } else if listing.is_some()
                             && let BindingCheck::Uncallable(uncallable) = &check
                         {
                             // Satisfies the kind, which allows the data; that
                             // this ob cannot call it is a warning, as another
                             // implementation may.
-                            let warning = format!(
+                            let mut warning = format!(
                                 "{}: {}",
                                 loaded.shown(),
                                 uncallable.sentence(&format!("binding {key}'s data"))
                             );
-                            checks
-                                .warnings
-                                .push(Warning::new(text::visible(&warning)).hints(vec![
-                                "use a supported binding mapping or choose another invoker".into(),
-                            ]));
-                            warnings.push((at(uncallable.at), uncallable.sentence("the data")));
+                            if let Some(problem) = &uncallable.problem {
+                                let node = at(problem.at());
+                                let place = loaded.place(&node.location());
+                                let pointer =
+                                    place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
+                                warning.push_str(&format!(" (at {pointer})"));
+                                warnings.push(LocatedFinding::kind(
+                                    node,
+                                    uncallable.sentence("the data"),
+                                    problem,
+                                ));
+                                if loaded.within.is_none()
+                                    && let Some((source, _)) = &source_data
+                                {
+                                    let hint = crate::sources::check_source_hint(argument, source);
+                                    if !checks.hints.contains(&hint) {
+                                        checks.hints.push(hint);
+                                    }
+                                }
+                                checks.warnings.push(Warning::new(text::visible(&warning)));
+                            } else {
+                                warnings.push(LocatedFinding::new(
+                                    at(uncallable.at),
+                                    uncallable.sentence("the data"),
+                                ));
+                                checks
+                                    .warnings
+                                    .push(Warning::new(text::visible(&warning)).hints(vec![
+                                        "use a supported binding mapping or choose another invoker"
+                                            .into(),
+                                    ]));
+                            }
                         } else if listing.is_some()
                             && let (BindingCheck::NotChecked(unchecked), Some((source, held))) =
                                 (check, &source_data)
@@ -322,7 +350,7 @@ impl Checks {
                             let place = loaded.place(&node.location());
                             let pointer =
                                 place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
-                            warnings.push((
+                            warnings.push(LocatedFinding::new(
                                 node,
                                 unchecked.sentence(
                                     &format!("the {}", unchecked.what),
@@ -385,11 +413,32 @@ impl Checks {
                             checks.warnings.push(Warning::new(text::visible(&warning)).hints(vec![
                                 format!("correct the binding input mapping or the operation input schema. ob kind {} shows the input mapping", text::shell(&kind)),
                             ]));
-                            warnings.push((data, mismatch.sentence("the target")));
+                            warnings
+                                .push(LocatedFinding::new(data, mismatch.sentence("the target")));
                         }
                     }
                     ValueOutcome::Fails { problems, .. } => {
-                        issues.extend(failures(data, &problems))
+                        issues.extend(
+                            failures(data, &problems)
+                                .into_iter()
+                                .map(|(node, message)| LocatedFinding::new(node, message)),
+                        );
+                        // A descriptor can reject the data before the kind's check runs.
+                        // Prefer the kind's explanation at the same invalid member.
+                        if listing.is_some()
+                            && source_data.is_some()
+                            && let Some(provider) = provider
+                            && let BindingCheck::Problem(problem) = provider.check_binding(doc, key)
+                            && problem.remedy().is_some()
+                            && let Some(node) = data.at(problem.at())
+                        {
+                            let location = node.location();
+                            issues.retain(|issue| issue.node.location() != location);
+                            issues.insert(
+                                0,
+                                LocatedFinding::kind(node, problem.message().to_owned(), &problem),
+                            );
+                        }
                     }
                     outcome => {
                         let (cause, location) = match &outcome {
@@ -413,6 +462,16 @@ impl Checks {
                         ).hint("ask the provider to correct the schema or supply the referenced resource"));
                     }
                 },
+            }
+            if listing.is_some()
+                && loaded.within.is_none()
+                && issues.iter().any(|issue| issue.remedy.is_some())
+                && let Some(source) = entry.get("source").and_then(JsonRef::as_str)
+            {
+                let hint = crate::sources::check_source_hint(argument, source);
+                if !checks.hints.contains(&hint) {
+                    checks.hints.push(hint);
+                }
             }
             let mut fields = vec![
                 ("part", Json::string(part)),
@@ -726,17 +785,56 @@ fn keys<'a>(doc: &'a ConformantDocument, map: &str) -> impl Iterator<Item = &'a 
         .filter_map(|m| m.name.as_str())
 }
 
-/// Each warning as a report row: where it is, and what it says.
-fn located(loaded: &Loaded, warnings: Vec<(JsonRef<'_>, String)>) -> Json {
+/// A located kind check or descriptor schema finding.
+struct LocatedFinding<'a> {
+    node: JsonRef<'a>,
+    message: String,
+    code: Option<String>,
+    remedy: Option<crate::kinds::BindingRemedy>,
+}
+
+impl<'a> LocatedFinding<'a> {
+    fn new(node: JsonRef<'a>, message: String) -> Self {
+        Self {
+            node,
+            message,
+            code: None,
+            remedy: None,
+        }
+    }
+
+    fn kind(node: JsonRef<'a>, message: String, problem: &crate::kinds::BindingProblem) -> Self {
+        Self {
+            node,
+            message,
+            code: Some(problem.code.clone()),
+            remedy: problem.remedy().cloned(),
+        }
+    }
+
+    fn report(self, at: &crate::findings::Place) -> Json {
+        let mut fields = vec![
+            ("location", location(at)),
+            ("message", Json::string(self.message)),
+        ];
+        if let Some(code) = self.code {
+            fields.push(("code", Json::string(code)));
+        }
+        if let Some(remedy) = self.remedy {
+            fields.push(("remedy", Json::from(&remedy)));
+        }
+        Json::Object(fields)
+    }
+}
+
+/// Each warning as a report row.
+fn located(loaded: &Loaded, warnings: Vec<LocatedFinding<'_>>) -> Json {
     Json::Array(
         warnings
             .into_iter()
-            .map(|(node, message)| {
-                let at = loaded.place(&node.location());
-                Json::Object(vec![
-                    ("location", location(&at)),
-                    ("message", Json::string(message)),
-                ])
+            .map(|finding| {
+                let at = loaded.place(&finding.node.location());
+                finding.report(&at)
             })
             .collect(),
     )
@@ -749,23 +847,21 @@ fn report_problems(
     output: &Output<'_>,
     data: &str,
     kind: &str,
-    issues: Vec<(JsonRef<'_>, String)>,
+    issues: Vec<LocatedFinding<'_>>,
 ) -> io::Result<Json> {
     let mut rows = Vec::new();
-    for (node, message) in issues {
-        let at = loaded.place(&node.location());
+    for finding in issues {
+        let at = loaded.place(&finding.node.location());
         let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
         output.line(&format!(
-            "{}:{}:{}: {kind}: {data}: {message} (at {pointer})",
+            "{}:{}:{}: {kind}: {data}: {} (at {pointer})",
             text::name(&loaded.name),
             at.line,
-            at.column
+            at.column,
+            text::visible(&finding.message),
         ))?;
         if output.report.is_some() {
-            rows.push(Json::Object(vec![
-                ("location", location(&at)),
-                ("message", Json::string(message)),
-            ]));
+            rows.push(finding.report(&at));
         }
     }
     Ok(Json::Array(rows))
@@ -822,6 +918,7 @@ mod tests {
                         BindingCheck::Uncallable(Uncallable {
                             at: "/input",
                             reason: "test.adaptation-unimplemented".into(),
+                            problem: None,
                         })
                     }
                     _ => BindingCheck::Met,

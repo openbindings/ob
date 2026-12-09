@@ -435,8 +435,10 @@ fn refuse_expression() {
     doc["bindings"]["read.kiln"]["data"]["input"] =
         Value::String(r#"{"query":{"native":tray}}"#.into());
     j.file(DOC, doc.to_string());
-    call(&j, "read", &["--input", r#"{"tray":4}"#], 2)
-        .says(&["ERR_BINDING_NOT_FOUND", "adaptation-unimplemented"]);
+    call(&j, "read", &["--input", r#"{"tray":4}"#], 2).says(&[
+        "ERR_BINDING_NOT_FOUND",
+        "An input member map fills request slots",
+    ]);
     j.finish();
 }
 
