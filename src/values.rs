@@ -513,7 +513,7 @@ pub(crate) fn judged_with(
                         None
                     };
                     let mut worded = match value.filter(|_| view != ProblemView::InvokeOutput) {
-                        Some(value) => problem(p, value, document),
+                        Some(value) => problem(p, value, document, view),
                         None => Problem {
                             pointer: p.instance.clone(),
                             place: None,
@@ -863,7 +863,12 @@ pub(crate) fn failing_examples(document: &ConformantDocument) -> usize {
     failing
 }
 
-fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocument) -> Problem {
+fn problem(
+    problem: &ValueProblem,
+    value: &JsonValue,
+    document: &ConformantDocument,
+    view: ProblemView,
+) -> Problem {
     let at = value.at_pointer(&problem.instance);
     Problem {
         pointer: problem.instance.clone(),
@@ -886,7 +891,18 @@ fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocum
             .flatten(),
         keyword: keyword(problem).to_owned(),
         message: at
-            .and_then(|at| explanation(problem, at, schemas(problem, document)))
+            .and_then(|at| {
+                let schemas = schemas(problem, document);
+                if view == ProblemView::InvokeInput && problem.code == "enum" {
+                    let value = crate::text::compact(at.text());
+                    let shown = value.char_indices().nth(64).map_or_else(
+                        || value.to_string(),
+                        |(end, _)| format!("{}...", &value[..end]),
+                    );
+                    return described(problem, crate::text::visible(&shown).into_owned(), schemas);
+                }
+                explanation(problem, at, schemas)
+            })
             .unwrap_or_else(|| problem.message.clone()),
         scalar: at.and_then(|at| scalar_in_place_of(problem, at)),
         secondary: false,

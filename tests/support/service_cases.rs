@@ -3822,7 +3822,7 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     );
     // A name close to none: the sources there are to store context for.
     let unknown = "error: no source named \"billing\" in tasks.obi.json; it has 2 sources\n  httpApi\n  mcpServer\n";
-    set("tasks.obi.json", "billing").exact(2, "", unknown);
+    set("tasks.obi.json", "billing").exact(2, "", &format!("{unknown}hint: ob source add tasks.obi.json billing --from <description> adds the source before you set its context\n"));
     // consumer F10, C1, C2: remove names a source as set does, and
     // nothing stored for a source the document has is already absent
     // (choice 73).
@@ -3848,7 +3848,7 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     set("unbound.obi.json", "billing").exact(
         2,
         "",
-        "error: no source named \"billing\" in unbound.obi.json; it has no sources\n",
+        "error: no source named \"billing\" in unbound.obi.json; it has no sources\nhint: ob source add unbound.obi.json billing --from <description> adds the source before you set its context\n",
     );
     // consumer C7: a binding of another operation gets the next step, the
     // call through each of the operation's own bindings.

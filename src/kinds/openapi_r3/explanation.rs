@@ -59,14 +59,8 @@ pub(super) fn explain<T: Transport>(
                     origin: response.origin(),
                     status: response.status(),
                     // The native decoder explains this case more precisely below.
-                    reason: (!invalid_body).then(|| {
-                        masked_reason(
-                            &diagnostic.to_string(),
-                            diagnostic.message_spans(),
-                            &mask,
-                            CONTENT_SHOWN,
-                        )
-                    }),
+                    reason: (!invalid_body)
+                        .then(|| diagnostic_message(diagnostic, &mask, CONTENT_SHOWN)),
                     retry_after: response.retry_after(),
                     content: response.content(),
                     proxy,
@@ -201,6 +195,7 @@ pub(super) fn explain<T: Transport>(
         .chain(&mut explained.outcome)
         .chain(&mut explained.notes)
         .chain(&mut explained.text_details)
+        .chain(&mut explained.context_note)
         .chain(&mut explained.json_details)
         .chain(&mut explained.details)
         .chain(&mut explained.hints)
@@ -242,6 +237,23 @@ fn masked_reason(
         (at == text.len()).then_some(ranges)
     });
     mask.show(text, ranges.as_deref(), limit)
+}
+
+fn diagnostic_message(
+    diagnostic: &OpenApiDiagnostic,
+    mask: &MessageMask,
+    bound: usize,
+) -> crate::kinds::Shown {
+    let raw = diagnostic.to_string();
+    let mut shown = masked_reason(&raw, diagnostic.message_spans(), mask, bound);
+    if diagnostic.limit() == Some("limits.nodes") && diagnostic.response().is_some() {
+        let maximum = super::options().limits.nodes;
+        shown.text = shown.text.replace(
+            &format!("{maximum} JSON values"),
+            &format!("{} JSON values", crate::text::grouped(maximum)),
+        );
+    }
+    shown
 }
 
 fn set_challenge_reason(explanation: &mut Explanation, reason: &'static str) {
@@ -322,17 +334,26 @@ fn undeclared_credential_schemes(
         .iter()
         .map(|name| super::public_scheme(name, mask))
         .collect();
-    let quoted = |names: &BTreeSet<String>| {
-        names
-            .iter()
-            .map(|name| crate::text::quoted(name))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    explanation.text_details.push(format!(
-        "stored credential scheme names for this origin that this operation does not declare: {}. This operation declares {}",
-        quoted(&undeclared),
-        quoted(&declared)
+    let shown = undeclared
+        .iter()
+        .take(3)
+        .map(|name| {
+            if let Some((end, _)) = name.char_indices().nth(64) {
+                crate::text::quoted(&format!("{}...", &name[..end]))
+            } else {
+                crate::text::quoted(name)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = undeclared
+        .len()
+        .checked_sub(3)
+        .filter(|n| *n != 0)
+        .map(|n| format!(" and {n} more"))
+        .unwrap_or_default();
+    explanation.context_note = Some(format!(
+        "stored credential scheme names for this origin that this operation does not declare: {shown}{more}"
     ));
     explanation.diagnostic.get_or_insert_with(Map::new).insert(
         "credentialSchemes".into(),
@@ -827,7 +848,7 @@ fn describe(
 ) {
     let mut fields = exchange_fields(exchange);
     let raw_message = diagnostic.to_string();
-    let message = masked_reason(&raw_message, diagnostic.message_spans(), mask, usize::MAX).text;
+    let message = diagnostic_message(diagnostic, mask, usize::MAX).text;
     let mut words = message.clone();
     if let Some(refusal) = diagnostic.refusal() {
         let code = refusal.code();
@@ -889,7 +910,8 @@ fn describe(
     if let Some(limit) = diagnostic.limit() {
         fields.insert("limit".into(), limit.into());
         if limit == "limits.nodes" && diagnostic.response().is_some() {
-            explanation.hints.push("ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter.".into());
+            let maximum = crate::text::grouped(super::options().limits.nodes);
+            explanation.hints.push(format!("ob reads at most {maximum} JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."));
         }
     }
     let client_cause = diagnostic

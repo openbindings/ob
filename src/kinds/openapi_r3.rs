@@ -325,6 +325,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             // OA31-128 binds credentials to their origin. The adapter's preflight
             // examines the description without entering its transport.
             .marked_bound_credentials()
+            .with_context_summary_group("credentials", 3, "credential")
             .marked_local_preflight()
             .marked_own_errors()
             .with_binding_check(check.clone())

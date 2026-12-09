@@ -666,6 +666,33 @@ fn terminal_credential() {
         3,
     )
     .says(&["401", "asked 3 times"]);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"credentials":{(&service.url):{"typo":"unused-value"}}}).to_string()),
+        0,
+    );
+    for _ in 0..2 {
+        service.expect(wire(), Reply::new(401, "expired"));
+    }
+    let repeated = j.terminal(
+        &args,
+        &[
+            ("not echoed):", TOKEN),
+            ("[Y/n] ", "n"),
+            ("not echoed):", TOKEN),
+            ("[Y/n] ", "n"),
+            ("not echoed):", "<Ctrl-D>"),
+        ],
+        3,
+    );
+    assert_eq!(
+        repeated
+            .err
+            .matches("stored credential scheme names for this origin")
+            .count(),
+        1
+    );
+    j.run(&["context", "remove", DOC, "kiln"], 0);
     service.expect(wire(), Reply::new(401, "expired"));
     j.terminal(
         &args,

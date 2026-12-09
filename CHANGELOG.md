@@ -515,6 +515,22 @@ and is not kept.
 
 ### Fixed
 
+- Invoke explains a query credential dropped by a same-origin redirect. Redirect and response negotiation details now also appear in JSON errors.
+
+- Cross-origin redirects that need consent to resend the body give a distinct diagnostic cause and name the origin that received the request.
+
+- Failed OAuth token exchanges show the error code and description the server returned, with credentials masked.
+
+- Context set suggests adding a missing source and counts removed OpenAPI credentials by origin and scheme.
+
+- Invoke lists at most three undeclared credential scheme names once, bounds long names, and formats the response JSON value limit consistently.
+
+- Invoke shows a bounded preview of input rejected by an enum.
+
+- Invoke with --frames ends failures with an error frame, including malformed input and invalid arguments.
+
+- Invoke reports ERR_BINDING_NOT_FOUND (exit 2) when the operation's single binding fails the kind's check. The error gives the reason and the source comparison command.
+
 - Invoke masks credentials from earlier attempts in later diagnostics, including the text content line and JSON details and diagnostic content.
 
 - Invoke stores a terminal credential only after an attempt sent it. A stored credential refused before sending gets the commands to replace or remove its context.

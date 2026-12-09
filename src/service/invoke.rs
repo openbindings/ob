@@ -36,6 +36,7 @@ struct Options<'a> {
     yes: bool,
     /// Ask nothing, even at a terminal (choice 79).
     no_input: bool,
+    context_note_printed: Cell<bool>,
     timeout: Option<&'a str>,
 }
 
@@ -68,6 +69,7 @@ impl<'a> Options<'a> {
             preflight: m.get_flag("preflight"),
             yes: m.get_flag("yes"),
             no_input: m.get_flag("no-input"),
+            context_note_printed: Cell::default(),
             timeout: m.get_one::<String>("timeout").map(String::as_str),
         }
     }
@@ -76,6 +78,9 @@ impl<'a> Options<'a> {
     /// standard input is not a terminal.
     fn may_ask(&self) -> bool {
         !self.no_input && prompt::interactive()
+    }
+    fn context_note<'s>(&self, note: Option<&'s String>) -> Option<&'s String> {
+        note.filter(|_| !self.context_note_printed.replace(true))
     }
     fn command(&self, binding: Option<&str>) -> String {
         let mut cmd = format!(
@@ -977,6 +982,10 @@ async fn execute(
                             e.report.diagnostic = explanation.diagnostic;
                             if !e.report.terminal_eof {
                                 e.report.text_details.extend(explanation.text_details);
+                                e.report.text_details.extend(
+                                    opts.context_note(explanation.context_note.as_ref())
+                                        .cloned(),
+                                );
                             }
                             e.hints.extend(explanation.hints);
                             e.details.extend(
@@ -1555,7 +1564,7 @@ impl SaveContext {
             choice,
             &self.acquired_renewals,
         )? {
-            context::stored_message(&stored, call.opts.doc, &self.key.source, false)?;
+            context::stored_message(&stored, call.opts.doc, &self.key.source, false, None)?;
         } else {
             call.warnings.warn(format!(
                 "the answer for source {} was not stored because ob could no longer confirm the source entry",
@@ -2088,6 +2097,11 @@ impl Call<'_> {
                                             error.report.diagnostic = why.diagnostic;
                                             if !error.report.terminal_eof {
                                                 error.report.text_details.extend(why.text_details);
+                                                error.report.text_details.extend(
+                                                    self.opts
+                                                        .context_note(why.context_note.as_ref())
+                                                        .cloned(),
+                                                );
                                             }
                                             error.report.challenge =
                                                 Some(ch.value().value().clone());
@@ -2129,6 +2143,9 @@ impl Call<'_> {
                     err.report.challenge = Some(ch.value().value().clone());
                     err.report.diagnostic = why.diagnostic;
                     err.report.text_details = why.text_details;
+                    err.report
+                        .text_details
+                        .extend(self.opts.context_note(why.context_note.as_ref()).cloned());
                     err.details.splice(0..0, unchosen);
                     return Err(err);
                 }
@@ -2543,7 +2560,12 @@ impl Call<'_> {
         for detail in choice.iter().chain(&rejected) {
             writeln!(crate::output::stderr(), "  {detail}")?;
         }
-        for line in explanation.details.iter().chain(&explanation.text_details) {
+        for line in explanation
+            .details
+            .iter()
+            .chain(&explanation.text_details)
+            .chain(self.opts.context_note(explanation.context_note.as_ref()))
+        {
             writeln!(crate::output::stderr(), "  {}", text::visible(line))?;
         }
         // A delegate gets the answer itself, and once (ob delegate --help).

@@ -146,6 +146,8 @@ pub struct Explanation {
     pub json_details: Vec<String>,
     /// Detail lines for the text report. The kind supplies their machine form in `diagnostic`.
     pub text_details: Vec<String>,
+    /// A text detail the host prints only once across context questions.
+    pub context_note: Option<String>,
     pub hints: Vec<String>,
     /// How to read a fresh description for the withheld-output comparison.
     pub compare_source: Option<String>,
@@ -299,6 +301,7 @@ pub struct Provider {
     stored_challenge: Option<StoredChallenge>,
     stored_entries: Option<StoredEntries>,
     context_warnings: Option<ContextWarnings>,
+    context_summary_group: Option<(&'static str, usize, &'static str)>,
     input_omissions: Option<InputOmissions>,
     preview: bool,
     one_value: bool,
@@ -418,6 +421,7 @@ impl Provider {
             stored_challenge: None,
             stored_entries: None,
             context_warnings: None,
+            context_summary_group: None,
             input_omissions: None,
             preview: false,
             one_value: false,
@@ -493,6 +497,21 @@ impl Provider {
 
     pub fn credentials_stay_bound(&self) -> bool {
         self.origin == "built-in" && self.credentials_bound
+    }
+
+    /// A context object whose nested changes are counted at the given path depth.
+    pub fn with_context_summary_group(
+        mut self,
+        member: &'static str,
+        depth: usize,
+        noun: &'static str,
+    ) -> Self {
+        self.context_summary_group = Some((member, depth, noun));
+        self
+    }
+
+    pub fn context_summary_group(&self) -> Option<(&'static str, usize, &'static str)> {
+        self.context_summary_group
     }
 
     /// The invoker can preflight a binding without sending anything.
@@ -577,18 +596,6 @@ impl Provider {
     }
 
     #[must_use]
-    pub fn with_binding_notes(mut self, notes: BindingNotes) -> Self {
-        self.binding_notes = Some(notes);
-        self
-    }
-
-    pub fn binding_notes<'a>(&self, data: JsonRef<'a>) -> Vec<(JsonRef<'a>, String)> {
-        self.binding_notes
-            .map(|notes| notes(data))
-            .unwrap_or_default()
-    }
-
-    #[must_use]
     pub fn with_invocation_binding_check(mut self, check: BindingRule) -> Self {
         self.invocation_binding_check = Some(check);
         self
@@ -604,6 +611,18 @@ impl Provider {
             Some(check) => check(document, binding),
             None => self.check_binding(document, binding),
         }
+    }
+
+    #[must_use]
+    pub fn with_binding_notes(mut self, notes: BindingNotes) -> Self {
+        self.binding_notes = Some(notes);
+        self
+    }
+
+    pub fn binding_notes<'a>(&self, data: JsonRef<'a>) -> Vec<(JsonRef<'a>, String)> {
+        self.binding_notes
+            .map(|notes| notes(data))
+            .unwrap_or_default()
     }
 
     #[must_use]

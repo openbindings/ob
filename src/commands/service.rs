@@ -242,8 +242,8 @@ summary names the members added, replaced, kept and removed, against what
 was stored, as ob invoke's does. The choices stored for the source's
 operations stay: they are no member of the object, and ob context remove
 removes them with it. The summary names removed nested members by JSON
-Pointer. --dry-run prints the same summary without storing anything,
-including with --operation.
+Pointer. OpenAPI credentials are counted by origin and scheme.
+--dry-run prints the summary without storing, including with --operation.
 
 ob gives the source object to the kind when it checks or pulls the source.
 For a call, a choice stored for the operation takes precedence. A stored
@@ -282,7 +282,8 @@ that exact entry; the document is never changed. When the document
 cannot be read, or has no source under <source>, ob stores nothing and
 exits 2, since there is no entry to store the object against; for a key
 it does not have, ob names the closest source, or lists the document's
-sources. A source not yet in the document takes its context from ob
+sources and suggests the command that adds the missing source. A source
+not yet in the document takes its context from ob
 source add <obi> <key> --context @FILE, for the kind's check.
 
 Arguments:

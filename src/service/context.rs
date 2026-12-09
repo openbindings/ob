@@ -61,11 +61,11 @@ fn read(doc: &str, warnings: &Warnings) -> Result<Loaded> {
 /// The source entry `source` of the document `doc` read as `loaded`: a key
 /// the document does not have is an error, with its likely correction or
 /// the list of the sources it has.
-fn entry<'a>(doc: &str, loaded: &'a Loaded, source: &str) -> Result<JsonRef<'a>> {
+fn entry<'a>(doc: &str, loaded: &'a Loaded, source: &str, setting: bool) -> Result<JsonRef<'a>> {
     let sources = sources_of(doc, loaded)?.value().get("sources");
     sources
         .and_then(|s| s.get(source))
-        .ok_or_else(|| unknown_source(doc, source, sources))
+        .ok_or_else(|| unknown_source(doc, source, sources, setting))
 }
 /// When nothing is stored for what a command names, the document and, if
 /// given, the source, as ob context set reads them: so a document ob cannot
@@ -74,7 +74,7 @@ fn entry<'a>(doc: &str, loaded: &'a Loaded, source: &str) -> Result<JsonRef<'a>>
 fn named(doc: &str, source: Option<&str>, warnings: &Warnings) -> Result<()> {
     let loaded = read(doc, warnings)?;
     match source {
-        Some(source) => entry(doc, &loaded, source).map(|_| ()),
+        Some(source) => entry(doc, &loaded, source, false).map(|_| ()),
         None => sources_of(doc, &loaded).map(|_| ()),
     }
 }
@@ -93,7 +93,7 @@ fn sources_of<'a>(doc: &str, loaded: &'a Loaded) -> Result<&'a openbindings::Doc
 }
 /// The refusal of a source key the document does not have, in the one form
 /// every name that identifies nothing takes (ob help documents, Names).
-fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>) -> Error {
+fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>, setting: bool) -> Error {
     let names: Vec<_> = sources
         .and_then(JsonRef::members)
         .into_iter()
@@ -120,6 +120,17 @@ fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>) -> Erro
     err.message.push_str(&fallback.clause);
     err.details = fallback.details;
     err.hints.extend(fallback.hint);
+    if setting {
+        let (prefix, target) = if obi::is_url(doc) {
+            ("with a local copy, ", "<obi>".into())
+        } else {
+            ("", copyable(doc))
+        };
+        err.hints.push(format!(
+            "{prefix}ob source add {target} {} --from <description> adds the source before you set its context",
+            text::shell(source)
+        ));
+    }
     err
 }
 /// The summary of storing context (STYLE S7): what it changed, by member
@@ -129,6 +140,7 @@ pub(super) fn stored_message(
     doc: &str,
     source: &str,
     dry_run: bool,
+    provider: Option<&Provider>,
 ) -> Result<()> {
     if !stored.changed {
         writeln!(crate::output::stderr(), "no change")?;
@@ -142,7 +154,8 @@ pub(super) fn stored_message(
             "; replaced the context stored when {source} had a different kind or data"
         ));
     }
-    for clause in changes(stored) {
+    let group = provider.and_then(Provider::context_summary_group);
+    for clause in changes(stored, group) {
         line.push_str(&format!("; {clause}"));
     }
     // A choice among an operation's alternatives is stored for the
@@ -155,7 +168,7 @@ pub(super) fn stored_message(
             true => (chosen.added.iter())
                 .map(|name| text::visible(name).into_owned())
                 .collect::<Vec<_>>(),
-            false => changes(chosen),
+            false => changes(chosen, None),
         };
         line.push_str(&format!(
             "; for operation {}: {}",
@@ -168,26 +181,54 @@ pub(super) fn stored_message(
 }
 /// What storing changed of members, a clause each, as the summary says
 /// them: `replaced 1 member: security`.
-fn changes(stored: &Stored) -> Vec<String> {
+fn changes(stored: &Stored, group: Option<(&str, usize, &str)>) -> Vec<String> {
     let mut clauses = Vec::new();
     for (verb, names) in [
         ("replaced", &stored.replaced),
         ("updated", &stored.updated),
         ("added", &stored.added),
         ("kept", &stored.kept),
-        ("removed", &stored.removed),
     ] {
         if !names.is_empty() {
-            let shown: Vec<_> = names.iter().map(|n| shown_path(n)).collect();
-            clauses.push(format!(
-                "{verb} {} member{}: {}",
-                names.len(),
-                if names.len() == 1 { "" } else { "s" },
-                shown.join(", ")
-            ));
+            clauses.push(change(verb, "member", names.iter().map(String::as_str)));
         }
     }
+    let mut removed: Vec<_> = stored.removed.iter().map(String::as_str).collect();
+    if let Some((member, depth, noun)) = group {
+        let prefix = format!("/{}", super::challenge::token(member));
+        let prefix_slash = format!("{prefix}/");
+        let grouped: std::collections::BTreeSet<_> = removed
+            .iter()
+            .filter_map(|path| {
+                path.strip_prefix(&prefix_slash)?;
+                let end = path
+                    .match_indices('/')
+                    .nth(depth)
+                    .map_or(path.len(), |(at, _)| at);
+                (path.matches('/').count() >= depth).then_some(&path[..end])
+            })
+            .collect();
+        if !grouped.is_empty() {
+            removed.retain(|path| {
+                *path != member && *path != prefix && !path.starts_with(&prefix_slash)
+            });
+            clauses.push(change("removed", noun, grouped.into_iter()));
+        }
+    }
+    if !removed.is_empty() {
+        clauses.push(change("removed", "member", removed.into_iter()));
+    }
     clauses
+}
+
+fn change<'a>(verb: &str, noun: &str, names: impl Iterator<Item = &'a str>) -> String {
+    let shown: Vec<_> = names.map(shown_path).collect();
+    let suffix = if shown.len() == 1 { "" } else { "s" };
+    format!(
+        "{verb} {} {noun}{suffix}: {}",
+        shown.len(),
+        shown.join(", ")
+    )
 }
 
 /// A removed member may be named by a JSON Pointer with a URL as one
@@ -388,7 +429,7 @@ pub(super) fn run(
         CommandId::ContextSet => {
             let registry = registry();
             let loaded = read(doc, warnings)?;
-            let entry = entry(doc, &loaded, source)?;
+            let entry = entry(doc, &loaded, source, true)?;
             let kind = entry
                 .get("kind")
                 .and_then(JsonRef::as_str)
@@ -432,7 +473,7 @@ pub(super) fn run(
                     stored
                 }
             };
-            stored_message(&stored, doc, source, dry_run)?;
+            stored_message(&stored, doc, source, dry_run, provider)?;
         }
         CommandId::ContextRemove if let Some(name) = operation_arg() => {
             remove_choice(&store, doc, source, name, warnings)?;
@@ -515,7 +556,7 @@ fn remove_choice(
     let mut removed = store.remove_choice(doc, source, name)?;
     if !removed {
         let loaded = read(doc, warnings)?;
-        entry(doc, &loaded, source)?;
+        entry(doc, &loaded, source, false)?;
         operation = self::operation(doc, &loaded, name, source)?;
         if operation != name {
             removed = store.remove_choice(doc, source, &operation)?;

@@ -26,7 +26,10 @@ fn a_response_over_the_value_limit_offers_a_smaller_response() {
             Reply::new(200, body.as_bytes()).field("Content-Type", JSON),
         );
         let failure = call(&j, "read", flags, 1);
-        failure.says(&["ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."]);
+        failure.says(&[
+            "exceeds the limit of 1,000,000 JSON values",
+            "ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter.",
+        ]);
         assert!(!failure.err.contains("limit: limits.nodes"));
         if !flags.is_empty() {
             let report: serde_json::Value =
@@ -34,6 +37,63 @@ fn a_response_over_the_value_limit_offers_a_smaller_response() {
             assert_eq!(report["diagnostic"]["limit"], "limits.nodes");
         }
     }
+    j.finish();
+}
+
+#[test]
+fn input_enum_failure_shows_a_bounded_value() {
+    let j = Journey::new("show what failed an enum", 0);
+    let mut op = empty("read");
+    op["parameters"] =
+        json!([{"name":"mode","in":"query","required":true,"schema":{"enum":["warm","cold"]}}]);
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            "https://kiln.example.test",
+            json!({"/read":{"get":op}}),
+        ),
+    );
+    let distinct_tail = "outside-the-preview";
+    let value = format!("{}{distinct_tail}", "é".repeat(70));
+    for flags in [&[][..], &["-Fjson"][..]] {
+        let input = json!({"mode":value}).to_string();
+        let report = call(&j, "read", &[&["--input", &input], flags].concat(), 3);
+        report.says(&[&format!(
+            "{}... is not one of",
+            format_args!("\"{}", "é".repeat(63))
+        )]);
+        assert!(!report.err.contains(distinct_tail));
+    }
+    j.finish();
+}
+
+#[test]
+fn context_set_names_the_add_command_and_counts_removed_credentials() {
+    let mut j = Journey::new("set context for a source with one nested credential", 0);
+    j.protect(&["private-user", "private-password"]);
+    let args = ["context", "set", DOC, "kiln", "-"];
+    j.input(&args, Some("{}"), 2).says(&[
+        "it has no sources",
+        &format!("ob source add {DOC} kiln --from <description>"),
+    ]);
+    let mut spec = api(
+        "3.1.2",
+        "https://kiln.example.test",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{"basic":{"type":"http","scheme":"basic"}}});
+    spec["security"] = json!([{"basic":[]}]);
+    add(&j, &spec);
+    j.input(
+        &args,
+        Some(r#"{"credentials":{"https://kiln.example.test":{"basic":{"username":"private-user","password":"private-password"}}}}"#),
+        0,
+    );
+    let removed = j.input(&args, Some("{}"), 0);
+    removed.says(&["removed 1 credential: /credentials/https:~1~1kiln.example.test/basic"]);
+    assert!(!removed.err.contains("/password"));
+    assert!(!removed.err.contains("/username"));
     j.finish();
 }
 
@@ -188,7 +248,7 @@ fn undeclared_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
     );
     for args in [vec![], vec!["--preflight"]] {
         let text = call(&j, "read", &args, 3);
-        let detail = r#"  stored credential scheme names for this origin that this operation does not declare: "old\u202eKey", "otherKey", "parkedKey". This operation declares "bearKey", "cert""#;
+        let detail = r#"  stored credential scheme names for this origin that this operation does not declare: "old\u202eKey", "otherKey", "parkedKey""#;
         assert_eq!(
             text.err.lines().filter(|s| *s == detail).count(),
             1,
@@ -266,6 +326,8 @@ fn undeclared_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
     for i in 0..13 {
         many[format!("held{i:02}")] = json!(SECRET);
     }
+    let long = format!("a{}", "é".repeat(100));
+    many[&long] = json!(SECRET);
     let stored = json!({"credentials":{(ORIGIN):many}});
     j.input(
         &["context", "set", DOC, "kiln", "-"],
@@ -273,15 +335,23 @@ fn undeclared_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
         0,
     );
     let result = call(&j, "read", &[], 3);
+    let scheme_line = result
+        .err
+        .lines()
+        .find(|line| line.contains("scheme names for this origin"))
+        .unwrap();
+    assert!(scheme_line.ends_with(&format!(
+        r#""a{}...", "held00", "held01" and 11 more"#,
+        "é".repeat(63)
+    )));
+    assert!(!scheme_line.contains(&long));
     let hint = result
         .err
         .lines()
         .find(|line| line.starts_with("hint:"))
         .unwrap();
-    assert!(hint.contains(&format!(
-        r#"stored credentials to carry forward: "held00" for "{ORIGIN}""#
-    )));
-    assert!(hint.contains(&format!(r#""held09" for "{ORIGIN}" and 3 more"#)));
+    assert!(hint.contains(&format!(r#""held00" for "{ORIGIN}""#)));
+    assert!(hint.contains(&format!(r#""held08" for "{ORIGIN}" and 4 more"#)));
     assert!(!hint.contains("held10"));
 
     let copied = format!("{SECRET}-copy");

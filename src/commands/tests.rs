@@ -899,6 +899,7 @@ fn the_context_pages_say_what_each_command_prints_when_it_stops() {
             .join(" ")
     };
     let set = words(&["context", "set"]);
+    assert!(set.contains("suggests the command that adds the missing source"));
     assert!(!set.contains("ob invoke, ob source add and ob source pull print"));
     assert!(set.contains(
         "ob invoke --preflight prints it, ob source add and ob source pull print it when they stop for want of context, and ob invoke, when it stops, gives the --preflight command"
