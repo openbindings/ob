@@ -481,8 +481,8 @@ pub(super) fn retarget_hints(row: &Row, key: &str, commands: &SourceCommands) ->
     hints
 }
 
-/// Each candidate names an added binding. Its addition supplies the published
-/// operation key, which need not be the key of the unmatched operation.
+/// An added binding supplies its published operation key. An omitted
+/// operation is identified by its item label in the same report.
 pub(super) fn rename_hints(
     doc: &Document,
     row: &Row,
@@ -517,10 +517,15 @@ pub(super) fn rename_hints(
     let reports = std::iter::once(first).chain(p.after.iter().map(|a| (&a.report, None)));
     for (report, selected) in reports {
         let omissions = std::cell::LazyCell::new(|| {
-            report.omitted().into_iter().flatten().filter_map(|loss| {
-                let item = word(loss.item()?);
-                Some((item, loss))
-            }).collect::<BTreeMap<_, _>>()
+            report
+                .omitted()
+                .into_iter()
+                .flatten()
+                .filter_map(|loss| {
+                    let item = word(loss.item()?);
+                    Some((item, loss))
+                })
+                .collect::<BTreeMap<_, _>>()
         });
         for e in report
             .existing()
@@ -550,18 +555,16 @@ pub(super) fn rename_hints(
                         .entry(word(key))
                         .or_default()
                         .insert((new.clone(), binding.to_owned()));
-                } else {
-                    let operation = label.strip_prefix("operations/").or_else(|| {
-                        label.strip_prefix("bindings/")?.strip_suffix(&format!(".{}", row.key))
-                    });
-                    if let Some(op) = operation
-                        && let Some(loss) = omissions.get(&format!("operations/{op}"))
-                    {
-                        let existing = loss.existing().map(|entry| format!(" at {}", word(entry))).unwrap_or_default();
-                        omitted.entry(word(key)).or_default().insert(format!(
-                            "{label} was omitted{existing}: {} ({})", word(loss.message()), word(loss.reason_code())
-                        ));
-                    }
+                } else if let Some(loss) = omissions.get(label) {
+                    let existing = loss
+                        .existing()
+                        .map(|entry| format!(" at {}", word(entry)))
+                        .unwrap_or_default();
+                    omitted.entry(word(key)).or_default().insert(format!(
+                        "{label} was omitted{existing}: {} ({})",
+                        word(loss.message()),
+                        word(loss.reason_code())
+                    ));
                 }
             }
         }
@@ -1098,7 +1101,9 @@ fn remaining_operations(p: &Pulled, mode: Mode, doc: &Document) -> String {
     }
     let mut conflicts = BTreeSet::new();
     for loss in report.omitted().into_iter().flatten() {
-        let op = loss.item().and_then(|item| item.as_str()?.strip_prefix("operations/"));
+        let op = loss
+            .item()
+            .and_then(|item| item.as_str()?.strip_prefix("operations/"));
         if let Some(op) = op.filter(|_| loss.status() == OmittedStatus::Conflict) {
             conflicts.insert(op.to_owned());
         } else {
@@ -1112,9 +1117,11 @@ fn remaining_operations(p: &Pulled, mode: Mode, doc: &Document) -> String {
             n => format!(" ({n} operations and the schemas they need)"),
         }
     } else {
-        format!(" (this report has {} and {})",
+        format!(
+            " (this report has {} and {})",
             crate::documents::count(offers, "remaining binding addition"),
-            crate::documents::count(conflicts.len(), "named operation conflict"))
+            crate::documents::count(conflicts.len(), "named operation conflict")
+        )
     }
 }
 
@@ -1911,7 +1918,12 @@ struct Contested {
     has_prefix: bool,
 }
 impl Contested {
-    fn find(rows: &[Row], contests: &BTreeMap<String, Contest>, doc: &Document, mode: Mode) -> Self {
+    fn find(
+        rows: &[Row],
+        contests: &BTreeMap<String, Contest>,
+        doc: &Document,
+        mode: Mode,
+    ) -> Self {
         let mut found = Self::default();
         let pulls = || {
             rows.iter()
@@ -1933,16 +1945,26 @@ impl Contested {
             for (row, pull) in pulls() {
                 for entry in pull.report.added().filter(|entry| entry.reused()) {
                     let binding = word(entry.binding());
-                    if mode == Mode::Dry && pull.additions.chosen.contains(&format!("bindings/{binding}")) {
+                    if mode == Mode::Dry
+                        && pull
+                            .additions
+                            .chosen
+                            .contains(&format!("bindings/{binding}"))
+                    {
                         planned.insert(binding.clone());
                     }
-                    offered.entry(word(entry.operation())).or_default().push((row.key.as_str(), binding));
+                    offered
+                        .entry(word(entry.operation()))
+                        .or_default()
+                        .push((row.key.as_str(), binding));
                 }
             }
         }
         let mut bound: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
         for (key, binding) in super::entries(doc.value().view(), "bindings") {
-            if planned.contains(key) { continue; }
+            if planned.contains(key) {
+                continue;
+            }
             let field = |name: &str| binding.get(name).and_then(JsonRef::as_str);
             if let (Some(operation), Some(source)) = (field("operation"), field("source")) {
                 bound
@@ -1969,7 +1991,9 @@ impl Contested {
             for operation in item.affected.iter().map(|a| &a.operation) {
                 for (source, binding) in offered.get(operation).into_iter().flatten() {
                     if sources.contains(*source) {
-                        found.offered.insert(format!("bindings/{binding} would reuse operations/{operation}"));
+                        found.offered.insert(format!(
+                            "bindings/{binding} would reuse operations/{operation}"
+                        ));
                     }
                 }
                 let through = bound.get(operation).into_iter().flatten();
@@ -2015,7 +2039,10 @@ impl Contested {
             split.push_str(". A prefixed schema split is offered only for operations whose keys carry the source's prefix and whose bindings all belong to that source");
         }
         if !self.offered.is_empty() {
-            split.push_str(&format!(". Offered additions: {}", few(&self.offered.iter().cloned().collect::<Vec<_>>())));
+            split.push_str(&format!(
+                ". Offered additions: {}",
+                few(&self.offered.iter().cloned().collect::<Vec<_>>())
+            ));
         }
         Some(format!(
             "to settle {}, give each source's schema a name of its own in your editor{split}",
