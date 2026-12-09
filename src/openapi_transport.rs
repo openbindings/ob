@@ -121,10 +121,6 @@ impl Native {
         Ok(client)
     }
 
-    #[expect(
-        clippy::await_holding_refcell_ref,
-        reason = "dispatch evidence is read only after the send completes or is dropped"
-    )]
     async fn execute_with(
         &self,
         request: PreparedRequest,
@@ -177,13 +173,14 @@ impl Native {
                     Some(crate::kinds::openapi_repeat_hint(&request)),
                     {
                         let progress = Rc::clone(&progress);
-                        move || progress.borrow_mut().may_have_been_sent()
+                        move || {
+                            progress
+                                .try_borrow_mut()
+                                .map_or(true, |mut progress| progress.may_have_been_sent())
+                        }
                     },
                 );
-                let outcome = {
-                    let mut progress = progress.borrow_mut();
-                    advanced::execute_tracked(&client, &request, cancellation, &mut progress).await
-                };
+                let outcome = execute_tracked(&client, &request, cancellation, &progress).await;
                 (outcome, Some((dispatched, progress)))
             }
             Err(failure) => (unsent(failure, &cancellation), None),
@@ -199,6 +196,20 @@ impl Native {
         record_request(&request, masked, hop, &outcome, prompt_hints);
         outcome
     }
+}
+
+#[expect(
+    clippy::await_holding_refcell_ref,
+    reason = "the handle tracks one send, and the interruption observer can tolerate a live borrow"
+)]
+async fn execute_tracked(
+    client: &Client,
+    request: &PreparedRequest,
+    cancellation: Cancellation,
+    progress: &RefCell<SendProgress>,
+) -> Outcome {
+    let mut progress = progress.borrow_mut();
+    advanced::execute_tracked(client, request, cancellation, &mut progress).await
 }
 
 impl Transport for Native {

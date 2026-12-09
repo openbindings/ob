@@ -221,14 +221,14 @@ pub(super) fn run(
                     deadline.dispatches.interrupted();
                     // The signal's own status (129, 130, 143), as shells expect, whether or not
                     // a request left; the message says which.
-                    let message = if deadline.dispatches.may_have_taken_effect() {
-                        "cancelled; the call may have taken effect"
+                    let effect = if deadline.dispatches.may_have_taken_effect() {
+                        TAKEN_EFFECT
                     } else if deadline.dispatches.any() {
-                        "cancelled; nothing took effect"
+                        "; nothing took effect"
                     } else {
-                        "cancelled; nothing was sent"
+                        deadline.nothing_sent()
                     };
-                    let mut error = Error::new(status, "ERR_CANCELLED", message);
+                    let mut error = Error::new(status, "ERR_CANCELLED", format!("cancelled{effect}"));
                     error.report.diagnostic = deadline.reprompt_diagnostic.take();
                     deadline.describe_in_flight(&mut error, None);
                     Err(error)
@@ -539,7 +539,7 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
     let (status, effect) = if opts.preflight {
         (4, "")
     } else if !deadline.dispatches.any() {
-        (2, "; nothing was sent")
+        (2, deadline.nothing_sent())
     } else if deadline.dispatches.may_have_taken_effect() {
         (1, TAKEN_EFFECT)
     } else {
@@ -631,6 +631,18 @@ struct Deadline {
     dispatches: kinds::Dispatches,
 }
 impl Deadline {
+    fn nothing_sent(&self) -> &'static str {
+        if self
+            .dispatches
+            .in_flight()
+            .is_some_and(|flight| flight.unsent)
+        {
+            ". The connection to the origin was still being set up, so nothing was sent"
+        } else {
+            "; nothing was sent"
+        }
+    }
+
     fn describe_in_flight(&self, error: &mut Error, timed_out: Option<&Options<'_>>) {
         let kind = self.kind.borrow();
         let (Some(kind), Some(flight)) = (kind.as_ref(), self.dispatches.in_flight()) else {
@@ -638,18 +650,22 @@ impl Deadline {
         };
         let origin = flight.origin;
         let request = flight.request;
+        let dispatch = if flight.unsent { " was not sent" } else { "" };
         error
             .details
-            .push(format!("{} to {origin}", request.line()));
+            .push(format!("{} to {origin}{dispatch}", request.line()));
         error.report.diagnostic = Some(serde_json::Map::from_iter([
             ("kind".into(), kind.clone().into()),
             ("origin".into(), origin.into()),
             ("request".into(), request.full.into()),
         ]));
         if let Some(opts) = timed_out {
-            error
-                .hints
-                .push("a longer --timeout gives the service more time".into());
+            let hint = if flight.unsent {
+                "a longer --timeout gives ob more time to set up the connection"
+            } else {
+                "a longer --timeout gives the service more time"
+            };
+            error.hints.push(hint.into());
             error.hints.extend(flight.repeat_hint.map(str::to_owned));
             if !self.emitted.get()
                 && !self.dispatches.may_have_taken_effect()

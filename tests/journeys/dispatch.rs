@@ -1,7 +1,7 @@
-use super::{openapi::*, runner::Journey};
+use super::{http::Request, openapi::*, runner::Journey};
 use serde_json::{Value, json};
 use std::{
-    io::{ErrorKind, Read},
+    io::{ErrorKind, Read, Write},
     net::{TcpListener, TcpStream},
     thread,
     time::{Duration, Instant},
@@ -10,14 +10,13 @@ use std::{
 #[test]
 #[ignore = "requires loopback sockets for stalled TLS and HTTP calls"]
 fn a_deadline_distinguishes_tls_setup_from_a_sent_post() {
-    for (index, (scheme, prefix, code, effect)) in [
-        ("https", &b"\x16\x03"[..], 2, "nothing was sent"),
+    for (index, (scheme, code, effect)) in [
         (
-            "http",
-            &b"POST /orders HTTP/1.1\r\n"[..],
-            1,
-            "may have taken effect",
+            "https",
+            2,
+            "the origin was still being set up, so nothing was sent",
         ),
+        ("http", 1, "may have taken effect"),
     ]
     .into_iter()
     .enumerate()
@@ -44,7 +43,15 @@ fn a_deadline_distinguishes_tls_setup_from_a_sent_post() {
             let mut args = vec!["--timeout", "1s"];
             args.extend(flags);
             let report = thread::scope(|scope| {
-                let peer = scope.spawn(move || withhold_reply(listener, prefix));
+                let peer = scope.spawn(move || {
+                    let mut stream = accept(listener);
+                    if scheme == "https" {
+                        read_client_hello(&mut stream);
+                    } else {
+                        assert_eq!(Request::read(&stream).line, "POST /orders HTTP/1.1");
+                    }
+                    stream
+                });
                 let report = call(&j, "submit", &args, code);
                 // Joining takes ownership of the socket, which stayed open with no reply.
                 drop(peer.join().unwrap());
@@ -58,10 +65,17 @@ fn a_deadline_distinguishes_tls_setup_from_a_sent_post() {
                 assert_eq!(error["mayHaveTakenEffect"], scheme == "http");
             }
             if flags.contains(&"--frames") {
-                let frame: Value = serde_json::from_str(&report.out).unwrap();
+                let frames: Vec<Value> = report
+                    .out
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
                 assert_eq!(
-                    frame,
-                    json!({"kind":"error","error":{"code":"ERR_CANCELLED"}})
+                    frames,
+                    [
+                        json!({"kind":"input_closed","binding":"submit.kiln"}),
+                        json!({"kind":"error","error":{"code":"ERR_CANCELLED"}}),
+                    ],
                 );
             } else {
                 assert!(report.out.is_empty());
@@ -71,10 +85,71 @@ fn a_deadline_distinguishes_tls_setup_from_a_sent_post() {
     }
 }
 
-fn withhold_reply(listener: TcpListener, prefix: &[u8]) -> TcpStream {
+#[test]
+#[ignore = "requires loopback sockets for a redirect to stalled TLS"]
+fn a_stalled_redirect_keeps_the_first_hops_evidence() {
+    for (index, (method, status, effect, hint)) in [
+        (
+            "GET",
+            303,
+            "nothing took effect",
+            "The request asked for no change and can be sent again.",
+        ),
+        (
+            "POST",
+            307,
+            "may have taken effect",
+            "Check the service's state before sending it again.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let j = Journey::new(format!("end a {method} after a redirect to stalled TLS"), 0);
+        let port = 19926 + 2 * index as u16;
+        let first = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let second = TcpListener::bind(("127.0.0.1", port + 1)).unwrap();
+        let target = format!("https://127.0.0.1:{}", port + 1);
+        add(
+            &j,
+            &api(
+                "3.1.2",
+                &format!("http://127.0.0.1:{port}"),
+                json!({"/orders":{(method.to_ascii_lowercase()):empty("submit")}}),
+            ),
+        );
+        let report = thread::scope(|scope| {
+            let redirect = scope.spawn(|| {
+                let mut stream = accept(first);
+                assert_eq!(Request::read(&stream).line, format!("{method} /orders HTTP/1.1"));
+                write!(stream, "HTTP/1.1 {status} Redirect\r\nLocation: {target}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                stream
+            });
+            let peer = scope.spawn(move || {
+                let mut stream = accept(second);
+                read_client_hello(&mut stream);
+                stream
+            });
+            let report = call(&j, "submit", &["--timeout", "1s", "-F", "json"], 1);
+            drop(redirect.join().unwrap());
+            drop(peer.join().unwrap());
+            report
+        });
+        report.says(&[effect, hint]);
+        let error: Value = serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+        assert_eq!(error["mayHaveTakenEffect"], method == "POST");
+        assert_eq!(
+            error["details"],
+            json!([format!("{method} /next to {target} was not sent")])
+        );
+        j.finish();
+    }
+}
+
+fn accept(listener: TcpListener) -> TcpStream {
     listener.set_nonblocking(true).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut stream = loop {
+    let stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
             Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
@@ -87,8 +162,15 @@ fn withhold_reply(listener: TcpListener, prefix: &[u8]) -> TcpStream {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let mut received = vec![0; prefix.len()];
-    stream.read_exact(&mut received).unwrap();
-    assert_eq!(received, prefix);
     stream
+}
+
+fn read_client_hello(stream: &mut TcpStream) {
+    let mut header = [0; 6];
+    stream.read_exact(&mut header).unwrap();
+    assert_eq!(&header[..2], b"\x16\x03");
+    assert_eq!(
+        header[5], 1,
+        "the first TLS handshake message is a ClientHello"
+    );
 }

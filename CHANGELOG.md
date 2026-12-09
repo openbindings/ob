@@ -522,8 +522,9 @@ and is not kept.
 ### Fixed
 
 - An invocation deadline or signal during OpenAPI connection setup reports
-  that nothing was sent when no request could have been written. Earlier
-  requests that could have taken effect still count.
+  that the connection was still being set up and nothing was sent when no
+  request could have been written. Earlier requests still count for the
+  effect report and the advice on whether to repeat the call.
 
 - A refused terminal answer reports that it was not stored. The repair for an unsendable stored credential names the members to carry forward.
 

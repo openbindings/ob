@@ -30,6 +30,7 @@ pub struct InFlight {
     pub origin: String,
     pub request: MaskedRequest,
     pub repeat_hint: Option<&'static str>,
+    pub unsent: bool,
 }
 
 #[derive(Default)]
@@ -42,6 +43,7 @@ struct DispatchState {
 
 struct PendingDispatch {
     report: InFlight,
+    safe: bool,
     may_have_sent: Option<Box<dyn FnOnce() -> bool>>,
 }
 
@@ -85,7 +87,8 @@ impl Dispatches {
             && !may_have_sent()
         {
             self.0.unsent();
-            if !self.may_have_taken_effect() {
+            flight.report.unsent = true;
+            if !self.any() || (!flight.safe && !self.may_have_taken_effect()) {
                 flight.report.repeat_hint = None;
             }
         }
@@ -115,7 +118,9 @@ pub fn dispatch_started<F: FnOnce() -> bool + 'static>(
                 origin: origin.to_owned(),
                 request: request.clone(),
                 repeat_hint,
+                unsent: false,
             },
+            safe,
             may_have_sent: Some(Box::new(may_have_sent)),
         }));
     }
@@ -990,6 +995,7 @@ mod tests {
                         origin: "service".into(),
                         request: request.clone(),
                         repeat_hint: None,
+                        unsent: false,
                     })
                 );
                 finish(false);
@@ -1033,6 +1039,7 @@ mod tests {
                 let flight = dispatches.in_flight().unwrap();
                 assert_eq!(flight.request, request);
                 assert_eq!(flight.repeat_hint, None);
+                assert!(flight.unsent);
 
                 // An earlier hop was sent before setup stalled on this hop.
                 start()(true);
