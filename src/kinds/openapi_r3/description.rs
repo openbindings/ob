@@ -671,15 +671,7 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
             _ => "it uses YAML that has no JSON value".into(),
         },
         (Code::InvalidUtf8, _) => "the text is not UTF-8".into(),
-        (Code::InvalidJson, _) => {
-            if serde_json::from_slice::<&serde_json::value::RawValue>(read)
-                .is_err_and(|e| e.is_eof())
-            {
-                "the JSON text ends before its value is complete".into()
-            } else {
-                "the text is not valid JSON".into()
-            }
-        }
+        (Code::InvalidJson, _) => invalid_json(diagnostic, read),
         (Code::InvalidYaml, Some(DiagnosticReason::Yaml(Y::TabIndentation))) => {
             "a line is indented with a tab, which YAML forbids".into()
         }
@@ -757,6 +749,33 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         }) => description_limit(error),
         _ => error,
     }
+}
+
+fn invalid_json(diagnostic: &Diagnostic, bytes: &[u8]) -> String {
+    let error = serde_json::from_slice::<&serde_json::value::RawValue>(bytes).err();
+    if let Some(error) = error {
+        if error.is_eof() {
+            return "the JSON text ends before its value is complete".into();
+        }
+        if error.to_string().starts_with("invalid escape at line ") {
+            if let Some(at) = diagnostic.location().map(|location| location.start) {
+                // The parser points at the escaped character, or at the
+                // fourth byte of a malformed four-digit Unicode escape.
+                if let Some(raw) = at.checked_sub(5).and_then(|i| bytes.get(i..=at))
+                    && raw.starts_with(b"\\u")
+                {
+                    return format!("invalid JSON escape {}", text::visible(&String::from_utf8_lossy(raw)));
+                }
+                if at > 0 && bytes.get(at - 1) == Some(&b'\\')
+                    && let Some(ch) = bytes.get(at..).and_then(|s| std::str::from_utf8(s).ok()?.chars().next())
+                {
+                    return format!("invalid JSON escape \\{}", text::visible(&ch.to_string()));
+                }
+            }
+            return "invalid JSON string escape".into();
+        }
+    }
+    "the text is not valid JSON".into()
 }
 
 /// Where the loader found what it reports, before what it found: `at line

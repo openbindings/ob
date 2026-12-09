@@ -596,6 +596,8 @@ fn truncated_json_keeps_its_position_and_file_repair_hint() {
             "the JSON text ends before its value is complete",
         ),
         (r#"{"paths":]}"#, "the text is not valid JSON"),
+        (r#"{"é":"\q"}"#, r"column 8, invalid JSON escape \q"),
+        (r#"{"paths":"\u12x4"}"#, r"invalid JSON escape \u12x4"),
     ] {
         j.file("service.json", input);
         j.run(&["source", "add", DOC, "kiln", "--from", "service.json"], 2)
