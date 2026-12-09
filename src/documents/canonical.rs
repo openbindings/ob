@@ -7,14 +7,9 @@ use openbindings::{JsonKind, JsonRef, JsonValue};
 /// Why one value cannot be carried exactly.
 type Reason = &'static str;
 
-fn refused(reason: Reason) -> Error {
-    Error::refused(format!(
-        "RFC 8785 cannot carry this document exactly: {reason}"
-    ))
-}
 /// The refusal for one value names where it is, so a large document can be
 /// fixed; a number that must keep its digits can be written as a string.
-fn refused_at(reason: Reason, value: JsonRef<'_>, source: &Loaded) -> Error {
+fn refused_at(reason: &str, value: JsonRef<'_>, source: &Loaded) -> Error {
     let at = value.location();
     let pointer = at.pointer.as_ref().map_or_else(|| "/".to_owned(), text::at);
     let mut message = format!(
@@ -25,6 +20,8 @@ fn refused_at(reason: Reason, value: JsonRef<'_>, source: &Loaded) -> Error {
     );
     if value.kind() == JsonKind::Number {
         message.push_str("\nhint: write a number that must keep every digit as a string");
+    } else if value.kind() == JsonKind::String {
+        message.push_str("\nhint: replace the invalid character or escape with a Unicode character allowed by RFC 8785");
     }
     Error::refused(message)
 }
@@ -98,9 +95,6 @@ enum Token<'a> {
     Punct(char),
 }
 pub(super) fn render(root: &JsonValue, source: &Loaded) -> Result<String> {
-    if root.has_duplicate_names() {
-        return Err(refused("an object repeats a member name"));
-    }
     let mut stack = vec![Token::Value(root.view())];
     let mut out = String::new();
     while let Some(token) = stack.pop() {
@@ -137,6 +131,22 @@ pub(super) fn render(root: &JsonValue, source: &Loaded) -> Result<String> {
                         .utf16_units()
                         .cmp(b.name.as_string().expect("member name").utf16_units())
                 });
+                if let Some(pair) = members.windows(2).find(|p| {
+                    p[0].name.as_string().unwrap().utf16_units().eq(p[1]
+                        .name
+                        .as_string()
+                        .unwrap()
+                        .utf16_units())
+                }) {
+                    return Err(refused_at(
+                        &format!(
+                            "an object repeats a member name {}. Keep one member with that name",
+                            pair[1].name.text()
+                        ),
+                        v,
+                        source,
+                    ));
+                }
                 for (i, m) in members.into_iter().enumerate().rev() {
                     stack.push(Token::Value(m.value));
                     stack.push(Token::Punct(':'));

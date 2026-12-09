@@ -31,7 +31,7 @@ use std::io::{self, Write};
 pub(crate) fn beyond_limit(code: &str) -> Option<String> {
     let passed = findings::admission_limit(code)?;
     Some(format!(
-        "the result {} {}; nothing was written",
+        "the result {} {}. Reduce the size of the document before applying the edit. Nothing was written",
         passed.would, passed.limit
     ))
 }

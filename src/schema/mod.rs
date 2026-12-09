@@ -150,15 +150,17 @@ pub(crate) fn reference_limit(
     ))
 }
 
+fn incomplete_reference(code: &str, message: &str) -> String {
+    format!(
+        "cannot inspect every schema reference: {message} ({code}). Correct the reference or provide the missing resource"
+    )
+}
+
 /// What an incomplete reference report stops, for a command that reads
 /// every reference of the document.
 fn references_unread(limitation: &openbindings::ReferenceRefusal) -> String {
-    reference_limit(limitation, "ob cannot inspect every schema reference").unwrap_or_else(|| {
-        format!(
-            "cannot inspect every schema reference: {} ({})",
-            limitation.message, limitation.code
-        )
-    })
+    reference_limit(limitation, "ob cannot inspect every schema reference")
+        .unwrap_or_else(|| incomplete_reference(&limitation.code, &limitation.message))
 }
 
 /// The references of the document that are known, for a view that shows
@@ -283,7 +285,7 @@ fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<Js
     {
         let at = map.location();
         return Err(Error::trouble(format!(
-            "cannot look up schema {}: unreadable schemas at {}:{}:{} (at /schemas)",
+            "cannot look up schema {}: unreadable schemas at {}:{}:{} (at /schemas). Make /schemas an object keyed by schema name",
             quoted(key),
             text::visible(&loaded.name),
             at.line,
@@ -336,4 +338,12 @@ fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<Js
 
 fn schema_path(key: &str) -> String {
     format!("/schemas/{}", key.replace('~', "~0").replace('/', "~1"))
+}
+
+#[cfg(test)]
+#[test]
+fn incomplete_reference_inventory_names_the_unavailable_resource() {
+    let message = incomplete_reference("missing-resource", "urn:inventory:item is unavailable");
+    assert!(message.contains("urn:inventory:item is unavailable (missing-resource)"));
+    assert!(message.contains("provide the missing resource"));
 }

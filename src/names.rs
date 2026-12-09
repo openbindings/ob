@@ -197,7 +197,7 @@ pub(crate) fn ambiguous(name: &str, keys: &[&str]) -> String {
         n => n.to_string(),
     };
     format!(
-        "{} identifies {many} operations (OBI-05): {}",
+        "{} identifies {many} operations (OBI-05): {}. Select an operation by its key or remove the shared alias",
         crate::json::quoted(name),
         text::visible(&keys.join(", "))
     )
@@ -229,9 +229,16 @@ pub(crate) struct Fallback {
     pub(crate) hint: Option<String>,
 }
 
+pub(crate) const CHOOSE_OPERATION: &str =
+    "choose a listed operation or give the document that declares the intended operation";
+
 impl There<'_> {
     pub(crate) fn fallback(&self) -> Fallback {
-        self.fallback_marked(|_| None)
+        let mut fallback = self.fallback_marked(|_| None);
+        if self.noun.0 == "operation" && fallback.hint.is_none() && !fallback.details.is_empty() {
+            fallback.hint = Some(CHOOSE_OPERATION.into());
+        }
+        fallback
     }
     /// [There::fallback], each listed name followed by the fact `mark` gives
     /// for it, if any, in parentheses: `acme.tasks.deleteTask (no binding)`.
@@ -263,7 +270,12 @@ impl There<'_> {
         Fallback {
             clause,
             details,
-            hint,
+            hint: hint.or_else(|| match (n, one, &self.list) {
+                (0, "source", _) => Some("add a source with ob source add, or choose a document that contains the source".into()),
+                (0, "added binding" | "proposal", Some(list)) => Some(format!("run {list} to inspect the pull before selecting an entry")),
+                (0, "operation" | "binding" | "schema" | "dependency", _) => Some(format!("add the {one} to the document or choose a document that contains it")),
+                _ => None,
+            }),
         }
     }
 }
@@ -613,7 +625,7 @@ mod tests {
                 names,
                 &there
             ),
-            "no operation named \"zz\" in tasks.obi.json; it has 2 operations\n  createTask\n  listTasks"
+            "no operation named \"zz\" in tasks.obi.json; it has 2 operations\n  createTask\n  listTasks\nhint: choose a listed operation or give the document that declares the intended operation"
         );
         let many: Vec<String> = (0..21).map(|i| format!("op{i:02}x")).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();

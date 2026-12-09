@@ -35,7 +35,7 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
                 }
                 if let Some(report) = &mut report {
                     let changed = done.changes.any();
-                    let entry = Json::Object(vec![
+                    let fields = vec![
                         ("document", Json::string(path.as_str())),
                         (
                             "change",
@@ -46,8 +46,8 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
                             Json::Array(done.changes.tokens().map(Json::string).collect()),
                         ),
                         ("applied", Json::Bool(done.applied)),
-                    ]);
-                    let entered = report.entry(entry, warnings);
+                    ];
+                    let entered = report.entry(Json::Object(fields), warnings);
                     entered.map_err(|e| output::after(e, output::written(&written)))?;
                 }
                 done.status
@@ -72,7 +72,11 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     }
     if listed {
         // --check lists names; the change itself is one option away.
-        crate::output::diagnostic(&mut output::stderr(), "hint", "--dry-run shows each change")?;
+        crate::output::diagnostic(
+            &mut output::stderr(),
+            "hint",
+            "formatting would change the listed documents. --dry-run shows each change",
+        )?;
     }
     Ok(result)
 }

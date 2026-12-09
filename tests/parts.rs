@@ -201,7 +201,7 @@ fn refuse_unreadable_documents_and_future_versions() {
         status(&out, 2);
         assert!(stdout(&out).is_empty());
         // A document read from standard input is <obi> in a copyable command.
-        assert!(stderr(&out).contains("hint: ob validate '<obi>' lists the findings"));
+        assert!(stderr(&out).contains("ob validate '<obi>' lists the findings"));
     }
     // A text of another line is printed as stored only whole (R2, R6).
     let future = r#"{"openbindings":"0.3.0","operations":{"a":{}},"bad":1,"bad":2}"#;
@@ -228,7 +228,7 @@ fn ambiguous_names_missing_parts_and_suggestions_in_the_form_typed() {
         status(&out, 3);
         // One sentence in every command, the rule before the keys (STYLE S4).
         assert!(
-            stderr(&out).ends_with("\nerror: \"x\" identifies two operations (OBI-05): a, x\n"),
+            stderr(&out).ends_with("\nerror: \"x\" identifies two operations (OBI-05): a, x. Select an operation by its key or remove the shared alias\n"),
             "{}",
             stderr(&out)
         );
@@ -237,7 +237,7 @@ fn ambiguous_names_missing_parts_and_suggestions_in_the_form_typed() {
     let d = r#"{"openbindings":"0.2.0","operations":{"c":{"aliases":["x"]},"a":{"aliases":["x"]},"x":{}}}"#;
     let out = w.input(&["show", "-", "x"], d);
     status(&out, 3);
-    assert!(stderr(&out).ends_with(" identifies 3 operations (OBI-05): c, a, x\n"));
+    assert!(stderr(&out).ends_with(" identifies 3 operations (OBI-05): c, a, x. Select an operation by its key or remove the shared alias\n"));
     for (part, hint) in [
         ("bindings/createTask.htp", "bindings/createTask.http"),
         (
@@ -297,7 +297,7 @@ fn a_name_for_another_part_is_suggested_and_never_taken() {
         ),
         (
             "/schemas/Task",
-            "no part named \"/schemas/Task\"",
+            "\"/schemas/Task\" is a JSON Pointer",
             "schemas/Task",
         ),
         (
@@ -576,7 +576,7 @@ fn a_missing_document_does_not_exist_in_every_reader() {
         status(&out, 2);
         assert_eq!(
             stderr(&out),
-            "error: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+            "error: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: check the path, or run ob init nope.json to start a new document\n",
             "{args:?}"
         );
     }
@@ -641,7 +641,7 @@ fn a_one_letter_name_suggests_no_other_letter() {
     status(&out, 2);
     assert_eq!(
         stderr(&out),
-        "error: no operation named \"b\" in ab.obi.json; it has 1 operation (ERR_OPERATION_NOT_FOUND)\n  a\n"
+        "error: no operation named \"b\" in ab.obi.json; it has 1 operation (ERR_OPERATION_NOT_FOUND)\n  a\nhint: choose a listed operation or give the document that declares the intended operation\n"
     );
 }
 
@@ -667,7 +667,7 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
         ),
         (
             vec!["show", "tasks.obi.json", "zzzz"],
-            "error: no operation named \"zzzz\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
+            "error: no operation named \"zzzz\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send\nhint: choose a listed operation or give the document that declares the intended operation\n",
         ),
         // Round five (e2e4-dogfood F8, e2e4-newcomer C-c): a qualified key
         // typed by its last dotted segment, where one key alone ends so;

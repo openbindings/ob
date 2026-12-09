@@ -91,7 +91,7 @@ fn metadata(input: &Loaded, value: JsonRef<'_>, field: &str) -> Option<String> {
     value.get(field).map(|v| {
         v.as_str()
             .map(label)
-            .unwrap_or_else(|| unreadable(input, v))
+            .unwrap_or_else(|| format!("{}. Give {field} a string value", unreadable(input, v)))
     })
 }
 fn members<'a>(v: JsonRef<'a>, map: &str) -> impl Iterator<Item = (&'a str, JsonRef<'a>)> {
@@ -199,7 +199,11 @@ fn overview(input: &Loaded, doc: &Document, links: &Links<'_>, out: &mut impl Wr
                     writeln!(out, "{line}")?;
                 }
             }
-            None => writeln!(out, "  {}", unreadable(input, v))?,
+            None => writeln!(
+                out,
+                "  {}. Give description a string value",
+                unreadable(input, v)
+            )?,
         }
     }
     let malformed = malformed_entries(input, doc);
@@ -215,7 +219,11 @@ fn overview(input: &Loaded, doc: &Document, links: &Links<'_>, out: &mut impl Wr
         };
         writeln!(out, "\n{heading}")?;
         let Some(items) = collection.members() else {
-            writeln!(out, "  {}", unreadable(input, collection))?;
+            writeln!(
+                out,
+                "  {}. Make {map} an object keyed by entry name",
+                unreadable(input, collection)
+            )?;
             continue;
         };
         let rows = items

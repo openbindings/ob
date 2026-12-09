@@ -121,7 +121,7 @@ impl<'a> Guard<'a> {
         }
         if new.findings_truncated {
             warnings.push(Warning::new(
-                "the SDK reached its diagnostic limit; additional findings may be omitted",
+                "the SDK retained at most 4,096 findings. Correct the reported findings and validate again to see any remaining ones",
             ));
         }
         if let (Some(old), Some(new)) = (
@@ -175,6 +175,10 @@ impl<'a> Guard<'a> {
             for hint in hints {
                 message.push_str(&format!("\nhint: {hint}"));
             }
+        }
+        if self.noun == "bundle" && !message.contains("\nhint:") {
+            message
+                .push_str("\nhint: correct the schema at the reported location and bundle again");
         }
         Error::refused(message)
     }

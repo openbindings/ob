@@ -525,6 +525,7 @@ and is not kept.
   that the connection was still being set up and nothing was sent when no
   request could have been written. Earlier requests still count for the
   effect report and the advice on whether to repeat the call.
+- Refusals and partial results identify the affected document, source, binding, credential or value and give a recovery step. Size and work limits identify the work they stop. A pull that omits an operation because its declaration is in another file names that file.
 
 - A refused terminal answer reports that it was not stored. The repair for an unsendable stored credential names the members to carry forward.
 

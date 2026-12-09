@@ -176,7 +176,7 @@ fn stage<'a>(path: &'a str, bytes: &'a [u8], over: Over) -> Result<Staged<'a>> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => {
                 return Err(Error::usage(format!(
-                    "cannot resolve {}: {}",
+                    "cannot resolve {}: {}. Repair the link or give a writable file path",
                     text::name(path),
                     obi::reason(&e)
                 )));
@@ -204,7 +204,7 @@ fn stage<'a>(path: &'a str, bytes: &'a [u8], over: Over) -> Result<Staged<'a>> {
                 let readonly = fs::metadata(&dest).is_ok_and(|m| m.permissions().readonly());
                 return Err(if readonly {
                     Error::usage(format!(
-                        "cannot write {}: it is read-only",
+                        "cannot write {}: it is read-only. Make it writable or edit a writable copy",
                         text::name(path)
                     ))
                 } else {
@@ -413,8 +413,18 @@ pub(crate) fn scratch() -> io::Result<fs::File> {
 
 /// A name in a message as [text::name] shows it (STYLE S3).
 fn unwritable(path: &str, e: &io::Error) -> Error {
+    let step = match e.kind() {
+        io::ErrorKind::IsADirectory => "Give a file path inside the directory",
+        io::ErrorKind::FileTooLarge => {
+            "Reduce the document size or choose a destination that accepts larger files"
+        }
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+            "Free space or choose a destination with space for the document"
+        }
+        _ => "Choose a regular file in a directory you can write",
+    };
     Error::usage(format!(
-        "cannot write {}: {}",
+        "cannot write {}: {}. {step}",
         text::name(path),
         obi::reason(e)
     ))
@@ -433,18 +443,18 @@ fn no_sibling(path: &str, e: &io::Error, replace: bool) -> Error {
     let name = text::name(path);
     match e.kind() {
         io::ErrorKind::NotFound if !file() => Error::usage(format!(
-            "cannot write {name}: the directory {shown} does not exist"
+            "cannot write {name}: the directory {shown} does not exist. Create it first"
         )),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
-            Error::usage(format!("cannot write {name}: {shown} is not a directory"))
-        }
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => Error::usage(format!(
+            "cannot write {name}: {shown} is not a directory. Choose a path inside an existing directory"
+        )),
         // The file may be writable, but every write publishes a new file
         // beside it, which its directory must allow (e2e2-ci).
         io::ErrorKind::PermissionDenied if replace => Error::usage(format!(
-            "cannot write {name}: the directory {shown} is not writable, and ob replaces the file through a new one there"
+            "cannot write {name}: the directory {shown} is not writable, and ob replaces the file through a new one there. Give ob write access to the directory or edit a writable copy"
         )),
         io::ErrorKind::PermissionDenied => Error::usage(format!(
-            "cannot write {name}: the directory {shown} is not writable"
+            "cannot write {name}: the directory {shown} is not writable. Choose a directory you can write"
         )),
         _ => unwritable(path, e),
     }
@@ -516,7 +526,7 @@ impl Staged<'_> {
         };
         let kept = failed.file.leave();
         Error::usage(format!(
-            "cannot restore {}, which changed after ob read it: {}; {} may hold what was saved",
+            "cannot restore {}, which changed after ob read it: {}. {} may hold what was saved. Back up both files and compare them before restoring either one",
             text::name(self.path),
             obi::reason(e),
             text::name(&kept.to_string_lossy())
@@ -998,7 +1008,10 @@ mod tests {
         };
         assert_eq!(
             message,
-            format!("cannot write {}: permission denied", file.display())
+            format!(
+                "cannot write {}: permission denied. Choose a regular file in a directory you can write",
+                file.display()
+            )
         );
         alone(&file, "as read");
         tool("/bin/chmod", &["-N"], &file);
@@ -1223,8 +1236,7 @@ mod tests {
             assert_eq!(
                 message,
                 format!(
-                    "cannot restore {}, which changed after ob read it: permission denied; {} may \
-                     hold what was saved",
+                    "cannot restore {}, which changed after ob read it: permission denied. {} may hold what was saved. Back up both files and compare them before restoring either one",
                     file.display(),
                     kept.display()
                 )
@@ -1234,7 +1246,10 @@ mod tests {
             seam::fail(io::ErrorKind::PermissionDenied);
             assert_eq!(
                 failed(edit(&file)),
-                format!("cannot write {}: permission denied", file.display())
+                format!(
+                    "cannot write {}: permission denied. Choose a regular file in a directory you can write",
+                    file.display()
+                )
             );
             alone(&file, "as read");
         }
@@ -1368,4 +1383,33 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn destination_write_failure_names_the_file_and_a_writable_alternative() {
+    let Error::Command(_, message) = unwritable(
+        "inventory.obi",
+        &io::Error::from(io::ErrorKind::PermissionDenied),
+    ) else {
+        panic!("expected a destination error")
+    };
+    assert!(message.contains("inventory.obi: permission denied"));
+    assert!(message.contains("regular file in a directory you can write"));
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn an_unresolvable_link_names_the_path_and_its_repair() {
+    let tmp = tempfile::tempdir().unwrap();
+    let link = tmp.path().join("cycle");
+    std::os::unix::fs::symlink("cycle", &link).unwrap();
+    let error = stage(link.to_str().unwrap(), b"{}", Over::Any)
+        .err()
+        .unwrap();
+    let Error::Command(_, message) = error else {
+        panic!("expected a write error")
+    };
+    assert!(message.contains("cannot resolve") && message.contains("cycle"));
+    assert!(message.contains("Repair the link or give a writable file path"));
 }

@@ -72,7 +72,7 @@ fn an_omitted_operation_ref_gives_the_publishers_bundle_hint_once() {
 }
 
 #[test]
-fn a_missing_document_names_init_only_for_source_add() {
+fn a_missing_document_names_init_and_source_add_checks_the_parent() {
     let j = Journey::new("start a document before adding a source", 0);
     let missing = "new doc.obi";
     let add = j.run(
@@ -99,7 +99,7 @@ fn a_missing_document_names_init_only_for_source_add() {
     )]);
     j.run(&["init", nested], 0);
     assert!(
-        !j.run(&["invoke", missing, "read"], 2)
+        j.run(&["invoke", missing, "read"], 2)
             .err
             .contains("ob init")
     );
