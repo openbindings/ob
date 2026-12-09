@@ -13,6 +13,89 @@ const BASIC: &str = "journey-pass";
 const ENCODED: &str = "dXNlcjpqb3VybmV5LXBhc3M=";
 
 #[test]
+#[ignore = "requires loopback for a redirect that drops the query credential"]
+fn a_same_origin_redirect_explains_a_dropped_query_credential() {
+    let mut j = Journey::new("explain the query credential omitted on a redirect", 1);
+    j.protect(&[QUERY, TOKEN]);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.0", &host.url, json!({"/read":{"get":empty("read")}}));
+    spec["components"] = json!({"securitySchemes":{
+        "key":{"type":"apiKey","in":"query","name":"key"},
+        "bear":{"type":"http","scheme":"bearer"}
+    }});
+    for send_bearer in [false, true] {
+        spec["security"] = if send_bearer {
+            json!([{"key":[],"bear":[]}])
+        } else {
+            json!([{"key":[]}])
+        };
+        let doc = if send_bearer { "both.obi.json" } else { DOC };
+        if send_bearer {
+            j.run(&["init", doc], 0);
+        }
+        j.file("service.json", spec.to_string());
+        j.run(
+            &[
+                "source",
+                "add",
+                doc,
+                "kiln",
+                "--from",
+                "service.json",
+                "--pull",
+            ],
+            0,
+        );
+        j.input(
+            &["context", "set", doc, "kiln", "-"],
+            Some(&json!({"credentials":{(&host.url):{"key":QUERY,"bear":TOKEN}}}).to_string()),
+            0,
+        );
+        let add_bearer = |wire: Wire| {
+            if send_bearer {
+                wire.field("authorization", format!("Bearer {TOKEN}"))
+            } else {
+                wire
+            }
+        };
+        for flags in [&[][..], &["-Fjson"][..]] {
+            host.expect(
+                add_bearer(Wire::new("GET", format!("/read?key={QUERY}"), "*/*")),
+                Reply::new(302, "").field("Location", "/next"),
+            );
+            host.expect(
+                add_bearer(Wire::new("GET", "/next", "*/*")),
+                Reply::new(401, ""),
+            );
+            let result = j.run(&[&["invoke", doc, "read", "--no-input"], flags].concat(), 1);
+            let what = if send_bearer {
+                "no query credential"
+            } else {
+                "no credential"
+            };
+            let detail = format!(
+                "{what} was sent to {}: query credentials are not sent again after a redirect (OA31-115)",
+                host.url
+            );
+            if flags.is_empty() {
+                result.says(&[&detail]);
+            } else {
+                let report: serde_json::Value =
+                    serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+                assert!(
+                    report["details"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(detail))
+                );
+                assert_eq!(report["diagnostic"]["credentialSent"], send_bearer);
+            }
+        }
+    }
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires loopback for two credentialed attempts"]
 fn a_second_rejection_masks_the_first_attempts_credential() {
     let mut j = Journey::new("mask both credentials across a retry", 1);
@@ -447,7 +530,10 @@ fn redirected_operations() {
                     error["diagnostic"]["credentialSent"].as_bool(),
                     (status == 401).then_some(false)
                 );
-                assert!(!error["details"].to_string().contains("no credential"));
+                let present = error["details"]
+                    .as_array()
+                    .is_some_and(|lines| lines.contains(&json!(line)));
+                assert_eq!(present, status == 401);
             }
         }
         for status in [301, 302, 303, 307, 308] {
@@ -530,6 +616,12 @@ fn redirected_operations() {
                     error["diagnostic"]["clientCause"]["reason"],
                     "body-resend-needs-confirmation"
                 );
+                assert_eq!(
+                    error["diagnostic"]["clientCause"]["code"],
+                    "RedirectResendNotConfirmed"
+                );
+                assert_eq!(error["diagnostic"]["origin"], origin);
+                assert_eq!(error["diagnostic"]["redirectOrigin"], other.url);
             } else {
                 other.expect(Wire::new("GET", "/new", "*/*"), Reply::new(204, ""));
                 let report = call(&j, "write", &["--input", r#"{"payload":8}"#], 0);

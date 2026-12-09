@@ -633,7 +633,7 @@ fn explain_negotiation(
             explanation.notes.push(line);
             &mut explanation.success_note
         } else {
-            explanation.text_details.push(line);
+            explanation.details.push(line);
             &mut explanation.diagnostic
         }
         .get_or_insert_with(|| exchange_fields(exchange));
@@ -652,18 +652,16 @@ fn explain_negotiation(
             ));
             let cause = "invalid gzip response body";
             let coding = format!("response Content-Encoding: {}", encoding.field);
-            let detail = format!("{cause}. {coding}");
             if let Some(message) = explanation.outcome.as_mut().or(explanation.words.as_mut()) {
                 message.push_str(": ");
                 message.push_str(cause);
-                explanation.text_details.push(coding);
-                explanation.json_details.push(detail);
+                explanation.details.push(coding);
             } else {
-                explanation.details.push(detail);
+                explanation.details.push(format!("{cause}. {coding}"));
             }
         } else {
             explanation
-                .text_details
+                .details
                 .push(super::negotiation::unremoved(&encoding.field));
         }
         fields.insert("contentEncoding".into(), encoding.field.into());
@@ -671,22 +669,71 @@ fn explain_negotiation(
 }
 
 fn explain_redirected_401(explanation: &mut Explanation, exchange: &Exchange) {
-    let Some((last, earlier)) = exchange.hops.split_last() else {
+    let [first, .., last] = exchange.hops.as_slice() else {
         return;
     };
-    if last.status == Some(401)
-        && last.credentials.is_empty()
-        && earlier
-            .iter()
-            .any(|hop| hop.dispatched && !hop.credentials.is_empty() && hop.origin != last.origin)
-    {
-        let origin = exchange.shown_origin(&last.origin, &MessageMask::for_call(None));
-        explanation.text_details.push(format!("no credential was sent to {origin}: none is sent after a redirect to another origin (OA31-115)"));
-        explanation
-            .diagnostic
-            .get_or_insert_with(|| exchange_fields(exchange))
-            .insert("credentialSent".into(), false.into());
+    if last.status != Some(401) || first.credentials.is_empty() {
+        return;
     }
+    let origin = exchange.shown_origin(&last.origin, &MessageMask::for_call(None));
+    let crossed_origins = exchange.hops.iter().any(|hop| hop.origin != last.origin);
+    let sent = !last.credentials.is_empty();
+    let line = if crossed_origins && !sent {
+        format!(
+            "no credential was sent to {origin}: none is sent after a redirect to another origin (OA31-115)"
+        )
+    } else if !crossed_origins
+        && first
+            .credentials
+            .iter()
+            .any(|c| !last.credentials.contains(c))
+    {
+        explanation.hints.push("use a binding for the redirect destination directly, or ask the service to avoid the redirect when it requires a query credential".into());
+        let what = if sent {
+            "no query credential"
+        } else {
+            "no credential"
+        };
+        format!(
+            "{what} was sent to {origin}: query credentials are not sent again after a redirect (OA31-115)"
+        )
+    } else {
+        return;
+    };
+    explanation.details.push(line);
+    explanation
+        .diagnostic
+        .get_or_insert_with(|| exchange_fields(exchange))
+        .insert("credentialSent".into(), sent.into());
+}
+
+fn describe_resend_stop(
+    exchange: &Exchange,
+    mask: &MessageMask,
+    fields: &mut Map<String, serde_json::Value>,
+    reason: &str,
+) {
+    if let Some((stopped, earlier)) = exchange.hops.split_last() {
+        let origin = |hop: &Hop| exchange.shown_origin(&hop.origin, mask);
+        fields.insert("redirectOrigin".into(), origin(stopped).into());
+        if let Some(sent) = earlier
+            .iter()
+            .rfind(|hop| hop.dispatched || hop.status.is_some())
+        {
+            fields.insert("origin".into(), origin(sent).into());
+            if earlier
+                .first()
+                .is_some_and(|first| first.origin == sent.origin)
+            {
+                fields.remove("redirectedFrom");
+            }
+        }
+    }
+    fields.insert("clientCause".into(), json!({
+        "code": "RedirectResendNotConfirmed",
+        "reason": reason,
+        "message": "the redirect would resend the request body to another origin without confirmation"
+    }));
 }
 
 fn explain_authentication(explanation: &mut Explanation, exchange: &Exchange) {
@@ -848,7 +895,9 @@ fn describe(
     let client_cause = diagnostic
         .source()
         .and_then(|e| e.downcast_ref::<Diagnostic>());
-    if let Some(cause) = client_cause {
+    if let Some(reason) = exchange.stop_reason {
+        describe_resend_stop(exchange, mask, &mut fields, reason);
+    } else if let Some(cause) = client_cause {
         let code = format!("{:?}", cause.code());
         // The adapter words the client's code and structured reason for a
         // person, without raw host data.
@@ -866,11 +915,7 @@ fn describe(
         let mut client = json!({"code": code, "message": cause});
         // The native client supplies these fixed categories beside its error.
         // Other host detail can contain arbitrary text.
-        let reason = exchange
-            .hops
-            .last()
-            .and_then(Hop::failure_reason)
-            .or(exchange.stop_reason);
+        let reason = exchange.hops.last().and_then(Hop::failure_reason);
         if let Some(reason) = reason {
             client["reason"] = reason.into();
         }

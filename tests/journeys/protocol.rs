@@ -1684,18 +1684,26 @@ fn exchange_failures() {
             .unwrap()
             .contains("more than 20 redirects")
     );
-    host.expect(
-        Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
-        Reply::new(200, "example")
-            .field("Content-Type", JSON)
-            .field("Content-Encoding", "\u{009b}31mbr"),
-    );
-    call(&j, "read", &[], 1).says(&[
-        "status 200",
-        "openbindings.openapi.response",
-        "\n  response Content-Encoding: \\u009b31mbr. ob removes gzip and x-gzip\n",
-    ]);
     for args in [&[][..], &["-Fjson"][..]] {
+        host.expect(
+            Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
+            Reply::new(200, "example")
+                .field("Content-Type", JSON)
+                .field("Content-Encoding", "\u{009b}31mbr"),
+        );
+        let coding = call(&j, "read", args, 1);
+        let line = r"response Content-Encoding: \u009b31mbr. ob removes gzip and x-gzip";
+        if args.is_empty() {
+            coding.says(&[
+                "status 200",
+                "openbindings.openapi.response",
+                &format!("\n  {line}\n"),
+            ]);
+        } else {
+            let report: serde_json::Value =
+                serde_json::from_str(coding.err.lines().last().unwrap()).unwrap();
+            assert!(report["details"].as_array().unwrap().contains(&json!(line)));
+        }
         host.expect(
             Wire::new("GET", "/read", JSON).field("accept-encoding", "gzip, identity"),
             Reply::new(406, ""),
@@ -1710,7 +1718,9 @@ fn exchange_failures() {
                 serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
             assert_eq!(report["diagnostic"]["sentAccept"], JSON);
             assert_eq!(report["diagnostic"]["sentAcceptEncoding"], "gzip, identity");
-            assert!(!report["details"].to_string().contains("Accept-Encoding"));
+            assert!(report["details"].as_array().unwrap().contains(&json!(
+                "request sent Accept: application/json, Accept-Encoding: gzip, identity"
+            )));
         }
     }
     host.expect(
@@ -2495,9 +2505,7 @@ fn gzip_descriptions_are_bounded() {
                     error["details"]
                         .as_array()
                         .unwrap()
-                        .contains(&json!(format!(
-                            "invalid gzip response body. response Content-Encoding: {coding}"
-                        )))
+                        .contains(&json!(format!("response Content-Encoding: {coding}")))
                 );
             }
         }
