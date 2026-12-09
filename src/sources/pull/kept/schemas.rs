@@ -5,7 +5,7 @@ use openbindings_source_pull::BindingProposal;
 use std::collections::btree_map::Entry;
 
 type Values = BTreeMap<String, JsonValue>;
-type Evidence<T> = std::result::Result<T, String>;
+type Evidence<T> = std::result::Result<T, Error>;
 
 /// Each reference site and destination is grouped by the schema it belongs
 /// to. An operation's input and output are separate schemas.
@@ -25,17 +25,19 @@ fn schema_at(pointer: &str) -> Option<String> {
 
 fn schema_target(from: &str, pointer: Option<&str>) -> Evidence<String> {
     pointer.and_then(schema_at).ok_or_else(|| {
-                    format!(
-                        "a reference in {from} has no identifiable schema entry or operation slot. Correct its target before retrying --keep"
-                    )
-                })
+        Error::refuse(format!(
+            "a reference in {from} has no identifiable schema entry or operation slot"
+        ))
+        .hint("correct its target before retrying --keep")
+    })
 }
 
-fn proposed_edit_error(e: &openbindings::EditError) -> String {
-    format!(
-        "cannot read the proposed schemas: {e} ({}). Review the proposal with --check -F json",
+fn proposed_edit_error(e: &openbindings::EditError) -> Error {
+    Error::refuse(format!(
+        "cannot read the proposed schemas: {e} ({})",
         e.code()
-    )
+    ))
+    .hint("review the proposal with --check -F json")
 }
 type Edges = BTreeMap<String, Vec<Evidence<String>>>;
 
@@ -48,7 +50,7 @@ fn references(doc: &Document) -> Evidence<Edges> {
                 "ob cannot trace the proposal's schema references",
             )
             .unwrap_or(limitation.message);
-            return Err(cause);
+            return Err(Error::refuse(cause));
         }
     };
     let mut edges = Edges::new();
@@ -60,11 +62,11 @@ fn references(doc: &Document) -> Evidence<Edges> {
             ReferenceResolution::Located { target, .. } => {
                 schema_target(&from, target.pointer.as_str())
             }
-            ReferenceResolution::Unresolved { detail } => Err(format!(
+            ReferenceResolution::Unresolved { detail } => Err(Error::refuse(format!(
                 "{from} refers to {}: {}",
                 r.spelling.as_deref().unwrap_or("an unknown target"),
                 detail.message
-            )),
+            ))),
         };
         edges.entry(from).or_default().push(target);
     }
@@ -241,12 +243,13 @@ impl Offers {
             if !own.contains(&label)
                 && let Some(reason) = self.unavailable.get(&label)
             {
-                return Err(reason.clone());
+                return Err(Error::refuse(reason.clone()));
             }
-            let value = doc
-                .value()
-                .at(&format!("/{label}"))
-                .ok_or_else(|| format!("the report gives no value for {label}. Ask the source provider to include this dependency before retrying --keep"))?;
+            let value = doc.value().at(&format!("/{label}")).ok_or_else(|| {
+                Error::refuse(format!("the report gives no value for {label}")).hint(
+                    "ask the source provider to include this dependency before retrying --keep",
+                )
+            })?;
             if let Some(needs) = self.added_bindings.get(&label) {
                 roots.extend(needs.iter().cloned());
             } else if label.starts_with("operations/") && label.matches('/').count() == 1 {
@@ -286,10 +289,14 @@ fn missing_kept_dependencies_name_the_provider_repair() {
         )
         .err()
         .unwrap();
-    assert!(message.contains("the report gives no value for schemas/Missing"));
     assert!(
         message
-            .contains("Ask the source provider to include this dependency before retrying --keep")
+            .message
+            .contains("the report gives no value for schemas/Missing")
+    );
+    assert_eq!(
+        message.hints,
+        ["ask the source provider to include this dependency before retrying --keep"]
     );
 }
 
@@ -297,17 +304,13 @@ fn missing_kept_dependencies_name_the_provider_repair() {
 #[test]
 fn unsupported_dependency_targets_and_invalid_edits_name_the_repair() {
     let message = schema_target("schemas/A", Some("/operations/read")).unwrap_err();
-    assert!(
-        message.contains("reference in schemas/A")
-            && message.contains("Correct its target before retrying --keep")
-    );
+    assert!(message.message.contains("reference in schemas/A"));
+    assert_eq!(message.hints, ["correct its target before retrying --keep"]);
     let error = Document::new()
         .set("/missing/X", &JsonValue::null())
         .err()
         .unwrap();
     let message = proposed_edit_error(&error);
-    assert!(
-        message.contains(error.code())
-            && message.contains("Review the proposal with --check -F json")
-    );
+    assert!(message.message.contains(error.code()));
+    assert_eq!(message.hints, ["review the proposal with --check -F json"]);
 }

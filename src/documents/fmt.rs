@@ -101,18 +101,26 @@ impl Failed {
                 // (STYLE S2), each without its indent (section 5).
                 let mut lines = message.lines();
                 let line = lines.next().unwrap_or_default();
-                let details = lines
-                    .take_while(|line| !line.starts_with("hint: "))
-                    .map(|detail| Json::string(detail.strip_prefix("  ").unwrap_or(detail)))
-                    .collect();
+                let mut text = line.to_owned();
+                let mut details = Vec::new();
+                let mut hints = Vec::new();
+                for line in lines {
+                    if let Some(hint) = line.strip_prefix("hint: ") {
+                        hints.push(hint.to_owned());
+                    } else {
+                        text.push('\n');
+                        text.push_str(line);
+                        details.push(Json::string(line.strip_prefix("  ").unwrap_or(line)));
+                    }
+                }
                 Self {
                     status,
                     error: Json::Line(vec![
                         ("message", Json::string(line)),
                         ("details", Json::Array(details)),
                     ]),
-                    text: message,
-                    hints: Vec::new(),
+                    text,
+                    hints,
                 }
             }
             Error::Output(_) => unreachable!("an output error ends the run"),

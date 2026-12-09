@@ -582,12 +582,12 @@ impl<'a> Splices<'a> {
             bytes.extend_from_slice(text.as_bytes());
             previous = range.end;
             if bytes.len() > limit {
-                return Err(Error::refused(super::past_limit()));
+                return Err(super::past_limit());
             }
         }
         bytes.extend_from_slice(&old[previous..]);
         if bytes.len() > limit {
-            return Err(Error::refused(super::past_limit()));
+            return Err(super::past_limit());
         }
         // A result past another admission limit says which, in the words
         // a document past it gets (STYLE S4).

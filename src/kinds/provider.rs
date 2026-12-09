@@ -1072,7 +1072,7 @@ impl SourceChecker for Provider {
             None => {
                 let kind = crate::text::visible(self.kind());
                 let reason = format!(
-                    "kind {kind} has no source check implementation. Run ob kind {kind} to see its supported operations"
+                    "kind {kind} has no source check implementation\nhint: ob kind {kind} shows its supported operations"
                 );
                 Box::pin(std::future::ready(Err(CheckFailure::Operational(
                     io::Error::other(reason),
@@ -1090,7 +1090,7 @@ impl SourcePuller for Provider {
             None => {
                 let kind = crate::text::visible(self.kind());
                 let reason = format!(
-                    "kind {kind} has no source pull implementation. Run ob kind {kind} to see its supported operations"
+                    "kind {kind} has no source pull implementation\nhint: ob kind {kind} shows its supported operations"
                 );
                 Box::pin(std::future::ready(Err(PullFailure::Operational(
                     io::Error::other(reason),

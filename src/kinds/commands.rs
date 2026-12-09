@@ -131,7 +131,7 @@ async fn list(
                 }
                 Err(e) => {
                     return Err(io::Error::other(format!(
-                        "could not read the built-in kind descriptor for {}: {e}. Report this with the ob version",
+                        "could not read the built-in kind descriptor for {}: {e}\nhint: report this with the ob version",
                         visible(provider.kind())
                     )));
                 }
@@ -140,7 +140,7 @@ async fn list(
         for (index, summary) in listed.into_iter().enumerate() {
             let kind = summary.kind().as_str().ok_or_else(|| {
                 io::Error::other(format!(
-                    "invalid advertised kind from {} at /{index}/kind. Return a Unicode kind name",
+                    "invalid advertised kind from {} at /{index}/kind\nhint: return a Unicode kind name",
                     visible(id)
                 ))
             })?;
@@ -265,7 +265,7 @@ async fn describe(
             }
             Err(e) => {
                 return Err(io::Error::other(format!(
-                    "could not read the built-in kind descriptor for {}: {e}. Report this with the ob version",
+                    "could not read the built-in kind descriptor for {}: {e}\nhint: report this with the ob version",
                     visible(kind)
                 )));
             }
@@ -648,9 +648,9 @@ async fn broken_descriptors_name_the_provider_and_correction() {
         .to_string();
         assert!(error.contains(expected), "{error}");
         assert!(error.contains(if origin == "built-in" {
-            "Report this with the ob version"
+            "\nhint: report this with the ob version"
         } else {
-            "Return a Unicode kind name"
+            "\nhint: return a Unicode kind name"
         }));
     }
 }

@@ -1024,7 +1024,7 @@ async fn missing_source_handlers_name_the_kind_and_its_supported_operations() {
         let message = error.to_string();
         assert!(
             message.contains(&format!("fixture.kind has no source {job} implementation"))
-                && message.contains("Run ob kind fixture.kind")
+                && message.contains("\nhint: ob kind fixture.kind shows its supported operations")
         );
     }
 }

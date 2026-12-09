@@ -82,7 +82,12 @@ impl From<obi::Problem> for Error {
 impl From<crate::error::Error> for Error {
     fn from(error: crate::error::Error) -> Self {
         match error {
-            crate::error::Error::Command(status, message) => Self::new(status, message),
+            crate::error::Error::Command(status, message) => {
+                let mut lines = message.lines();
+                let mut error = Self::new(status, lines.next().unwrap_or_default());
+                error.lines.extend(lines.map(str::to_owned));
+                error
+            }
             crate::error::Error::Problem(problem) => problem.into(),
             crate::error::Error::Output(e) => e.into(),
         }

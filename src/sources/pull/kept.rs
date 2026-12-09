@@ -270,13 +270,23 @@ impl Row<'_> {
                 }) {
                 Ok(values) => values,
                 Err(reason) if requested => {
-                    return Err(Error::new(
+                    let mut error = Error::new(
                         Status::NoVerdict,
-                        format!("cannot keep {}: {}", keep_for(), text::visible(&reason)),
-                    ).hint("ask the source provider to correct or simplify the proposal and supply any referenced resources before retrying --keep"));
+                        format!(
+                            "cannot keep {}: {}",
+                            keep_for(),
+                            text::visible(&reason.message)
+                        ),
+                    );
+                    if reason.hints.is_empty() {
+                        error = error.hint("ask the source provider to correct or simplify the proposal and supply any referenced resources before retrying --keep");
+                    } else {
+                        error.hints = reason.hints;
+                    }
+                    return Err(error);
                 }
                 Err(reason) => {
-                    kept.insert(label, Comparison::Unknown(reason));
+                    kept.insert(label, Comparison::Unknown(reason.message));
                     continue;
                 }
             };

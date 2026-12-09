@@ -798,7 +798,7 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
                 .unwrap_or_default();
             format!("{object} repeats a key{key}{first}")
         }
-        (Code::UnsupportedString, _) => "a string holds text JSON cannot carry. Replace the invalid character in the description".into(),
+        (Code::UnsupportedString, _) => "a string holds text JSON cannot carry".into(),
         (Code::Limit, Some(DiagnosticReason::Limit { kind, maximum, .. })) => {
             let maximum = text::grouped(*maximum);
             match kind {
@@ -819,6 +819,9 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         .map(|at| format!("at {}, ", position(diagnostic, read, at)))
         .unwrap_or_default();
     let error = Error::usage(format!("cannot read {what}: {at}{why}"));
+    if diagnostic.code() == Code::UnsupportedString {
+        return error.hint("replace the invalid character in the description");
+    }
     match diagnostic.reason() {
         Some(DiagnosticReason::Limit {
             kind: LimitKind::Depth,

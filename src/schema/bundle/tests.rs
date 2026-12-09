@@ -1139,6 +1139,10 @@ fn an_embedding_past_the_byte_limit_is_declined_in_the_limits_words() {
     assert_eq!(error.status.code(), 3);
     assert_eq!(
         error.message,
-        "the result would exceed the admission limit of 32 MiB (33,554,432 bytes). Reduce the size of the document before applying the edit. Nothing was written"
+        "the result would exceed the admission limit of 32 MiB (33,554,432 bytes); nothing was written"
+    );
+    assert_eq!(
+        error.lines,
+        ["hint: reduce the size of the document before applying the edit"]
     );
 }
