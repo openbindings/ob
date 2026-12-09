@@ -700,6 +700,7 @@ fn same_json(a: &str, b: &str) -> bool {
 /// characters.
 fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
     use YamlReason as Y;
+    let mut offset = diagnostic.location().map(|at| at.start);
     let why: String = match (diagnostic.code(), diagnostic.reason()) {
         (Code::UnsupportedYaml, Some(DiagnosticReason::Yaml(reason))) => match reason {
             Y::MultipleDocuments => "the text holds more than one YAML document".into(),
@@ -717,7 +718,7 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
             _ => "it uses YAML that has no JSON value".into(),
         },
         (Code::InvalidUtf8, _) => "the text is not UTF-8".into(),
-        (Code::InvalidJson, _) => invalid_json(diagnostic, read),
+        (Code::InvalidJson, _) => invalid_json(read, &mut offset),
         (Code::InvalidYaml, Some(DiagnosticReason::Yaml(Y::TabIndentation))) => {
             "a line is indented with a tab, which YAML forbids".into()
         }
@@ -782,7 +783,10 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         }
         _ => "it is not an OpenAPI description ob can read".into(),
     };
-    let error = Error::usage(format!("cannot read {what}: {}{why}", at(diagnostic, read)));
+    let at = offset
+        .map(|at| format!("at {}, ", position(diagnostic, read, at)))
+        .unwrap_or_default();
+    let error = Error::usage(format!("cannot read {what}: {at}{why}"));
     match diagnostic.reason() {
         Some(DiagnosticReason::Limit {
             kind: LimitKind::Depth,
@@ -797,32 +801,16 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
     }
 }
 
-fn invalid_json(diagnostic: &Diagnostic, bytes: &[u8]) -> String {
+fn invalid_json(bytes: &[u8], offset: &mut Option<usize>) -> String {
     let error = serde_json::from_slice::<&serde_json::value::RawValue>(bytes).err();
     if let Some(error) = error {
         if error.is_eof() {
             return "the JSON text ends before its value is complete".into();
         }
         if error.to_string().starts_with("invalid escape at line ") {
-            if let Some(at) = diagnostic.location().map(|location| location.start) {
-                // The parser points at the escaped character, or at the
-                // fourth byte of a malformed four-digit Unicode escape.
-                if let Some(raw) = at.checked_sub(5).and_then(|i| bytes.get(i..=at))
-                    && raw.starts_with(b"\\u")
-                {
-                    return format!(
-                        "invalid JSON escape {}",
-                        text::visible(&String::from_utf8_lossy(raw))
-                    );
-                }
-                if at > 0
-                    && bytes.get(at - 1) == Some(&b'\\')
-                    && let Some(ch) = bytes
-                        .get(at..)
-                        .and_then(|s| std::str::from_utf8(s).ok()?.chars().next())
-                {
-                    return format!("invalid JSON escape \\{}", text::visible(&ch.to_string()));
-                }
+            if let Some((start, escape)) = offset.and_then(|at| malformed_escape(bytes, at)) {
+                *offset = Some(start);
+                return format!("invalid JSON escape {escape}");
             }
             return "invalid JSON string escape".into();
         }
@@ -830,13 +818,39 @@ fn invalid_json(diagnostic: &Diagnostic, bytes: &[u8]) -> String {
     "the text is not valid JSON".into()
 }
 
-/// Where the loader found what it reports, before what it found: `at line
-/// 12, column 3, `; nothing where it gives no place.
-fn at(diagnostic: &Diagnostic, read: &[u8]) -> String {
-    diagnostic
-        .location()
-        .map(|at| format!("at {}, ", position(diagnostic, read, at.start)))
-        .unwrap_or_default()
+fn malformed_escape(bytes: &[u8], at: usize) -> Option<(usize, String)> {
+    // The parser points at the fourth byte following \u, even if the
+    // string ended before then. The backslash itself must be unescaped.
+    if let Some(start) = at.checked_sub(5)
+        && let Some(raw) = bytes.get(start..=at)
+        && raw.starts_with(b"\\u")
+        && bytes[..start]
+            .iter()
+            .rev()
+            .take_while(|&&b| b == b'\\')
+            .count()
+            .is_multiple_of(2)
+    {
+        let end = raw.iter().position(|&b| b == b'"').unwrap_or(raw.len());
+        return Some((
+            start,
+            text::visible(&String::from_utf8_lossy(&raw[..end])).into_owned(),
+        ));
+    }
+    let start = at.checked_sub(1)?;
+    if bytes.get(start) != Some(&b'\\') {
+        return None;
+    }
+    let prefix = bytes.get(at..at.saturating_add(4).min(bytes.len()))?;
+    let ch = prefix.utf8_chunks().next()?.valid().chars().next()?;
+    let mut shown = String::new();
+    if text::needs_escape(ch) {
+        text::escape(&mut shown, ch);
+    } else {
+        shown.push('\\');
+        shown.push(ch);
+    }
+    Some((start, shown))
 }
 
 /// The line and column of byte `offset` of the text the diagnostic

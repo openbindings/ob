@@ -674,8 +674,11 @@ fn truncated_json_keeps_its_position_and_file_repair_hint() {
             "the JSON text ends before its value is complete",
         ),
         (r#"{"paths":]}"#, "the text is not valid JSON"),
-        (r#"{"é":"\q"}"#, r"column 8, invalid JSON escape \q"),
-        (r#"{"paths":"\u12x4"}"#, r"invalid JSON escape \u12x4"),
+        (r#"{"é":"\q"}"#, r"column 7, invalid JSON escape \q"),
+        (
+            r#"{"paths":"\u12x4"}"#,
+            r"column 11, invalid JSON escape \u12x4",
+        ),
     ] {
         j.file("service.json", input);
         j.run(&["source", "add", DOC, "kiln", "--from", "service.json"], 2)
@@ -689,12 +692,38 @@ fn truncated_json_keeps_its_position_and_file_repair_hint() {
 }
 
 #[test]
+fn a_malformed_escape_ends_at_the_string_and_escapes_controls_once() {
+    let j = Journey::new("identify the malformed escape in a string", 0);
+    for (input, spelling) in [
+        (r#"{"a":"\uZZ"}"#, r"\uZZ"),
+        ("{\"a\":\"\\\u{1}\"}", r"\u0001"),
+        (r#"{"a":"\💧é"}"#, r"\💧"),
+    ] {
+        let report = j.input(
+            &["source", "add", DOC, "kiln", "--from", "-"],
+            Some(input),
+            2,
+        );
+        let error = report
+            .err
+            .lines()
+            .find(|line| line.contains("cannot read"))
+            .unwrap();
+        assert!(
+            error.ends_with(&format!("line 1, column 7, invalid JSON escape {spelling}")),
+            "{error}"
+        );
+    }
+    j.finish();
+}
+
+#[test]
 #[ignore = "uses loopback to read a malformed description"]
 fn an_invalid_escape_keeps_its_position_over_stdin_and_url() {
     let j = Journey::new("read a malformed JSON escape", 1);
     let origin = &j.servers[0];
     let invalid = "{\n \"a\":\"\\q\"}";
-    let why = r"line 2, column 8, invalid JSON escape \q";
+    let why = r"line 2, column 7, invalid JSON escape \q";
     j.input(
         &["source", "add", DOC, "api", "--from", "-"],
         Some(invalid),

@@ -32,7 +32,7 @@ and is not kept.
 
 - With -F json, end of input at the replacement question ends standard error with a JSON refusal and the --replace hint.
 
-- An invalid JSON string escape in a source description names the escape and its line and column.
+- An invalid JSON string escape in a source description names the escape, stops at the closing quote and gives the line and column of its opening backslash.
 
 - Replacement previews and writes name the first ten bindings that need context after a stored record is removed, count the rest and show how to supply it.
 
