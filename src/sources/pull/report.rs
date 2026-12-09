@@ -144,7 +144,7 @@ pub(super) fn render(
     }
     let mut contests = contests(rows);
     let mut steps = Steps {
-        contested: Contested::find(rows, &contests, doc),
+        contested: Contested::find(rows, &contests, doc, mode),
         refresh: prior.is_none(),
         ..Steps::default()
     };
@@ -1873,10 +1873,11 @@ struct Contested {
     /// the sources that contest it: under names of their own it can hold the
     /// schema of only one.
     split: BTreeMap<String, BTreeSet<String>>,
+    offered: BTreeSet<String>,
     has_prefix: bool,
 }
 impl Contested {
-    fn find(rows: &[Row], contests: &BTreeMap<String, Contest>, doc: &Document) -> Self {
+    fn find(rows: &[Row], contests: &BTreeMap<String, Contest>, doc: &Document, mode: Mode) -> Self {
         let mut found = Self::default();
         let pulls = || {
             rows.iter()
@@ -1890,21 +1891,30 @@ impl Contested {
         if contested.is_empty() {
             return found;
         }
-        // Each operation, with the sources that bind it in the document or,
-        // for a check, in what a pull would add.
+        // A preview includes proposed bindings in its plan. Distinguish
+        // those additions from the bindings already stored.
+        let mut offered = BTreeMap::<_, Vec<_>>::new();
+        let mut planned = BTreeSet::new();
+        if !mode.written() {
+            for (row, pull) in pulls() {
+                for entry in pull.report.added().filter(|entry| entry.reused()) {
+                    let binding = word(entry.binding());
+                    if mode == Mode::Dry && pull.additions.chosen.contains(&format!("bindings/{binding}")) {
+                        planned.insert(binding.clone());
+                    }
+                    offered.entry(word(entry.operation())).or_default().push((row.key.as_str(), binding));
+                }
+            }
+        }
         let mut bound: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-        for (_, binding) in super::entries(doc.value().view(), "bindings") {
+        for (key, binding) in super::entries(doc.value().view(), "bindings") {
+            if planned.contains(key) { continue; }
             let field = |name: &str| binding.get(name).and_then(JsonRef::as_str);
             if let (Some(operation), Some(source)) = (field("operation"), field("source")) {
                 bound
                     .entry(operation.to_owned())
                     .or_default()
                     .insert(source);
-            }
-        }
-        for (row, p) in pulls() {
-            for operation in proposal::binds(p) {
-                bound.entry(operation).or_default().insert(&row.key);
             }
         }
         // A named split can settle a two-source contest. With more sources
@@ -1923,6 +1933,11 @@ impl Contested {
             }
             found.sources.extend(sources.iter().cloned());
             for operation in item.affected.iter().map(|a| &a.operation) {
+                for (source, binding) in offered.get(operation).into_iter().flatten() {
+                    if sources.contains(*source) {
+                        found.offered.insert(format!("bindings/{binding} would reuse operations/{operation}"));
+                    }
+                }
                 let through = bound.get(operation).into_iter().flatten();
                 let contesting = through.filter(|source| sources.contains(**source));
                 if contesting.clone().count() > 1 {
@@ -1961,6 +1976,9 @@ impl Contested {
                     ". Use --prefix when first pulling a source to keep its names separate",
                 );
             }
+        }
+        if !self.offered.is_empty() {
+            split.push_str(&format!(". Offered additions: {}", few(&self.offered.iter().cloned().collect::<Vec<_>>())));
         }
         Some(format!(
             "to settle {}, give each source's schema a name of its own in your editor{split}",

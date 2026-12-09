@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Pull checks judge schema reach and contests using stored bindings. A preview identifies an offered binding that would reuse a contested operation.
+
 - Source add suggests ob init when its destination document is missing and its parent directory exists.
 
 - Description reads offer a file or a next step for an unreachable service, a deadline and unsuccessful statuses. A 429 or 5xx shows the masked, bounded Retry-After value when present.

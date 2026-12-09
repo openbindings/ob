@@ -5650,7 +5650,7 @@ fn the_contested_hint_names_the_operations_to_split() {
         let stderr = said(&doc, args, code);
         assert!(stderr.contains(&both), "{stderr}");
     }
-    // A check counts what a pull would add.
+    // A check judges the stored bindings. A writing pull adds gb.
     let mut reused = doc.clone();
     reused["sources"]["b"] = source(&["Order"], "boolean", &["lb", "ub"], &[("gb", "getOrder")]);
     reused["sources"]["b"]["data"]["result"]["additions"]["bindings"]["gb"] =
@@ -5659,9 +5659,10 @@ fn the_contested_hint_names_the_operations_to_split() {
         "schemas/Order",
         ", and split getOrder and listOrders, which both bind. Use --prefix when first pulling a source to keep its names separate",
     );
-    for (args, code) in [(&["--check"][..], 1), (&[], 0)] {
+    let offered = both.replace("separate\n", "separate. Offered additions: bindings/gb would reuse operations/getOrder\n");
+    for (args, code, hint) in [(&["--check"][..], 1, &offered), (&["--dry-run"], 0, &offered), (&[], 0, &split)] {
         let stderr = said(&reused, args, code);
-        assert!(stderr.contains(&split), "{stderr}");
+        assert!(stderr.contains(hint), "{stderr}");
     }
     // An operation bound through one of them has nothing to split.
     let mut apart = doc.clone();

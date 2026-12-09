@@ -483,10 +483,8 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         if pull.proposals.is_empty() && !conflicts {
             continue;
         }
-        let binds = proposal::binds(pull).collect::<BTreeSet<_>>();
         let mut operations = binding_operations(&plan.doc, &row.key)
             .map(|(_, op)| op)
-            .chain(binds.iter().map(String::as_str))
             .peekable();
         if pull.proposals.is_empty() && operations.peek().is_none() {
             let omitted = pull.report.omitted().map_or(0, |items| items.len());
@@ -511,7 +509,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         }
         let pulled = pull.additions.read_into(&plan.doc);
         for p in &mut pull.proposals {
-            p.find_affected(&plan.doc, graph, &row.key, &binds, &mut remaining)?;
+            p.find_affected(&plan.doc, graph, &row.key, &mut remaining)?;
             p.judge(&plan.doc, &pulled);
         }
         if row.provider.is_some_and(|p| p.origin() == "built-in")
@@ -537,7 +535,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             )?;
         }
     }
-    proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
+    proposal::contests(&mut rows, &plan.doc, check, &mut remaining)?;
     apply(&mut rows, &mut plan, &original, m, result)?;
     repull(&mut rows, &mut plan, command, &mut remaining)?;
     for row in &mut rows {

@@ -334,14 +334,11 @@ impl ProposalEdit {
     /// through a reference to a schema or to another operation's input or
     /// output, besides a binding's own operation; for an operation it reaches,
     /// its own source's bindings are its view, so they are not named.
-    /// `binds` is each operation the source's additions in this run bind,
-    /// which a check counts as the pull it stands for would.
     pub fn find_affected(
         &mut self,
         doc: &Document,
         reach: &Reach,
         source: &str,
-        binds: &BTreeSet<String>,
         remaining: &mut usize,
     ) -> Result<()> {
         fn merge(list: &mut Vec<String>, slots: Vec<String>) {
@@ -383,7 +380,7 @@ impl ProposalEdit {
                 Ok(())
             };
             let reached = own_operation != Some(a.operation.as_str());
-            let mut bound = binds.contains(&a.operation);
+            let mut bound = false;
             for key in names(doc, "bindings", "operation", &a.operation) {
                 let named_source = doc
                     .value()
@@ -963,7 +960,7 @@ impl Vouched {
     }
 }
 /// The operations that the additions of the run bind through the source.
-pub(super) fn binds(pull: &Pulled) -> impl Iterator<Item = String> {
+fn binds(pull: &Pulled) -> impl Iterator<Item = String> {
     pull.report
         .added()
         .filter(|a| {
@@ -973,7 +970,7 @@ pub(super) fn binds(pull: &Pulled) -> impl Iterator<Item = String> {
         })
         .map(|a| word(a.operation()))
 }
-fn vouched(pull: &Pulled, doc: &Document) -> Vouched {
+fn vouched(pull: &Pulled, doc: &Document, check: bool) -> Vouched {
     let mut v = Vouched::default();
     for e in pull.report.existing().into_iter().flatten() {
         if let ("schemas", key) = target(&e) {
@@ -998,6 +995,9 @@ fn vouched(pull: &Pulled, doc: &Document) -> Vouched {
             _ => {}
         }
     }
+    if check {
+        return v;
+    }
     v.operations.extend(binds(pull));
     let added: Vec<_> = pull
         .additions
@@ -1016,7 +1016,7 @@ fn vouched(pull: &Pulled, doc: &Document) -> Vouched {
 /// it changes: reports the entry current, adds it, or realizes an operation
 /// it changes through a current or added binding. Applying either would
 /// leave a document that some source's report in this run does not describe.
-pub(super) fn contests(rows: &mut [Row], doc: &Document, remaining: &mut usize) -> Result<()> {
+pub(super) fn contests(rows: &mut [Row], doc: &Document, check: bool, remaining: &mut usize) -> Result<()> {
     let mut owners: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
         if let Some(p) = &row.pulled {
@@ -1075,7 +1075,7 @@ pub(super) fn contests(rows: &mut [Row], doc: &Document, remaining: &mut usize) 
     }
     let stands: Vec<_> = rows
         .iter()
-        .map(|row| row.pulled.as_ref().map(|p| vouched(p, doc)))
+        .map(|row| row.pulled.as_ref().map(|p| vouched(p, doc, check)))
         .collect();
     for (i, row) in rows.iter().enumerate() {
         let Some(p) = &row.pulled else { continue };
@@ -1137,7 +1137,7 @@ mod tests {
         let mut budget = size_of::<String>() + 1;
         let reach = Reach::default();
         let error = proposal
-            .find_affected(&doc, &reach, "s", &BTreeSet::new(), &mut budget)
+            .find_affected(&doc, &reach, "s", &mut budget)
             .unwrap_err();
         assert_eq!(budget, 0);
         assert!(error.message.contains("combined pull report"));

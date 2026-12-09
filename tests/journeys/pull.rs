@@ -808,7 +808,7 @@ fn a_contested_schema_names_the_source_that_can_apply_it() {
 }
 
 #[test]
-fn a_check_counts_a_binding_the_pull_would_add() {
+fn a_check_counts_a_reused_operation_only_after_its_binding_is_stored() {
     let j = Journey::new("check a stale schema reached by a reused operation", 0);
     let mut spec = api(
         "3.1.0",
@@ -829,10 +829,11 @@ fn a_check_counts_a_binding_the_pull_would_add() {
     j.file(DOC, doc.to_string());
 
     let check = ["source", "pull", DOC, "nws", "--check"];
-    let row = &j.run(&[&check[..], &["-Fjson"]].concat(), 1).json()["sources"][0];
+    let row = &j.run(&[&check[..], &["-Fjson"]].concat(), 0).json()["sources"][0];
     assert_eq!(row["report"]["added"][0]["reused"], true);
     assert_eq!(row["affected"][0]["operation"], "nws_getZone");
-    assert!(row["affected"][0].get("bound").is_none());
+    assert_eq!(row["affected"][0]["bound"], false);
+    assert_eq!(row["outsideBindings"], json!(["/report/existing/0"]));
     assert_eq!(j.obi(), doc);
     j.run(&["source", "pull", DOC, "nws"], 0).says(&[
         "added",
