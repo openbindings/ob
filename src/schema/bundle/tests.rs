@@ -852,12 +852,13 @@ fn a_failed_uri_names_the_others_which_bundle_without_it() {
     assert_eq!(error.status.code(), 3);
     assert_eq!(
         error.message,
-        r#"https://test/a declares the $id "https://elsewhere.test/", other than its URI, so nothing was written. Ask the publisher to set $id to the schema URI"#
+        r#"https://test/a declares the $id "https://elsewhere.test/", other than its URI, so nothing was written"#
     );
     assert_eq!(
         error.lines,
         [
             "  <stdin>:2:17 (at /operations/o/input/anyOf/0/$ref)",
+            "hint: ask the publisher to set $id to the schema URI",
             "hint: ob bundle - '<uri>'... bundles the others without it"
         ]
     );
@@ -933,15 +934,13 @@ fn a_refused_identifier_is_named() {
         .err()
         .unwrap();
         assert_eq!(error.status.code(), 3);
-        assert_eq!(
-            error.message,
-            format!(
-                "{declares}, so nothing was written. Ask the publisher to set $id to the schema URI"
-            )
-        );
+        assert_eq!(error.message, format!("{declares}, so nothing was written"));
         assert_eq!(
             error.lines,
-            ["  tasks.obi.json:1:60 (at /operations/o/input/$ref)"]
+            [
+                "  tasks.obi.json:1:60 (at /operations/o/input/$ref)",
+                "hint: ask the publisher to set $id to the schema URI"
+            ]
         );
     }
 }

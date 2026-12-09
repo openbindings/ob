@@ -372,7 +372,7 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
         .expect(
             1,
             "packed.obi.json\n",
-            "hint: formatting would change the listed documents. --dry-run shows each change\n",
+            "formatting would change the listed documents\nhint: --dry-run shows each change\n",
         );
     let canonical = || {
         let r = d.run(&["fmt", "--canonical", "packed.obi.json"], "");
@@ -1739,7 +1739,7 @@ fn a_write_failure_is_in_plain_words() {
     run.code(2);
     assert_eq!(
         run.err(),
-        "error: cannot write doc.json: file too large. Reduce the document size or choose a destination that accepts larger files\n"
+        "error: cannot write doc.json: file too large\nhint: Reduce the document size or choose a destination that accepts larger files\n"
     );
     assert_eq!(d.get("doc.json"), document);
     let run = limited(&["context", "set", "doc.json", "s", "@context.json"]);
@@ -1949,10 +1949,11 @@ fn fmt_check_quiet_prints_nothing_and_answers_through_the_exit_status() {
     d.put("package.json", r#"{"name":"not an OBI"}"#);
     d.put("list.json", "[]");
     let files = ["package.json", "list.json", "packed.obi.json"];
-    let errors = "error: package.json declares no OpenBindings version (OBI-03), so ob does not format it (ERR_DOCUMENT_NON_CONFORMANT)\n\
-         error: cannot read list.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  \
-         list.json:1:1: OBI-02: the document must be an object (at /)\n  \
-         list.json:1:1: OBI-03: the document has no field \"openbindings\", which declares its version (at /)\n";
+    let errors = "error: package.json declares no OpenBindings version (OBI-03), so ob does not format it (ERR_DOCUMENT_NON_CONFORMANT)
+error: cannot read list.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)
+  list.json:1:1: OBI-02: the document must be an object (at /)
+  list.json:1:1: OBI-03: the document has no field \"openbindings\", which declares its version (at /)
+";
     d.run(&[&["fmt", "--check", "-q"], &files[..]].concat(), "")
         .expect(2, "", errors);
     let loud = d.run(&[&["fmt", "--check"], &files[..]].concat(), "");
@@ -1964,7 +1965,10 @@ fn fmt_check_quiet_prints_nothing_and_answers_through_the_exit_status() {
         .filter(|line| !line.starts_with("hint: "))
         .map(|line| format!("{line}\n"))
         .collect();
-    assert_eq!(without_hints, errors);
+    assert_eq!(
+        without_hints,
+        format!("{errors}formatting would change the listed documents\n")
+    );
     assert_eq!(loud.err().matches("\nhint: ").count(), 3, "{}", loud.err());
 
     for more in [&[][..], &["--dry-run"], &["-F", "json"], &["--canonical"]] {
@@ -2155,7 +2159,7 @@ fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
         assert_eq!(
             r.err(),
             format!(
-                "error: cannot read big.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  big.obi.json:1:{}: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values\nhint: the document exceeds the admission limit of 1,000,000 JSON values. ob help documents gives the limits\n",
+                "error: cannot read big.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  big.obi.json:1:{}: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values\nhint: ob help documents gives the limits\n",
                 values.len() + 32
             ),
             "{args:?}"
@@ -2216,7 +2220,7 @@ fn fmt_names_what_it_changed_field_order_whitespace_or_both() {
             Some(_) => d.run(&["fmt", "--check", file], "").expect(
                 1,
                 &format!("{file}\n"),
-                "hint: formatting would change the listed documents. --dry-run shows each change\n",
+                "formatting would change the listed documents\nhint: --dry-run shows each change\n",
             ),
             None => d.run(&["fmt", "--check", file], "").expect(0, "", ""),
         }

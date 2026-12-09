@@ -176,10 +176,11 @@ fn stage<'a>(path: &'a str, bytes: &'a [u8], over: Over) -> Result<Staged<'a>> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => {
                 return Err(Error::usage(format!(
-                    "cannot resolve {}: {}. Repair the link or give a writable file path",
+                    "cannot resolve {}: {}",
                     text::name(path),
                     obi::reason(&e)
-                )));
+                ))
+                .hint("repair the link or give a writable file path"));
             }
         }
     } else {
@@ -204,9 +205,10 @@ fn stage<'a>(path: &'a str, bytes: &'a [u8], over: Over) -> Result<Staged<'a>> {
                 let readonly = fs::metadata(&dest).is_ok_and(|m| m.permissions().readonly());
                 return Err(if readonly {
                     Error::usage(format!(
-                        "cannot write {}: it is read-only. Make it writable or edit a writable copy",
+                        "cannot write {}: it is read-only",
                         text::name(path)
                     ))
+                    .hint("make it writable or edit a writable copy")
                 } else {
                     failure(e)
                 });
@@ -414,20 +416,21 @@ pub(crate) fn scratch() -> io::Result<fs::File> {
 /// A name in a message as [text::name] shows it (STYLE S3).
 fn unwritable(path: &str, e: &io::Error) -> Error {
     let step = match e.kind() {
-        io::ErrorKind::IsADirectory => "Give a file path inside the directory",
+        io::ErrorKind::IsADirectory => "give a file path inside the directory",
         io::ErrorKind::FileTooLarge => {
-            "Reduce the document size or choose a destination that accepts larger files"
+            "reduce the document size or choose a destination that accepts larger files"
         }
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
-            "Free space or choose a destination with space for the document"
+            "free space or choose a destination with space for the document"
         }
-        _ => "Choose a regular file in a directory you can write",
+        _ => "choose a regular file in a directory you can write",
     };
     Error::usage(format!(
-        "cannot write {}: {}. {step}",
+        "cannot write {}: {}",
         text::name(path),
         obi::reason(e)
     ))
+    .hint(step)
 }
 
 /// Why the file that is to become `path` could not be created beside it: the
@@ -443,19 +446,19 @@ fn no_sibling(path: &str, e: &io::Error, replace: bool) -> Error {
     let name = text::name(path);
     match e.kind() {
         io::ErrorKind::NotFound if !file() => Error::usage(format!(
-            "cannot write {name}: the directory {shown} does not exist. Create it first"
-        )),
+            "cannot write {name}: the directory {shown} does not exist"
+        )).hint("create it first"),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => Error::usage(format!(
-            "cannot write {name}: {shown} is not a directory. Choose a path inside an existing directory"
-        )),
+            "cannot write {name}: {shown} is not a directory"
+        )).hint("choose a path inside an existing directory"),
         // The file may be writable, but every write publishes a new file
         // beside it, which its directory must allow (e2e2-ci).
         io::ErrorKind::PermissionDenied if replace => Error::usage(format!(
-            "cannot write {name}: the directory {shown} is not writable, and ob replaces the file through a new one there. Give ob write access to the directory or edit a writable copy"
-        )),
+            "cannot write {name}: the directory {shown} is not writable, and ob replaces the file through a new one there"
+        )).hint("give ob write access to the directory or edit a writable copy"),
         io::ErrorKind::PermissionDenied => Error::usage(format!(
-            "cannot write {name}: the directory {shown} is not writable. Choose a directory you can write"
-        )),
+            "cannot write {name}: the directory {shown} is not writable"
+        )).hint("choose a directory you can write"),
         _ => unwritable(path, e),
     }
 }
@@ -1009,7 +1012,7 @@ mod tests {
         assert_eq!(
             message,
             format!(
-                "cannot write {}: permission denied. Choose a regular file in a directory you can write",
+                "cannot write {}: permission denied\nhint: choose a regular file in a directory you can write",
                 file.display()
             )
         );
@@ -1247,7 +1250,7 @@ mod tests {
             assert_eq!(
                 failed(edit(&file)),
                 format!(
-                    "cannot write {}: permission denied. Choose a regular file in a directory you can write",
+                    "cannot write {}: permission denied\nhint: choose a regular file in a directory you can write",
                     file.display()
                 )
             );
@@ -1411,5 +1414,5 @@ fn an_unresolvable_link_names_the_path_and_its_repair() {
         panic!("expected a write error")
     };
     assert!(message.contains("cannot resolve") && message.contains("cycle"));
-    assert!(message.contains("Repair the link or give a writable file path"));
+    assert!(message.contains("hint: repair the link or give a writable file path"));
 }

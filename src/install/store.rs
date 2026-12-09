@@ -78,7 +78,7 @@ fn state_dir_with(
 ) -> std::result::Result<(PathBuf, bool), &'static str> {
     if let Some(dir) = get("OB_CONFIG_DIR") {
         if dir.is_empty() {
-            return Err("OB_CONFIG_DIR is empty. Set it to a private directory");
+            return Err("OB_CONFIG_DIR is empty");
         }
         return Ok((PathBuf::from(dir), true));
     }
@@ -91,11 +91,14 @@ fn state_dir_with(
             .or_else(|| var("HOME").map(|home| home.join(".config")))
     };
     base.map(|dir| (dir.join("ob"), false))
-        .ok_or("cannot locate the per-user config directory; set OB_CONFIG_DIR")
+        .ok_or("cannot locate the per-user config directory")
 }
 
 fn directory() -> Result<PathBuf> {
-    Ok(state_dir().map_err(trouble)?.0.join("delegates"))
+    Ok(state_dir()
+        .map_err(|cause| trouble(cause).hint("set OB_CONFIG_DIR to a private directory".into()))?
+        .0
+        .join("delegates"))
 }
 
 /// A file of the store, made for its owner alone (mode 0600 and no access
@@ -217,7 +220,7 @@ impl Store {
     pub fn listed(
         &self,
         id: &str,
-        warnings: &mut Vec<String>,
+        warnings: &mut Vec<crate::output::Warning>,
     ) -> Result<Option<std::result::Result<Registration, String>>> {
         let Some(path) = self.record(id) else {
             return Ok(None);
@@ -228,9 +231,10 @@ impl Store {
             Err(Unreadable::Exposed(problem)) => return Err(problem),
             Err(failure) => {
                 let why = failure.reason(&path);
-                warnings.push(format!(
-                    "skipped registration {id}: {why}; ob delegate remove {id} removes it"
-                ));
+                warnings.push(
+                    crate::output::Warning::new(format!("skipped registration {id}: {why}"))
+                        .hints(vec![format!("ob delegate remove {id} removes it")]),
+                );
                 Some(Err(why))
             }
         })
@@ -272,7 +276,7 @@ impl Store {
     }
     /// The registration IDs in sequence order. A file that only looks like a
     /// record, by its extension, is ignored with a warning naming it.
-    pub fn scan(&self, warnings: &mut Vec<String>) -> Result<Vec<String>> {
+    pub fn scan(&self, warnings: &mut Vec<crate::output::Warning>) -> Result<Vec<String>> {
         if self.lock.is_none() {
             return Ok(Vec::new());
         }
@@ -286,10 +290,15 @@ impl Store {
                     .and_then(|s| s.to_str())
                     .filter(|s| self.record(s).is_some())
                 else {
-                    warnings.push(format!(
-                        "ignored {}: its name is not a registration ID, so ob did not write it. Move the file out of the registration directory",
-                        shown(&path)
-                    ));
+                    warnings.push(
+                        crate::output::Warning::new(format!(
+                            "ignored {}: its name is not a registration ID, so ob did not write it",
+                            shown(&path)
+                        ))
+                        .hints(vec![
+                            "move that file out of the registration directory".into(),
+                        ]),
+                    );
                     continue;
                 };
                 budget.charge(size_of::<String>() + id.len())?;
@@ -306,9 +315,13 @@ impl Store {
         let counter = self.dir.join("sequence");
         let invalid = || {
             trouble(format!(
-                "invalid registration sequence in {}. Restore the unsigned decimal counter and its registrations from the same backup",
+                "invalid registration sequence in {}",
                 shown(&counter)
             ))
+            .hint(
+                "restore the unsigned decimal counter and its registrations from the same backup"
+                    .into(),
+            )
         };
         let previous = match opened(&counter, existing_file)? {
             Ok(file) => {
@@ -324,9 +337,12 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if !self.ids()?.is_empty() {
                     return Err(trouble(format!(
-                        "registration sequence is missing from the existing store at {}. Restore the sequence and its registrations from the same backup",
+                        "registration sequence is missing from the existing store at {}",
                         shown(&counter)
-                    )));
+                    ))
+                    .hint(
+                        "restore the sequence and its registrations from the same backup".into(),
+                    ));
                 }
                 0
             }
@@ -334,15 +350,15 @@ impl Store {
         };
         let next = previous
             .checked_add(1)
-            .ok_or_else(|| trouble(format!("registration IDs exhausted: {} has reached {}. This store cannot allocate another ID", shown(&counter), u64::MAX)))?;
+            .ok_or_else(|| trouble(format!("registration IDs exhausted: {} has reached {}. This store cannot allocate another ID", shown(&counter), u64::MAX)).hint("use a different private OB_CONFIG_DIR to start a new registration store".into()))?;
         let id = format!("d_{next:04x}");
         let record = self.dir.join(format!("{id}.obi"));
         if record.try_exists().map_err(failed(&self.dir, READ))? {
             return Err(trouble(format!(
-                "registration sequence conflicts with an existing ID: {} yields {id}, already held by {}. Restore the sequence and its registrations from the same backup",
+                "registration sequence conflicts with an existing ID: {} yields {id}, already held by {}",
                 shown(&counter),
                 shown(&record)
-            )));
+            )).hint("restore the sequence and its registrations from the same backup".into()));
         }
         self.replace(&counter, |file| write!(file, "{next}"))
             .map_err(failed(&self.dir, WRITE))?;
@@ -455,6 +471,6 @@ fn sequence(id: &str) -> Option<u64> {
 fn missing_configuration_names_the_private_store_override() {
     assert_eq!(
         state_dir_with(|_| None).unwrap_err(),
-        "cannot locate the per-user config directory; set OB_CONFIG_DIR"
+        "cannot locate the per-user config directory"
     );
 }

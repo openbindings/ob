@@ -39,7 +39,13 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         if let Some(warning) = &links.uncounted {
             warnings.warn(warning.clone());
         }
-        overview(&input, doc, &links, &mut output::stdout())?;
+        let mut hints = Vec::new();
+        overview(&input, doc, &links, &mut output::stdout(), &mut hints)?;
+        let mut stderr = output::stderr();
+        warnings.print(&mut stderr)?;
+        for hint in hints {
+            output::diagnostic(&mut stderr, "hint", hint)?;
+        }
     }
     if let Some(route) = description_hint(&input, path) {
         warnings.print(&mut output::stderr())?;
@@ -87,13 +93,40 @@ fn unreadable(input: &Loaded, value: JsonRef<'_>) -> String {
 fn label(s: &str) -> String {
     text::visible(s).into_owned()
 }
-fn metadata(input: &Loaded, value: JsonRef<'_>, field: &str) -> Option<String> {
+fn metadata(
+    input: &Loaded,
+    value: JsonRef<'_>,
+    field: &str,
+    hints: &mut Vec<String>,
+) -> Option<String> {
     value.get(field).map(|v| {
-        v.as_str()
-            .map(label)
-            .unwrap_or_else(|| format!("{}. Give {field} a string value", unreadable(input, v)))
+        v.as_str().map(label).unwrap_or_else(|| {
+            warn_unreadable(
+                input,
+                v,
+                "a string",
+                format!("give {field} a string value"),
+                hints,
+            )
+        })
     })
 }
+fn warn_unreadable(
+    input: &Loaded,
+    value: JsonRef<'_>,
+    expected: &str,
+    hint: String,
+    hints: &mut Vec<String>,
+) -> String {
+    let cause = format!(
+        "{}: expected {expected}, found {}",
+        unreadable(input, value),
+        format!("{:?}", value.kind()).to_ascii_lowercase()
+    );
+    hints.push(hint);
+    cause
+}
+
 fn members<'a>(v: JsonRef<'a>, map: &str) -> impl Iterator<Item = (&'a str, JsonRef<'a>)> {
     v.get(map)
         .and_then(|m| m.members())
@@ -176,15 +209,21 @@ impl<'a> Links<'a> {
     }
 }
 
-fn overview(input: &Loaded, doc: &Document, links: &Links<'_>, out: &mut impl Write) -> Result<()> {
+fn overview(
+    input: &Loaded,
+    doc: &Document,
+    links: &Links<'_>,
+    out: &mut impl Write,
+    hints: &mut Vec<String>,
+) -> Result<()> {
     let root = doc.value().view();
     let mut title =
-        vec![metadata(input, root, "name").unwrap_or_else(|| "Unnamed interface".into())];
-    if let Some(v) = metadata(input, root, "version") {
+        vec![metadata(input, root, "name", hints).unwrap_or_else(|| "Unnamed interface".into())];
+    if let Some(v) = metadata(input, root, "version", hints) {
         title.push(format!("version {v}"));
     }
     title.push(
-        metadata(input, root, "openbindings")
+        metadata(input, root, "openbindings", hints)
             .map(|s| format!("declares OpenBindings {s}"))
             .unwrap_or_else(|| "no OpenBindings version declared".to_owned()),
     );
@@ -201,8 +240,14 @@ fn overview(input: &Loaded, doc: &Document, links: &Links<'_>, out: &mut impl Wr
             }
             None => writeln!(
                 out,
-                "  {}. Give description a string value",
-                unreadable(input, v)
+                "  {}",
+                warn_unreadable(
+                    input,
+                    v,
+                    "a string",
+                    "give description a string value".into(),
+                    hints
+                )
             )?,
         }
     }
@@ -221,8 +266,14 @@ fn overview(input: &Loaded, doc: &Document, links: &Links<'_>, out: &mut impl Wr
         let Some(items) = collection.members() else {
             writeln!(
                 out,
-                "  {}. Make {map} an object keyed by entry name",
-                unreadable(input, collection)
+                "  {}",
+                warn_unreadable(
+                    input,
+                    collection,
+                    "an object",
+                    format!("make {map} an object keyed by entry name"),
+                    hints
+                )
             )?;
             continue;
         };

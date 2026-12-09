@@ -954,9 +954,7 @@ fn context_given_for_a_delegate_is_warned_of_once() {
     s.put("doc", EMPTY);
     s.put("ctx", r#"{"token":"test-secret"}"#);
     let warning = |id: &str| {
-        format!(
-            "warning: --context is not sent to delegate {id}, which acquires its own context. Configure the context on that delegate\n"
-        )
+        format!("warning: --context is not sent to delegate {id}, which acquires its own context\n")
     };
     let add = |key: &str, context: &[&str], more: &[&str]| {
         let add = ["add", "doc", key, "--kind", "delegate@1", "--data", "null"];
@@ -1421,7 +1419,7 @@ fn prune_requires_an_exhaustive_pull_without_unsupported_omissions() {
         assert_eq!(
             r.stderr,
             format!(
-                "error: cannot prune s: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written. Check the omitted entries with --check -F json before removing bindings in your editor\n  {missing}\n"
+                "error: cannot prune s: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written\n  {missing}\n"
             )
         );
         assert_eq!(s.text("doc"), old);
@@ -1781,7 +1779,7 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
         s.put("doc", &doc.to_string());
     };
     let head = "delegate@1 could not read source d through delegate d_test: its openbindings.source-puller.pullSource answer";
-    let hint = "hint: ob delegate list shows registration d_test. Ask the delegate owner to correct its openbindings.source-puller.pullSource answer\n";
+    let hint = "hint: ask the owner of d_test to correct its openbindings.source-puller.pullSource answer\n";
     // The report names a binding the additions do not hold.
     put(
         json!({}),
@@ -2288,8 +2286,8 @@ fn applying_a_proposal_keeps_or_names_the_authors_annotations() {
             {"entry":"bindings/b","pointer":"/operations/op/input/properties/b","keyword":"examples"},
             {"entry":"schemas/S","pointer":"/schemas/S/properties/gone","keyword":"description"}])
     );
-    assert!(r.stderr.contains("warning: the proposal for bindings/b has no place for the examples written at /operations/op/input/properties/b, so it was not kept. Copy the annotation from the original document if it still applies\n"), "{}", r.stderr);
-    assert!(r.stderr.contains("warning: the proposal for schemas/S has no place for the description written at /schemas/S/properties/gone, so it was not kept. Copy the annotation from the original document if it still applies\n"));
+    assert!(r.stderr.contains("warning: the proposal for bindings/b has no place for the examples written at /operations/op/input/properties/b, so it was not kept\n"), "{}", r.stderr);
+    assert!(r.stderr.contains("warning: the proposal for schemas/S has no place for the description written at /schemas/S/properties/gone, so it was not kept\n"));
     let d = s.doc();
     assert_eq!(
         d["operations"]["op"]["input"],
@@ -2334,7 +2332,7 @@ fn an_annotation_the_proposal_carries_itself_is_not_warned_about() {
         json!([{"entry":"schemas/S","pointer":"/schemas/S/properties/gone","keyword":"description"}])
     );
     assert!(!r.stderr.contains("format"), "{}", r.stderr);
-    assert!(r.stderr.contains("warning: the proposal for schemas/S has no place for the description written at /schemas/S/properties/gone, so it was not kept. Copy the annotation from the original document if it still applies\n"), "{}", r.stderr);
+    assert!(r.stderr.contains("warning: the proposal for schemas/S has no place for the description written at /schemas/S/properties/gone, so it was not kept\n"), "{}", r.stderr);
     let d = s.doc();
     assert_eq!(
         d["schemas"]["S"],
@@ -3280,7 +3278,7 @@ fn an_edit_refuses_a_read_only_document_as_every_edit_does() {
         s.cmd(&["add", "doc", "t", "--kind", "empty@1"])
             .code(2)
             .stderr,
-        "error: cannot write doc: it is read-only. Make it writable or edit a writable copy\n"
+        "error: cannot write doc: it is read-only\nhint: make it writable or edit a writable copy\n"
     );
     assert_eq!(s.text("doc"), doc);
 }
@@ -3317,7 +3315,7 @@ fn add_errors_name_the_value_and_the_way_out() {
                 "--data",
                 "@nope.json",
             ],
-            "error: --data file nope.json does not exist. Give the path of an existing file\n",
+            "error: --data file nope.json does not exist\nhint: give the path of an existing file\n",
         ),
         (
             vec!["add", "doc", "x", "--kind", "test@1", "--data", "{"],
@@ -3376,7 +3374,7 @@ fn add_errors_name_the_value_and_the_way_out() {
                 "--context",
                 "@nope.json",
             ],
-            "error: --context file nope.json does not exist. Give the path of an existing file\n",
+            "error: --context file nope.json does not exist\nhint: give the path of an existing file\n",
         ),
     ] {
         assert_eq!(s.cmd(&args).code(2).stderr, expected, "{args:?}");
@@ -4460,7 +4458,7 @@ fn an_addition_nothing_needs_is_not_written_and_is_warned_of() {
     let needless = |done: &str| {
         ["operations/lost", "schemas/Out"].map(|label| {
             format!(
-                "s returned {label}, which no added binding or proposal needs; it {done} written. To keep it, add the entry in your editor"
+                "s returned {label}, which no added binding or proposal needs; it {done} written"
             )
         })
     };
@@ -4614,12 +4612,7 @@ fn every_report_of_a_source_command_carries_its_warnings() {
     );
     s.put("doc", &many);
     let add = ["add", "doc", "s", "--kind", "test@1", "--data", "{}"];
-    assert_eq!(
-        found(&add, 0),
-        [
-            "the SDK retained at most 4,096 findings. Correct the reported findings and validate again to see any remaining ones"
-        ]
-    );
+    assert_eq!(found(&add, 0), ["the SDK retained at most 4,096 findings"]);
 }
 
 /// Choice 75: the closing line counts the dangerous proposals applied beside
@@ -5448,11 +5441,11 @@ fn an_add_names_what_a_kinds_check_or_schema_gets_wrong() {
     };
     assert_eq!(
         add("delegate@1", 2),
-        "error: delegate@1 could not check the source through delegate d_test: its openbindings.kind-descriptor.checkSource answer names another kind. Return the requested kind in checkSource\nhint: ob delegate list shows registration d_test. Ask the delegate owner to correct its openbindings.kind-descriptor.checkSource answer\n"
+        "error: delegate@1 could not check the source through delegate d_test: its openbindings.kind-descriptor.checkSource answer names another kind\nhint: ask the owner of d_test to correct its openbindings.kind-descriptor.checkSource answer\n"
     );
     assert_eq!(
         add("test@1", 2),
-        "error: test@1 could not check the source: its check result names another kind. Return the requested kind in checkSource\nhint: check the source with ob validate --kinds and report the result to the kind provider\n"
+        "error: test@1 could not check the source: its check result names another kind\nhint: check the source with ob validate --kinds and report the result to the kind provider\n"
     );
     assert_eq!(
         add("odd@1", 3),

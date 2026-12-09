@@ -373,9 +373,14 @@ pub(super) fn render(
                 }
             }
             let mut key_collision = false;
+            let mut shown_remedies = BTreeSet::new();
             for loss in latest(p).omitted().into_iter().flatten() {
-                for hint in row.explain(SourceFinding::Omission(&loss), &hints).hints {
-                    notes.hint(hint);
+                if shown_remedies.len() < crate::output::SHOWN {
+                    for hint in row.explain(SourceFinding::Omission(&loss), &hints).hints {
+                        if shown_remedies.insert(hint.clone()) {
+                            notes.hint(hint);
+                        }
+                    }
                 }
                 key_collision |= loss.status() == OmittedStatus::Conflict
                     && !p
@@ -570,7 +575,7 @@ pub(super) fn rename_hints(
                         .map(|entry| format!(" at {}", word(entry)))
                         .unwrap_or_default();
                     let reason = format!(
-                        "{label} was omitted{existing}: {} ({}). Resolve the omission before choosing this replacement",
+                        "{label} was omitted{existing}: {} ({})",
                         word(loss.message()),
                         word(loss.reason_code())
                     );
@@ -585,7 +590,7 @@ pub(super) fn rename_hints(
     let blocked = omitted.into_iter().map(|(key, reasons)| {
         let reasons: Vec<_> = reasons.into_iter().collect();
         let shown = crate::output::capped(&reasons, |n| format!("and {n} more"));
-        format!("for bindings/{}, the source reports a possible rename. Resolve the omission before adding its binding:\n    {}", text::visible(&key), shown.join("\n    "))
+        format!("for bindings/{}, resolve the omitted target before adding the proposed replacement binding:\n    {}", text::visible(&key), shown.join("\n    "))
     });
     alternatives
         .into_iter()
@@ -2578,15 +2583,21 @@ fn warnings(
     // proposal not applied needs, is no such one.
     let additions = p.after.as_ref().map_or(&p.additions, |a| &a.additions);
     for label in &additions.unneeded {
-        notes.warn(format!(
-            "{key} returned {}, which no added binding or proposal needs; it {} written. To keep it, add the entry in your editor",
-            text::visible(label),
-            if dry || flag(m, "check") {
-                "would not be"
-            } else {
-                "was not"
-            }
-        ));
+        notes.warn(
+            Warning::new(format!(
+                "{key} returned {}, which no added binding or proposal needs; it {} written",
+                text::visible(label),
+                if dry || flag(m, "check") {
+                    "would not be"
+                } else {
+                    "was not"
+                }
+            ))
+            .hints(vec![format!(
+                "add {} in your editor if you need to keep it",
+                text::visible(label)
+            )]),
+        );
     }
     for item in &p.proposals {
         if let Some(contest) = contests.remove(&item.label) {
@@ -2607,13 +2618,18 @@ fn warnings(
         }
     }
     for d in &p.dropped {
-        notes.warn(format!(
-            "the proposal for {} has no place for the {} written at {}, so it {} kept. Copy the annotation from the original document if it still applies",
-            d.entry,
-            text::visible(&d.keyword),
-            text::visible(&d.pointer),
-            if dry { "would not be" } else { "was not" }
-        ));
+        notes.warn(
+            Warning::new(format!(
+                "the proposal for {} has no place for the {} written at {}, so it {} kept",
+                d.entry,
+                text::visible(&d.keyword),
+                text::visible(&d.pointer),
+                if dry { "would not be" } else { "was not" }
+            ))
+            .hints(vec![
+                "copy the annotation from the original document if it still applies".into(),
+            ]),
+        );
     }
 }
 /// Items a warning says the same of, by what it says, in the order first

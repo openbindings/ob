@@ -307,7 +307,7 @@ fn invoke_registrations_from_an_earlier_ob_are_listed_and_cannot_be_asked() {
 /// registrations (choice 75). It has no code of ob's.
 #[test]
 fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
-    let closed = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to http://127.0.0.1:9: connection refused. Check the delegate service before retrying openbindings.kind-descriptor.listKinds (ERR_EXECUTION_FAILED)";
+    let closed = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to http://127.0.0.1:9: connection refused (ERR_EXECUTION_FAILED)";
     let unbound = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob \
          invokes built in";
     let refused = |s: &Install, warnings: &str, who: &str| {
@@ -329,7 +329,9 @@ fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
     };
     let s = Install::new();
     let first = s.seed("pull", &callable(job_contract::pull()));
-    let one = format!("warning: delegate {first} could not be asked: {closed}\n");
+    let one = format!(
+        "warning: delegate {first} could not be asked: {closed}\nhint: ask the owner of {first} to check the service before you retry the command\n"
+    );
     refused(
         &s,
         &one,
@@ -409,7 +411,7 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
             .join("delegates")
             .join(format!("{unread}.obi"));
     fs::write(&damaged, b"damaged").unwrap();
-    let call = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to http://127.0.0.1:9: connection refused. Check the delegate service before retrying openbindings.kind-descriptor.listKinds";
+    let call = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to http://127.0.0.1:9: connection refused";
     let code = "ERR_EXECUTION_FAILED";
     let binding = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob \
          invokes built in";
@@ -3720,7 +3722,7 @@ fn all_per_user_state_shares_one_base_directory() {
     let empty = run(&[("OB_CONFIG_DIR", std::path::Path::new(""))], 2);
     assert_eq!(
         text(&empty.stderr),
-        "error: OB_CONFIG_DIR is empty. Set it to a private directory (ERR_DELEGATE)\n"
+        "error: OB_CONFIG_DIR is empty (ERR_DELEGATE)\nhint: set OB_CONFIG_DIR to a private directory\n"
     );
 }
 
@@ -4119,7 +4121,7 @@ fn registration_refusals_and_usage_errors_read_as_every_command_does() {
             && undetermined.ends_with(
                 "), so it cannot be registered (ERR_DOCUMENT_UNDETERMINED)\n\
                  hint: ob validate '<delegate-obi>' lists the findings\n\
-                 hint: the document nests deeper than the admission limit of 10,000 levels. ob help documents gives the limits\n"
+                 hint: reduce the nesting to stay within the admission limit of 10,000 levels. ob help documents gives the limits\n"
             ),
         "{undetermined}"
     );

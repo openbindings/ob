@@ -228,7 +228,7 @@ fn ambiguous_names_missing_parts_and_suggestions_in_the_form_typed() {
         status(&out, 3);
         // One sentence in every command, the rule before the keys (STYLE S4).
         assert!(
-            stderr(&out).ends_with("\nerror: \"x\" identifies two operations (OBI-05): a, x. Select an operation by its key or remove the shared alias\n"),
+            stderr(&out).ends_with("\nerror: \"x\" identifies two operations (OBI-05): a, x\nhint: select an operation by its key or remove the shared alias\n"),
             "{}",
             stderr(&out)
         );
@@ -237,7 +237,7 @@ fn ambiguous_names_missing_parts_and_suggestions_in_the_form_typed() {
     let d = r#"{"openbindings":"0.2.0","operations":{"c":{"aliases":["x"]},"a":{"aliases":["x"]},"x":{}}}"#;
     let out = w.input(&["show", "-", "x"], d);
     status(&out, 3);
-    assert!(stderr(&out).ends_with(" identifies 3 operations (OBI-05): c, a, x. Select an operation by its key or remove the shared alias\n"));
+    assert!(stderr(&out).ends_with(" identifies 3 operations (OBI-05): c, a, x\nhint: select an operation by its key or remove the shared alias\n"));
     for (part, hint) in [
         ("bindings/createTask.htp", "bindings/createTask.http"),
         (

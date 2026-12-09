@@ -305,5 +305,5 @@ pub(super) fn list(json: bool) -> Result<Answer> {
     } else {
         Answer::text(super::table(&rows, &[3, 3, 3]))
     };
-    Ok(answer.warnings(warnings.into_iter().map(Warning::from).collect()))
+    Ok(answer.warnings(warnings))
 }

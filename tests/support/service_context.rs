@@ -771,7 +771,7 @@ fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
         (
             "ask",
             "https://auth.test/token",
-            "the scheme gives no authorization or metadata endpoint. Supply the token directly or give --context @FILE",
+            "the scheme gives no authorization or metadata endpoint",
         ),
         (
             "remote",
@@ -1426,7 +1426,7 @@ fn ob_context_set_operation_refuses_what_is_no_choice_of_that_operation() {
         (
             "unbound",
             "{}",
-            "error: operation unbound has no binding to source s in api, so no call uses a choice stored for it. Choose an operation bound through that source or omit --operation\n",
+            "error: operation unbound has no binding to source s in api, so no call uses a choice stored for it\nhint: choose an operation bound through that source or omit --operation\n",
         ),
     ] {
         set(operation, value).exact(2, "", said);

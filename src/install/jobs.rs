@@ -235,8 +235,11 @@ pub(super) fn admit(
         } else if !found.undecided.is_empty() {
             let mut warning = Warning::new(format!(
                 "could not establish compatibility of {named} with {name} for {job}; \
-                 accepting the delegate's correspondence claim. Compare the listed schemas with the job before relying on it"
-            ));
+                 accepting the delegate's correspondence claim"
+            ))
+            .hints(vec![
+                "compare the listed schemas with the job before relying on the registration".into(),
+            ]);
             for line in found.undecided {
                 warning.detail(line);
             }

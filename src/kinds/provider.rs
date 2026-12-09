@@ -1,3 +1,5 @@
+use super::SourceNote;
+
 use openbindings::{ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_internal_json::decimal::Decimal;
@@ -67,6 +69,10 @@ pub trait CallHints {
     fn stored_context_repair(&self, _member: &str) -> Option<String> {
         None
     }
+    fn show(&self, part: &str) -> Option<String> {
+        let _ = part;
+        None
+    }
     fn check_source(&self) -> String;
     fn add_source(&self) -> Option<String>;
     fn apply_binding(&self) -> String;
@@ -103,7 +109,7 @@ type StoredChallenge = Rc<
 >;
 type ProtectChoice = fn(&ContextChallenge, &JsonValue, &Rejected) -> Option<ProtectedChoice>;
 type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
-type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<String>;
+type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<SourceNote>;
 type InputOmissions = Rc<
     dyn Fn(&openbindings::Binding, &BTreeSet<&str>, &CancellationToken) -> BTreeMap<String, String>,
 >;
@@ -256,7 +262,7 @@ impl Uncallable {
     /// lowercase, no final period.
     pub fn sentence(&self, subject: &str) -> String {
         format!(
-            "{subject} satisfies its kind's schema, but this ob cannot call it ({}). Use a supported binding mapping or choose another invoker",
+            "{subject} satisfies its kind's schema, but this ob cannot call it ({})",
             self.reason
         )
     }
@@ -362,6 +368,7 @@ pub fn invocation_error(error: &io::Error) -> Option<&InvocationError> {
 pub struct KindFailure {
     code: Cow<'static, str>,
     message: String,
+    remedy: Option<JsonValue>,
 }
 
 impl KindFailure {
@@ -369,7 +376,12 @@ impl KindFailure {
         Self {
             code: code.into(),
             message: message.into(),
+            remedy: None,
         }
+    }
+    pub fn with_remedy(mut self, remedy: Option<JsonValue>) -> Self {
+        self.remedy = remedy;
+        self
     }
     pub fn code(&self) -> &str {
         &self.code
@@ -387,6 +399,14 @@ impl std::error::Error for KindFailure {}
 /// The code a built-in kind gave the failure `error` carries, if any.
 pub fn kind_code(error: &io::Error) -> Option<&str> {
     Some(error.get_ref()?.downcast_ref::<KindFailure>()?.code())
+}
+pub fn kind_remedy(error: &io::Error) -> Option<JsonRef<'_>> {
+    error
+        .get_ref()?
+        .downcast_ref::<KindFailure>()?
+        .remedy
+        .as_ref()
+        .map(JsonValue::view)
 }
 impl Provider {
     pub fn new<D>(kind: &str, origin: &str, descriptor: Rc<D>) -> Self
@@ -968,7 +988,11 @@ impl Provider {
         self
     }
 
-    pub fn context_warnings(&self, source: Option<JsonRef<'_>>, value: &JsonValue) -> Vec<String> {
+    pub fn context_warnings(
+        &self,
+        source: Option<JsonRef<'_>>,
+        value: &JsonValue,
+    ) -> Vec<SourceNote> {
         self.context_warnings
             .map_or_else(Vec::new, |warnings| warnings(source, value))
     }

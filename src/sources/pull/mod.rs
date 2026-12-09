@@ -490,10 +490,11 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         })
     {
         return Err(Error::usage(format!(
-            "--keep found no existing {} named {} in the pulled sources. Run the pull with --check to choose an existing entry",
+            "--keep found no existing {} named {} in the pulled sources",
             entry.noun(),
             json::quoted(name)
-        )));
+        ))
+        .hint("run the pull with --check to choose an existing entry"));
     }
     // A later source may have added another realizer of an earlier proposal's
     // operation, or another operation that reaches what a proposal writes.
@@ -618,10 +619,14 @@ pub(super) fn after_add(
     result: &mut Finish,
 ) -> Result<AfterAdd> {
     // The document as the add leaves it, which the pull reads.
-    let validation = plan
-        .doc
-        .validate()
-        .map_err(|e| Error::refuse(format!("after adding source {}, the document declares unsupported version {}. Restore its supported openbindings version", text::visible(key), text::visible(e.declared()))))?;
+    let validation = plan.doc.validate().map_err(|e| {
+        Error::refuse(format!(
+            "after adding source {}, the document declares unsupported version {}",
+            text::visible(key),
+            text::visible(e.declared())
+        ))
+        .hint("restore its supported openbindings version")
+    })?;
     let added = Loaded {
         name: loaded.name.clone(),
         text: plan.doc.as_bytes().into(),
@@ -843,8 +848,15 @@ fn keep_problems(
     };
     let hints = SourceCommands::new(path, &row.key);
     let absent = |code: &str, message: &str| {
-        row.explain(SourceFinding::Check { code, message }, &hints)
-            .target_absent
+        row.explain(
+            SourceFinding::Check {
+                code,
+                message,
+                remedy: None,
+            },
+            &hints,
+        )
+        .target_absent
     };
     report
         .existing()
@@ -1112,16 +1124,23 @@ fn unbound_after_prune<'a>(
 fn pull_request(doc: &ConformantDocument, key: &str, prefix: Option<&str>) -> Result<PullRequest> {
     let request = PullRequest::new(doc.clone(), key);
     match prefix {
-        Some(value) => request.with_key_prefix(value).map_err(|e| Error::usage(format!("cannot set the prefix for source {}: {e}. Correct --prefix or the stored source prefix", text::visible(key)))),
+        Some(value) => request.with_key_prefix(value).map_err(|e| {
+            Error::usage(format!(
+                "cannot set the prefix for source {}: {e}",
+                text::visible(key)
+            ))
+            .hint("correct --prefix or the stored source prefix")
+        }),
         None => Ok(request),
     }
 }
 fn conformant(doc: &Document) -> Result<ConformantDocument> {
     let checked = doc.validate().map_err(|e| {
         Error::refuse(format!(
-            "the selected changes declare OpenBindings {}. Keep the document on the supported line",
+            "the selected changes declare OpenBindings {}",
             text::visible(e.declared())
         ))
+        .hint("keep the document on the supported line")
     })?;
     checked.conformant().ok_or_else(|| {
         let mut problem =
@@ -1239,17 +1258,17 @@ impl Command<'_> {
         loop {
             let used = ctx.clone();
             let mut request = request.clone();
-            let answer = crate::install::answer::Answer::pull(
-                provider.origin(),
-                &request,
-                ctx.as_ref(),
-            )
-            .map_err(|e| {
-                unreadable(Error::refuse(format!(
-                    "cannot prepare the pull for source {}: {e}. Reduce the source input and retry",
-                    text::visible(key)
-                )))
-            })?;
+            let answer =
+                crate::install::answer::Answer::pull(provider.origin(), &request, ctx.as_ref())
+                    .map_err(|e| {
+                        unreadable(
+                            Error::refuse(format!(
+                                "cannot prepare the pull for source {}: {e}",
+                                text::visible(key)
+                            ))
+                            .hint("reduce the source input and retry"),
+                        )
+                    })?;
             if let Some(value) = ctx.take() {
                 request = request.with_context(value);
             }
@@ -1336,6 +1355,7 @@ impl Command<'_> {
                         SourceFinding::Check {
                             code,
                             message: &e.to_string(),
+                            remedy: crate::kinds::kind_remedy(&e),
                         },
                         data,
                         &SourceCommands::new(path, key),
@@ -1350,10 +1370,10 @@ impl Command<'_> {
                 }
                 _ => {
                     return Err(unreadable(Error::usage(format!(
-                        "{} could not read source {}. Check its data with ob validate --kinds and ask the provider to check the pull",
+                        "{} could not read source {}",
                         text::visible(kind),
                         text::visible(key)
-                    ))));
+                    )).hint("check its data with ob validate --kinds and ask the provider to check the pull")));
                 }
             }
         }
@@ -1365,6 +1385,7 @@ impl Command<'_> {
 /// the delegate that answered, then what is wrong, located in the answer
 /// where the SDK locates it; the source could not be read.
 fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationError) -> Skip {
+    let mut next_step = None;
     let why = match error {
         PullValidationError::Cancelled => {
             return Skip::new(
@@ -1389,28 +1410,37 @@ fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationErro
                 "relationship-work" => limits.max_relationship_work,
                 _ => None,
             };
+            next_step = Some(if resource == "request-bytes" {
+                "reduce the source data and interface ob sends before pulling again".into()
+            } else if provider.origin() == "built-in" {
+                "split the source into smaller descriptions before pulling again".into()
+            } else {
+                crate::install::bridge::owner_step(
+                    provider.origin(),
+                    "supply a smaller pull report",
+                )
+            });
             match bound {
-                Some(bound) => format!(
-                    "exceeds ob's {resource} limit of {bound}. Split the source or return a smaller proposal"
-                ),
-                None => format!(
-                    "exceeds ob's {resource} limit. Split the source or return a smaller proposal"
-                ),
+                Some(bound) => format!("exceeds ob's {resource} limit of {bound}"),
+                None => format!("exceeds ob's {resource} limit"),
             }
         }
-        PullValidationError::MissingSource => format!(
-            "names missing source {}. Use a source key from the document",
-            text::visible(key)
-        ),
+        PullValidationError::MissingSource => {
+            format!("names missing source {}", text::visible(key))
+        }
         PullValidationError::Edit(e) => {
-            format!("cannot apply the proposed edit: {e}. Correct the proposal before pulling")
+            format!("cannot apply the proposed edit: {e}")
         }
         PullValidationError::Version(e) => {
-            format!("produces an unsupported document version: {e}. Keep the supported version")
+            format!("produces an unsupported document version: {e}")
         }
         _ => "is not a pull result ob can use".into(),
     };
-    unusable(kind, key, provider, &why)
+    let mut skip = unusable(kind, key, provider, &why);
+    if let Some(step) = next_step {
+        skip.error.hints = vec![step];
+    }
+    skip
 }
 /// The source could not be read: the kind answered with a pull result ob
 /// cannot use, `why` said after the answer.
@@ -1611,9 +1641,9 @@ fn prune_refusal(
     commands: &SourceCommands,
 ) -> Error {
     let mut error = Error::refuse(format!(
-        "cannot prune {}: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written. Check the omitted entries with --check -F json before removing bindings in your editor",
+        "cannot prune {}: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written",
         text::visible(&row.key)
-    ));
+    )).hint("check the omitted entries with --check -F json before removing bindings in your editor");
     let explained = row.explain(SourceFinding::Pull { report, can_add }, commands);
     if report.limitation().is_some() {
         error = error.detail(report::completeness(
@@ -1879,6 +1909,12 @@ fn apply(
                 ));
             }
         }
+        if error.hints.is_empty() && offered.is_empty() {
+            error = error.hint(format!(
+                "run {} to inspect the pull before selecting an entry",
+                offers(m)
+            ));
+        }
         return Err(error);
     }
     prefix_split::apply(rows, &flags, plan, m)?;
@@ -2004,7 +2040,8 @@ fn invalid_source_prefix_names_its_key_and_both_places_to_correct_it() {
     assert!(
         error.message.contains("prefix for source origin")
             && error
-                .message
-                .contains("Correct --prefix or the stored source prefix")
+                .hints
+                .iter()
+                .any(|hint| hint.contains("correct --prefix or the stored source prefix"))
     );
 }

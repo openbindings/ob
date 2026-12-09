@@ -528,7 +528,7 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     );
     assert!(notes(&refused).contains("ERR_BINDING_NOT_FOUND"));
     assert!(notes(&refused).contains("server-url-unusable"));
-    assert!(notes(&refused).contains("Supply a base URL of your own in context server.baseUrl."));
+    assert!(notes(&refused).contains("Set context at /server/baseUrl."));
     work.file(
         "base.json",
         r#"{"server":{"baseUrl":"https://example.test"}}"#,
@@ -576,10 +576,7 @@ fn invocation_selects_an_unusable_server_only_with_a_caller_base() {
             said.contains("read.http") && said.contains("server-url-unusable"),
             "{said}"
         );
-        assert!(
-            said.contains("Supply a base URL of your own in context server.baseUrl."),
-            "{said}"
-        );
+        assert!(said.contains("Set context at /server/baseUrl."), "{said}");
     };
     for args in [
         &[][..],
@@ -833,7 +830,7 @@ fn a_second_input_value_is_refused_with_its_reason_and_class() {
     let result = work.run(&args, 3);
     assert_eq!(
         notes(&result),
-        "using binding read.http\nerror: read.http refused the call: second-input: The call received a second input value. Supply at most one value (OA31-037). (ERR_REFUSED)\n  refusal class: cannotBeSent\n"
+        "using binding read.http\nerror: read.http refused the call: second-input: The call received a second input value. Supply at most one value (OA31-037). (ERR_REFUSED)\n  refusal class: cannotBeSent\nhint: supply at most one value with --input\n"
     );
 }
 
@@ -885,10 +882,20 @@ fn invoke_reports_refusal_classes_and_preflight_uses_its_prediction() {
             let output = work.run(&args, 3);
             let report: Value =
                 serde_json::from_str(notes(&output).lines().last().unwrap()).unwrap();
+            let (kind, target) = match reason {
+                "document-required" | "document-retrieval-unimplemented" => {
+                    ("sourceData", "/document")
+                }
+                "unqualified-description" => ("description", ""),
+                "input-not-native" => ("input", ""),
+                _ => unreachable!(),
+            };
             assert_eq!(
                 report["diagnostic"],
-                json!({"kind":KIND_31,"method":"GET","class":class,"reason":format!("openbindings.openapi.{reason}")})
+                json!({"kind":KIND_31,"method":"GET","class":class,
+                "reason":format!("openbindings.openapi.{reason}"), "remedy":{"kind":kind,"target":target}})
             );
+
             assert_eq!(report["code"], "ERR_REFUSED");
             assert_eq!(report["mayHaveTakenEffect"], false);
             assert_eq!(report["binding"], "read.http");
@@ -980,7 +987,7 @@ fn naming_a_binding_with_an_absent_target_fails_selection() {
             assert_eq!(
                 report["details"],
                 json!([
-                    "this ob cannot invoke read.http: the embedded OpenAPI document has no path /missing. Correct the binding or check its source with ob source pull --check"
+                    "this ob cannot invoke read.http: the embedded OpenAPI document has no path /missing"
                 ])
             );
             if options == ["--frames"] {
@@ -1851,7 +1858,7 @@ fn pull_groups_webhook_omissions_and_shows_each_deprecation_notice() {
                 "status":"excluded",
                 "reasonCode":"openbindings.openapi.webhook-excluded",
                 "rule":"OA31-025",
-                "message":format!(r#"The webhook "{name}" describes requests the API makes. No binding can call it (OA31-025)."#),
+                "message":format!(r#"The webhook "{name}" describes requests the API makes. Only a Paths operation can be a binding target (OA31-025). Use an operation declared under paths."#),
                 "details":{"target":target}
             })
         );
@@ -2361,8 +2368,8 @@ fn a_location_only_source_is_refused_with_the_way_to_embed_it() {
     let said = refused("https://api.example.test/openapi.json");
     assert!(
         said.contains(concat!(
-            "The source gives location alone and the host supplied no entry document for that URI. ",
-            "Supply the original document bytes through the host or embed the document beside location. ",
+            "Source location \"https://api.example.test/openapi.json\" has no supplied entry document. ",
+            "Supply the original bytes for that URI or embed the entry document as document. ",
             "(openbindings.openapi.document-retrieval-unimplemented)\n",
             "hint: --from fetches the description at the location and embeds it:\n",
             "    ob source add doc.obi.json api --from https://api.example.test/openapi.json\n"
@@ -2399,7 +2406,7 @@ fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
     let called = work.run(&["invoke", "doc.obi.json", "read"], 3);
     assert!(
         notes(&called).contains(&format!(
-            "Supply the original document bytes through the host or embed the document beside location. (ERR_REFUSED)\n  refusal class: notSupported\n{fetch}"
+            "Supply the original bytes for that URI or embed the entry document as document. (ERR_REFUSED)\n  refusal class: notSupported\n{fetch}"
         )),
         "{}",
         notes(&called)
@@ -2526,7 +2533,7 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
             api("3.1.0", "https://api.example.test", Value::Object(paths)).to_string(),
         );
     };
-    let lost = "The success responses declare headers, which the operation's output does not carry. (openbindings.openapi.response-headers-not-projected)";
+    let lost = "The success responses declare headers, which the operation's output does not carry. Correct binding data at /output/header. (openbindings.openapi.response-headers-not-projected)";
     headed(12);
     let args = [
         "source",

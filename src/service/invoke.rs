@@ -902,6 +902,12 @@ async fn select<'a, 'ctx: 'a>(
         if candidates.callable.len() != 1 {
             return Err(candidates.selection(registry, op, opts, None).into());
         }
+        let sources: std::collections::BTreeSet<_> = candidates
+            .unavailable
+            .iter()
+            .filter_map(Unavailable::source)
+            .map(str::to_owned)
+            .collect();
         for reason in candidates
             .unavailable
             .into_iter()
@@ -910,6 +916,10 @@ async fn select<'a, 'ctx: 'a>(
         {
             passed_over.push_str("; ");
             passed_over.push_str(&reason);
+        }
+        for source in sources {
+            passed_over.push_str("\nhint: ");
+            passed_over.push_str(&crate::sources::check_source_hint(opts.doc, &source));
         }
         candidates.callable.pop().expect("one callable binding")
     } else {
@@ -1065,6 +1075,13 @@ async fn execute(
         .await?;
         match outcome {
             None => {
+                for hint in &explanation.hints {
+                    crate::output::diagnostic(
+                        &mut crate::output::stderr(),
+                        "hint",
+                        text::visible(hint),
+                    )?;
+                }
                 if opts.json
                     && let Some(diagnostic) = explanation.success_note
                 {
@@ -1296,6 +1313,10 @@ async fn select_named(
             passed_over.push_str("; ");
             passed_over.push_str(&reason);
         }
+        for source in check_sources {
+            passed_over.push_str("\nhint: ");
+            passed_over.push_str(&crate::sources::check_source_hint(opts.doc, &source));
+        }
         return Ok(binding);
     }
     if check_sources.is_empty() {
@@ -1455,7 +1476,7 @@ struct Candidates {
 
 enum Unavailable {
     Uncallable(String, kinds::Uncallable),
-    Problem(String),
+    Problem { message: String, source: String },
 }
 
 impl Unavailable {
@@ -1463,10 +1484,20 @@ impl Unavailable {
         let key = text::visible(binding.key());
         match check {
             kinds::BindingCheck::Uncallable(why) => Some(Self::Uncallable(key.into_owned(), why)),
-            kinds::BindingCheck::Problem(problem) => Some(Self::Problem(format!(
-                "this ob cannot invoke {key}: {}. Correct the binding or check its source with ob source pull --check",
-                text::visible(&problem.message)
-            ))),
+            kinds::BindingCheck::Problem(problem) => Some(Self::Problem {
+                message: format!(
+                    "this ob cannot invoke {key}: {}",
+                    text::visible(&problem.message)
+                ),
+                source: binding.source_key().to_owned(),
+            }),
+            _ => None,
+        }
+    }
+
+    fn source(&self) -> Option<&str> {
+        match self {
+            Self::Problem { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -1477,7 +1508,7 @@ impl Unavailable {
                 format!("this ob cannot call {key} ({})", why.reason)
             }
             Self::Uncallable(key, why) => why.sentence(&format!("binding {key}'s data")),
-            Self::Problem(message) => message,
+            Self::Problem { message, .. } => message,
         }
     }
 }
@@ -1789,10 +1820,13 @@ impl SaveContext {
         )? {
             context::stored_message(&stored, call.opts.doc, &self.key.source, false, None)?;
         } else {
-            call.warnings.warn(format!(
-                "the answer for source {} was not stored because ob could no longer confirm the source entry. Check the current entry with ob show and store the answer with ob context set",
+            let doc = copyable(call.opts.doc);
+            let source = text::shell(&self.key.source);
+            let part = text::shell(&format!("sources/{}", self.key.source)).into_owned();
+            call.warnings.warn(Warning::new(format!(
+                "the answer for source {} was not stored because ob could no longer confirm the source entry",
                 text::visible(&self.key.source)
-            ));
+            )).hints(vec![format!("check the entry with ob show {doc} {part}, then store the answer with ob context set {doc} {source} -")]));
         }
         Ok(())
     }
@@ -3172,6 +3206,10 @@ impl kinds::CallHints for Advice<'_> {
             "{repair}. Or ob context remove {doc} {source} removes it"
         ))
     }
+    fn show(&self, part: &str) -> Option<String> {
+        let doc = self.call.opts.doc;
+        (doc != "-").then(|| format!("ob show {} {}", text::hint_document(doc), text::shell(part)))
+    }
     fn check_source(&self) -> String {
         crate::sources::check_source_hint(self.call.opts.doc, self.call.binding.source_key())
     }
@@ -3382,6 +3420,14 @@ fn terminal(
         None => message,
     };
     let mut error = Error::new(status, e.code(), message);
+    if e.code() == "ERR_CANCELLED" {
+        let step = if !preflight && !call.deadline.dispatches.any() {
+            "retry when the provider is ready"
+        } else {
+            "check the provider before retrying"
+        };
+        error.hints.push(step.into());
+    }
     if let Some(why) = explanation
         && carrier.is_none()
     {
@@ -3434,21 +3480,27 @@ fn invocation_disclosure(
             text::shell(kind)
         ))
     })?;
-    described.invoke().ok_or_else(|| Error::new(3, "ERR_REFUSED", format!("kind {} did not disclose invocation for binding {}. Nothing was sent. Choose another binding or ask the provider to disclose invocation", text::visible(kind), text::visible(binding))))
+    described.invoke().ok_or_else(|| {
+        Error::new(
+            3,
+            "ERR_REFUSED",
+            format!(
+                "kind {} did not disclose invocation for binding {}. Nothing was sent",
+                text::visible(kind),
+                text::visible(binding)
+            ),
+        )
+        .hint("choose another binding or ask the provider to disclose invocation")
+    })
 }
 
 fn provider_cancelled(binding: &str, preflight: bool, dispatched: bool) -> (u8, String) {
     if !preflight && !dispatched {
-        return (
-            2,
-            format!(
-                "{binding} cancelled the call; nothing was sent. Retry when the provider is ready"
-            ),
-        );
+        return (2, format!("{binding} cancelled the call; nothing was sent"));
     }
     (
         if preflight { 4 } else { 1 },
-        format!("{binding} cancelled the call. Check the provider before retrying"),
+        format!("{binding} cancelled the call"),
     )
 }
 
@@ -3457,10 +3509,11 @@ fn closed_call(binding: &str, effect: &str) -> Error {
         1,
         "ERR_TRANSPORT_CLOSED",
         format!(
-            "the call through {} ended without a terminal frame{effect}. Check the service for the result before retrying",
+            "the call through {} ended without a terminal frame{effect}",
             text::visible(binding)
         ),
     )
+    .hint("check the service for the result before retrying")
 }
 
 async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
@@ -3688,11 +3741,13 @@ fn invalid_value(
             {
                 // The SDK reports incomplete evidence for other reasons too.
                 let message = if explanation_size(problems) >= SDK_EXPLANATION_PROBLEM_LIMIT {
-                    "the problem list stopped at the evaluator's limit of 100 problems. Correct the listed output problems and check the response again"
+                    format!(
+                        "the problem list stopped at the evaluator's limit of {SDK_EXPLANATION_PROBLEM_LIMIT} problems"
+                    )
                 } else {
-                    "the evaluator could not list every problem. Correct the listed output problems and check the response again"
+                    "the evaluator could not list every problem".into()
                 };
-                details.push(message.into());
+                details.push(message);
             }
             let why = advice.withheld_output(&schemas, keep_context);
             error.report.diagnostic = why.diagnostic;
@@ -4007,18 +4062,14 @@ fn a_closed_or_cancelled_provider_identifies_the_binding_and_recovery() {
     );
     assert!(
         closed
-            .message
-            .contains("Check the service for the result before retrying")
+            .hints
+            .iter()
+            .any(|hint| hint.contains("check the service for the result before retrying"))
     );
     for (preflight, dispatched, status, step) in [
-        (
-            false,
-            false,
-            2,
-            "nothing was sent. Retry when the provider is ready",
-        ),
-        (false, true, 1, "Check the provider before retrying"),
-        (true, false, 4, "Check the provider before retrying"),
+        (false, false, 2, "nothing was sent"),
+        (false, true, 1, "cancelled the call"),
+        (true, false, 4, "cancelled the call"),
     ] {
         let (actual, message) = provider_cancelled("my.binding", preflight, dispatched);
         assert_eq!(actual, status);
@@ -4057,9 +4108,7 @@ fn missing_disclosures_identify_the_provider_binding_and_alternative() {
             .message
             .contains("fixture.kind did not disclose invocation for binding remote")
     );
-    assert!(
-        omitted
-            .message
-            .contains("Choose another binding or ask the provider to disclose invocation")
-    );
+    assert!(omitted.hints.iter().any(|hint| {
+        hint.contains("choose another binding or ask the provider to disclose invocation")
+    }));
 }

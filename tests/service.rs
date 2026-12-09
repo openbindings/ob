@@ -511,13 +511,13 @@ fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
         (
             "@bad",
             file("bad"),
-            "is not JSON: expected a JSON value at byte 10. Correct the JSON at the reported byte",
+            "is not JSON: expected a JSON value at byte 10",
             &every,
         ),
         (
             "@array",
             file("array"),
-            "is not a JSON object. Supply the context members in one object",
+            "is not a JSON object",
             &contexts.to_vec(),
         ),
         (
@@ -529,12 +529,7 @@ fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
         ("@empty", file("empty"), "holds no JSON value", &values),
         ("@blank", file("blank"), "holds no JSON value", &values),
         ("-", String::new(), "holds no JSON value", &values),
-        (
-            "@gone",
-            file("gone"),
-            "does not exist. Give the path of an existing file",
-            &every,
-        ),
+        ("@gone", file("gone"), "does not exist", &every),
         (
             "@nodes",
             file("nodes"),

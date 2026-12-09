@@ -197,7 +197,7 @@ pub(crate) fn ambiguous(name: &str, keys: &[&str]) -> String {
         n => n.to_string(),
     };
     format!(
-        "{} identifies {many} operations (OBI-05): {}. Select an operation by its key or remove the shared alias",
+        "{} identifies {many} operations (OBI-05): {}",
         crate::json::quoted(name),
         text::visible(&keys.join(", "))
     )
@@ -228,6 +228,9 @@ pub(crate) struct Fallback {
     /// The command that lists the names, for a list too long to give.
     pub(crate) hint: Option<String>,
 }
+
+pub(crate) const AMBIGUOUS_OPERATION: &str =
+    "select an operation by its key or remove the shared alias";
 
 pub(crate) const CHOOSE_OPERATION: &str =
     "choose a listed operation or give the document that declares the intended operation";
@@ -272,7 +275,6 @@ impl There<'_> {
             details,
             hint: hint.or_else(|| match (n, one, &self.list) {
                 (0, "source", _) => Some("add a source with ob source add, or choose a document that contains the source".into()),
-                (0, "added binding" | "proposal", Some(list)) => Some(format!("run {list} to inspect the pull before selecting an entry")),
                 (0, "operation" | "binding" | "schema" | "dependency", _) => Some(format!("add the {one} to the document or choose a document that contains it")),
                 _ => None,
             }),

@@ -45,7 +45,7 @@ pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), String> {
     let token = given("tokenUrl");
     let metadata = given("metadataUrl").filter(|_| auth.is_none() || token.is_none());
     if auth.is_none() && metadata.is_none() {
-        return Err("the scheme gives no authorization or metadata endpoint. Supply the token directly or give --context @FILE".into());
+        return Err("the scheme gives no authorization or metadata endpoint".into());
     }
     for (member, value) in [
         ("authorizationUrl", auth),
@@ -58,13 +58,9 @@ pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), String> {
                 matches!(u.scheme(), "https" | "http")
                     && (u.scheme() == "https" || crate::network::proxy::loopback(&u))
             }) {
-                return Err(format!(
-                    "{member} has credentials or a fragment. Remove them from the endpoint or supply the token directly"
-                ));
+                return Err(format!("{member} has credentials or a fragment"));
             }
-            return Err(format!(
-                "{member} is neither HTTPS nor loopback HTTP. Give a secure endpoint or supply the token directly"
-            ));
+            return Err(format!("{member} is neither HTTPS nor loopback HTTP"));
         }
     }
     Ok(())
@@ -167,7 +163,7 @@ impl Server {
             )
         }) {
             return Err(refused(&format!(
-                "OAuth authorization endpoint {} contains conflicting parameters. Remove {key} from its query",
+                "OAuth authorization endpoint {} already supplies the reserved parameter {key}",
                 text::public_url(authorization.as_str())
             )));
         }
@@ -223,7 +219,7 @@ async fn read_response_json(mut response: Response) -> Result<JsonValue> {
     let origin = response.url().origin().ascii_serialization();
     let limit = openbindings::JsonLimits::default().max_bytes;
     read_body_within(&mut response, &origin, limit, &mut bytes).await?;
-    crate::values::parse(bytes, "the OAuth response").map_err(|reason| refused(&reason))
+    crate::values::parse(bytes, "the OAuth response").map_err(|reason| refused(&reason.message))
 }
 async fn read_body_within(
     response: &mut Response,
@@ -239,7 +235,7 @@ async fn read_body_within(
     })? {
         if bytes.len() + chunk.len() > limit {
             return Err(refused(&format!(
-                "OAuth response from {origin} exceeds the JSON size limit of {limit} bytes. Ask the server owner to send a smaller response"
+                "OAuth response from {origin} exceeds the JSON size limit of {limit} bytes"
             )));
         }
         bytes.extend_from_slice(&chunk);
@@ -303,9 +299,12 @@ fn public_client_id(entered: String, remembered: Option<&str>) -> Result<String>
         entered
     };
     if id.is_empty() {
-        return Err(refused(
-            "browser sign-in was cancelled because no public client ID was entered. Enter the ID registered with the authorization server",
-        ));
+        return Err(Error::new(
+            3,
+            "ERR_REFUSED",
+            "browser sign-in was cancelled because no public client ID was entered",
+        )
+        .hint("enter the ID registered with the authorization server"));
     }
     Ok(id)
 }
@@ -516,7 +515,7 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<Tokens>> {
         Err(error) if metadata_url(annotation).is_some() && error.code == "ERR_REFUSED" => {
             writeln!(
                 crate::output::stderr(),
-                "  browser sign-in is unavailable: {}. Enter the token directly",
+                "  browser sign-in is unavailable: {}\nhint: enter the token directly",
                 error.message
             )?;
             return Ok(None);
@@ -573,7 +572,7 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<Tokens>> {
         Err(error) => {
             writeln!(
                 crate::output::stderr(),
-                "  browser sign-in is unavailable: token exchange at {} failed: {}. Enter the token directly",
+                "  browser sign-in is unavailable: token exchange at {} failed: {}\nhint: enter the token directly",
                 text::public_url(server.token.as_str()),
                 error.message
             )?;
@@ -841,12 +840,10 @@ mod tests {
         ] {
             assert!(error.message.contains(cause), "{}", error.message);
             assert!(!error.message.contains(&grant.state));
-            assert!(
-                error
-                    .hints
-                    .iter()
-                    .any(|s| s.contains("supply the token directly or give --context @FILE"))
-            );
+            assert!(error.hints.iter().any(|s| {
+                s.contains("supply the token directly or give --context @FILE")
+                    || s.contains("enter the ID registered with the authorization server")
+            }));
         }
     }
     #[test]
@@ -1001,7 +998,7 @@ mod tests {
         assert_eq!(response.unwrap().status(), 200);
         assert_eq!(
             sign_in(&serde_json::json!({"authorizationUrl":"http://remote.test/auth"})),
-            Err("authorizationUrl is neither HTTPS nor loopback HTTP. Give a secure endpoint or supply the token directly".into())
+            Err("authorizationUrl is neither HTTPS nor loopback HTTP".into())
         );
     }
 

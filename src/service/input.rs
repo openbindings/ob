@@ -60,12 +60,13 @@ pub(super) async fn prepare(
             ))
         } else if let Some(path) = values::file(arg) {
             let meta = std::fs::metadata(path)
-                .map_err(|e| Error::usage(values::unreadable("--input", path, &e)))?;
+                .map_err(|e| Error::from(values::unreadable("--input", path, &e)))?;
             if meta.is_dir() {
                 return Err(Error::usage(format!(
-                    "cannot read {}: it is a directory. Give the path of a readable file",
+                    "cannot read {}: it is a directory",
                     text::visible(path)
-                )));
+                ))
+                .hint("give the path of a readable file"));
             }
             if meta.is_file() {
                 count += scan(path, &label, |n, value| {
@@ -153,7 +154,7 @@ async fn scan(
         // Worded as ob validate words the same file (STYLE S4): nothing
         // has been sent, as for an inline value that is not JSON.
         if let Some(problem) = problem {
-            return Err(Error::usage(problem));
+            return Err(problem.into());
         }
         if bytes.is_empty() {
             return Ok(values.count);
@@ -358,7 +359,7 @@ impl Stream {
             }
             // Worded as a file's (STYLE S4): nothing has been sent.
             if let Some(problem) = problem {
-                return Err(Error::usage(problem));
+                return Err(problem.into());
             }
             if ended {
                 return Ok(None);
@@ -383,7 +384,10 @@ impl Stream {
                 .recv()
                 .await
                 .transpose()
-                .map_err(|e| Error::usage(format!("cannot read {}: {}", self.label, e.message)))?
+                .map_err(|e| {
+                    Error::usage(format!("cannot read {}: {}", self.label, e.message))
+                        .hint("supply a readable input stream or use --input @FILE")
+                })?
                 .unwrap_or_default(),
             Source::Terminal => prompt::terminal_chunk().await?,
             Source::End => return Ok(vec![]),
@@ -444,7 +448,7 @@ impl Stream {
                 sent.accepted(value);
             }
             if let Some(problem) = problem {
-                return Err(Error::usage(problem));
+                return Err(problem.into());
             }
             if bytes.is_empty() {
                 return Ok(());
@@ -467,14 +471,14 @@ struct Splitter {
 impl Splitter {
     /// The values the next bytes complete, or, with no bytes, the stream's
     /// end, and the problem that stops the stream after them, if one does.
-    fn read(&mut self, bytes: &[u8], label: &str) -> (Vec<JsonValue>, Option<String>) {
+    fn read(&mut self, bytes: &[u8], label: &str) -> (Vec<JsonValue>, Option<values::Unread>) {
         if bytes.is_empty() {
             self.end(label)
         } else {
             self.feed(bytes, label)
         }
     }
-    fn feed(&mut self, bytes: &[u8], label: &str) -> (Vec<JsonValue>, Option<String>) {
+    fn feed(&mut self, bytes: &[u8], label: &str) -> (Vec<JsonValue>, Option<values::Unread>) {
         let mut complete = vec![];
         for &b in bytes {
             if self.frame.bytes.is_empty() {
@@ -502,7 +506,7 @@ impl Splitter {
         (complete, None)
     }
     /// The value the stream ends inside, if it ends inside one.
-    fn end(&mut self, label: &str) -> (Vec<JsonValue>, Option<String>) {
+    fn end(&mut self, label: &str) -> (Vec<JsonValue>, Option<values::Unread>) {
         if self.frame.bytes.is_empty() {
             return (vec![], None);
         }

@@ -941,11 +941,11 @@ fn kind(what: &str, description: &OpenApi) -> Result<&'static str> {
         Err(d) => {
             return Err(match d.reason() {
                 Some(DiagnosticReason::Version(VersionReason::Missing)) => Error::usage(format!(
-                    "{what} is not an OpenAPI description: it has no openapi member. Give --from an OpenAPI 3.1 description with an openapi version"
-                )),
+                    "{what} is not an OpenAPI description: it has no openapi member"
+                )).hint("give --from an OpenAPI 3.1 description with an openapi version"),
                 Some(DiagnosticReason::Version(VersionReason::Conflicting)) => Error::usage(
-                    format!("{what} declares both a swagger and an openapi version. For an OpenAPI 3.1 description, keep openapi and remove swagger"),
-                ),
+                    format!("{what} declares both a swagger and an openapi version"),
+                ).hint("for an OpenAPI 3.1 description, keep openapi and remove swagger"),
                 Some(DiagnosticReason::Version(VersionReason::UnsupportedFamily)) => {
                     Error::refuse(format!(
                         "{what} declares the version {version}, which this ob has no kind for; nothing was written"

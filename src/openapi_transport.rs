@@ -749,7 +749,7 @@ mod tests {
         assert_eq!(
             exchange.words.as_deref(),
             Some(
-                "GET /read?key=<masked>: https://api.test answered with status 503, Retry-After: 7: The final status 503 is not a 2xx, and the binding's failure lists no key for it (OA31-117)."
+                "GET /read?key=<masked>: https://api.test answered with status 503, Retry-After: 7: The final status 503 is not a 2xx, and the binding's failure lists no key for it (OA31-117). Correct binding data at /failure."
             )
         );
         assert_eq!(

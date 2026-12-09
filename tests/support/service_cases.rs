@@ -789,7 +789,7 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
         .exact(
             0,
             "[]\n",
-            "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context. Configure the context on that delegate\n",
+            "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\nhint: configure context on delegate d_91c2\n",
         );
     d.run(&args, "").exact(0, "[]\n", "using binding b\n");
     #[cfg(unix)]
@@ -1158,7 +1158,7 @@ fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
         assert_eq!(out.status.code(), Some(status));
         assert_eq!(
             out.stderr,
-            b"using binding b\nerror: cancelled; the call may have taken effect (ERR_CANCELLED)\n"
+            b"using binding b\nerror: cancelled by SIGTERM; the call may have taken effect (ERR_CANCELLED)\n"
         );
     }
 }
@@ -1202,7 +1202,7 @@ fn termination_before_dispatch_says_nothing_was_sent() {
     err.read_to_string(&mut line).unwrap();
     assert_eq!(
         line,
-        "error: cancelled; nothing was sent (SIGTERM) (ERR_CANCELLED)\nhint: run the command again to send the call\n"
+        "error: cancelled by SIGTERM; nothing was sent (ERR_CANCELLED)\nhint: run the command again to send the call\n"
     );
 }
 
@@ -1712,7 +1712,7 @@ fn every_coded_invoke_failure_prints_its_error_frame() {
             &hang,
             "",
             2,
-            "cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent. Give a longer --timeout or a local document",
+            "cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent",
             "ERR_DOCUMENT_UNREADABLE",
         ),
         (
@@ -2314,7 +2314,7 @@ fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
     .exact(
         0,
         "1\n",
-        "using binding b\nb needs more context; fixture.echo says: Give the settings.\n  context (JSON object; not echoed):\n  the context fails the challenge's schema: the value has fewer than 1 member; enter it again\n  context (JSON object; not echoed):\n  context is not JSON: expected a colon after the member name at byte 18. Correct the JSON at the reported byte; enter it again\n  context (JSON object; not echoed):\nStore this for s in config/contexts once used? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+        "using binding b\nb needs more context; fixture.echo says: Give the settings.\n  context (JSON object; not echoed):\n  the context fails the challenge's schema: the value has fewer than 1 member; enter it again\n  context (JSON object; not echoed):\n  context is not JSON: expected a colon after the member name at byte 18; enter it again\n  context (JSON object; not echoed):\nStore this for s in config/contexts once used? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
 }
 /// Storing at a prompt adds what was acquired to what is stored, saying which
@@ -2763,7 +2763,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     assert_eq!(syntax.code, 1);
     assert_eq!(
         syntax.err,
-        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 5. Correct the JSON at the reported byte; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
+        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 5; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\nhint: correct the JSON at the reported byte\n"
     );
     assert!(
         syntax
@@ -2775,7 +2775,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&["--input", "@values"], "").exact(
         2,
         "",
-        "error: --input file values is not JSON: expected a JSON value at byte 5. Correct the JSON at the reported byte\n",
+        "error: --input file values is not JSON: expected a JSON value at byte 5\nhint: correct the JSON at the reported byte\n",
     );
     d.echo(
         "invalid-output",
@@ -2818,7 +2818,7 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
     echo(&["--input", "-", "--frames"], " {x").exact(
         2,
         "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_INPUT_UNREADABLE\"}}\n",
-        "error: --input is not JSON: expected a quoted object member name at byte 2. Correct the JSON at the reported byte\n",
+        "error: --input is not JSON: expected a quoted object member name at byte 2\nhint: correct the JSON at the reported byte\n",
     );
     let ended = echo(&["--input", "-"], "[1,");
     assert_eq!((ended.code, ended.out.as_str()), (2, ""), "{}", ended.err);
@@ -2848,7 +2848,7 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
     assert_eq!(later.code, 2);
     assert_eq!(
         later.err,
-        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 30003. Correct the JSON at the reported byte; ob cancelled the call; nothing was sent (ERR_CANCELLED)\n"
+        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 30003; ob cancelled the call; nothing was sent (ERR_CANCELLED)\nhint: correct the JSON at the reported byte\n"
     );
     // A value too long for one read is found whole.
     let long = format!("\"{}\"", "x".repeat(30_000));
@@ -2924,7 +2924,7 @@ fn a_pipe_given_as_a_file_has_its_first_value_checked_before_the_call_opens() {
     piped(&["--input", "@pipe"], "]").exact(
         2,
         "",
-        "error: --input file pipe is not JSON: expected a JSON value at byte 0. Correct the JSON at the reported byte\n",
+        "error: --input file pipe is not JSON: expected a JSON value at byte 0\nhint: correct the JSON at the reported byte\n",
     );
     piped(&["--input", "@pipe"], "1 2").exact(0, "1\n2\n", "using binding b\n");
     piped(&["--input", "-", "--input", "@pipe"], "\"x\"").exact(3, "", &fails(1));
@@ -3057,7 +3057,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     echo(&["--input", r#"{"x":"#], "").exact(
         2,
         "",
-        "error: --input is not JSON: expected a JSON value at byte 5. Correct the JSON at the reported byte\n",
+        "error: --input is not JSON: expected a JSON value at byte 5\nhint: correct the JSON at the reported byte\n",
     );
     echo(&["--input", "@nope.json"], "").exact(
         2,
@@ -3068,7 +3068,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     echo(&["--input", "1", "--input", "@bad.json"], "").exact(
         2,
         "",
-        "error: --input file bad.json is not JSON: expected a JSON value at byte 7. Correct the JSON at the reported byte\n",
+        "error: --input file bad.json is not JSON: expected a JSON value at byte 7\nhint: correct the JSON at the reported byte\n",
     );
     echo(&["--input", "@two.json", "--input", "3"], "").exact(0, "1\n2\n3\n", "using binding b\n");
     // With no input schema, every value is read for its syntax alone.
@@ -3544,7 +3544,7 @@ fn an_empty_answer_is_asked_again_once_and_never_sent() {
 fn a_deadline_while_reading_the_document_is_a_read_failure() {
     let d = Dir::new();
     // The line ends with the code that --frames prints in its error frame.
-    let expected = "error: cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent. Give a longer --timeout or a local document (ERR_DOCUMENT_UNREADABLE)\n";
+    let expected = "error: cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent (ERR_DOCUMENT_UNREADABLE)\nhint: give a longer --timeout or a local document\n";
     for (extra, out) in [
         (&[][..], ""),
         (&["--preflight"], ""),
@@ -3579,12 +3579,12 @@ fn an_unreadable_context_object_names_its_argument() {
     set("@nope.json", "").exact(
         2,
         "",
-        "error: <value> file nope.json does not exist. Give the path of an existing file\n",
+        "error: <value> file nope.json does not exist\nhint: give the path of an existing file\n",
     );
     set("-", r#"{"apiKey":"private-fixture","#).exact(
         2,
         "",
-        "error: <value> is not JSON: expected a quoted object member name at byte 28. Correct the JSON at the reported byte\n",
+        "error: <value> is not JSON: expected a quoted object member name at byte 28\nhint: correct the JSON at the reported byte\n",
     );
     set("-", "12").exact(
         2,
@@ -3726,7 +3726,7 @@ fn context_given_for_a_delegate_binding_is_named_as_unused() {
     .exact(
         0,
         "1\n",
-        "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context. Configure the context on that delegate\n",
+        "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\nhint: configure context on delegate d_91c2\n",
     );
 }
 /// Ruling 4 (choice 73): a stored record is removed whatever the document
@@ -3859,7 +3859,7 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     set("unbound.obi.json", "billing").exact(
         2,
         "",
-        "error: no source named \"billing\" in unbound.obi.json; it has no sources\nhint: add a source with ob source add, or choose a document that contains the source\nhint: ob source add unbound.obi.json billing --from <description> adds the source before you set its context\n",
+        "error: no source named \"billing\" in unbound.obi.json; it has no sources\nhint: ob source add unbound.obi.json billing --from <description> adds the source before you set its context\n",
     );
     // consumer C7: a binding of another operation gets the next step, the
     // call through each of the operation's own bindings.
@@ -3931,7 +3931,7 @@ fn an_inline_input_that_is_not_json_hints_a_string_or_a_file() {
                 2,
                 "",
                 &format!(
-                    "error: --input is not JSON: expected true, false or null at byte 1. Correct the JSON at the reported byte\nhint: {hint}\n"
+                    "error: --input is not JSON: expected true, false or null at byte 1\nhint: {hint}\n"
                 ),
             );
     }
@@ -3944,7 +3944,7 @@ fn an_inline_input_that_is_not_json_hints_a_string_or_a_file() {
     .exact(
         2,
         "",
-        "error: --input 2 is not JSON: expected true, false or null at byte 1. Correct the JSON at the reported byte\nhint: --input '\"<text>\"' gives a JSON string\n",
+        "error: --input 2 is not JSON: expected true, false or null at byte 1\nhint: --input '\"<text>\"' gives a JSON string\n",
     );
 }
 

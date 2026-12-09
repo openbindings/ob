@@ -2202,9 +2202,9 @@ PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS           VERDICT
 a                a           key             realized, consumed   compatible
 big              big         key             realized, consumed   error
   the comparison gives no verdict for callers of b served by a (checked as realized):
-    output: the comparison of big reached ob's fixed work limit of 1,000,000,000 work units, so it gives no verdict. Compare fewer operations with --operation
+    output: the comparison of big reached ob's fixed work limit of 1,000,000,000 work units, so it gives no verdict
   the comparison gives no verdict for callers of a served by b (checked as consumed):
-    output: the comparison of big reached ob's fixed work limit of 1,000,000,000 work units, so it gives no verdict. Compare fewer operations with --operation
+    output: the comparison of big reached ob's fixed work limit of 1,000,000,000 work units, so it gives no verdict
 
 verdict: indeterminate (1 compatible, 1 error; 2 have no binding)
 "

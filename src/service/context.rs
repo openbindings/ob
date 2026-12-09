@@ -14,21 +14,18 @@ use std::{
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Context> {
     let label = "context";
-    object(
-        values::parse(bytes.into(), label).map_err(Error::usage)?,
-        label,
-    )
+    object(values::parse(bytes.into(), label)?, label)
 }
 /// A context object, named `label` in messages: one JSON object. A problem
 /// is described without any of its text, which can hold a secret.
 fn object(value: JsonValue, label: &str) -> Result<Context> {
-    Context::try_from(value).map_err(|e| {
-        Error::usage(match e.kind() {
-            openbindings_context::CarrierErrorKind::ExpectedObject => {
-                format!("{label} is not a JSON object. Supply the context members in one object")
-            }
-            _ => format!("{label} repeats a member name in one object"),
-        })
+    Context::try_from(value).map_err(|e| match e.kind() {
+        openbindings_context::CarrierErrorKind::ExpectedObject => {
+            Error::usage(format!("{label} is not a JSON object"))
+                .hint("supply the context members in one object")
+        }
+        _ => Error::usage(format!("{label} repeats a member name in one object"))
+            .hint("keep one value for each context member"),
     })
 }
 /// The context object `arg` gives, `-` or `@FILE`, as `option` (`--context`,
@@ -42,11 +39,10 @@ pub(crate) async fn supplied(arg: &str, option: &'static str) -> Result<Context>
     }
     let arg = arg.to_owned();
     read_on_worker(move || {
-        let text = values::referenced(&arg, option)
-            .map_err(Error::usage)?
+        let text = values::referenced(&arg, option)?
             .ok_or_else(|| Error::usage(format!("{option} takes @FILE or -")))?;
         let label = values::label(option, None, &arg);
-        object(values::parse(text, &label).map_err(Error::usage)?, &label)
+        object(values::parse(text, &label)?, &label)
     })
     .await
 }
@@ -119,7 +115,9 @@ fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>, setting
     .fallback();
     err.message.push_str(&fallback.clause);
     err.details = fallback.details;
-    err.hints.extend(fallback.hint);
+    if !setting || !names.is_empty() {
+        err.hints.extend(fallback.hint);
+    }
     if setting {
         let (prefix, target) = if obi::is_url(doc) {
             ("with a local copy, ", "<obi>".into())
@@ -437,9 +435,10 @@ pub(super) fn run(
             let entry = entry(doc, &loaded, source, true)?;
             let kind = entry.get("kind").and_then(JsonRef::as_str).ok_or_else(|| {
                 Error::usage(format!(
-                    "source {} has no readable kind. Set its kind to a name listed by ob kind",
+                    "source {} has no readable kind",
                     text::visible(source)
                 ))
+                .hint("set its kind to a name listed by ob kind")
             })?;
             let data = entry.get("data");
             let key = Key::new(doc, source, kind, data)?;
@@ -449,10 +448,10 @@ pub(super) fn run(
                 let choices = provider.map(Provider::choices).unwrap_or_default();
                 if choices.is_empty() {
                     return Err(Error::usage(format!(
-                        "kind {} of source {} names no choice ob stores for an operation, so --operation stores nothing for it. Omit --operation to set source context",
+                        "kind {} of source {} names no choice ob stores for an operation, so --operation stores nothing for it",
                         text::visible(kind),
                         text::visible(source)
-                    )));
+                    )).hint("omit --operation to set source context"));
                 }
                 Some((operation, choices))
             } else {
@@ -460,7 +459,7 @@ pub(super) fn run(
             };
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
-                    signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","context set was interrupted while reading the value. Nothing was stored. Run ob context set again with @FILE")) },
+                    signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","context set was interrupted while reading the value. Nothing was stored").hint("run ob context set again with @FILE")) },
                     value = supplied(arg(m,"value"), "<value>") => value,
                 }
             })?;
@@ -627,7 +626,10 @@ fn operation(doc: &str, loaded: &Loaded, name: &str, source: &str) -> Result<Str
             err.hints.extend(fallback.hint);
             return Err(err);
         }
-        _ => return Err(Error::new(3, "", crate::names::ambiguous(name, &named))),
+        _ => {
+            return Err(Error::new(3, "", crate::names::ambiguous(name, &named))
+                .hint(crate::names::AMBIGUOUS_OPERATION));
+        }
     };
     let bound = (root.get("bindings"))
         .and_then(JsonRef::members)
@@ -639,11 +641,11 @@ fn operation(doc: &str, loaded: &Loaded, name: &str, source: &str) -> Result<Str
         });
     if !bound {
         return Err(Error::usage(format!(
-            "operation {} has no binding to source {} in {}, so no call uses a choice stored for it. Choose an operation bound through that source or omit --operation",
+            "operation {} has no binding to source {} in {}, so no call uses a choice stored for it",
             text::visible(key),
             text::visible(source),
             obi::label(doc)
-        )));
+        )).hint("choose an operation bound through that source or omit --operation"));
     }
     Ok(key.to_owned())
 }

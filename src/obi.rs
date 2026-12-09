@@ -30,12 +30,21 @@ impl Loaded {
             .iter()
             .find_map(|f| crate::findings::admission_limit(f.code))
             .map(|bound| {
-                format!(
-                    "the document {} {}. {}",
-                    bound.passes,
-                    bound.limit,
-                    openbindings_cli::text::DOCUMENT_LIMIT_HINT
-                )
+                if self
+                    .validation
+                    .report()
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == "depth-limit")
+                {
+                    format!(
+                        "reduce the nesting to stay within {}. {}",
+                        bound.limit,
+                        openbindings_cli::text::DOCUMENT_LIMIT_HINT
+                    )
+                } else {
+                    openbindings_cli::text::DOCUMENT_LIMIT_HINT.to_owned()
+                }
             })
     }
 }

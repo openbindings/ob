@@ -57,7 +57,14 @@ impl Record {
         Ok(self.bytes()?.len() as u64 <= limit)
     }
     fn bytes(&self) -> Result<Vec<u8>> {
-        serde_json::to_vec(self).map_err(|e| Error::usage(format!("cannot write the context record for {} in {}: {e}. Check the context object and retry ob context set", text::visible(&self.source), text::visible(&self.document))))
+        serde_json::to_vec(self).map_err(|e| {
+            Error::usage(format!(
+                "cannot write the context record for {} in {}: {e}",
+                text::visible(&self.source),
+                text::visible(&self.document)
+            ))
+            .hint("check the context object and retry ob context set")
+        })
     }
     fn found(&self, at: &Place) -> Read<Found> {
         Ok(Found {
@@ -469,9 +476,10 @@ pub(super) struct Replacement {
 /// same record.
 pub(super) fn document_name(name: &str) -> Result<String> {
     if name == "-" {
-        return Err(Error::usage(
-            "a document from standard input has no context store key. Save the document to a file or give --context @FILE for one call",
-        ));
+        return Err(
+            Error::usage("a document from standard input has no context store key")
+                .hint("save the document to a file or give --context @FILE for one call"),
+        );
     }
     if obi::is_url(name) {
         return fetch::document_key(name);
@@ -491,9 +499,8 @@ pub(super) fn document_name(name: &str) -> Result<String> {
 
 fn unicode_document_path(path: PathBuf) -> Result<String> {
     path.into_os_string().into_string().map_err(|_| {
-        Error::usage(
-            "the absolute document path is not UTF-8. Move the document to a UTF-8 path and retry",
-        )
+        Error::usage("the absolute document path is not UTF-8")
+            .hint("move the document to a UTF-8 path and retry")
     })
 }
 const LOCK_NOTICE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -530,10 +537,11 @@ pub(super) fn record_limit() -> u64 {
 fn check_record_size(record: &Record, bytes: usize, limit: u64) -> Result<()> {
     if bytes as u64 > limit {
         return Err(Error::usage(format!(
-            "the context record for {} {} exceeds the file store's size limit of {limit} bytes. Remove unused members or per-operation choices",
+            "the context record for {} {} exceeds the file store's size limit of {limit} bytes",
             obi::label(&record.document),
             text::visible(&record.source)
-        )));
+        ))
+        .hint("remove unused members or per-operation choices"));
     }
     Ok(())
 }
@@ -555,7 +563,9 @@ pub(crate) struct Store {
 impl Store {
     pub fn configured() -> Result<Self> {
         // One base for all per-user state, shared with delegate registrations.
-        let (root, forced_files) = crate::install::state_dir().map_err(Error::usage)?;
+        let (root, forced_files) = crate::install::state_dir().map_err(|cause| {
+            Error::usage(cause).hint("set OB_CONFIG_DIR to a private directory")
+        })?;
         Ok(Self {
             dir: root.join("contexts"),
             forced_files,
@@ -1884,9 +1894,8 @@ fn privacy_error(exposure: Exposure, path: &Path, dir: bool) -> Error {
                 None => error,
             }
         }
-        Exposure::Owner => Error::usage(format!(
-            "{shown} belongs to another user. Set OB_CONFIG_DIR to a private directory you own"
-        )),
+        Exposure::Owner => Error::usage(format!("{shown} belongs to another user"))
+            .hint("set OB_CONFIG_DIR to a private directory you own"),
         Exposure::Open(_) => Error::usage(format!(
             "{shown} is open to other users; the context store must allow only its owner"
         ))
@@ -2359,17 +2368,19 @@ fn non_unicode_document_keys_request_a_utf8_path() {
             .message
             .contains("absolute document path is not UTF-8")
     );
-    assert!(error.message.contains("Move the document to a UTF-8 path"));
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("move the document to a UTF-8 path"))
+    );
 }
 
 #[cfg(test)]
 #[test]
 fn a_foreign_owner_names_the_path_and_a_private_directory() {
     let error = privacy_error(Exposure::Owner, Path::new("private-store"), true);
-    assert_eq!(
-        error.message,
-        "private-store belongs to another user. Set OB_CONFIG_DIR to a private directory you own"
-    );
+    assert_eq!(error.message, "private-store belongs to another user");
 }
 
 #[cfg(test)]
@@ -2389,7 +2400,8 @@ fn oversized_context_identifies_the_record_and_what_to_remove() {
     assert!(!error.message.contains("secret"));
     assert!(
         error
-            .message
-            .contains("Remove unused members or per-operation choices")
+            .hints
+            .iter()
+            .any(|hint| hint.contains("remove unused members or per-operation choices"))
     );
 }

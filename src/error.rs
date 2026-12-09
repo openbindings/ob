@@ -17,6 +17,18 @@ impl Error {
     pub(crate) fn usage(message: impl Into<String>) -> Self {
         Self::Command(Status::Trouble, message.into())
     }
+    pub(crate) fn hint(mut self, hint: impl AsRef<str>) -> Self {
+        match &mut self {
+            Self::Command(_, message) => {
+                message.push_str("\nhint: ");
+                message.push_str(hint.as_ref());
+            }
+            Self::Problem(problem) => problem.hints.push(hint.as_ref().to_owned()),
+            Self::Output(_) => {}
+        }
+        self
+    }
+
     pub(crate) fn refused(message: impl Into<String>) -> Self {
         Self::Command(Status::Refused, message.into())
     }

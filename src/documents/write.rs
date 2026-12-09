@@ -221,9 +221,10 @@ pub(crate) fn source_data_layout(
     let (column, comma) = match sources {
         Some(map) if map.kind() != JsonKind::Object => {
             return Err(Error::refused(format!(
-                "cannot add source {}: /sources is not an object. Make /sources an object keyed by source name",
+                "cannot add source {}: /sources is not an object",
                 quoted(key)
-            )));
+            ))
+            .hint("make /sources an object keyed by source name"));
         }
         Some(map) if map.is_empty() == Some(false) => match old {
             Some(old) => placement(doc, old),
@@ -331,9 +332,10 @@ fn remove(doc: &Document, changes: &[Change]) -> Result<Document> {
     let edits: Vec<_> = paths.iter().map(|p| Edit::remove_at(*p)).collect();
     let removed = doc.edit(&edits).map_err(|e| {
         Error::refused(format!(
-            "cannot remove {}: {e}. Check the current entries and retry the edit",
+            "cannot remove {}: {e}",
             text::visible(&paths.join(", "))
         ))
+        .hint("check the current entries and retry the edit")
     })?;
     let mut splices = Splices::new(&removed);
     let mut closed = Vec::new();
@@ -403,7 +405,13 @@ fn insert(doc: &Document, changes: &[Change], style: &Style) -> Result<Document>
             .value()
             .at(at)
             .filter(|v| v.kind() == JsonKind::Object)
-            .ok_or_else(|| Error::refused(format!("cannot add to {}: the edit needs an object there. Create or correct the parent object", text::visible(at))))?;
+            .ok_or_else(|| {
+                Error::refused(format!(
+                    "cannot add to {}: the edit needs an object there",
+                    text::visible(at)
+                ))
+                .hint("create or correct the parent object")
+            })?;
         let path = segments(at);
         if object.is_empty() == Some(true) {
             let mut raw = String::from("{");
@@ -418,9 +426,10 @@ fn insert(doc: &Document, changes: &[Change], style: &Style) -> Result<Document>
             raw.push('}');
             let container = JsonValue::parse(raw).map_err(|e| {
                 Error::refused(format!(
-                    "cannot compose the edit at {}: {e}. Reduce the entries added in one edit",
+                    "cannot compose the edit at {}: {e}",
                     text::visible(at)
                 ))
+                .hint("reduce the entries added in one edit")
             })?;
             splices.replace(object, laid(&doc, object, container.view(), &path, style)?);
             continue;
@@ -487,10 +496,8 @@ fn root_member(doc: &Document, key: &str, value: &JsonValue, style: &Style) -> R
     if root.is_empty() == Some(true) {
         let whole =
             JsonValue::parse(format!("{{{}:{}}}", quoted(key), value.text())).map_err(|e| {
-                Error::refused(format!(
-                    "cannot add {}: {e}. Reduce the entry size and retry",
-                    quoted(key)
-                ))
+                Error::refused(format!("cannot add {}: {e}", quoted(key)))
+                    .hint("reduce the entry size and retry")
             })?;
         splices.replace(root, laid(doc, root, whole.view(), &[], style)?);
         return splices.apply();
@@ -566,9 +573,10 @@ impl<'a> Splices<'a> {
         for (range, text) in &self.edits {
             if range.start < previous {
                 return Err(Error::refused(format!(
-                    "the document edits overlap at bytes {} to {previous}. Apply the entries separately",
+                    "the document edits overlap at bytes {} to {previous}",
                     range.start
-                )));
+                ))
+                .hint("apply the entries separately"));
             }
             bytes.extend_from_slice(&old[previous..range.start]);
             bytes.extend_from_slice(text.as_bytes());
@@ -586,8 +594,9 @@ impl<'a> Splices<'a> {
         Document::parse_owned_with_limits(bytes, self.doc.limits()).map_err(|e| {
             Error::refused(
                 super::beyond_limit(e.code())
-                    .unwrap_or_else(|| format!("cannot admit the changed document: {e}. Check the changed entries and apply fewer changes at once")),
+                    .unwrap_or_else(|| format!("cannot admit the changed document: {e}")),
             )
+            .hint("check the changed entries and apply fewer changes at once")
         })
     }
 }
@@ -707,7 +716,7 @@ fn edited_bytes_must_still_be_an_admitted_document() {
         panic!("accepted invalid JSON")
     };
     assert!(message.contains("cannot admit the changed document:"));
-    assert!(message.contains("Check the changed entries"));
+    assert!(message.contains("hint: check the changed entries"));
 }
 
 #[cfg(test)]
@@ -718,7 +727,9 @@ fn conflicting_removals_name_the_paths_and_current_entry_check() {
     let Err(Error::Command(_, message)) = result else {
         panic!("expected an invalid edit")
     };
-    assert!(message.contains("/ops, /ops/one") && message.contains("Check the current entries"));
+    assert!(
+        message.contains("/ops, /ops/one") && message.contains("hint: check the current entries")
+    );
 }
 
 #[cfg(test)]
@@ -736,6 +747,6 @@ fn inserting_a_value_at_the_depth_bound_names_the_container_and_smaller_edit() {
     };
     assert!(
         message.contains("cannot compose the edit at /schemas")
-            && message.contains("Reduce the entries added in one edit")
+            && message.contains("hint: reduce the entries added in one edit")
     );
 }

@@ -854,7 +854,7 @@ fn wire(uri: &str, purpose: Purpose) -> Result<String, Failure> {
             purpose,
             Unread::NotAUrl,
             format!(
-                "cannot fetch {}: its URI cannot be sent in an HTTP request. Give a URL with a valid host and port",
+                "cannot fetch {}: its URI cannot be sent in an HTTP request",
                 text::public_url(uri)
             ),
         )
@@ -1290,10 +1290,14 @@ async fn request(
             .map(|h| String::from_utf8_lossy(h.as_bytes()))
             .collect::<Vec<_>>()
             .join(", ");
-        return Err(RequestError::new(ErrorKind::Decode, format!(
-            "the response has Content-Encoding {}. Ask the publisher for an unencoded copy or give ob a decoded file",
-            text::visible(&encodings)
-        )).into());
+        return Err(RequestError::new(
+            ErrorKind::Decode,
+            format!(
+                "the response has Content-Encoding {}, which ob does not decode here",
+                text::visible(&encodings)
+            ),
+        )
+        .into());
     }
     let headers = response
         .headers()

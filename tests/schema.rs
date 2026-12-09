@@ -122,7 +122,7 @@ fn drafts_warn_once_and_show_unreadable_entries_or_collections() {
     assert!(out.is_empty());
     assert!(
         err.ends_with(
-            "error: cannot look up schema \"k\": unreadable schemas at <stdin>:1:12 (at /schemas). Make /schemas an object keyed by schema name\n"
+            "error: cannot look up schema \"k\": unreadable schemas at <stdin>:1:12 (at /schemas)\nhint: make /schemas an object keyed by schema name\n"
         ),
         "{err}"
     );

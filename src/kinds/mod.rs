@@ -60,7 +60,7 @@ pub use openapi_r3::{repeat_hint as openapi_repeat_hint, safe_method as safe_ope
 pub use provider::{
     BindingCheck, BindingProblem, CallEnd, CallHints, Carrier, Explained, Explanation,
     InvocationBindingCheck, KindFailure, ProtectedChoice, Provider, ProviderError, Rejected,
-    Uncallable, Unchecked, explanation, invocation_error, kind_code,
+    Uncallable, Unchecked, explanation, invocation_error, kind_code, kind_remedy,
 };
 
 #[derive(Clone, Default)]
@@ -117,6 +117,7 @@ pub struct Cause {
     /// The lines below the sentence, such as each problem of an answer
     /// that fails its operation's output schema.
     details: Vec<String>,
+    next_step: Option<&'static str>,
 }
 
 impl Cause {
@@ -125,12 +126,22 @@ impl Cause {
             message: message.into(),
             code,
             details: Vec::new(),
+            next_step: None,
         }
     }
 
     pub fn with_details(mut self, details: Vec<String>) -> Self {
         self.details = details;
         self
+    }
+
+    pub fn with_next_step(mut self, next_step: &'static str) -> Self {
+        self.next_step = Some(next_step);
+        self
+    }
+
+    pub fn next_step(&self) -> Option<&'static str> {
+        self.next_step
     }
 
     pub fn details(&self) -> &[String] {

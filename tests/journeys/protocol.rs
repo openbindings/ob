@@ -552,7 +552,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         assert_eq!(
             report["message"],
             format!(
-                "cancelled; nothing was sent ({})",
+                "cancelled by {}; nothing was sent",
                 if status == 130 { "SIGINT" } else { "SIGHUP" }
             )
         );
@@ -666,7 +666,11 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             host.url
         );
         for (key, code, message) in [
-            ("<Ctrl-C>", 130, "error: cancelled; nothing was sent"),
+            (
+                "<Ctrl-C>",
+                130,
+                "error: cancelled by SIGINT; nothing was sent",
+            ),
             ("<Ctrl-D>", 3, "error: terminal input ended"),
         ] {
             let stopped = j.terminal(&args, &[("key (not echoed):", key)], code);
@@ -829,7 +833,10 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         cancelled.says(&["answering 401", "WWW-Authenticate", "expired <masked>"]);
         let report: serde_json::Value =
             serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
-        assert_eq!(report["message"], "cancelled; nothing took effect (SIGINT)");
+        assert_eq!(
+            report["message"],
+            "cancelled by SIGINT; nothing took effect"
+        );
         assert_eq!(report["mayHaveTakenEffect"], false);
         assert_eq!(report["diagnostic"]["status"], 401);
         assert_eq!(report["diagnostic"]["content"], "expired <masked>");

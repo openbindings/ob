@@ -120,9 +120,18 @@ impl<'a> Guard<'a> {
             warnings.push(warning.hints(hinted.new_hints(item)));
         }
         if new.findings_truncated {
-            warnings.push(Warning::new(
-                "the SDK retained at most 4,096 findings. Correct the reported findings and validate again to see any remaining ones",
-            ));
+            warnings.push(
+                Warning::new(format!(
+                    "the SDK retained at most {} findings",
+                    crate::findings::grouped(
+                        openbindings::ValidationLimits::default().max_findings
+                    )
+                ))
+                .hints(vec![format!(
+                    "run ob validate {} to list the findings",
+                    text::hint_document(&after.name)
+                )]),
+            );
         }
         if let (Some(old), Some(new)) = (
             before.validation.conformant(),
@@ -177,8 +186,7 @@ impl<'a> Guard<'a> {
             }
         }
         if self.noun == "bundle" && !message.contains("\nhint:") {
-            message
-                .push_str("\nhint: correct the schema at the reported location and bundle again");
+            message.push_str("\nhint: ask the publisher to correct the schema at the reported URI, or point the reference at a valid schema and run ob bundle again");
         }
         Error::refused(message)
     }

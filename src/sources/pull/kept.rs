@@ -273,7 +273,7 @@ impl Row<'_> {
                     return Err(Error::new(
                         Status::NoVerdict,
                         format!("cannot keep {}: {}", keep_for(), text::visible(&reason)),
-                    ));
+                    ).hint("ask the source provider to correct or simplify the proposal and supply any referenced resources before retrying --keep"));
                 }
                 Err(reason) => {
                     kept.insert(label, Comparison::Unknown(reason));

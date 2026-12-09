@@ -59,9 +59,7 @@ components:
     for (reference, expected) in [
         (
             "#/components/pathItems/selected",
-            vec![
-                r#"no operation of this source declares credential scheme "global". Remove that credential member or refresh the source description"#,
-            ],
+            vec![r#"no operation of this source declares credential scheme "global""#],
         ),
         ("missing.yaml#/selected", vec![]),
     ] {
@@ -69,7 +67,22 @@ components:
             "document":yaml.replace("#/components/pathItems/selected", reference)
         }))
         .unwrap();
-        assert_eq!(context_warnings(Some(source.view()), &context), expected);
+        let warnings = context_warnings(Some(source.view()), &context);
+        assert_eq!(
+            warnings
+                .iter()
+                .map(|warning| warning.message.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for warning in warnings {
+            if warning.message.contains("declares credential scheme") {
+                assert_eq!(
+                    warning.hints,
+                    ["remove that credential member or refresh the source description"]
+                );
+            }
+        }
     }
 }
 

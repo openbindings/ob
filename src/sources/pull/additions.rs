@@ -140,6 +140,12 @@ impl Additions {
             for hint in held_back(&report, full, &offered, m) {
                 error = error.hint(hint);
             }
+            if error.hints.is_empty() && offered.is_empty() {
+                error = error.hint(format!(
+                    "run {} to inspect the pull before selecting an entry",
+                    offers(m)
+                ));
+            }
             return Err(error);
         }
         // An addition comes with what it needs, and only that: a schema the

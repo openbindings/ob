@@ -342,9 +342,12 @@ impl Row {
                 self.error = true;
                 let side = failing(error, pair, role);
                 let detail = if past_limit(error) {
+                    self.hints
+                        .push("compare fewer operations with --operation".into());
                     format!(
-                        "the comparison of {} reached ob's fixed work limit of 1,000,000,000 work units, so it gives no verdict. Compare fewer operations with --operation",
-                        text::visible(pair.candidate.key())
+                        "the comparison of {} reached ob's fixed work limit of {} work units, so it gives no verdict",
+                        text::visible(pair.candidate.key()),
+                        crate::findings::grouped(openbindings_cli::comparison::MAX_WORK),
                     )
                 } else if let Some((cause, hint)) = external(error, pair, role) {
                     self.hints.push(hint);
@@ -666,18 +669,22 @@ fn external(
 fn interface_failure(e: &sdk::ComparisonFailure, required: &str, provided: &str) -> Error {
     let message = if past_limit(e) {
         format!(
-            "the comparison of {} and {} reached ob's fixed work limit of 1,000,000,000 work units, so it gives no verdict. Compare fewer operations with --operation",
+            "the comparison of {} and {} reached ob's fixed work limit of {} work units, so it gives no verdict",
             text::visible(provided),
-            text::visible(required)
+            text::visible(required),
+            crate::findings::grouped(openbindings_cli::comparison::MAX_WORK),
         )
     } else {
         format!(
-            "cannot compare {} and {}: {e}. Select a single operation with --operation",
+            "cannot compare {} and {}: {e}",
             text::visible(required),
             text::visible(provided)
         )
     };
-    Error::Diagnostic(Status::NoVerdict, message)
+    Error::Diagnostic(
+        Status::NoVerdict,
+        format!("{message}\nhint: select fewer operations with --operation"),
+    )
 }
 
 fn past_limit(error: &sdk::ComparisonFailure) -> bool {

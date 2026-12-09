@@ -1653,10 +1653,7 @@ fn a_relative_server_warning_names_the_example_and_stored_members_once() {
         r#"hint: if the URL lacks its scheme, store the service's base URL, for example {{"server":{{"baseUrl":"https://api.example.test/api/v1"}}}}, with {command}"#
     );
     let initial = j.run(&pull, 0);
-    initial.says(&[
-        "The context member server.baseUrl sets another base URL.",
-        &expected,
-    ]);
+    initial.says(&["Set context at /server/baseUrl.", &expected]);
     assert_eq!(initial.err.matches(&expected).count(), 1);
     assert!(!initial.err.contains("replaces the stored object"));
     j.input(

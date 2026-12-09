@@ -70,13 +70,11 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         let finished = report.finish(warnings);
         finished.map_err(|e| output::after(e, output::written(&written)))?;
     }
-    if listed {
+    if listed && !quiet {
         // --check lists names; the change itself is one option away.
-        crate::output::diagnostic(
-            &mut output::stderr(),
-            "hint",
-            "formatting would change the listed documents. --dry-run shows each change",
-        )?;
+        let mut stderr = output::stderr();
+        output::summary(&mut stderr, "formatting would change the listed documents")?;
+        output::diagnostic(&mut stderr, "hint", "--dry-run shows each change")?;
     }
     Ok(result)
 }

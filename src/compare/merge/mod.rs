@@ -505,7 +505,7 @@ impl Merge<'_> {
                     return Ok(Err(Conflicts(conflicts)));
                 }
             }
-            let checked = guard(&self.ours.argument, &result)?;
+            let checked = guard(&self.ours.argument, self.from, &result)?;
             // An edit to another operation or named schema can change a
             // kept operation's effective input or output through a reference.
             // Replan each affected binding group at most once.
@@ -1378,7 +1378,7 @@ fn attached(binding: &Binding, key: &str) -> Result<JsonValue> {
     }
     edit::with_field(binding.value(), "operation", crate::json::quoted(key))
 }
-fn guard(path: &str, doc: &Document) -> Result<ConformantDocument> {
+fn guard(path: &str, incoming: &Side, doc: &Document) -> Result<ConformantDocument> {
     let validation = doc
         .validate()
         .map_err(|_| refused("the result declares an unsupported version"))?;
@@ -1423,7 +1423,25 @@ fn guard(path: &str, doc: &Document) -> Result<ConformantDocument> {
             error.push_str(&format!("\nhint: {hint}"));
         }
     }
-    error.push_str("\nhint: correct the entries at the reported locations in the incoming document before merging");
+    for item in &shown {
+        let parts = item
+            .place
+            .as_ref()
+            .and_then(|place| place.pointer.as_ref())
+            .and_then(findings::segments);
+        if let Some(parts) = parts
+            && let [map, key, ..] = parts.as_slice()
+            && map == "operations"
+            && let Some(operation) = incoming.doc.operation(key)
+        {
+            error.push_str(&format!(
+                "\nhint: check the $id of operation {} in {} before merging again",
+                text::visible(operation.key()),
+                text::visible(&incoming.name),
+            ));
+            break;
+        }
+    }
     Err(refused(error))
 }
 fn finish(

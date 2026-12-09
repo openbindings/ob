@@ -34,10 +34,8 @@ pub(super) fn same(a: Option<JsonRef<'_>>, b: Option<JsonRef<'_>>) -> bool {
 }
 fn kind<'a>(source: JsonRef<'a>, id: &str) -> Result<&'a str> {
     source.get("kind").and_then(JsonRef::as_str).ok_or_else(|| {
-        Error::refuse(format!(
-            "source {} has no exact kind. Set its kind to the original kind name",
-            text::visible(id)
-        ))
+        Error::refuse(format!("source {} has no exact kind", text::visible(id)))
+            .hint("set its kind to the original kind name")
     })
 }
 

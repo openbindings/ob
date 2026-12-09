@@ -139,13 +139,11 @@ pub(super) fn render(root: &JsonValue, source: &Loaded) -> Result<String> {
                         .utf16_units())
                 }) {
                     return Err(refused_at(
-                        &format!(
-                            "an object repeats a member name {}. Keep one member with that name",
-                            pair[1].name.text()
-                        ),
+                        &format!("an object repeats a member name {}", pair[1].name.text()),
                         v,
                         source,
-                    ));
+                    )
+                    .hint("keep one member with that name"));
                 }
                 for (i, m) in members.into_iter().enumerate().rev() {
                     stack.push(Token::Value(m.value));

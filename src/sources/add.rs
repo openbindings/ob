@@ -37,9 +37,9 @@ pub(super) fn run(
     let provider = select(m, named, registry, &rt)?;
     if flag(m, "keep-context") && !provider.credentials_stay_bound() {
         return Err(Error::usage(format!(
-            "--keep-context requires a kind whose source data cannot redirect a stored credential from its bound destination, such as the built-in OpenAPI kinds; {} context is stored for one exact entry. Omit --keep-context and supply context for the replacement",
+            "--keep-context requires a kind whose source data cannot redirect a stored credential from its bound destination, such as the built-in OpenAPI kinds; {} context is stored for one exact entry",
             text::visible(provider.kind())
-        )));
+        )).hint("omit --keep-context and supply context for the replacement"));
     }
     let desc = describe(provider, &rt)?;
     let Some(check) = desc.check() else {
@@ -59,9 +59,10 @@ pub(super) fn run(
                 }
                 (None, Some(_)) => {
                     return Err(Error::usage(format!(
-                        "sources of {} carry no data. Remove data from the copied source or omit --data",
+                        "sources of {} carry no data",
                         text::visible(provider.kind())
-                    )));
+                    ))
+                    .hint("remove data from the copied source or omit --data"));
                 }
                 _ => {}
             }
@@ -757,13 +758,18 @@ fn write_checked(
             .map(|name| text::visible(name).into_owned());
         let fields: Vec<String> = fields.collect();
         let would = if preview(m) { "would take" } else { "takes" };
-        result.warnings.push(Warning::new(format!(
-            "source {} {would} the {} {} gives in place of its own, which {} not kept. Copy the original extension values if you need to retain them",
-            text::visible(key),
-            text::series(&fields, "and"),
-            text::visible(checked.provider.kind()),
-            if fields.len() == 1 { "is" } else { "are" }
-        )));
+        result.warnings.push(
+            Warning::new(format!(
+                "source {} {would} the {} {} gives in place of its own, which {} not kept",
+                text::visible(key),
+                text::series(&fields, "and"),
+                text::visible(checked.provider.kind()),
+                if fields.len() == 1 { "is" } else { "are" }
+            ))
+            .hints(vec![
+                "copy the original extension values if you need to retain them".into(),
+            ]),
+        );
     }
     // A kept description that differs from the one the kind derives now may
     // be the author's or the kind's from earlier data, such as a version a
@@ -1278,6 +1284,7 @@ fn checked(
             // code closes the line (STYLE S4).
             Ok(CheckResult::Rejected(r)) => {
                 let message = r.message();
+                let details = r.data();
                 let code = r.code().as_str().unwrap_or("rejected").to_owned();
                 let message = message.as_str().unwrap_or_default();
                 let hints = SourceCommands {
@@ -1288,6 +1295,7 @@ fn checked(
                     SourceFinding::Check {
                         code: &code,
                         message,
+                        remedy: details.as_ref().and_then(|d| d.get("remedy")),
                     },
                     data.as_ref().map(JsonValue::view),
                     &hints,
@@ -1313,17 +1321,37 @@ fn checked(
                 return Err(error);
             }
             Err(KindError::Provider(CheckFailure::Operational(e))) => {
-                return Err(failed(failure, &e, provider, CHECK_SOURCE));
+                let explained = provider.explain_finding(
+                    SourceFinding::Check {
+                        code: crate::kinds::kind_code(&e).unwrap_or_default(),
+                        message: &e.to_string(),
+                        remedy: crate::kinds::kind_remedy(&e),
+                    },
+                    data.as_ref().map(JsonValue::view),
+                    &SourceCommands {
+                        attempt: Some(m),
+                        ..SourceCommands::new(one(m, "obi"), key)
+                    },
+                );
+                let mut error = failed(failure, &e, provider, CHECK_SOURCE);
+                if !explained.hints.is_empty() {
+                    error.hints = explained.hints;
+                }
+                return Err(error);
             }
             Err(KindError::KindMismatch) => {
-                return Err(unusable(
-                    "names another kind. Return the requested kind in checkSource",
-                ));
+                return Err(unusable("names another kind"));
             }
             Err(KindError::LimitExceeded(resource)) => {
-                return Err(unusable(&crate::install::bridge::description_bound(
-                    resource, limits,
-                )));
+                use crate::install::bridge::{description_bound, description_bound_step};
+                let cause = description_bound(resource, limits);
+                let mut error = if resource == "request-bytes" {
+                    Error::usage(format!("{failure}: ob's request {cause}"))
+                } else {
+                    unusable(&cause)
+                };
+                error.hints = vec![description_bound_step(resource, provider.origin())];
+                return Err(error);
             }
             _ => return Err(unusable("is not a check result ob can use")),
         }

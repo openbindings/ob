@@ -28,7 +28,7 @@ struct Observation {
 /// each with why.
 struct Registrations {
     rows: Vec<Registration>,
-    warnings: Vec<String>,
+    warnings: Vec<Warning>,
     unreadable: Vec<(String, Cause)>,
 }
 fn registrations(filter: Option<&str>) -> Result<Registrations> {
@@ -113,22 +113,25 @@ struct PassedOver {
     why: Why,
 }
 impl PassedOver {
-    fn warning(&self, kind: &str) -> Option<String> {
-        match &self.why {
-            Why::Undescribed(sentence) => Some(format!(
-                "{sentence}. Check the delegate service and retry the kind lookup"
-            )),
-            Why::Lacks { role, listed: true } => lacks(&self.id, kind, *role),
-            Why::Lacks { .. } => None,
-        }
+    fn warning(&self, kind: &str, instead: &str) -> Option<Warning> {
+        let (cause, step) = match &self.why {
+            Why::Undescribed(sentence) => (
+                sentence.clone(),
+                "check the service before you retry the command",
+            ),
+            Why::Lacks { role, listed: true } => (lacks(&self.id, kind, *role)?, ALIGN_DESC),
+            Why::Lacks { .. } => return None,
+        };
+        Some(Warning::new(cause + instead).hints(vec![super::bridge::owner_step(&self.id, step)]))
     }
 }
 /// That the delegate's two answers disagree about a job: its description
 /// decides (choice 77).
+const ALIGN_DESC: &str = "make listKinds and describeKind agree about the kind's support";
 fn lacks(id: &str, kind: &str, role: Role) -> Option<String> {
     let (job, _) = role.job()?;
     Some(format!(
-        "delegate {} lists {} for {job}, but its description does not. Ask its owner to make listKinds and describeKind agree",
+        "delegate {} lists {} for {job}, but its description does not",
         visible(id),
         visible(kind)
     ))
@@ -447,7 +450,7 @@ pub(crate) async fn installed(
     for (id, why) in found.unreadable {
         registry.unavailable(id, why);
     }
-    let found = found.warnings.into_iter().map(Warning::from);
+    let found = found.warnings.into_iter();
     Ok((registry, found.chain(warnings).collect()))
 }
 /// [installed] over `rows`.
@@ -484,7 +487,7 @@ pub(super) async fn assemble(
             choice
                 .passed
                 .iter()
-                .filter_map(|p| Some(Warning::new(p.warning(kind)? + &instead))),
+                .filter_map(|p| p.warning(kind, &instead)),
         );
     }
     Ok((registry, warnings))
@@ -751,7 +754,7 @@ pub(crate) async fn survey(
     for (id, why) in found.unreadable {
         registry.unavailable(id, why);
     }
-    let found = found.warnings.into_iter().map(Warning::from);
+    let found = found.warnings.into_iter();
     Ok((registry, choices, found.chain(warnings).collect()))
 }
 /// [survey] over `rows`, `unread` saying whether there are registrations
@@ -800,16 +803,24 @@ pub(super) async fn survey_rows(
             false => "",
         };
         let above = choices.iter().any(|c| c.passed_over(id));
-        let mut warn = |text: String, above| warnings.push(Warning::new(text + suffix(above)));
+        let mut warn = |text: String, above, step| {
+            warnings.push(
+                Warning::new(text + suffix(above)).hints(vec![super::bridge::owner_step(id, step)]),
+            )
+        };
         match (&o.kinds, described) {
             (Err(unasked), _) => warnings.push(warning(id, &unasked.cause(), suffix(above))),
             (Ok(_), Some(Err((sentence, _)))) if consulted.as_ref() != Some(id) => {
-                warn(sentence.clone(), above);
+                warn(
+                    sentence.clone(),
+                    above,
+                    "check the service before you retry the command",
+                );
             }
             _ => {
                 for choice in choices.iter().filter(|c| c.lacked(id)) {
                     if let Some(text) = lacks(id, kind, role(choice.job)) {
-                        warn(text, choice.passed_over(id));
+                        warn(text, choice.passed_over(id), ALIGN_DESC);
                     }
                 }
             }

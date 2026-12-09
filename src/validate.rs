@@ -270,7 +270,18 @@ fn check_loaded(
     };
     let failing = match &listed {
         None => warn_about_examples(argument, loaded, &document, output)?,
-        Some(_) => None,
+        Some(listed) => {
+            for (operation, values) in &listed.groups {
+                for hint in values
+                    .iter()
+                    .filter_map(|value| value_step(&value.outcome, operation, value.side))
+                    .collect::<std::collections::BTreeSet<_>>()
+                {
+                    output.note("hint", &hint)?;
+                }
+            }
+            None
+        }
     };
     let external = external_schemas(&document, loaded);
     warn_about_external_schemas(argument, loaded, &external, output)?;
@@ -322,10 +333,11 @@ fn check_rules(
     output.line(&result(&loaded.shown(), report, count, wanted.skipped()))?;
     // The route adds the whole file as a source, so an OBI inside one gets
     // none.
-    if loaded.within.is_none()
-        && let Some(route) = crate::documents::description_hint(loaded, argument)
-    {
-        output.note("hint", &route)?;
+    let route = (loaded.within.is_none())
+        .then(|| crate::documents::description_hint(loaded, argument))
+        .flatten();
+    if let Some(route) = &route {
+        output.note("hint", route)?;
     }
     let repair =
         "replace the reported schema with a JSON object or boolean and run ob validate again";
@@ -335,9 +347,23 @@ fn check_rules(
                 .contains("a schema must be a JSON object or boolean")
         })
         && !has_repair
-        && crate::documents::description_hint(loaded, argument).is_none();
+        && route.is_none();
     if needs_repair {
         output.note("hint", repair)?;
+    } else if report.conclusion == Conformance::NonConformant
+        && !has_repair
+        && route.is_none()
+        && let Some(first) = shown.first()
+    {
+        let place = first.place.as_ref().and_then(|p| p.pointer.as_ref());
+        let here = place.map_or_else(String::new, |p| format!(" at {}", text::at(p)));
+        output.note(
+            "hint",
+            &format!(
+                "correct the reported {} violation{here} and run ob validate again",
+                first.finding.rule
+            ),
+        )?;
     }
     output.entry(|| Json::Object(document_entry(argument, loaded, &shown)))?;
     Ok(match report.conclusion {
@@ -684,6 +710,7 @@ fn conformant(
             problem
                 .message
                 .push_str(&crate::names::ambiguous(name, &keys));
+            problem.hints.push(crate::names::AMBIGUOUS_OPERATION.into());
         }
         problem
     })
@@ -923,18 +950,17 @@ struct Checked {
     /// `output` results line up.
     width: usize,
     outcome: Outcome,
+    side: &'static str,
 }
 
 fn value_step(outcome: &Outcome, operation: &str, side: &str) -> Option<String> {
     let key = text::visible(operation);
     Some(match outcome {
-        Outcome::NoSchema => format!(
-            "operation {key} declares no {side} schema. Add its {side} schema before checking {side} values"
-        ),
+        Outcome::NoSchema => {
+            format!("add the {side} schema to operation {key} before checking {side} values")
+        }
         Outcome::Fails { problems, .. } if problems.iter().any(|p| p.keyword == "false") => {
-            format!(
-                "the {side} schema of {key} allows no value here. Change that schema if it should admit a value"
-            )
+            format!("change the {side} schema of {key} if it should admit a value")
         }
         Outcome::Fails { .. } => {
             format!("correct the {side} value at the reported location to meet the schema of {key}")
@@ -1012,6 +1038,7 @@ fn check_values(
                 ("index", Json::Number(index)),
             ];
             checked.push(Checked {
+                side,
                 members,
                 label: format!("{side} {}", index + 1),
                 width: format!("output {}", index + 1).len(),
@@ -1211,6 +1238,7 @@ fn check_examples(
                 });
                 let key = example.key();
                 checked.push(Checked {
+                    side,
                     members: vec![
                         ("operation", Json::string(operation.key())),
                         ("example", Json::string(key)),

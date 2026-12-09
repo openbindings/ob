@@ -41,9 +41,8 @@ impl Drop for Echo {
 pub(crate) fn hidden(hide: bool) -> Result<Echo> {
     let hidden = hide.then(crate::terminal::Hidden::new).transpose();
     hidden.map(Echo).map_err(|e| {
-        Error::usage(format!(
-            "cannot disable terminal echo: {e}. Supply context with --context @FILE"
-        ))
+        Error::usage(format!("cannot disable terminal echo: {e}"))
+            .hint("supply context with --context @FILE")
     })
 }
 #[cfg(windows)]
@@ -91,7 +90,10 @@ impl TerminalInput {
             .expect("installed terminal reader")
             .await;
         self.pending = None;
-        next.map_err(|_| Error::usage("terminal reader stopped before returning an answer. Supply context with --context @FILE"))?
+        next.map_err(|_| {
+            Error::usage("terminal reader stopped before returning an answer")
+                .hint("supply context with --context @FILE")
+        })?
     }
 }
 pub(super) async fn terminal_chunk() -> Result<Vec<u8>> {
@@ -170,14 +172,15 @@ pub(crate) async fn line(question: &str, hide: bool, eof_hint: &str) -> Result<S
         }
     }
     let text = String::from_utf8(line)
-        .map_err(|_| Error::usage("terminal input is not UTF-8. Enter a UTF-8 answer"))?;
+        .map_err(|_| Error::usage("terminal input is not UTF-8").hint("enter a UTF-8 answer"))?;
     Ok(text.trim_end_matches(['\r', '\n']).into())
 }
 fn append_answer(line: &mut Vec<u8>, chunk: &[u8], question: &str, limit: usize) -> Result<()> {
     if line.len() + chunk.len() > limit {
         return Err(Error::usage(format!(
-            "the answer to {question} exceeds the JSON size limit of {limit} bytes. Give a shorter answer"
-        )));
+            "the answer to {question} exceeds the JSON size limit of {limit} bytes"
+        ))
+        .hint("give a shorter answer"));
     }
     line.extend_from_slice(chunk);
     Ok(())
@@ -185,8 +188,9 @@ fn append_answer(line: &mut Vec<u8>, chunk: &[u8], question: &str, limit: usize)
 fn append_member(json: &mut String, member: &str, value: &str, limit: usize) -> Result<()> {
     if json.len() + member.len() + value.len() + 2 > limit {
         return Err(Error::usage(format!(
-            "context exceeds the JSON size limit of {limit} bytes. Keep only the required members"
-        )));
+            "context exceeds the JSON size limit of {limit} bytes"
+        ))
+        .hint("keep only the required members"));
     }
     json.push_str(member);
     json.push(':');
@@ -1278,7 +1282,12 @@ async fn a_closed_terminal_reader_offers_private_file_input() {
             .message
             .contains("terminal reader stopped before returning an answer")
     );
-    assert!(error.message.contains("--context @FILE"));
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("--context @FILE"))
+    );
 }
 
 #[cfg(test)]
@@ -1287,16 +1296,20 @@ fn terminal_boundaries_name_the_question_or_object_and_its_limit() {
     let mut answer = vec![b'x'];
     assert!(append_answer(&mut answer, b"123", "Tenant", 4).is_ok());
     let error = append_answer(&mut answer, b"5", "Tenant", 4).err().unwrap();
-    assert!(error.message.contains(
-        "answer to Tenant exceeds the JSON size limit of 4 bytes. Give a shorter answer"
-    ));
+    assert!(
+        error
+            .message
+            .contains("answer to Tenant exceeds the JSON size limit of 4 bytes")
+    );
     let mut object = "{".to_owned();
     let error = append_member(&mut object, r#""id""#, "123", 9)
         .err()
         .unwrap();
-    assert!(error.message.contains(
-        "context exceeds the JSON size limit of 9 bytes. Keep only the required members"
-    ));
+    assert!(
+        error
+            .message
+            .contains("context exceeds the JSON size limit of 9 bytes")
+    );
     assert_eq!(object, "{");
 }
 

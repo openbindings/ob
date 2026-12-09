@@ -7,6 +7,7 @@ pub enum SourceFinding<'a> {
     Check {
         code: &'a str,
         message: &'a str,
+        remedy: Option<JsonRef<'a>>,
     },
     Pull {
         report: &'a PullReport,
@@ -29,6 +30,7 @@ pub enum SourceFinding<'a> {
 pub trait SourceHints {
     fn set_context(&self) -> String;
     fn source(&self) -> &str;
+    fn show_source(&self) -> Option<String>;
     fn check(&self) -> String;
     fn add(&self, options: &str) -> String;
     fn readd(&self, options: &str) -> String;

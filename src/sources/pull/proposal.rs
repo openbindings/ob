@@ -709,10 +709,11 @@ fn moved(proposed: JsonRef<'_>, at: &str, keyword: &str, annotation: &JsonValue)
 /// The schema a write replaces: a schemas entry, or an operation's input or output.
 fn annotation_failure(path: &str, error: &openbindings::EditError) -> Error {
     Error::refuse(format!(
-        "cannot keep the annotations at {}: {error} ({}). Save the annotations in your editor before applying the proposal",
+        "cannot keep the annotations at {}: {error} ({})",
         text::visible(path),
         error.code()
     ))
+    .hint("save the annotations in your editor before applying the proposal")
 }
 fn old_schema(doc: &ConformantDocument, path: &str) -> Option<Schema> {
     let mut parts = path.strip_prefix('/')?.split('/').map(decode);
@@ -1181,9 +1182,7 @@ fn failed_annotation_edits_name_the_entry_and_how_to_preserve_it() {
         refusal.message.contains("annotations at /schemas/Task")
             && refusal.message.contains(error.code())
     );
-    assert!(
-        refusal
-            .message
-            .contains("Save the annotations in your editor before applying the proposal")
-    );
+    assert!(refusal.hints.iter().any(|hint| {
+        hint.contains("save the annotations in your editor before applying the proposal")
+    }));
 }

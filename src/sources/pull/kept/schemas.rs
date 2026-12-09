@@ -48,10 +48,7 @@ fn references(doc: &Document) -> Evidence<Edges> {
                 "ob cannot trace the proposal's schema references",
             )
             .unwrap_or(limitation.message);
-            return Err(format!(
-                "{cause} ({}). Simplify or correct the proposal's references before retrying --keep",
-                limitation.code
-            ));
+            return Err(format!("{cause}"));
         }
     };
     let mut edges = Edges::new();
@@ -64,7 +61,7 @@ fn references(doc: &Document) -> Evidence<Edges> {
                 schema_target(&from, target.pointer.as_str())
             }
             ReferenceResolution::Unresolved { detail } => Err(format!(
-                "{from} refers to {}: {}. Ask the source provider to supply the resource or correct its reference",
+                "{from} refers to {}: {}",
                 r.spelling.as_deref().unwrap_or("an unknown target"),
                 detail.message
             )),

@@ -290,9 +290,8 @@ pub(super) mod windows_failure {
     }
 
     pub(crate) fn empty() -> Error {
-        Error::usage(
-            "Windows Credential Manager returned an empty context record. Replace it with ob context set",
-        )
+        Error::usage("Windows Credential Manager returned an empty context record")
+            .hint("replace it with ob context set")
     }
 
     pub(crate) fn check_size(size: usize, limit: usize) -> Result<()> {
@@ -306,9 +305,8 @@ pub(super) mod windows_failure {
     }
 
     pub(crate) fn console(action: &str, cause: std::io::Error) -> Error {
-        Error::usage(format!(
-            "{action} ({cause}). Give the context from a private file with --context @FILE"
-        ))
+        Error::usage(format!("{action} ({cause})"))
+            .hint("give the context from a private file with --context @FILE")
     }
 
     #[test]
@@ -346,16 +344,20 @@ pub(super) mod windows_failure {
                     .message
                     .contains(&format!("{action} (invalid console handle)"))
             );
-            assert!(error.message.contains("--context @FILE"));
+            assert!(
+                error
+                    .hints
+                    .iter()
+                    .any(|hint| hint.contains("--context @FILE"))
+            );
         }
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", all(unix, test)))]
 fn silent_lookup_error(store: &str, why: &dyn std::fmt::Display) -> Error {
-    Error::usage(format!(
-        "cannot read context silently from {store}: {why}. Give --context @FILE for this call"
-    ))
+    Error::usage(format!("cannot read context silently from {store}: {why}"))
+        .hint("give --context @FILE for this call")
 }
 #[cfg(any(target_os = "linux", all(unix, test)))]
 fn supply_secret<W: std::io::Write>(input: Option<W>, data: &[u8]) -> Result<()> {
@@ -379,7 +381,10 @@ fn native_store_failures_name_the_operation_and_private_alternative() {
         error
             .message
             .contains("read context silently from Keychain: interaction is disabled")
-            && error.message.contains("--context @FILE")
+            && error
+                .hints
+                .iter()
+                .any(|hint| hint.contains("--context @FILE"))
     );
     for error in [
         supply_secret::<Vec<u8>>(None, b"private-token")

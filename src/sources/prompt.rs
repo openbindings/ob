@@ -95,9 +95,10 @@ pub(super) fn choose(options: &[&str], label: &str) -> Result<usize> {
 fn choose_described(options: &[(&str, Option<&str>)], label: &str) -> Result<usize> {
     if options.is_empty() {
         return Err(Error::refuse(format!(
-            "no choices are available for {}. Supply a value explicitly or ask the provider to correct its choices",
+            "no choices are available for {}",
             text::visible(label)
-        )));
+        ))
+        .hint("supply a value explicitly or ask the provider to correct its choices"));
     }
     let width = options.len().to_string().len();
     for (i, (word, description)) in options.iter().enumerate() {
@@ -206,7 +207,12 @@ impl<'a> Form<'a> {
                 let mut members = Vec::new();
                 for (index, p) in properties.enumerate() {
                     let name = p.name.as_str().ok_or_else(|| {
-                        Error::usage(format!("property {} in {}/properties has a name that is not Unicode text. Ask the kind provider to correct the property name", index + 1, text::visible(&self.at)))
+                        Error::usage(format!(
+                            "property {} in {}/properties has a name that is not Unicode text",
+                            index + 1,
+                            text::visible(&self.at)
+                        ))
+                        .hint("ask the kind provider to correct the property name")
                     })?;
                     let required = schema
                         .get("required")
@@ -408,7 +414,12 @@ fn an_empty_choice_names_the_question_and_an_explicit_value() {
             .message
             .contains("no choices are available for source kind")
     );
-    assert!(error.message.contains("Supply a value explicitly"));
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("supply a value explicitly"))
+    );
 }
 
 #[cfg(test)]
@@ -423,8 +434,9 @@ fn an_unrepresentable_property_identifies_its_position_in_the_form() {
     );
     assert!(
         error
-            .message
-            .contains("Ask the kind provider to correct the property name")
+            .hints
+            .iter()
+            .any(|hint| hint.contains("ask the kind provider to correct the property name"))
     );
 }
 

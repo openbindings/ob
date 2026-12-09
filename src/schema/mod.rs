@@ -285,12 +285,13 @@ fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<Js
     {
         let at = map.location();
         return Err(Error::trouble(format!(
-            "cannot look up schema {}: unreadable schemas at {}:{}:{} (at /schemas). Make /schemas an object keyed by schema name",
+            "cannot look up schema {}: unreadable schemas at {}:{}:{} (at /schemas)",
             quoted(key),
             text::visible(&loaded.name),
             at.line,
             text::column(&loaded.text, &at)
-        )));
+        ))
+        .hint("make /schemas an object keyed by schema name"));
     }
     if let Some(member) = map
         .and_then(|m| m.members())

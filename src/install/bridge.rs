@@ -165,16 +165,24 @@ pub(crate) fn description_bound(
         ),
         "response-bytes" => format!("{} bytes", limits.max_response_bytes),
         "request-bytes" => format!("{} bytes", limits.max_request_bytes),
-        _ => return format!("exceeds ob's {resource} limit. Reduce the answer"),
+        _ => return format!("exceeds ob's {resource} limit"),
     };
-    format!("exceeds ob's {resource} limit of {bound}. Reduce the list or answer")
+    format!("exceeds ob's {resource} limit of {bound}")
+}
+pub(crate) fn description_bound_step(resource: &str, id: &str) -> String {
+    match resource {
+        "request-bytes" => "reduce the source data ob sends to the delegate".into(),
+        "listed-kinds" => owner_step(id, "reduce its list of kinds"),
+        _ => owner_step(id, "reduce the answer"),
+    }
 }
 impl std::fmt::Display for Unfit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "its {} answer {}. Ask the delegate owner to correct the {} answer",
-            self.op, self.why, self.op
+            "its {} answer {}",
+            self.op,
+            self.why.trim_end_matches('.')
         )
     }
 }
@@ -352,12 +360,10 @@ impl Unasked {
             ),
             Self::Late => format!("it did not answer within {} seconds", DEADLINE.as_secs()),
             Self::Failed(op, failure) => format!(
-                "its {op} call failed{}. Check the delegate service before retrying {op}",
+                "its {op} call failed{}",
                 failure.words().trim_end_matches('.')
             ),
-            Self::Unsupplied(unsupplied) => format!(
-                "{unsupplied}. Give the delegate a binding that ob can call without context"
-            ),
+            Self::Unsupplied(unsupplied) => unsupplied.to_string().trim_end_matches('.').to_owned(),
             Self::Malformed(unfit) => unfit.to_string(),
         }
     }
@@ -391,7 +397,17 @@ impl Unasked {
         };
         let cause = Cause::new(self.why(&subject), code);
         match self {
-            Self::Malformed(unfit) => cause.with_details(unfit.details().to_vec()),
+            Self::Malformed(unfit) => cause
+                .with_details(unfit.details().to_vec())
+                .with_next_step("correct the operation's answer"),
+            Self::Failed(..) => {
+                cause.with_next_step("check the service before you retry the command")
+            }
+            Self::Unsupplied(_) => {
+                cause.with_next_step("provide a binding ob can call without context")
+            }
+            Self::Late => cause
+                .with_next_step("check the delegate's availability before you retry the command"),
             _ => cause,
         }
     }
@@ -412,8 +428,16 @@ pub(crate) fn warning(id: &str, cause: &Cause, instead: &str) -> crate::output::
     for line in cause.details() {
         warning.detail(line.clone());
     }
-    warning
+    match cause.next_step() {
+        Some(step) => warning.hints(vec![owner_step(id, step)]),
+        None => warning,
+    }
 }
+
+pub(crate) fn owner_step(id: &str, step: &str) -> String {
+    format!("ask the owner of {} to {step}", crate::text::visible(id))
+}
+
 fn unasked(id: &str, why: &str) -> String {
     format!(
         "delegate {} could not be asked: {why}",
@@ -444,10 +468,9 @@ pub(crate) fn unanswered(op: &'static str, error: &KindError<std::io::Error>) ->
                 ),
             )),
         },
-        KindError::KindMismatch => Unasked::Malformed(Unfit::unusable(
-            op,
-            "describes another kind. Return the kind named in the request",
-        )),
+        KindError::KindMismatch => {
+            Unasked::Malformed(Unfit::unusable(op, "describes another kind"))
+        }
         KindError::LimitExceeded(resource) => Unasked::Malformed(Unfit::over(op, resource)),
         _ => Unasked::Late,
     }
@@ -461,14 +484,18 @@ pub(crate) fn undescribed(
     error: &KindError<std::io::Error>,
 ) -> (String, String) {
     use crate::text::visible;
+    let failure = unanswered(DESCRIBE_KIND, error);
+    let hint = failure
+        .cause()
+        .next_step()
+        .map_or_else(|| registration_hint(id), |step| owner_step(id, step));
     (
         format!(
-            "could not describe {} through delegate {}: {}",
+            "could not describe {} through delegate {}: {failure}",
             visible(kind),
-            visible(id),
-            unanswered(DESCRIBE_KIND, error)
+            visible(id)
         ),
-        registration_hint(id),
+        hint,
     )
 }
 
@@ -493,11 +520,15 @@ pub(crate) fn registration_hint(id: &str) -> String {
 
 /// The warning of a command given `--context` for what delegate `id` does:
 /// context is for ob's own calls, and a delegate's is its own (choice 16).
-pub(crate) fn context_unsent(id: &str) -> String {
-    format!(
-        "--context is not sent to delegate {}, which acquires its own context. Configure the context on that delegate",
+pub(crate) fn context_unsent(id: &str) -> crate::output::Warning {
+    crate::output::Warning::new(format!(
+        "--context is not sent to delegate {}, which acquires its own context",
         crate::text::visible(id)
-    )
+    ))
+    .hints(vec![format!(
+        "configure context on delegate {}",
+        crate::text::visible(id)
+    )])
 }
 
 /// That delegate `id` could not be asked, and why, when the kind carrying
@@ -505,10 +536,13 @@ pub(crate) fn context_unsent(id: &str) -> String {
 /// `error` arose another way.
 pub(crate) fn never_asked(id: &str, error: &std::io::Error) -> Option<Cause> {
     let cause = Unasked::Unsupplied(unsupplied(error)?.clone()).cause();
-    Some(Cause::new(
-        unasked(id, cause.message()),
-        cause.code().map(str::to_owned),
-    ))
+    Some(
+        Cause::new(
+            unasked(id, cause.message()),
+            cause.code().map(str::to_owned),
+        )
+        .with_next_step("provide a binding ob can call without context"),
+    )
 }
 /// Why a delegate's `op` call failed, for ob's error after "through
 /// delegate <id>: ": the failure as the binding carrying the call reported
@@ -524,8 +558,7 @@ pub(crate) fn call_failed(op: &'static str, error: &std::io::Error) -> Option<St
     }
 }
 
-/// Whether the carrying kind reports that the delegate answered. In that
-/// case checking its registration would give the caller the wrong hint.
+#[cfg(test)]
 pub(crate) fn answered_with_error(error: &std::io::Error) -> bool {
     crate::kinds::explanation(error).is_some_and(|e| e.service_answered)
 }
@@ -685,10 +718,7 @@ impl Delegate {
             let why = match kind.as_str() {
                 None => format!("names a kind that is not Unicode text (at /{i}/kind)"),
                 Some(name) if !seen.insert(name) => {
-                    format!(
-                        "names {} twice (at /{i}/kind). List each kind once",
-                        crate::text::visible(name)
-                    )
+                    format!("names {} twice (at /{i}/kind)", crate::text::visible(name))
                 }
                 Some(_) => continue,
             };
@@ -850,7 +880,7 @@ impl Delegate {
                 OutputEvent::Output(_) => {
                     return Err(Fault::Answer(Unfit::unusable(
                         key,
-                        "is more than one value. Return exactly one value",
+                        "is more than one value",
                     )));
                 }
                 OutputEvent::InputClosed => (),
@@ -932,11 +962,7 @@ impl KindDescriptor for Delegate {
                     .map(|i| KindSummary::from_json(i.to_owned()))
                     .collect::<Result<_, _>>()
                     .map_err(|e| unread(LIST_KINDS, &value, e)),
-                None => Err(unread(
-                    LIST_KINDS,
-                    &value,
-                    "it is not an array. Return a list of kind summaries",
-                )),
+                None => Err(unread(LIST_KINDS, &value, "it is not an array")),
             }
         })
     }
@@ -1205,11 +1231,8 @@ fn delegate_answer_failures_identify_the_operation_and_owner_repair() {
             panic!("expected answer failure")
         };
         assert!(error.to_string().contains(cause) && error.to_string().contains(LIST_KINDS));
-        assert!(
-            error
-                .to_string()
-                .contains("Ask the delegate owner to correct")
-        );
+        let cause = Unasked::Malformed(error).cause();
+        assert_eq!(cause.next_step(), Some("correct the operation's answer"));
     }
 }
 
@@ -1222,7 +1245,14 @@ fn the_source_check_handoff_uses_its_actual_request_and_response_bounds() {
     for (resource, bound) in [("request-bytes", 150), ("response-bytes", 23)] {
         let message = description_bound(resource, limits);
         assert!(message.contains(&format!("{resource} limit of {bound} bytes")));
-        assert!(message.contains("Reduce the list or answer"));
+        assert_eq!(
+            description_bound_step(resource, "d_test"),
+            if resource == "request-bytes" {
+                "reduce the source data ob sends to the delegate"
+            } else {
+                "ask the owner of d_test to reduce the answer"
+            },
+        );
     }
 }
 
@@ -1255,9 +1285,12 @@ async fn a_one_answer_delegate_names_the_extra_answer_and_owner_repair() {
     assert!(
         error
             .to_string()
-            .contains("listKinds answer is more than one value. Return exactly one value")
+            .contains("listKinds answer is more than one value")
     );
-    assert!(error.to_string().contains("Ask the delegate owner"));
+    assert_eq!(
+        Unasked::Malformed(error).cause().next_step(),
+        Some("correct the operation's answer"),
+    );
 }
 
 #[cfg(test)]

@@ -456,9 +456,8 @@ async fn read_on_worker<T: Send + 'static>(
     read: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     reader_job(read)?.await.map_err(|_| {
-        Error::usage(
-            "input reader stopped before returning a value. Give a readable file or stream",
-        )
+        Error::usage("input reader stopped before returning a value")
+            .hint("give a readable file or stream")
     })?
 }
 
@@ -484,5 +483,10 @@ fn failed_input_worker_offers_a_readable_file() {
             .message
             .contains("input reader stopped before returning a value")
     );
-    assert!(error.message.contains("Give a readable file or stream"));
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("give a readable file or stream"))
+    );
 }
