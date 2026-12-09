@@ -28,9 +28,10 @@ fn a_response_over_the_value_limit_offers_a_smaller_response() {
         let failure = call(&j, "read", flags, 1);
         failure.says(&[
             "exceeds the limit of 1,000,000 JSON values",
-            "ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter.",
+            "ob has a fixed limit of 1,000,000 JSON values per response. Ask for a smaller one if the operation offers a way, such as a page size or a filter.",
         ]);
         assert!(!failure.err.contains("limit: limits.nodes"));
+        assert!(!failure.err.contains("raise limits.nodes"));
         if !flags.is_empty() {
             let report: serde_json::Value =
                 serde_json::from_str(failure.err.lines().last().unwrap()).unwrap();
@@ -121,7 +122,7 @@ fn selection_explains_why_no_binding_can_be_called() {
     sole.says(&[
         "read has no binding this ob can invoke",
         "read.kiln",
-        "adaptation-unimplemented",
+        "An input member map fills request slots",
         &format!("ob source pull {DOC} kiln --check"),
     ]);
     assert_eq!(sole.json()["error"]["code"], "ERR_BINDING_NOT_FOUND");
@@ -133,7 +134,7 @@ fn selection_explains_why_no_binding_can_be_called() {
     refused.says(&[
         "read has no binding this ob can invoke",
         "ERR_BINDING_NOT_FOUND",
-        "adaptation-unimplemented",
+        "An input member map fills request slots",
         "this ob cannot invoke second, whose kind is example.unknown",
     ]);
     assert!(!refused.err.contains("using binding"));
@@ -157,10 +158,10 @@ fn selection_explains_why_no_binding_can_be_called() {
         for key in ["read.kiln", "second"] {
             assert!(report["details"].as_array().unwrap().iter().any(|line| {
                 let line = line.as_str().unwrap();
-                line.contains(key) && line.contains("adaptation-unimplemented")
+                line.contains(key) && line.contains("An input member map fills request slots")
             }));
         }
-        result.says(&[&format!("ob validate {DOC} --kinds")]);
+        result.says(&[&format!("ob source pull {DOC} kiln --check")]);
     }
     let wrong = call(&j, "read", &["--binding", "other.kiln"], 2);
     wrong.says(&[&format!("ob validate {DOC} --kinds")]);
@@ -230,7 +231,7 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
         result.says(&[
             "using binding read.kiln",
             "foreign, whose kind is example.unknown",
-            "unusable (adaptation-unimplemented",
+            "cannot call unusable at /input",
         ]);
         assert!(result.err.find("foreign").unwrap() < result.err.find("unusable").unwrap());
     }
@@ -247,7 +248,7 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
         let failed = call(&j, "read", &[selector, &["--frames", "-Fjson"]].concat(), 2);
         assert_eq!(failed.json()["error"]["code"], "ERR_BINDING_NOT_FOUND");
         assert!(failed.json().get("binding").is_none());
-        failed.says(&["unusable", "adaptation-unimplemented"]);
+        failed.says(&["unusable", "An input member map fills request slots"]);
         assert_eq!(failed.err.contains("example.unknown"), selector.len() == 4);
     }
     j.finish();
@@ -1391,8 +1392,7 @@ fn respond_to_a_call() {
     doc["bindings"]["unsupported"] = doc["bindings"]["read.kiln"].clone();
     doc["bindings"]["unsupported"]["data"]["input"] = json!("$");
     j.file(DOC, doc.to_string());
-    let selection =
-        "using binding read.kiln; this ob cannot call unsupported (adaptation-unimplemented)";
+    let selection = "using binding read.kiln; this ob cannot call unsupported at /input";
     let preflight = call(&j, "read", &["--preflight"], 0);
     preflight.says(&[selection]);
     service.expect(get(), json_reply(&json!({"level":1})));
@@ -1405,7 +1405,7 @@ fn respond_to_a_call() {
             "1 binding this ob can invoke",
             "select it with --binding",
             "unsupported",
-            "adaptation-unimplemented",
+            "An input member map fills request slots",
         ]);
         choice.says(&["this ob can invoke through source kiln"]);
         let report: serde_json::Value =
@@ -1418,7 +1418,10 @@ fn respond_to_a_call() {
         assert!(!choice.err.contains("--binding unsupported"));
     }
     let other = call(&j, "read", &["--binding", "head.kiln", "-Fjson"], 2);
-    other.says(&["adaptation-unimplemented", "--binding read.kiln"]);
+    other.says(&[
+        "An input member map fills request slots",
+        "--binding read.kiln",
+    ]);
     assert!(!other.err.contains("--binding unsupported"));
     doc["bindings"]["fallback"] = doc["bindings"]["read.kiln"].clone();
     j.file(DOC, doc.to_string());
@@ -1448,7 +1451,10 @@ fn respond_to_a_call() {
     assert_eq!(error["mayHaveTakenEffect"], false);
     assert!(!timed.err.contains("may have taken effect"));
     assert_eq!(error["candidates"], json!(["fallback"]));
-    timed.says(&["--binding fallback", "adaptation-unimplemented"]);
+    timed.says(&[
+        "--binding fallback",
+        "An input member map fills request slots",
+    ]);
     timed.says(&[
         "nothing took effect",
         "a longer --timeout",
@@ -2004,7 +2010,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     );
     let nullable = call(&j, "read", &[], 1);
     nullable.says(&[
-        r#"so add "null" to the type at /properties/count in schema Reading and keep the change:"#,
+        r#"add "null" to the type at /properties/count in schema Reading and keep the change:"#,
         "--keep=schemas/Reading",
     ]);
     doc["schemas"]["Reading"]["required"] = json!(["title"]);
@@ -2017,7 +2023,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     mixed.says(&[
         r#"required: "title" is missing"#,
         "at /count",
-        "so edit schema Reading and keep the change.",
+        "edit schema Reading and keep the change.",
         "--keep=schemas/Reading",
     ]);
     doc["schemas"]["Unit"] = json!({"type":"string"});
@@ -2028,14 +2034,14 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         json_reply(&json!({"count":null,"unit":null})),
     );
     call(&j, "read", &[], 1).says(&[
-        r#"so add "null" to the type at / in schema Unit and edit schema Reading"#,
+        r#"add "null" to the type at / in schema Unit and edit schema Reading"#,
         "--keep=schemas/Reading --keep=schemas/Unit",
     ]);
     doc["operations"]["read"]["output"] = json!({"type":"integer"});
     j.file(DOC, doc.to_string());
     start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(null)));
     call(&j, "read", &[], 1).says(&[
-        r#"so add "null" to the type at / in the operation's output and keep the change:"#,
+        r#"add "null" to the type at / in the operation's output and keep the change:"#,
         "--keep=bindings/read.kiln",
     ]);
     j.file(DOC, original.to_string());
@@ -2047,7 +2053,11 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         .err
         .find("Then compare a newer copy of the description with --dry-run.")
         .unwrap();
-    let publisher = report.err.find("If neither changed").unwrap();
+    let publisher = report
+        .err
+        .find("If neither changed, the publisher's description may be wrong")
+        .unwrap();
+    assert!(!report.err.contains("Check the binding's output mapping"));
     assert!(offline < live && live < publisher);
     assert_eq!(
         report

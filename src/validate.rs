@@ -909,6 +909,19 @@ fn suggestion(document: &ConformantDocument, name: &str) -> Option<(String, Opti
     // (`health` for `operations/health`), before any typo's match (R4).
     let close = crate::names::operation_meant(name)
         .and_then(|meant| ids().find(|id| *id == meant))
+        .or_else(|| {
+            let mut suffix = operations
+                .iter()
+                .map(|operation| operation.key())
+                .filter(|key| {
+                    !name.is_empty()
+                        && key
+                            .strip_suffix(name)
+                            .is_some_and(|prefix| prefix.ends_with(['.', '-', '_']))
+                });
+            let first = suffix.next()?;
+            suffix.next().is_none().then_some(first)
+        })
         .or_else(|| crate::names::closest(name, ids()));
     let matches: Vec<_> = identifiers
         .iter()

@@ -440,12 +440,15 @@ pub(crate) fn lines(warnings: &[Warning]) -> Vec<String> {
 
 /// The requested width, or the visible terminal width when stdout has one.
 pub(crate) fn columns() -> usize {
+    constrained_columns().unwrap_or(80)
+}
+
+pub(crate) fn constrained_columns() -> Option<usize> {
     std::env::var("COLUMNS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&n| n > 0)
         .or_else(terminal_columns)
-        .unwrap_or(80)
 }
 
 #[cfg(unix)]

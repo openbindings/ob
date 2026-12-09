@@ -3578,9 +3578,7 @@ fn an_object_in_place_of_a_whole_scalar_hints_the_value_itself() {
 }
 
 /// provider F9, contracts F10, dogfood C2: a member a closed schema rules
-/// out is labelled in text by the keyword that rules it out, as the page
-/// says ("its keyword in place of the rule"), never the SDK's falseSchema,
-/// which JSON keeps as the problem's code.
+/// out by additionalProperties uses that keyword in text and JSON.
 #[test]
 fn a_false_schema_problem_is_labelled_by_its_keyword() {
     let dir = Dir::new();
@@ -3607,7 +3605,7 @@ fn a_false_schema_problem_is_labelled_by_its_keyword() {
     let json = dir.run(&[&args[..], &["-F", "json"]].concat()).json();
     assert_eq!(
         json["documents"][0]["results"][0]["problems"][0]["code"],
-        "falseSchema"
+        "additionalProperties"
     );
 }
 

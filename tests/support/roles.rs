@@ -61,6 +61,7 @@ pub(super) fn providers() -> Vec<Provider> {
                         at: "",
                         code: "test.binding-unusable".into(),
                         message: "the binding is unusable".into(),
+                        explanation: None,
                     })
                 } else {
                     BindingCheck::Met

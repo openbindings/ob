@@ -27,6 +27,7 @@ pub(super) async fn prepare(
     args: &[String],
     operation: &Operation,
     previous: Vec<Input>,
+    json: bool,
     diagnose: impl Fn(&mut Outcome),
 ) -> Result<Vec<Input>> {
     let mut previous = previous.into_iter();
@@ -75,7 +76,15 @@ pub(super) async fn prepare(
                     } else {
                         format!("value {n} in {}", text::visible(path))
                     };
-                    check(schema(), value, &name, position_of(n), operation, &diagnose)
+                    check(
+                        schema(),
+                        value,
+                        &name,
+                        position_of(n),
+                        operation,
+                        json,
+                        &diagnose,
+                    )
                 })
                 .await?;
             } else {
@@ -89,7 +98,15 @@ pub(super) async fn prepare(
             } else {
                 option
             };
-            check(schema(), &v, &name, position_of(1), operation, &diagnose)?;
+            check(
+                schema(),
+                &v,
+                &name,
+                position_of(1),
+                operation,
+                json,
+                &diagnose,
+            )?;
             count += 1;
             Input::Inline(v)
         };
@@ -118,6 +135,7 @@ pub(super) async fn prepare(
                     argument: None,
                 },
                 operation,
+                json,
                 &diagnose,
             )?;
             break;
@@ -167,6 +185,7 @@ fn check(
     name: &str,
     position: ValuePosition,
     operation: &Operation,
+    json: bool,
     diagnose: &impl Fn(&mut Outcome),
 ) -> Result<()> {
     let op = text::visible(operation.key());
@@ -198,19 +217,23 @@ fn check(
         err.hints.push(format!("correct the reported input schema of {op} and check the input with ob validate before invoking"));
     }
     diagnose(&mut outcome);
-    err.details = details(outcome, &mut err.report);
+    err.details = details(outcome, &mut err.report, json);
     Err(err)
 }
 /// The lines under a value's error: each problem at its place in the value,
 /// or why no verdict was given.
-pub(super) fn details(outcome: Outcome, report: &mut ReportFacts) -> Vec<String> {
+pub(super) fn details(
+    outcome: Outcome,
+    report: &mut ReportFacts,
+    enum_in_problems: bool,
+) -> Vec<String> {
     match outcome {
         Outcome::Fails { problems, complete } => {
             report.problems_complete = (!complete).then_some(false);
             report.problems = problems.iter().map(values::Problem::report).collect();
             problems
                 .iter()
-                .filter(|p| !p.secondary)
+                .filter(|p| !p.secondary && !(enum_in_problems && p.code == "enum"))
                 .map(|p| {
                     format!(
                         "at {}: {}: {}",

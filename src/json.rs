@@ -33,6 +33,15 @@ pub(crate) enum Json {
     Members(Vec<(String, Json)>),
 }
 
+impl From<&crate::kinds::BindingRemedy> for Json {
+    fn from(remedy: &crate::kinds::BindingRemedy) -> Self {
+        Self::Line(vec![
+            ("kind", Self::string(remedy.kind)),
+            ("target", Self::string(&remedy.target)),
+        ])
+    }
+}
+
 impl Json {
     pub(crate) fn string(text: impl Into<String>) -> Self {
         Self::String(text.into())

@@ -900,7 +900,7 @@ fn wrapped_cell(mut cell: &str, width: usize) -> impl Iterator<Item = &str> {
 }
 
 fn write_context_table(out: &mut impl Write, table: &[[String; 4]]) -> io::Result<()> {
-    let columns = crate::output::columns();
+    let columns = crate::output::constrained_columns().unwrap_or(160);
     if columns < 8 {
         for cell in table.iter().flatten() {
             for line in wrapped_cell(cell, columns) {

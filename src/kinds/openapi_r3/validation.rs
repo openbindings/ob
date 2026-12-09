@@ -1,5 +1,8 @@
 use super::qualified;
-use crate::kinds::{BindingCheck, BindingProblem, InvocationBindingCheck, Uncallable, Unchecked};
+use crate::kinds::{
+    BindingCheck, BindingExplanation, BindingProblem, BindingRemedy, InvocationBindingCheck,
+    Uncallable, Unchecked,
+};
 use dynamic_openapi_client::{Document, exact::Value};
 use openbindings::{ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::Context;
@@ -39,6 +42,9 @@ pub(super) fn invocation_rule<T: 'static>(
         let Ok(Preflight::Refused(refusal)) = api.preflight_details(&request, &control) else {
             return Checked(BindingCheck::Met);
         };
+        if let Some(check) = binding_data_check(document, binding, &refusal) {
+            return Checked(check);
+        }
         if refusal.code() != "server-url-unusable" || !super::options().caller_base_url {
             return Checked(check(document, binding));
         }
@@ -77,7 +83,64 @@ fn invocation_problem(refusal: &openbindings_openapi::Refusal) -> BindingProblem
             let member = if target == "/server/baseUrl" { "server.baseUrl" } else { &target };
             format!("supply context member {member} with --context @FILE or store it with ob context set")
         }),
+        explanation: None,
     }
+}
+
+fn binding_data_check(
+    document: &ConformantDocument,
+    key: &str,
+    refusal: &openbindings_openapi::Refusal,
+) -> Option<BindingCheck> {
+    let code = refusal.code();
+    if !matches!(code, "binding-data-invalid" | "adaptation-unimplemented") {
+        return None;
+    }
+    let remedy = refusal.remedy();
+    let at = if remedy.kind() == "bindingData" {
+        remedy.target()
+    } else if code == "adaptation-unimplemented" {
+        // When several expressions share a remedy, locate the binding data.
+        let data = document.binding(key)?.data()?;
+        let mut expressions = ["/input", "/output", "/failure"]
+            .into_iter()
+            .filter(|pointer| data.view().at(pointer).and_then(JsonRef::as_str).is_some());
+        match (expressions.next(), expressions.next()) {
+            (Some(pointer), None) => pointer,
+            _ => "",
+        }
+    } else {
+        return None;
+    };
+    let message = refusal.message().unwrap_or(code);
+    let summary = if code == "binding-data-invalid" {
+        "the binding data breaks an OpenAPI kind rule (binding-data-invalid)"
+    } else {
+        code
+    };
+    let problem = BindingProblem {
+        at: "",
+        message: summary.into(),
+        code: qualified(code),
+        hint: None,
+        explanation: Some(BindingExplanation {
+            at: at.into(),
+            message: message.into(),
+            remedy: BindingRemedy {
+                kind: remedy.kind(),
+                target: remedy.target().into(),
+            },
+        }),
+    };
+    Some(if code == "adaptation-unimplemented" {
+        BindingCheck::Uncallable(Uncallable {
+            at: "",
+            reason: code.into(),
+            problem: Some(problem),
+        })
+    } else {
+        BindingCheck::Problem(problem)
+    })
 }
 
 #[derive(Default)]
@@ -203,18 +266,23 @@ impl Checks {
             return BindingCheck::Met;
         };
         let code = refusal.code();
+        if let Some(check) = binding_data_check(document, key, &refusal) {
+            return check;
+        }
         let problem = |at, message| {
             BindingCheck::Problem(BindingProblem {
                 at,
                 message,
                 code: qualified(code),
                 hint: None,
+                explanation: None,
             })
         };
         let warning = |at| {
             BindingCheck::Uncallable(Uncallable {
                 at,
                 reason: code.into(),
+                problem: None,
             })
         };
         match code {
@@ -236,23 +304,6 @@ impl Checks {
                 problem("/responseMedia", refusal.message().unwrap_or(code).into())
             }
             "member-map-unusable" => problem("/input", refusal.message().unwrap_or(code).into()),
-            "binding-data-invalid" => problem(
-                "",
-                "the binding data breaks an OpenAPI kind rule (binding-data-invalid)".into(),
-            ),
-            "adaptation-unimplemented" => {
-                let at = ["/input", "/output", "/failure"]
-                    .into_iter()
-                    .find(|pointer| {
-                        binding
-                            .value()
-                            .get("data")
-                            .and_then(|data| data.at(pointer))
-                            .and_then(JsonRef::as_str)
-                            .is_some()
-                    });
-                warning(at.unwrap_or(""))
-            }
             // Refusals of the pinned adapter's operation profile, before
             // input or context could make the call ready.
             "ambiguous-path-item-merge"

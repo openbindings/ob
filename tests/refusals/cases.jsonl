@@ -495,3 +495,21 @@
 {"name": "reference-inventory-beyond-bound", "args": ["invoke", "a.obi", "read", "--no-input"], "files": {"a.obi": "invoke-external-ref/ext.obi"}, "large_reference_inventory": true}
 {"name": "pull-close-source", "args": ["source", "pull", "doc.obi", "aip", "--check"], "files": {"doc.obi": "keep-unusable/a.obi"}}
 {"name": "bundle-close-reference", "args": ["bundle", "doc.obi", "http://127.0.0.1:19940/405", "--dry-run"], "files": {"doc.obi": "invoke-external-ref/ext.obi"}}
+{"name": "invoke-binding-range", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "invoke-binding-range/doc.obi"}}
+{"name": "validate-binding-range", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "invoke-binding-range/doc.obi"}}
+{"name": "invoke-output-expression", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "invoke-output-expression/doc.obi"}}
+{"name": "invoke-explicit-output-expression", "args": ["invoke", "doc.obi", "read", "--no-input", "--binding", "read.api"], "files": {"doc.obi": "invoke-output-expression/doc.obi"}}
+{"name": "validate-output-expression", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "invoke-output-expression/doc.obi"}}
+{"name": "validate-kind-stale-member", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "validate-kind-stale-member/doc.obi"}}
+{"name": "invoke-mask-query-value", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"since_timestamp_opt\":\"timestamp_opt\"}"], "files": {"doc.obi": "invoke-mask-query-value/doc.obi"}}
+{"name": "invoke-extra-input-member", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"unknown\":\"extra\"}"], "files": {"doc.obi": "invoke-extra-input-member/doc.obi"}}
+{"name": "invoke-bounded-input-enum", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "\"rejected\""], "files": {"doc.obi": "invoke-bounded-input-enum/doc.obi"}}
+{"name": "invoke-tied-input-alternatives", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "true"], "files": {"doc.obi": "invoke-tied-input-alternatives/doc.obi"}}
+{"name": "invoke-capped-input-alternatives", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "true"], "files": {"doc.obi": "invoke-capped-input-alternatives/doc.obi"}}
+{"name": "invoke-operation-suffix", "args": ["invoke", "doc.obi", "findOne", "--preflight", "--no-input"], "files": {"doc.obi": "invoke-operation-suffix/doc.obi"}}
+{"name": "invoke-withheld-adapted-output", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "invoke-withheld-adapted-output/doc.obi"}}
+{"name": "invoke-output-problem-limit-adapted", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "invoke-output-problem-limit-adapted/doc.obi"}}
+{"name": "invoke-extra-output-member", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "invoke-extra-output-member/doc.obi"}}
+{"name": "validate-extra-input-member", "args": ["validate", "doc.obi", "--operation", "read", "--input", "{\"u\":1}"], "files": {"doc.obi": "validate-extra-members/doc.obi"}}
+{"name": "validate-extra-output-member", "args": ["validate", "doc.obi", "--operation", "read", "--output", "{\"v\":2}"], "files": {"doc.obi": "validate-extra-members/doc.obi"}}
+{"name": "invoke-encoded-credential", "args": ["invoke", "doc.obi", "read", "--no-input", "--context", "@context.json"], "files": {"doc.obi": "invoke-encoded-credential/doc.obi", "context.json": "invoke-encoded-credential/context.json"}}

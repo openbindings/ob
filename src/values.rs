@@ -389,7 +389,7 @@ impl Outcome {
 pub(crate) struct Problem {
     pub(crate) pointer: Pointer,
     pub(crate) place: Option<Place>,
-    /// The SDK's code, an open string, as JSON gives it.
+    /// The code JSON gives, using the keyword for an extra object member.
     pub(crate) code: String,
     /// The JSON Schema keyword text gives in place of the rule ([keyword]).
     pub(crate) keyword: String,
@@ -599,6 +599,9 @@ pub(crate) fn judged_with(
                             alternatives: vec![],
                         },
                     };
+                    if worded.keyword == "additionalProperties" {
+                        worded.code.clone_from(&worded.keyword);
+                    }
                     worded
                         .message
                         .push_str(&within(p, through, *problems_complete));
@@ -783,10 +786,9 @@ fn reached<'a>(
         ranked.sort_by(compare);
         if !ranked.is_empty() {
             let decided = complete
-                && (branches.view != ProblemView::InvokeOutput
-                    || ranked
-                        .get(1)
-                        .is_none_or(|next| !compare(&ranked[0], next).is_eq()));
+                && ranked
+                    .get(1)
+                    .is_none_or(|next| !compare(&ranked[0], next).is_eq());
             if branches.view == ProblemView::Closest {
                 ranked.truncate(1);
             }
@@ -842,8 +844,9 @@ fn within(problem: &ValueProblem, through: &[Through<'_>], complete: bool) -> St
         .iter()
         .map(|t| {
             let which = match t.of {
+                of if !complete => format!("one of the {of} reported alternatives"),
                 1 => "its only alternative".to_owned(),
-                of if t.closest => format!("the closest of {of} failing alternatives"),
+                of if t.closest && t.decided => format!("the closest of {of} failing alternatives"),
                 of => format!("one of {of} failing alternatives"),
             };
             format!(
@@ -920,6 +923,7 @@ fn problem(
     view: ProblemView,
 ) -> Problem {
     let at = value.at_pointer(&problem.instance);
+    let keyword = keyword(problem);
     Problem {
         pointer: problem.instance.clone(),
         place: value
@@ -939,17 +943,28 @@ fn problem(
                 required.next().is_none().then(|| name.to_owned())
             })
             .flatten(),
-        keyword: keyword(problem).to_owned(),
+        keyword: keyword.to_owned(),
         message: at
             .and_then(|at| {
                 let schemas = schemas(problem, document);
-                if view == ProblemView::InvokeInput && problem.code == "enum" {
-                    let value = crate::text::compact(at.text());
-                    let shown = value.char_indices().nth(64).map_or_else(
-                        || value.to_string(),
-                        |(end, _)| format!("{}...", &value[..end]),
-                    );
-                    return described(problem, crate::text::visible(&shown).into_owned(), schemas);
+                if view == ProblemView::InvokeInput
+                    && let Some(ValueProblemDetails::Enum { choices }) = &problem.details
+                {
+                    let shown = preview_enum(at.text());
+                    let (shown_choices, left) = crate::output::shown_items(choices);
+                    let choices: Vec<_> = shown_choices
+                        .iter()
+                        .map(|choice| preview_enum(choice))
+                        .collect();
+                    let more = if left == 0 {
+                        String::new()
+                    } else {
+                        format!(", and {left} more")
+                    };
+                    return Some(format!(
+                        "{shown} is not one of {}{more}",
+                        choices.join(", ")
+                    ));
                 }
                 explanation(problem, at, schemas)
             })
@@ -958,6 +973,14 @@ fn problem(
         secondary: false,
         alternatives: vec![],
     }
+}
+
+fn preview_enum(value: &str) -> String {
+    let value = crate::text::compact(value);
+    let end = value.char_indices().nth(64);
+    let shown = end.map_or(value.as_ref(), |(end, _)| &value[..end]);
+    let more = if end.is_some() { "..." } else { "" };
+    format!("{}{more}", crate::text::visible(shown))
 }
 
 /// The one scalar type the evaluator says the whole value must be, when the
@@ -1456,7 +1479,7 @@ mod tests {
 
     // provider F9, contracts F10, dogfood C2: a false schema's problem is
     // labelled in text by the keyword whose subschema is false, `false` for
-    // a whole schema; JSON keeps the SDK's code.
+    // a whole schema. AL-206 uses the keyword in JSON for an extra member.
     #[test]
     fn a_false_schema_is_labelled_by_the_keyword_that_holds_it() {
         for (schema, value, label) in [
@@ -1511,7 +1534,11 @@ mod tests {
                 .iter()
                 .map(|p| (p.code.as_str(), p.keyword.as_str()))
                 .collect();
-            assert_eq!(labels, [("falseSchema", label)], "{schema}");
+            let code = match label {
+                "additionalProperties" => "additionalProperties",
+                _ => "falseSchema",
+            };
+            assert_eq!(labels, [(code, label)], "{schema}");
         }
     }
 
@@ -1774,7 +1801,7 @@ mod tests {
             "{}",
             r#"{"type":"dir","name":"api","entries":[]}"#,
         );
-        let within = "; in anyOf/1 at /, the closest of 2 failing alternatives; in oneOf/2 at /, the closest of 4 failing alternatives";
+        let within = "; in anyOf/1 at /, the closest of 2 failing alternatives; in oneOf/2 at /, one of 4 failing alternatives";
         assert_eq!(
             at_hand,
             [
@@ -1827,7 +1854,7 @@ mod tests {
         assert_eq!(
             only(r#"{"anyOf":[{"type":"string"},{"type":"integer"}]}"#, "{}"),
             [
-                "at /: type: the object is not a string; in anyOf/0 at /, the closest of 2 failing alternatives"
+                "at /: type: the object is not a string; in anyOf/0 at /, one of 2 failing alternatives"
             ]
         );
         assert_eq!(
@@ -1859,7 +1886,7 @@ mod tests {
         assert_eq!(
             at_hand,
             [
-                "at /: const: the string is not the value the schema requires; in anyOf/0 at /, the closest of 99 failing alternatives; the evaluator's detail is incomplete, so another alternative may be closer"
+                "at /: const: the string is not the value the schema requires; in anyOf/0 at /, one of the 99 reported alternatives; the evaluator's detail is incomplete, so another alternative may be closer"
             ]
         );
         // 34 items and two alternatives each pass the evaluator's 100
@@ -1867,7 +1894,7 @@ mod tests {
         let items = r#"{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"null"}]}}"#;
         let value = format!("[{}]", vec!["1"; 34].join(","));
         let (at_hand, _) = lines(items, "{}", &value);
-        let reached = "; in anyOf/0 at /0, the closest of 2 failing alternatives; the evaluator's detail is incomplete, so another alternative may be closer";
+        let reached = "; in anyOf/0 at /0, one of the 2 reported alternatives; the evaluator's detail is incomplete, so another alternative may be closer";
         assert_eq!(at_hand.len(), 34);
         assert_eq!(
             at_hand[0],

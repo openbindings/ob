@@ -341,7 +341,7 @@ async fn call(
                     continue;
                 }
             };
-        inputs = input::prepare(&opts.inputs, &op, inputs, |outcome| {
+        inputs = input::prepare(&opts.inputs, &op, inputs, opts.json, |outcome| {
             call.explain_input_omissions(outcome, control);
         })
         .await
@@ -665,11 +665,14 @@ impl Deadline {
         error
             .details
             .push(format!("{} to {origin}{dispatch}", request.line()));
-        error.report.diagnostic = Some(serde_json::Map::from_iter([
+        let mut diagnostic = serde_json::Map::from_iter([
             ("kind".into(), kind.clone().into()),
             ("origin".into(), origin.into()),
-            ("request".into(), request.full.into()),
-        ]));
+        ]);
+        if !flight.unsent {
+            diagnostic.insert("request".into(), request.full.into());
+        }
+        error.report.diagnostic = Some(diagnostic);
         if let Some(opts) = timed_out {
             let hint = if flight.unsent {
                 "a longer --timeout gives ob more time to set up the connection"
@@ -870,7 +873,7 @@ async fn select<'a, 'ctx: 'a>(
         let hint = reason
             .hint(opts.doc)
             .unwrap_or_else(|| crate::sources::check_source_hint(opts.doc, binding.source_key()));
-        error.details.push(reason.describe(false));
+        reason.explain(&mut error);
         return Err(error.hint(hint).into());
     }
     let mut passed_over = String::new();
@@ -1290,6 +1293,7 @@ async fn select_named(
     let mut seen = std::collections::HashSet::new();
     let mut skipped = Vec::new();
     let mut check_sources = Vec::new();
+    let mut problems = Vec::new();
     for binding in bindings {
         if !seen.insert(binding.key().to_owned()) {
             continue;
@@ -1303,6 +1307,7 @@ async fn select_named(
                 crate::sources::check_source_hint(opts.doc, binding.source_key())
             });
             skipped.push(reason.describe(true));
+            problems.extend(reason.report());
             if !check_sources.contains(&hint) {
                 check_sources.push(hint);
             }
@@ -1329,6 +1334,7 @@ async fn select_named(
     };
     let mut error = Error::new(NO_BINDING, CODE, message);
     error.details = skipped;
+    error.report.problems = problems;
     error.hints = check_sources;
     Err(error.into())
 }
@@ -1471,26 +1477,28 @@ struct Candidates {
 }
 
 enum Unavailable {
-    Uncallable(String, kinds::Uncallable),
-    Problem {
-        message: String,
+    Uncallable {
+        key: String,
         source: String,
-        hint: Option<String>,
+        why: kinds::Uncallable,
+    },
+    Problem {
+        key: String,
+        source: String,
+        problem: kinds::BindingProblem,
     },
 }
 
 impl Unavailable {
     fn from_check(binding: &Binding, check: kinds::BindingCheck) -> Option<Self> {
-        let key = text::visible(binding.key());
+        let key = binding.key().to_owned();
+        let source = binding.source_key().to_owned();
         match check {
-            kinds::BindingCheck::Uncallable(why) => Some(Self::Uncallable(key.into_owned(), why)),
+            kinds::BindingCheck::Uncallable(why) => Some(Self::Uncallable { key, source, why }),
             kinds::BindingCheck::Problem(problem) => Some(Self::Problem {
-                message: format!(
-                    "this ob cannot invoke {key}: {}",
-                    text::visible(&problem.message)
-                ),
-                source: binding.source_key().to_owned(),
-                hint: problem.hint,
+                key,
+                source,
+                problem,
             }),
             _ => None,
         }
@@ -1498,21 +1506,86 @@ impl Unavailable {
 
     fn hint(&self, doc: &str) -> Option<String> {
         match self {
-            Self::Problem { source, hint, .. } => hint
+            Self::Problem {
+                source, problem, ..
+            } => problem
+                .hint
                 .clone()
                 .or_else(|| Some(crate::sources::check_source_hint(doc, source))),
+            Self::Uncallable { source, why, .. } if why.problem.is_some() => {
+                Some(crate::sources::check_source_hint(doc, source))
+            }
             _ => None,
         }
     }
 
-    fn describe(self, selecting: bool) -> String {
+    fn describe(&self, selecting: bool) -> String {
         match self {
-            Self::Uncallable(key, why) if selecting => {
-                format!("this ob cannot call {key} ({})", why.reason)
+            Self::Uncallable { key, why, .. } if selecting => {
+                let key = text::visible(key);
+                match &why.problem {
+                    Some(problem) => format!(
+                        "this ob cannot call {key} at {}: {}",
+                        text::visible(text::pointer_text(problem.at())),
+                        text::visible(problem.message())
+                    ),
+                    None => format!("this ob cannot call {key} ({})", why.reason),
+                }
             }
-            Self::Uncallable(key, why) => why.sentence(&format!("binding {key}'s data")),
-            Self::Problem { message, .. } => message,
+            Self::Uncallable { key, why, .. } => {
+                let sentence = why.sentence(&format!("binding {}'s data", text::visible(key)));
+                match &why.problem {
+                    Some(problem) => {
+                        let sentence = text::visible(&sentence);
+                        if problem.remedy().is_some_and(|r| r.target == problem.at()) {
+                            sentence.into_owned()
+                        } else {
+                            format!(
+                                "{sentence} (at {})",
+                                text::visible(text::pointer_text(problem.at()))
+                            )
+                        }
+                    }
+                    None => sentence,
+                }
+            }
+            Self::Problem { key, problem, .. } => {
+                let key = text::visible(key);
+                let message = text::visible(problem.message());
+                if problem.remedy().is_some() {
+                    format!(
+                        "this ob cannot invoke {key} at {}: {message}",
+                        text::visible(text::pointer_text(problem.at()))
+                    )
+                } else {
+                    format!("this ob cannot invoke {key}: {message}")
+                }
+            }
         }
+    }
+
+    fn report(&self) -> Option<crate::json::Json> {
+        use crate::json::Json;
+        let (key, problem) = match self {
+            Self::Problem { key, problem, .. } => (key, problem),
+            Self::Uncallable { key, why, .. } => (key, why.problem.as_ref()?),
+        };
+        let remedy = problem.remedy()?;
+        let pointer = format!("/bindings/{}/data{}", challenge::token(key), problem.at());
+        Some(Json::Object(vec![
+            (
+                "location",
+                Json::Line(vec![("pointer", Json::string(pointer))]),
+            ),
+            ("code", Json::string(&problem.code)),
+            ("message", Json::string(problem.message())),
+            ("remedy", Json::from(remedy)),
+        ]))
+    }
+
+    fn explain(&self, error: &mut Error) {
+        error.details.push(self.describe(false));
+        error.report.problems.extend(self.report());
     }
 }
 
@@ -1565,11 +1638,15 @@ impl Candidates {
                 "ERR_BINDING_NOT_FOUND",
                 format!("{key} has no binding this ob can invoke{through}"),
             );
-            err.details = self
-                .unavailable
-                .into_iter()
-                .map(|r| r.describe(false))
-                .collect();
+            for reason in self.unavailable {
+                reason.explain(&mut err);
+                if reason.report().is_some()
+                    && let Some(hint) = reason.hint(opts.doc)
+                    && !err.hints.contains(&hint)
+                {
+                    err.hints.push(hint);
+                }
+            }
             err.details.extend(self.unsupported);
             if let Some(source) = source {
                 let others = ordered_bindings(op)
@@ -1605,15 +1682,17 @@ impl Candidates {
             }
         }
         err.details = binding_rows(registry, &self.callable);
-        err.details
-            .extend(self.unavailable.into_iter().map(|r| r.describe(false)));
+        for reason in self.unavailable {
+            reason.explain(&mut err);
+        }
         err.hints = self.callable.iter().map(|b| opts.retry(b)).collect();
         err
     }
 
     fn offer(self, err: &mut Error, opts: &Options<'_>, named: &[Binding]) {
-        err.details
-            .extend(self.unavailable.into_iter().map(|r| r.describe(false)));
+        for reason in self.unavailable {
+            reason.explain(err);
+        }
         for b in self.callable {
             err.report.candidates.push(b.key().to_owned());
             err.hints
@@ -1924,12 +2003,10 @@ fn other_bindings(err: &mut Error, opts: &Options<'_>, used: &Binding, registry:
         .into_iter()
         .filter(|b| b.key() != used.key());
     let candidates = Candidates::of(registry, others);
-    err.details.extend(
-        candidates
-            .unavailable
-            .into_iter()
-            .map(|r| r.describe(false)),
-    );
+    // The report's problems describe the failed attempt. Other bindings
+    // are advice, so keep their explanations among the detail lines.
+    err.details
+        .extend(candidates.unavailable.iter().map(|r| r.describe(false)));
     for b in candidates.callable {
         err.report.candidates.push(b.key().to_owned());
         err.hints.push(format!(
@@ -1955,10 +2032,8 @@ impl Call<'_> {
                 let pointer = problem.pointer.as_str()?;
                 let at = if let Some(name) = &problem.forbidden_member {
                     format!("{pointer}/{}", challenge::token(name))
-                } else if matches!(
-                    problem.keyword.as_str(),
-                    "properties" | "additionalProperties"
-                ) && problem.code == "falseSchema"
+                } else if problem.code == "additionalProperties"
+                    || (problem.keyword == "properties" && problem.code == "falseSchema")
                 {
                     pointer.to_owned()
                 } else {
@@ -3093,6 +3168,7 @@ impl Advice<'_> {
         &self,
         schemas: &OutputSchemaEdits,
         keep_context: bool,
+        unresolved: Option<&ValidationEvidence>,
     ) -> kinds::Explanation {
         let mut why = self.call.provider.explain(
             kinds::CallEnd::WithheldOutput {
@@ -3101,7 +3177,36 @@ impl Advice<'_> {
             },
             Some(self),
         );
-        if let Some(compare) = why.compare_source.take() {
+        if let Some(evidence) = unresolved {
+            let origin = match evidence {
+                ValidationEvidence::Preparation(failure) => failure.origin.as_ref(),
+                ValidationEvidence::Evaluation(openbindings::ValueOutcome::Undefined {
+                    detail,
+                }) => detail.location.as_ref(),
+                ValidationEvidence::Evaluation(openbindings::ValueOutcome::NoVerdict {
+                    detail,
+                }) => detail.location.as_ref(),
+                _ => None,
+            };
+            let pointer = origin
+                .filter(|origin| origin.retrieval_uri.is_none())
+                .map(|origin| &origin.pointer);
+            let at =
+                pointer.map_or_else(String::new, |pointer| format!(" at {}", text::at(pointer)));
+            let mut hint = format!("Correct the output schema{at} so it can give a verdict");
+            if why.compare_source.take().is_some() {
+                let schema = pointer
+                    .and_then(|pointer| pointer.as_str()?.strip_prefix("/schemas/"))
+                    .and_then(|path| path.split('/').next())
+                    .map(|key| key.replace("~1", "/").replace("~0", "~"));
+                hint.push_str(&format!(
+                    " and keep the change:\n    {} {}",
+                    self.pull_command(),
+                    self.keep_option(schema.as_deref())
+                ));
+            }
+            why.hints.insert(0, hint);
+        } else if let Some(compare) = why.compare_source.take() {
             let pull = self.pull_command();
             let options: Vec<_> = schemas
                 .keys()
@@ -3130,10 +3235,28 @@ impl Advice<'_> {
                 edits.push(format!("edit {}", text::series(&targets, "and")));
             }
             let edit = text::series(&edits, "and");
+            let (first, change) = if why.output_adapted {
+                (
+                    "Check the binding's output mapping against the service's response shape. Compare the operation with the embedded description.",
+                    "If you intend to change the operation's output contract,",
+                )
+            } else {
+                (
+                    "First compare the operation with the embedded description.",
+                    "If neither changed, the publisher's description may be wrong, so",
+                )
+            };
             why.hints.push(format!(
-                "First compare the operation with the embedded description.\n    {pull} --check\n  {compare}\n  If neither changed, the publisher's description may be wrong, so {edit} and keep the change{end}\n    {pull} {}",
+                "{first}\n    {pull} --check\n  {compare}\n  {change} {edit} and keep the change{end}\n    {pull} {}",
                 options.join(" ")
             ));
+        }
+        if why.hints.is_empty() {
+            why.hints.push(if why.output_adapted {
+                "check the binding's output mapping against the service's response shape, and compare the current description with the one used for this binding".into()
+            } else {
+                "if the service no longer matches its description, compare its current description with the one used for this binding".into()
+            });
         }
         why
     }
@@ -3732,7 +3855,11 @@ fn invalid_value(
     if schemas.is_empty() {
         schemas.entry(None).or_default().insert(None);
     }
-    let mut details = input::details(outcome, &mut error.report);
+    let mut details = input::details(
+        outcome,
+        &mut error.report,
+        opts.json && failure.direction() == Direction::Input,
+    );
     match failure.direction() {
         Direction::Input => error.details = listed_input(opts, op, details),
         Direction::Output => {
@@ -3752,16 +3879,14 @@ fn invalid_value(
                 };
                 details.push(message);
             }
-            let why = advice.withheld_output(&schemas, keep_context);
+            let unresolved = (e.code() == "ERR_SCHEMA_UNRESOLVED").then_some(failure.evidence());
+            let why = advice.withheld_output(&schemas, keep_context, unresolved);
             error.report.diagnostic = why.diagnostic;
             error.details = details;
             error.report.text_details = why.text_details;
             error.details.extend(why.details);
             error.details.extend(why.notes);
             error.hints = why.hints;
-            if error.hints.is_empty() {
-                error.hints.push("if the service no longer matches its description, compare its current description with the one used for this binding".into());
-            }
         }
     }
     error

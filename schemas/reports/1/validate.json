@@ -694,6 +694,19 @@
     "located": {
       "type": "object",
       "properties": {
+        "code": {
+          "description": "The kind's reason code when a kind check identifies the finding.",
+          "type": "string"
+        },
+        "remedy": {
+          "type": "object",
+          "required": ["kind", "target"],
+          "properties": {
+            "kind": { "type": "string" },
+            "target": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
         "location": {
           "$ref": "#/$defs/location"
         },

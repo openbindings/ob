@@ -1560,7 +1560,7 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
             );
             assert_eq!(
                 bridge::answer_details(&e),
-                ["at /kind: type: 5 is not a string; in oneOf/0 at /, the closest of 3 failing alternatives"]
+                ["at /kind: type: 5 is not a string; in oneOf/0 at /, one of 3 failing alternatives"]
             );
             let pull = PullRequest::new(target(), "remote");
             let Err(PullError::Provider(PullFailure::Operational(e))) =
