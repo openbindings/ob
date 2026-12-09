@@ -1844,7 +1844,12 @@ fn the_first_pull_reports_deprecation_beneath_the_added_binding() {
             .skip_while(|line| !line.contains("operations/retire, bindings/retire.kiln"));
         assert!(lines.next().unwrap().trim_start().starts_with(label));
         assert_eq!(
-            lines.next().unwrap().split_whitespace().collect::<Vec<_>>().join(" "),
+            lines
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
             "notice bindings/retire.kiln: The source marks PUT /retire deprecated. (openbindings.openapi.deprecated-operation)"
         );
     }
