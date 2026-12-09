@@ -520,3 +520,11 @@
 {"name": "description-basic-403","args": ["source","add","doc.obi","api","--from","http://127.0.0.1:19940/description-forbidden-basic"],"files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "pull-check-deprecations","args": ["source","pull","doc.obi","api","--check"],"files": {"doc.obi": "pull-deprecations/current.obi"}}
 {"name": "pull-selective-deprecation","args": ["source","pull","doc.obi","api","--apply=bindings/read00.api"],"files": {"doc.obi": "pull-deprecations/stale.obi"}}
+{"name":"source-parser-error","args":["source","pull","--unknown","-q"],"files":{}}
+{"name":"description-bearer","args":["source","add","empty.obi","api","--from","http://127.0.0.1:19940/description-bearer"],"files":{"empty.obi":"compare-unknown-operation/empty.obi"}}
+{"name":"description-multiple-challenges","args":["source","add","empty.obi","api","--from","http://127.0.0.1:19940/description-multiple-challenges"],"files":{"empty.obi":"compare-unknown-operation/empty.obi"}}
+{"name":"pull-many-missing-paths-check","args":["source","pull","doc.obi","api","--check"],"files":{"doc.obi":"prune-many/doc.obi"}}
+{"name":"pull-many-missing-paths-dry-run","args":["source","pull","doc.obi","api","--dry-run"],"files":{"doc.obi":"prune-many/doc.obi"}}
+{"name":"pull-many-missing-paths","args":["source","pull","doc.obi","api"],"files":{"doc.obi":"prune-many/doc.obi"}}
+{"name":"replace-host-template","args":["source","add","doc.obi","api","--from","next.json","--replace","--dry-run"],"setup":[["source","add","doc.obi","api","--from","api.json","--location","http://127.0.0.1:19940/description","--pull"]],"files":{"doc.obi":"compare-unknown-operation/empty.obi","api.json":"replace-host-template/api.json","next.json":"replace-host-template/next.json"}}
+{"name":"source-output-full","args":["source","add","doc.obi","api","--from","api.json"],"files":{"doc.obi":"compare-unknown-operation/empty.obi","api.json":"context-choice-nonchoice/api.json"},"output_full":true,"after":[["show","doc.obi","sources/api","-F","json"]]}

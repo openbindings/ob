@@ -441,18 +441,15 @@ fn refuse_expression() {
     ]);
     j.run(&["source", "pull", DOC, "kiln", "--check"], 4)
         .says(&[
-            "--keep only records the drift for later checks",
-            "Edit the binding to use a supported mapping before invoking it",
+            "--keep=bindings/read.kiln records the pull's observation for later checks",
+            "Keeping an expression binding leaves it uncallable in this ob. Replace the expression with a member map before invoking it",
         ]);
     j.run(
         &["source", "pull", DOC, "kiln", "--keep=bindings/read.kiln"],
         0,
     );
     j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
-        .says(&[
-            "kept, not assessed",
-            "--keep only records the drift for later checks",
-        ]);
+        .says(&["kept, not assessed"]);
     call(&j, "read", &["--input", r#"{"tray":4}"#], 2).says(&[
         "ERR_BINDING_NOT_FOUND",
         "An input member map fills request slots",
@@ -2042,9 +2039,12 @@ fn deprecations_follow_visible_rows_and_named_apply_reports_its_selection() {
     }
     j.file(DOC, doc.to_string());
     let applied = j.run(&[&pull[..], &["--apply=bindings/read00.kiln"]].concat(), 0);
-    applied.says(&["applied 1 proposal", "GET /read00 deprecated"]);
+    applied.says(&[
+        "applied 1 proposal",
+        "1 proposal left",
+        "GET /read00 deprecated",
+    ]);
     assert_eq!(applied.err.matches("deprecated-operation").count(), 1);
-    assert!(!applied.err.contains("1 proposal left"));
     let after = j.obi();
     assert_eq!(after["operations"]["read00"]["output"]["type"], "string");
     assert_eq!(after["operations"]["read01"]["output"]["type"], "integer");

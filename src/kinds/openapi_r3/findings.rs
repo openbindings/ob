@@ -1,5 +1,5 @@
 use super::{
-    description::{METHODS, bundle, bundle_hint, embedded, shell_variable},
+    description::{METHODS, bundle, curated_pull_note, embedded, shell_variable},
     explanation::embedding_hint,
 };
 use crate::kinds::{FindingExplanation, SourceFinding, SourceHints, SourceNote};
@@ -191,12 +191,7 @@ pub(super) fn explain(
                 )
             {
                 if !check {
-                    let review = hints.pull(" --check");
-                    let apply = hints.pull(" --apply='bindings/<key>'");
-                    let add = hints.pull(" --add='<binding>'");
-                    hint.push_str(&format!(
-                        "\n    --pull adds every operation the pull offers. For a curated document, run the add command with --replace and omit --pull. Then review with {review}. Write a named proposal with {apply}, or add a named binding with {add}."
-                    ));
+                    hint.push_str(&curated_pull_note(|opts| hints.pull(opts)));
                 }
                 explained.hints.push(hint);
             }
@@ -221,18 +216,12 @@ pub(super) fn explain(
                     key.as_str().map(str::to_owned)
                 })
                 .collect();
-            if data.is_some_and(|data| omitted_operation_ref(report, data)) {
-                let mut hint = bundle_hint(
-                    "a bundled copy of the description, which a publisher may offer, may include these operations; add it",
-                    location,
-                    |opts| hints.readd(opts),
-                );
-                hint.push_str(hints.readd_note());
-                explained.hints.push(hint);
-            }
-            let prior = bundle(location, |opts| hints.add(opts));
+            let prior = bundle(location, |opts| hints.add(opts), |opts| hints.pull(opts));
             let prior_files = hints.prior_details(&prior);
-            let files = unread(report, prior_files);
+            let mut files = unread(report, prior_files);
+            if let Some(data) = data {
+                files.extend(omitted_operation_resources(report, data));
+            }
             let n = files.len();
             if n == 0 {
                 return explained;
@@ -243,7 +232,11 @@ pub(super) fn explain(
                 if n == 1 { "it holds" } else { "they hold" }
             ));
             let bundle_location = url.filter(|_| can_add);
-            let mut hint = bundle(bundle_location, |opts| hints.readd(opts));
+            let mut hint = bundle(
+                bundle_location,
+                |opts| hints.readd(opts),
+                |opts| hints.pull(opts),
+            );
             hint.push_str(hints.readd_note());
             if location == bundle_location && !prior_files.is_empty() {
                 explained.replaces_hint = Some(prior);
@@ -255,7 +248,12 @@ pub(super) fn explain(
                     if n == 1 { "was" } else { "were" }
                 ),
                 details: files.into_iter().collect(),
-                hints: vec![hint],
+                hints: vec![
+                    hint,
+                    format!(
+                        "ask the publisher to supply the missing files ({n} in all). See the resource list above"
+                    ),
+                ],
             });
         }
     }
@@ -286,53 +284,48 @@ pub(super) fn explain(
     explained
 }
 
-fn omitted_operation_ref(report: &PullReport, data: JsonRef<'_>) -> bool {
+fn omitted_operation_resources(report: &PullReport, data: JsonRef<'_>) -> Vec<String> {
     let Some(document) = data.get("document") else {
-        return false;
+        return Vec::new();
     };
     let parsed = std::cell::LazyCell::new(|| embedded(data));
     let base = data
         .get("location")
         .and_then(|v| fluent_uri::Uri::parse(v.as_str()?).ok());
     let other_file = |raw: &str| {
-        let Ok(reference) = fluent_uri::UriRef::parse(raw) else {
-            return false;
-        };
+        let reference = fluent_uri::UriRef::parse(raw).ok()?;
         let file = reference.strip_fragment();
-        !file.as_str().is_empty()
-            && base.as_ref().is_none_or(|base| {
-                file.resolve_against(base)
-                    .is_ok_and(|target| target != *base)
-            })
+        if file.as_str().is_empty() {
+            return None;
+        }
+        if let Some(base) = &base {
+            let target = file.resolve_against(base).ok()?;
+            return (target != *base).then(|| text::public_url(target.as_str()).into_owned());
+        }
+        Some(text::public_url(file.as_str()).into_owned())
     };
-    report.omitted().into_iter().flatten().any(|entry| {
-        let Some(details) = entry.details() else {
-            return false;
-        };
-        let Some(target) = details.get("target").and_then(JsonRef::as_str) else {
-            return false;
-        };
-        let Some((path, method)) = target
-            .strip_prefix("/paths/")
-            .and_then(|s| s.split_once('/'))
-        else {
-            return false;
-        };
-        if path.is_empty() || !METHODS.contains(&method) {
-            return false;
-        }
-        if document.as_str().is_some() {
-            parsed
-                .as_ref()
-                .and_then(|doc| doc.root().pointer(target).ok()?.get("$ref"))
-                .is_some_and(|v| v.as_str().is_some_and(other_file))
-        } else {
-            document
-                .at(target)
-                .and_then(|op| op.get("$ref")?.as_str())
-                .is_some_and(other_file)
-        }
-    })
+    report
+        .omitted()
+        .into_iter()
+        .flatten()
+        .filter(|entry| {
+            entry.status() == openbindings_source_pull::OmittedStatus::ImplementationUnsupported
+        })
+        .filter_map(|entry| {
+            let details = entry.details()?;
+            let target = details.get("target")?.as_str()?;
+            let (path, method) = target.strip_prefix("/paths/")?.split_once('/')?;
+            if path.is_empty() || !METHODS.contains(&method) {
+                return None;
+            }
+            if document.as_str().is_some() {
+                let operation = parsed.as_ref()?.root().pointer(target).ok()?;
+                other_file(operation.get("$ref")?.as_str()?)
+            } else {
+                other_file(document.at(target)?.get("$ref")?.as_str()?)
+            }
+        })
+        .collect()
 }
 
 fn webhook_name(details: JsonValue) -> Option<String> {

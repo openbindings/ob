@@ -28,6 +28,11 @@ def normalize(text):
     return re.sub(r'(?<=/contexts/)[a-f0-9]{64}', '<record>', text)
 
 
+def stream_text(result, stream):
+    value = result[stream]
+    return normalize("\n".join(value) if isinstance(value, list) else value)
+
+
 def check_witness(result, check, needs_hint):
     if result["exit"] != check["exit"]:
         return f"expected exit {check['exit']}, got {result['exit']}"
@@ -44,6 +49,8 @@ def check_witness(result, check, needs_hint):
         if (not isinstance(report, dict) or report.get("formatVersion") != 1
                 or report.get("code") != check["stderrCode"]):
             return f"wrong JSON error report: {report}"
+        if "mayHaveTakenEffect" in check and report.get("mayHaveTakenEffect") is not check["mayHaveTakenEffect"]:
+            return f"wrong mayHaveTakenEffect in JSON error report: {report}"
         result = {**result, "message": report.get("message", ""),
                   "hints": report.get("hints", []), "details": report.get("details", [])}
     if "hintCount" in check:
@@ -51,17 +58,14 @@ def check_witness(result, check, needs_hint):
         if count != check["hintCount"]:
             return f"expected {check['hintCount']} hint lines on stderr, got {count}"
     for stream, phrase, count in check.get("occurrences", []):
-        value = result[stream]
-        output = normalize("\n".join(value) if isinstance(value, list) else value)
-        actual = output.count(phrase)
+        actual = stream_text(result, stream).count(phrase)
         if actual != count:
             return f"expected {count} instances of {phrase!r} on {stream}, got {actual}"
     for field in ("cause", "step"):
         if field == "step" and field not in check:
             continue
         stream, phrase = check[field]
-        value = result[stream]
-        output = normalize("\n".join(value) if isinstance(value, list) else value)
+        output = stream_text(result, stream)
         if needs_hint:
             lines = output.splitlines()
             if field == "step":
@@ -72,6 +76,12 @@ def check_witness(result, check, needs_hint):
         encoded = json.dumps(phrase, ensure_ascii=False)[1:-1]
         if phrase not in output and encoded not in output:
             return f"missing {field} on {stream}: {phrase!r}\n{output[:2000]}"
+    for stream, phrase in check.get("contains", []):
+        if phrase not in stream_text(result, stream):
+            return f"missing {phrase!r} on {stream}"
+    for stream, phrase in check.get("absent", []):
+        if phrase in stream_text(result, stream):
+            return f"unexpected {phrase!r} on {stream}"
     return None
 
 

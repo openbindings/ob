@@ -93,9 +93,9 @@ and x-gzip. An invalid gzip stream sets invalidGzip to true in the diagnostic.
 
 Responses and invocation diagnostics
 
-Pull leaves responseMedia unset if all possible successes have the same
-schema and reading, including default when it can cover an unlisted 2xx.
-For example, a binding can accept JPEG and PNG and return Base64.
+Pull leaves responseMedia unset if every possible success has the same
+schema and is read the same way, counting default if it covers an unlisted
+2xx. If the only possible success offers JPEG and PNG, both can yield Base64.
 
 An authored responseMedia can be broader than a declared type. The
 declaration must cover its type and subtype, and parameters present in

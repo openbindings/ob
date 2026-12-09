@@ -453,7 +453,7 @@ fn j16_partial_apply_all_and_repull() {
         .code(0)
         .stderr,
         format!(
-            "{header}  applied     bindings/completeTask.http: target moved to POST /tasks/{{id}}/done (non-breaking)\n{STALE_CREATE}  current     bindings/listTasks.http\n  current     bindings/deleteTask.httpApi\npreflight for completeTask through completeTask.http: unknown whether context is newly required\napplied 1 proposal\n{APPLY_CREATE}"
+            "{header}  applied     bindings/completeTask.http: target moved to POST /tasks/{{id}}/done (non-breaking)\n{STALE_CREATE}  current     bindings/listTasks.http\n  current     bindings/deleteTask.httpApi\npreflight for completeTask through completeTask.http: unknown whether context is newly required\napplied 1 proposal; 1 proposal left as it is\n{APPLY_CREATE}"
         )
     );
     let doc: Value = serde_json::from_str(&s.text(file)).unwrap();
@@ -1436,7 +1436,7 @@ fn prune_requires_an_exhaustive_pull_without_unsupported_omissions() {
         assert_eq!(
             r.stderr,
             format!(
-                "error: cannot prune s: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written\n  {missing}\nhint: check the omitted entries with --check -F json before removing bindings in your editor\n"
+                "error: cannot prune s: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written\n  {missing}\nhint: ob source pull doc s --check -F json lists every omission and missing resource before you remove bindings in your editor\n"
             )
         );
         assert_eq!(s.text("doc"), old);
@@ -1448,7 +1448,7 @@ fn prune_requires_an_exhaustive_pull_without_unsupported_omissions() {
     let r = s.cmd(&["pull", "doc", "s", "--prune"]).code(3);
     assert!(
         r.stderr.ends_with(
-            "\n  read in part: page unavailable\nhint: check the omitted entries with --check -F json before removing bindings in your editor\nhint: omit --prune to keep the additions\n"
+            "\n  read in part: page unavailable\nhint: ob source pull doc s --check -F json lists every omission and missing resource before you remove bindings in your editor\nhint: omit --prune to keep the additions\n"
         ),
         "{}",
         r.stderr
@@ -3897,7 +3897,8 @@ fn an_add_of_a_binding_already_pulled_is_no_change() {
         let r = s.cmd(&["pull", "doc", "s", "--add", name]).code(0);
         assert!(
             r.stderr.contains("  current            bindings/kept\n")
-                && r.stderr.contains("\nno change\n"),
+                && r.stderr.contains("\nno change; 1 proposal left as it is;")
+                && r.stderr.contains("; 1 unassessed entry left as it was"),
             "{}",
             r.stderr
         );
@@ -3969,7 +3970,7 @@ fn an_apply_of_an_entry_the_report_finds_current_is_no_change() {
         let r = s.cmd(&["pull", "doc", "s", &apply]).code(0);
         assert!(
             r.stderr.contains(&format!("  current     {entry}\n"))
-                && r.stderr.contains("\nno change\n"),
+                && r.stderr.contains("\nno change; 1 proposal left as it is;"),
             "{}",
             r.stderr
         );
@@ -4015,7 +4016,7 @@ fn an_apply_of_an_entry_the_report_finds_current_is_no_change() {
     ];
     let r = s.cmd(&apply).code(0);
     assert!(
-        r.stderr.contains("\nadded 1 schema; applied 1 proposal\n"),
+        r.stderr.contains("\nadded 1 schema; applied 1 proposal;"),
         "{}",
         r.stderr
     );
@@ -4302,7 +4303,10 @@ fn the_closing_line_says_what_a_bare_apply_held_back() {
     assert_eq!(closing(&["--apply"]), held);
     assert_eq!(closing(&["--apply", "--dry-run"]), held);
     assert_eq!(closing(&["--apply", "-F", "json"]), held);
-    assert_eq!(closing(&["--apply=bindings/b", "--dry-run"]), "");
+    assert_eq!(
+        closing(&["--apply=bindings/b", "--dry-run"]),
+        "would apply 1 proposal (1 breaking); 1 proposal left as it is"
+    );
     // Contested between the sources of one run.
     let source = |value: Value| json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[{"schema":"Item","status":"stale","change":"non-breaking","proposal":{"schema":value}}]}}}});
     let doc = json!({"openbindings":"0.2.0","operations":{},"schemas":{"Item":{"type":"integer"}},"sources":{"a":source(json!(true)),"b":source(json!(false))}});
@@ -4425,7 +4429,7 @@ fn plain_apply_also_leaves_a_dangerous_proposal_others_rely_on() {
     let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema (dangerous)\n  stale       bindings/c: new binding data (proposal, non-breaking)\npreflight for op through b: unknown whether context is newly required\napplied 1 proposal (1 dangerous)\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema (dangerous)\n  stale       bindings/c: new binding data (proposal, non-breaking)\npreflight for op through b: unknown whether context is newly required\napplied 1 proposal (1 dangerous); 1 proposal left as it is\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     assert_eq!(s.doc()["operations"]["op"]["input"], false);
 }
@@ -4996,7 +5000,7 @@ fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_s
     s.put("doc", &before.to_string());
     let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
     assert!(
-        r.stderr.contains("\napplied 1 proposal\nwarning: the proposal for bindings/b changed report's input, which cons consumes and the alias acme.report names; check that the change is right for report\n"),
+        r.stderr.contains("\napplied 1 proposal; 1 proposal left as it is\nwarning: the proposal for bindings/b changed report's input, which cons consumes and the alias acme.report names; check that the change is right for report\n"),
         "{}",
         r.stderr
     );
@@ -5265,7 +5269,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     let r = s.cmd(&["pull", "doc", "--apply=bindings/ba"]).code(0);
     assert_eq!(s.doc(), own);
     assert!(
-        r.stderr.ends_with("\nno change\nwarning: bindings/ba is contested by another proposal of a; make the change you choose in your editor\nwarning: bindings/bb is contested by another proposal of a; make the change you choose in your editor\n"),
+        r.stderr.ends_with("\nno change; 2 proposals left as they are\nwarning: bindings/ba is contested by another proposal of a; make the change you choose in your editor\nwarning: bindings/bb is contested by another proposal of a; make the change you choose in your editor\n"),
         "{}",
         r.stderr
     );

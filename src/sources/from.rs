@@ -10,11 +10,10 @@ impl DescriptionHints for Hints<'_> {
         add::piped(self.0, location)
     }
     fn add(&self, options: &str) -> String {
-        format!(
-            "ob source add {} {}{options}",
-            hint_document(one(self.0, "obi")),
-            text::shell(one(self.0, "key"))
-        )
+        SourceCommands::new(one(self.0, "obi"), one(self.0, "key")).add(options)
+    }
+    fn pull(&self, options: &str) -> String {
+        SourceCommands::new(one(self.0, "obi"), one(self.0, "key")).pull(options)
     }
 }
 /// Bytes `--from` gave: as many as the kinds read and one more; the size

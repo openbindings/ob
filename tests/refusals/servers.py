@@ -40,6 +40,12 @@ class Server(http.server.BaseHTTPRequestHandler):
         elif route == "/description-forbidden-basic":
             status = 403
             headers["WWW-Authenticate"] = 'Basic realm="description"'
+        elif route == "/description-bearer":
+            status = 401
+            headers["WWW-Authenticate"] = 'Bearer realm="description"'
+        elif route == "/description-multiple-challenges":
+            status = 401
+            headers["WWW-Authenticate"] = 'Basic realm="description, private", Bearer realm="api"'
         elif route == "/bad-description":
             body = b'{"openapi":"3.1.0","bad":"\\q"}'
         elif route == "/bad-json":

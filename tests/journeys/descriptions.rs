@@ -10,7 +10,7 @@ fn an_omitted_operation_ref_gives_the_publishers_bundle_hint_once() {
     let j = Journey::new("recover operations split across files", 0);
     let location = "https://kiln.example/service.json";
     let mut spec = api(
-        "3.0.3",
+        "3.1.0",
         "https://kiln.example",
         json!({"/a":{"get":{"$ref":"a.yaml"}},"/b":{"post":{"$ref":"b.yaml#/operation"}}}),
     );
@@ -26,13 +26,24 @@ fn an_omitted_operation_ref_gives_the_publishers_bundle_hint_once() {
         "--replace",
         "--pull",
     ];
-    let hint = "a bundled copy of the description, which a publisher may offer, may include these operations; add it with the same location:";
+    let hint = "hint: bundle the description and the files it refers to into one file";
     j.file("service.json", spec.to_string());
     let added = j.run(&args, 0);
     assert_eq!(added.err.matches(hint).count(), 1, "{}", added.err);
-    added.says(&[&format!(
-        "ob source add {DOC} kiln --from '<file>' --location {location} --replace --pull"
-    )]);
+    added.says(&[
+        &format!("ob source add {DOC} kiln --from '<file>' --location {location} --replace --pull"),
+        "ask the publisher to supply the missing files (2 in all",
+    ]);
+    spec["openapi"] = json!("3.0.3");
+    j.file("service.json", spec.to_string());
+    let excluded = j.run(&args, 0);
+    excluded.says(&["OpenAPI 3.0 does not define there"]);
+    assert!(
+        !excluded.err.contains("--replace --pull"),
+        "{}",
+        excluded.err
+    );
+    spec["openapi"] = json!("3.1.0");
     spec["paths"] = json!({"/a":{"get":{"$ref":"#/components/example"}},"/b":{"post":{}}});
     j.file("service.json", spec.to_string());
     assert!(!j.run(&args, 0).err.contains(hint));
@@ -53,11 +64,7 @@ fn an_omitted_operation_ref_gives_the_publishers_bundle_hint_once() {
             ],
             0,
         );
-        let hint = local
-            .err
-            .split("a bundled copy of the description")
-            .nth(1)
-            .unwrap();
+        let hint = local.err.split(hint).nth(1).unwrap();
         let command = hint
             .lines()
             .find(|l| l.contains("--from '<file>'"))
@@ -260,7 +267,7 @@ fn admission_hints_distinguish_the_description_from_its_obi() {
         "1,000,000 values",
         "limit names the bound that stopped the call",
         "openbindings.openapi.response-media-undeclared",
-        "including default when it can cover an unlisted 2xx",
+        "counting default if it covers an unlisted\n2xx",
     ]);
     assert!(help.out.lines().count() <= 150);
     assert!(help.out.lines().all(|line| line.chars().count() <= 80));
@@ -791,18 +798,41 @@ fn prune_caps_its_missing_files_and_omissions_separately() {
     for i in 0..177 {
         paths[format!("/part{i:03}")] = json!({"$ref":format!("part{i:03}.yaml")});
     }
-    add(&j, &api("3.1.0", "https://example.org", paths));
+    j.file(
+        "split.json",
+        api("3.1.0", "https://example.org", paths).to_string(),
+    );
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "split.json",
+            "--location",
+            "https://example.org/split.json",
+        ],
+        0,
+    );
     let before = j.obi();
     let refused = j.run(&["source", "pull", DOC, "kiln", "--prune"], 3);
     refused.says(&[
         "part009.yaml",
-        "and 167 more resources; --check -F json lists them all",
-        "and 167 more omissions; --check -F json lists them all",
+        "and 167 more resources",
+        "and 167 more omissions",
+        &format!(
+            "ob source pull {DOC} kiln --check -F json lists every omission and missing resource"
+        ),
         "redocly bundle",
     ]);
     assert_eq!(refused.err.matches("    ob source add ").count(), 1);
     assert!(!refused.err.contains("Supply the resource at"));
-    assert!(!refused.err.contains("hint: ask the publisher to supply"));
+    assert!(
+        refused
+            .err
+            .contains("hint: ask the publisher to supply the missing files (177 in all")
+    );
     assert!(
         !refused
             .err
@@ -822,6 +852,33 @@ fn prune_caps_its_missing_files_and_omissions_separately() {
             .any(|entry| entry.to_string().contains("part176.yaml"))
     );
     assert_eq!(j.obi(), before);
+    for mode in [None, Some("--check"), Some("--dry-run")] {
+        let mut args = vec!["source", "pull", DOC, "kiln"];
+        args.extend(mode);
+        let result = j.run(&args, 0);
+        assert_eq!(
+            result.err.matches("--replace --pull").count(),
+            1,
+            "{}",
+            result.err
+        );
+        assert_eq!(
+            result.err.matches("hint: ask the publisher").count(),
+            1,
+            "{}",
+            result.err
+        );
+        assert!(
+            !result.err.contains("Supply the resource at"),
+            "{}",
+            result.err
+        );
+        result.says(&[
+            "ask the publisher to supply the missing files (177 in all",
+            "--pull adds every operation the pull offers. To choose, omit --pull",
+            "--apply=<entry> or --add=<binding>",
+        ]);
+    }
     j.finish();
 }
 
@@ -845,7 +902,7 @@ fn a_description_sign_in_example_requires_a_challenge() {
     );
     let refused = j.run(&args, 2);
     refused.says(&[
-        "refused access (HTTP 403)",
+        "refused access (HTTP 403) (ERR_DOCUMENT_UNREADABLE)",
         "check your access to the description",
         "--from FILE --location URL",
     ]);
@@ -864,6 +921,32 @@ fn a_description_sign_in_example_requires_a_challenge() {
     );
     j.run(&args, 2)
         .says(&["asks for sign-in (401)", "Authorization: Bearer"]);
+    for reply in [
+        Reply::new(401, "").field(
+            "WWW-Authenticate",
+            "Basic realm=\"a,b\", Bearer realm=\"c\"",
+        ),
+        Reply::new(401, "")
+            .field("WWW-Authenticate", "Basic realm=\"a\"")
+            .field("WWW-Authenticate", "bEaReR"),
+    ] {
+        host.expect(description_request("/spec.json"), reply);
+        j.run(&args, 2).says(&["Authorization: Bearer"]);
+    }
+    host.expect(
+        description_request("/spec.json"),
+        Reply::new(401, "").field(
+            "WWW-Authenticate",
+            r#"Basic realm="a, Bearer realm=\"fake\"", bearer = "parameter""#,
+        ),
+    );
+    let basic = j.run(&args, 2);
+    basic.says(&["with a tool that can sign in"]);
+    assert!(
+        !basic.err.contains("Authorization: Bearer"),
+        "{}",
+        basic.err
+    );
     assert_eq!(j.obi(), before);
     j.finish();
 }
@@ -1001,6 +1084,37 @@ fn replacement_preview_preserves_the_server_template() {
     assert_eq!(preview.json()["replacementNotes"], json!([line]));
     j.run(&[&args[..], &["--replace"]].concat(), 0)
         .says(&[&line.replace("would change", "changed")]);
+    j.finish();
+}
+
+#[test]
+fn replacement_preview_preserves_the_case_of_a_host_variable() {
+    let j = Journey::new("preview a change to a templated server host", 0);
+    let old = "https://{Tenant}.example.test/v{v}";
+    let new = "https://other.example.test/v{v}";
+    let mut description = api("3.1.0", old, json!({"/read":{"get":empty("read")}}));
+    description["servers"][0]["variables"] =
+        json!({"Tenant":{"default":"test"},"v":{"default":"1"}});
+    j.file("spec.json", description.to_string());
+    let args = [
+        "source",
+        "add",
+        DOC,
+        "api",
+        "--from",
+        "spec.json",
+        "--location",
+        "https://example.test/spec.json",
+    ];
+    j.run(&args, 0);
+    description["servers"][0]["url"] = json!(new);
+    description["servers"][0]["variables"] = json!({"v":{"default":"1"}});
+    j.file("spec.json", description.to_string());
+    let expected = format!("server would change from {old} to {new}");
+    let preview = [&args[..], &["--replace", "--dry-run"]].concat();
+    j.run(&preview, 0).says(&[&expected]);
+    let report = j.run(&[&preview[..], &["-Fjson"]].concat(), 0).json();
+    assert_eq!(report["replacementNotes"], json!([expected]));
     j.finish();
 }
 

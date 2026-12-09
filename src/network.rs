@@ -329,9 +329,8 @@ pub(crate) fn unanswered(place: &str, limit: Duration) -> String {
 }
 /// A document ob could not read is ERR_DOCUMENT_UNREADABLE, or an origin
 /// ERR_NO_OBI_PUBLISHED (R7). A schema ob bundle fetches and a source
-/// description ob source add --from reads are no document, so their
-/// failures have no code, as their other failures have none: a script
-/// tells an unreadable <obi> from them by the code.
+/// description ob source add --from reads generally have no document code.
+/// A description fetch denied with 401 or 403 keeps its read error code.
 impl From<Failure> for obi::Problem {
     fn from(failure: Failure) -> Self {
         let read_step = match (&failure.purpose, &failure.reason) {
@@ -392,6 +391,7 @@ impl From<Failure> for obi::Problem {
         }
         match failure.purpose {
             Purpose::Document => problem,
+            Purpose::Description(_) if matches!(failure.status, Some(401 | 403)) => problem,
             Purpose::Schema | Purpose::Description(_) => obi::Problem {
                 code: "",
                 ..problem
@@ -975,12 +975,9 @@ fn check_status(
                 .iter()
                 .filter(|h| h.name.eq_ignore_ascii_case("www-authenticate"))
             {
-                if let Some(scheme) = std::str::from_utf8(&header.value)
-                    .ok()
-                    .and_then(|value| value.split_ascii_whitespace().next())
-                {
+                for scheme in challenge_schemes(&header.value) {
                     challenged = true;
-                    bearer |= scheme.eq_ignore_ascii_case("bearer");
+                    bearer |= scheme.eq_ignore_ascii_case(b"bearer");
                 }
             }
             if !challenged {
@@ -1025,6 +1022,37 @@ fn check_status(
         ));
     }
     Ok(())
+}
+
+/// A comma outside a quoted string starts either a new challenge or an
+/// auth-param. Only the latter has an equals sign after its first token.
+fn challenge_schemes(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let (mut quoted, mut escaped) = (false, false);
+    value
+        .split(move |&byte| {
+            if escaped {
+                escaped = false;
+            } else if quoted && byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = !quoted;
+            }
+            !quoted && byte == b','
+        })
+        .filter_map(|part| {
+            let part = part.trim_ascii_start();
+            let end = part
+                .iter()
+                .position(|byte| byte.is_ascii_whitespace() || *byte == b'=')
+                .unwrap_or(part.len());
+            let (scheme, rest) = part.split_at(end);
+            (!scheme.is_empty()
+                && scheme.iter().all(|&byte| {
+                    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&byte)
+                })
+                && !rest.trim_ascii_start().starts_with(b"="))
+            .then_some(scheme)
+        })
 }
 
 /// The body, read to at most one byte past the purpose's limit. A

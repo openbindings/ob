@@ -242,7 +242,7 @@ pub(super) fn render(
                     text::visible(detail)
                 )?;
             }
-            totals.add(p, mode, bare_apply, selective);
+            totals.add(p, mode, bare_apply);
             if mode == Mode::Check {
                 let repairs = prefixed_binding_hints(
                     doc,
@@ -281,11 +281,12 @@ pub(super) fn render(
                     ));
                 }
             }
+            let has_bundle = explained.warning.is_some();
             warnings(&mut notes, row, p, explained.warning, &mut contests, m);
             for hint in rename_hints(doc, row, p, m, mode, None) {
                 notes.hint(hint);
             }
-            steps.collect(row, p, m, mode);
+            steps.collect(row, p, m, mode, has_bundle);
             if many(m, "apply").is_empty() && many(m, "add").is_empty() && !flag(m, "prune") {
                 let mut bindings = p
                     .proposals
@@ -341,42 +342,35 @@ pub(super) fn render(
                             Some(Comparison::Observation(matches)) => !matches,
                             _ => !binding_judged_parts_current(&e),
                         };
-                        (matches!(map, "bindings" | "schemas")
-                            && keep_problem(p, &e).is_none()
-                            && needs_review)
-                            .then_some((map, key))
+                        if !matches!(map, "bindings" | "schemas")
+                            || keep_problem(p, &e).is_some()
+                            || !needs_review
+                        {
+                            return None;
+                        }
+                        let expression = map == "bindings"
+                            && e.reason_code()
+                                .and_then(|code| {
+                                    row.explain(
+                                        SourceFinding::Check {
+                                            code: code.as_str()?,
+                                            message: e.message()?.as_str()?,
+                                            remedy: None,
+                                        },
+                                        &hints,
+                                    )
+                                    .unusable_binding
+                                })
+                                .is_some();
+                        Some((map, key, expression))
                     })
                     .collect();
-                if p.report.existing().into_iter().flatten().any(|entry| {
-                    entry.status() == ExistingStatus::Unassessed
-                        && matches!(
-                            entry.target(),
-                            openbindings_source_pull::ExistingTarget::Binding(_)
-                        )
-                        && entry
-                            .reason_code()
-                            .and_then(|code| {
-                                row.explain(
-                                    SourceFinding::Check {
-                                        code: code.as_str()?,
-                                        message: entry.message()?.as_str()?,
-                                        remedy: None,
-                                    },
-                                    &hints,
-                                )
-                                .unusable_binding
-                            })
-                            .is_some()
-                }) {
-                    notes.hint(
-                        "for an expression binding this ob cannot invoke, --keep only records the drift for later checks. Edit the binding to use a supported mapping before invoking it".into()
-                    );
-                }
                 for map in ["bindings", "schemas"] {
-                    let mut names = unassessed.iter().filter(|(kind, _)| *kind == map);
-                    let Some((_, first)) = names.next() else {
+                    let mut names = unassessed.iter().filter(|(kind, _, _)| *kind == map);
+                    let Some((_, first, expression)) = names.next() else {
                         continue;
                     };
+                    let expression = *expression || names.clone().any(|(_, _, e)| *e);
                     let key = if names.next().is_some() {
                         "<key>"
                     } else {
@@ -389,8 +383,13 @@ pub(super) fn render(
                     } else {
                         "schema"
                     };
+                    let note = if expression {
+                        ". Keeping an expression binding leaves it uncallable in this ob. Replace the expression with a member map before invoking it"
+                    } else {
+                        ""
+                    };
                     notes.hint(format!(
-                        "after reviewing an unassessed {noun}, {command} records the pull's observation for later checks"
+                        "after reviewing an unassessed {noun}, {command} records the pull's observation for later checks{note}"
                     ));
                 }
             }
@@ -399,10 +398,12 @@ pub(super) fn render(
             for loss in latest(p).omitted().into_iter().flatten() {
                 if shown_remedies.len() < crate::output::SHOWN {
                     let explanation = row.explain(SourceFinding::Omission(&loss), &hints);
-                    for hint in explanation.hints {
-                        let group = explanation.omission_group.as_deref().unwrap_or(&hint);
-                        if shown_remedies.insert(group.to_owned()) {
-                            notes.hint(hint);
+                    if !has_bundle || explanation.bundled_omission_cause.is_none() {
+                        for hint in explanation.hints {
+                            let group = explanation.omission_group.as_deref().unwrap_or(&hint);
+                            if shown_remedies.insert(group.to_owned()) {
+                                notes.hint(hint);
+                            }
                         }
                     }
                 }
@@ -1673,7 +1674,7 @@ impl Totals {
         }
     }
 
-    fn add(&mut self, p: &Pulled, mode: Mode, bare_apply: bool, selective: bool) {
+    fn add(&mut self, p: &Pulled, mode: Mode, bare_apply: bool) {
         self.read += 1;
         for (total, n) in self.added.iter_mut().zip(counts(p, mode)) {
             *total += n;
@@ -1689,9 +1690,6 @@ impl Totals {
             }
         }
         self.pruned += p.pruned.len();
-        if selective {
-            return;
-        }
         let mut kept = 0;
         for (label, matches) in kept_proposals(p) {
             if (mode != Mode::Check || !p.outside(label))
@@ -2165,7 +2163,7 @@ impl Steps {
         });
         &mut self.named[index]
     }
-    fn collect(&mut self, row: &Row, p: &Pulled, m: &ArgMatches, mode: Mode) {
+    fn collect(&mut self, row: &Row, p: &Pulled, m: &ArgMatches, mode: Mode, has_bundle: bool) {
         let key = row.key.clone();
         let applying = many(m, "apply");
         // A plain pull applies its additions; one that names some with --add
@@ -2261,7 +2259,9 @@ impl Steps {
             self.passed.push(text::visible(&row.key).into_owned());
             self.compared.push(format!("{what}; {}", hints.join("\n")));
         }
-        if mode != Mode::Check && self.refresh && p.re_add {
+        // The bundle advice already gives the replacement command when
+        // missing files are what the pull needs.
+        if mode != Mode::Check && self.refresh && p.re_add && !has_bundle {
             let commands = SourceCommands {
                 keep_context: p.keep_context.as_ref(),
                 ..SourceCommands::new(one(m, "obi"), &row.key)
@@ -2478,6 +2478,7 @@ fn warnings(
     // What the pull left out, other than as a conflict, which is a row of
     // the report whose remedy is a next step; and what the additions lose.
     // Count one cause once, retaining each item's own explanation.
+    let has_bundle = warning.is_some();
     let mut omissions = Alike::default();
     for loss in latest(p).omitted().into_iter().flatten() {
         if loss.status() == OmittedStatus::Conflict {
@@ -2488,7 +2489,11 @@ fn warnings(
             .map(|rule| format!(" under {}", text::visible(&word(rule))))
             .unwrap_or_default();
         let explained = row.explain(SourceFinding::Omission(&loss), &commands);
-        let sentence = explained.sentence.unwrap_or_else(|| word(loss.message()));
+        let bundled_cause = explained.bundled_omission_cause.filter(|_| has_bundle);
+        let sentence = bundled_cause
+            .clone()
+            .or(explained.sentence)
+            .unwrap_or_else(|| word(loss.message()));
         let message = text::visible(&sentence).into_owned();
         let item = loss
             .item()
@@ -2503,11 +2508,22 @@ fn warnings(
             (item, None) => item,
         };
         let group = explained.omission_group.unwrap_or_else(|| message.clone());
-        omissions.add(cause, ((loss, explained.omission_at), item, message, group));
+        omissions.add(
+            cause,
+            (
+                (loss, explained.omission_at, bundled_cause),
+                item,
+                message,
+                group,
+            ),
+        );
     }
     for ((status, _, rule), items) in omissions.0 {
-        if let [((loss, at), _, _, _)] = items.as_slice() {
-            notes.warn(format!("{key}: {}", omitted(loss, at.as_deref(), None)));
+        if let [((loss, at, cause), _, _, _)] = items.as_slice() {
+            notes.warn(format!(
+                "{key}: {}",
+                omitted(loss, at.as_deref(), cause.as_deref())
+            ));
             continue;
         }
         let heading = format!("{key}: {status} {} items{rule}", items.len());
