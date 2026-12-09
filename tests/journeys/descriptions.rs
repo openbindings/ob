@@ -1446,7 +1446,9 @@ fn a_relative_server_warning_names_the_example_and_stored_members_once() {
         0,
     );
     let stored = j.run(&pull, 0);
-    stored.says(&[&expected,"replaces the stored object, which holds note and server (include the members you want to keep)"]);
+    stored.says(&[&format!(
+        "{expected} replaces the stored object, which holds note and server (include the members you want to keep)"
+    )]);
     assert!(!stored.err.contains("private-note"));
     j.finish();
 }

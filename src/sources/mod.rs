@@ -99,7 +99,7 @@ impl SourceHints for SourceCommands<'_> {
         );
         if let Some(stored) = self.keep_context {
             format!(
-                "{command}. This {}",
+                "{command} {}",
                 context::replacement_note(stored.value().value().view())
             )
         } else {
