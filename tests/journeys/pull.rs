@@ -500,11 +500,23 @@ fn author_a_binding_for_a_range_only_part_then_apply_its_proposal() {
         ),
     );
     report.says(&[
-        "No binding is written",
+        "No binding is written for this operation (OA31-078).",
         "a matching concrete partMedia",
         &format!("ob source pull {DOC} kiln --check"),
         "--apply='bindings/<key>'",
     ]);
+    let checked = j
+        .run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0)
+        .json();
+    let omitted = checked["sources"][0]["report"]["omitted"]
+        .as_array()
+        .unwrap();
+    assert_eq!(omitted.len(), 1);
+    assert_eq!(
+        omitted[0]["reasonCode"],
+        "openbindings.openapi.form-content-type-unusable"
+    );
+    assert_eq!(omitted[0]["details"]["partMediaRequired"], true);
     let mut doc = j.obi();
     doc["operations"]["upload"] = json!({});
     doc["bindings"]["upload.kiln"] = json!({"operation":"upload","source":"kiln","data":{"path":"/image","method":"put","partMedia":{"image":"image/png"}}});
