@@ -137,8 +137,11 @@ pub(super) fn explain<T: Transport>(
             explain_scope(&mut explanation, &exchange, error.is_none(), diagnostic);
             explain_negotiation(&mut explanation, &exchange, facts, error.is_none());
             if error.is_some() {
-                let redirect_remedy = diagnostic.is_some_and(|d| d.remedy().kind() == "redirect");
-                explain_redirected_401(&mut explanation, &exchange, redirect_remedy);
+                explain_redirected_401(
+                    &mut explanation,
+                    &exchange,
+                    unmapped && diagnostic.is_some(),
+                );
                 explain_authentication(&mut explanation, &exchange);
                 if explanation.request_rejected {
                     explanation.details.extend(exchange.content());
@@ -749,7 +752,7 @@ fn explain_negotiation(
 fn explain_redirected_401(
     explanation: &mut Explanation,
     exchange: &Exchange,
-    redirect_remedy: bool,
+    status_diagnosed: bool,
 ) {
     let [first, .., last] = exchange.hops.as_slice() else {
         return;
@@ -786,7 +789,7 @@ fn explain_redirected_401(
         return;
     };
     let mut line = format!("{what} was sent to {origin}");
-    if !redirect_remedy {
+    if !status_diagnosed {
         line.push_str(": ");
         line.push_str(cause);
         explanation.hints.push(hint.into());
@@ -866,10 +869,12 @@ fn explain_scope(
     let names: Vec<_> = scopes.iter().map(|s| crate::text::quoted(s)).collect();
     let declared = (!names.is_empty()).then(|| format!("declared scopes: {}", names.join(", ")));
     let scope_remedy = diagnostic.is_some_and(|d| {
-        d.remedy().kind() == "context"
-            && d.remedy().target() == "/credentials"
-            && d.response().is_some_and(|r| r.status() == 403)
+        d.remedy().kind() == "context" && d.response().is_some_and(|r| r.status() == 403)
     });
+    let credential_sent = exchange
+        .hops
+        .last()
+        .is_some_and(|hop| !hop.credentials.is_empty());
     let line = || match &declared {
         Some(scopes) => {
             format!("the server reported insufficient_scope for the bearer token ({scopes})")
@@ -884,18 +889,13 @@ fn explain_scope(
     } else {
         if scope_remedy {
             explanation.details.extend(declared);
-        } else {
+            explanation.hints.push("--context @FILE supplies context for one call. ob context set stores it for later calls".into());
+        } else if credential_sent {
             explanation.details.push(line());
-        }
-        if !scope_remedy
-            && explanation.hints.is_empty()
-            && !explanation.request_rejected
-            && exchange
-                .hops
-                .last()
-                .is_some_and(|hop| matches!(hop.status, Some(401 | 403)))
-        {
-            explanation.hints.push("supply a credential with the required scopes using --context @FILE or replace the stored credential with ob context set".into());
+            if diagnostic.is_none() && explanation.hints.is_empty() && !explanation.request_rejected
+            {
+                explanation.hints.push("supply a credential with the required scopes using --context @FILE or replace the stored credential with ob context set".into());
+            }
         }
         let fields = explanation
             .diagnostic
