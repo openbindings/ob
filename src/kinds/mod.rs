@@ -51,7 +51,7 @@ pub use diagnosed::{
 
 pub use exchange::{
     Bound, CONNECT_FAILED, Carried, Dispatches, Exchange, Hop, MaskedRequest, Response,
-    dispatch_started, field_display, may_ask, observe_call, unconnected,
+    dispatch_started, field_display, may_ask, observe_attempt, observe_call, unconnected,
 };
 pub use input::{InputMismatch, Takes};
 pub use openapi_r3::options as openapi_options;

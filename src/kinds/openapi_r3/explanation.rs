@@ -810,6 +810,11 @@ fn describe(
                 | "part-media-unmatched"
                 | "response-media-unmatched"
                 | "location-document-unusable" => explanation.hints.push(hints.check_source()),
+                "credential-unsendable" => {
+                    explanation
+                        .hints
+                        .extend(hints.stored_context_repair("credentials"));
+                }
                 "security-unusable" => {
                     let base = hints
                         .context()

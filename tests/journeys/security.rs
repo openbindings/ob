@@ -13,6 +13,97 @@ const BASIC: &str = "journey-pass";
 const ENCODED: &str = "dXNlcjpqb3VybmV5LXBhc3M=";
 
 #[test]
+#[ignore = "requires loopback for two credentialed attempts"]
+fn a_second_rejection_masks_the_first_attempts_credential() {
+    let mut j = Journey::new("mask both credentials across a retry", 1);
+    j.protect(&[HEADER, TOKEN]);
+    let service = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &service.url,
+        json!({"/read":{"get":empty("read")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{
+        "tag":{"type":"apiKey","in":"header","name":"X-Kiln-Key"},
+        "bear":{"type":"http","scheme":"bearer"}
+    }});
+    spec["security"] = json!([{"tag":[]},{"bear":[]}]);
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"credentials":{(&service.url):{"tag":HEADER,"bear":TOKEN}}}).to_string()),
+        0,
+    );
+    j.input(
+        &["context", "set", DOC, "kiln", "--operation", "read", "-"],
+        Some(r#"{"security":["tag"]}"#),
+        0,
+    );
+    for args in [&[][..], &["-Fjson", "--frames"][..]] {
+        service.expect(
+            Wire::new("GET", "/read", "*/*").field("x-kiln-key", HEADER),
+            Reply::new(401, format!("rejected {HEADER}")),
+        );
+        service.expect(
+            Wire::new("GET", "/read", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+            Reply::new(401, format!("rejected {HEADER} and {TOKEN}")),
+        );
+        let result = call(&j, "read", args, 3);
+        result.says(&["content: rejected <masked> and <masked>"]);
+        if !args.is_empty() {
+            let report: serde_json::Value =
+                serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+            assert_eq!(
+                report["diagnostic"]["content"],
+                "rejected <masked> and <masked>"
+            );
+            let frame: serde_json::Value =
+                serde_json::from_str(result.out.lines().last().unwrap()).unwrap();
+            assert_eq!(frame["error"]["code"], "CONTEXT_REQUIRED");
+        }
+    }
+    j.finish();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a terminal and a loopback origin for bearer credentials"]
+fn an_unsendable_credential_is_not_stored_and_a_stored_one_has_a_repair() {
+    let mut j = Journey::new("refuse an unsendable bearer credential", 1);
+    j.protect(&[TOKEN]);
+    let service = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &service.url,
+        json!({"/read":{"get":empty("read")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{"bear":{"type":"http","scheme":"bearer"}}});
+    spec["security"] = json!([{"bear":[]}]);
+    add(&j, &spec);
+    let invalid = format!("{TOKEN} ");
+    j.terminal(
+        &["invoke", DOC, "read"],
+        &[("not echoed):", &invalid), ("once used? [Y/n] ", "y")],
+        3,
+    )
+    .says(&["credential-unsendable"]);
+    let report = j.run(&["context", "list", DOC, "kiln", "-Fjson"], 0).json();
+    assert_eq!(report["contexts"], json!([]));
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"credentials":{(&service.url):{"bear":invalid}}}).to_string()),
+        0,
+    );
+    let repair = call(&j, "read", &[], 3);
+    repair.says(&[
+        "credential-unsendable",
+        "ob context set",
+        "ob context remove",
+    ]);
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket for credentialed operations"]
 fn context_and_schemes() {
     let mut j = Journey::new("store credentials and choose security per operation", 1);

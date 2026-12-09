@@ -835,7 +835,7 @@ async fn execute(
         .map_err(|e| Error::usage(e.to_string()))?;
         let sent = input::Sent::new();
         let observed = invocation.control();
-        let (outcome, mut explanation) = kinds::observe_call(
+        let (outcome, mut explanation) = kinds::observe_attempt(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
             async {
@@ -865,6 +865,7 @@ async fn execute(
                 .await;
                 if let Some(pending) = held.pending.take()
                     && !matches!(&result, Ok((Some(e), _)) if e.code() == "CONTEXT_REQUIRED")
+                    && pending.was_used()
                 {
                     pending.save(call)?;
                 }
@@ -1498,6 +1499,12 @@ struct SaveContext {
     open: Vec<String>,
     choice: Option<Context>,
     acquired_renewals: store::AcquiredRenewals,
+}
+
+impl SaveContext {
+    fn was_used(&self) -> bool {
+        kinds::Exchange::sent_with_answer(self.rest.value().value()).unwrap_or(true)
+    }
 }
 
 fn retry_refused(code: &str, challenge: bool, why: &kinds::Explanation, place: &str) -> bool {
@@ -2848,6 +2855,25 @@ impl kinds::CallHints for Advice<'_> {
             "the refused destination came from context member {at} in {from}"
         ))
     }
+    fn stored_context_repair(&self, member: &str) -> Option<String> {
+        let stored = self
+            .call
+            .stored
+            .get()?
+            .value()
+            .value()
+            .get(member)?
+            .to_owned();
+        let given = self.context()?.get(member)?.to_owned();
+        if given.semantic_eq(&stored) != Some(true) {
+            return None;
+        }
+        let doc = copyable(self.call.opts.doc);
+        let source = text::shell(self.call.binding.source_key());
+        Some(format!(
+            "ob context set {doc} {source} - replaces the stored context, or ob context remove {doc} {source} removes it"
+        ))
+    }
     fn check_source(&self) -> String {
         crate::sources::check_source_hint(self.call.opts.doc, self.call.binding.source_key())
     }
@@ -3145,7 +3171,9 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     value + "\n"
                 };
                 let written = display(&mut out, line, advice.call.warnings);
-                if let Some(answer) = pending.take() {
+                if let Some(answer) = pending.take()
+                    && answer.was_used()
+                {
                     answer.save(advice.call)?;
                 }
                 written.map_err(Error::undelivered)?;

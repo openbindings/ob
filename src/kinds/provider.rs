@@ -56,6 +56,9 @@ pub trait CallHints {
     }
     fn destination(&self) -> Option<String>;
     fn supplied_destination(&self) -> Option<String>;
+    fn stored_context_repair(&self, _member: &str) -> Option<String> {
+        None
+    }
     fn check_source(&self) -> String;
     fn add_source(&self) -> Option<String>;
     fn apply_binding(&self) -> String;
