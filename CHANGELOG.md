@@ -521,6 +521,8 @@ and is not kept.
 
 ### Fixed
 
+- Unmapped OpenAPI statuses point to the service response. For a 401 after a redirect dropped credentials or a 403 reporting insufficient scope, ob shows the adapter's specific step once and includes its remedy in JSON.
+
 - An invocation deadline or signal during OpenAPI connection setup reports
   that the connection was still being set up and nothing was sent when no
   request could have been written. Earlier requests still count for the

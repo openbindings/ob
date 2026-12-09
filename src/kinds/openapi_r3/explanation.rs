@@ -134,10 +134,11 @@ pub(super) fn explain<T: Transport>(
                 }
                 explanation.details.extend_from_slice(&explanation.notes);
             }
-            explain_scope(&mut explanation, &exchange, error.is_none());
+            explain_scope(&mut explanation, &exchange, error.is_none(), diagnostic);
             explain_negotiation(&mut explanation, &exchange, facts, error.is_none());
             if error.is_some() {
-                explain_redirected_401(&mut explanation, &exchange);
+                let redirect_remedy = diagnostic.is_some_and(|d| d.remedy().kind() == "redirect");
+                explain_redirected_401(&mut explanation, &exchange, redirect_remedy);
                 explain_authentication(&mut explanation, &exchange);
                 if explanation.request_rejected {
                     explanation.details.extend(exchange.content());
@@ -153,7 +154,7 @@ pub(super) fn explain<T: Transport>(
                 diagnostic: exchange.hops.last().map(|_| exchange_fields(&exchange)),
                 ..Default::default()
             };
-            explain_scope(&mut explanation, &exchange, false);
+            explain_scope(&mut explanation, &exchange, false, None);
             explain_authentication(&mut explanation, &exchange);
             let data = hints
                 .and_then(CallHints::binding)
@@ -745,7 +746,11 @@ fn explain_negotiation(
     }
 }
 
-fn explain_redirected_401(explanation: &mut Explanation, exchange: &Exchange) {
+fn explain_redirected_401(
+    explanation: &mut Explanation,
+    exchange: &Exchange,
+    redirect_remedy: bool,
+) {
     let [first, .., last] = exchange.hops.as_slice() else {
         return;
     };
@@ -755,10 +760,11 @@ fn explain_redirected_401(explanation: &mut Explanation, exchange: &Exchange) {
     let origin = exchange.shown_origin(&last.origin, &MessageMask::for_call(None));
     let crossed_origins = exchange.hops.iter().any(|hop| hop.origin != last.origin);
     let sent = !last.credentials.is_empty();
-    let line = if crossed_origins && !sent {
-        explanation.hints.push("use a binding for the redirect destination directly and supply credentials for that origin".into());
-        format!(
-            "no credential was sent to {origin}: none is sent after a redirect to another origin (OA31-115)"
+    let (what, cause, hint) = if crossed_origins && !sent {
+        (
+            "no credential",
+            "none is sent after a redirect to another origin (OA31-115)",
+            "use a binding for the redirect destination directly and supply credentials for that origin",
         )
     } else if !crossed_origins
         && first
@@ -766,18 +772,25 @@ fn explain_redirected_401(explanation: &mut Explanation, exchange: &Exchange) {
             .iter()
             .any(|c| !last.credentials.contains(c))
     {
-        explanation.hints.push("use a binding for the redirect destination directly, or ask the service to avoid the redirect when it requires a query credential".into());
         let what = if sent {
             "no query credential"
         } else {
             "no credential"
         };
-        format!(
-            "{what} was sent to {origin}: query credentials are not sent again after a redirect (OA31-115)"
+        (
+            what,
+            "query credentials are not sent again after a redirect (OA31-115)",
+            "use a binding for the redirect destination directly, or ask the service to avoid the redirect when it requires a query credential",
         )
     } else {
         return;
     };
+    let mut line = format!("{what} was sent to {origin}");
+    if !redirect_remedy {
+        line.push_str(": ");
+        line.push_str(cause);
+        explanation.hints.push(hint.into());
+    }
     explanation.details.push(line);
     explanation
         .diagnostic
@@ -841,23 +854,41 @@ fn authentication_details(
     lines
 }
 
-fn explain_scope(explanation: &mut Explanation, exchange: &Exchange, success: bool) {
+fn explain_scope(
+    explanation: &mut Explanation,
+    exchange: &Exchange,
+    success: bool,
+    diagnostic: Option<&OpenApiDiagnostic>,
+) {
     let Some(scopes) = Exchange::response_facts().insufficient_scope else {
         return;
     };
-    let mut line = "the server reported insufficient_scope for the bearer token".to_owned();
-    if !scopes.is_empty() {
-        let names: Vec<_> = scopes.iter().map(|s| crate::text::quoted(s)).collect();
-        line.push_str(&format!(" (declared scopes: {})", names.join(", ")));
-    }
+    let names: Vec<_> = scopes.iter().map(|s| crate::text::quoted(s)).collect();
+    let declared = (!names.is_empty()).then(|| format!("declared scopes: {}", names.join(", ")));
+    let scope_remedy = diagnostic.is_some_and(|d| {
+        d.remedy().kind() == "context"
+            && d.remedy().target() == "/credentials"
+            && d.response().is_some_and(|r| r.status() == 403)
+    });
+    let line = || match &declared {
+        Some(scopes) => {
+            format!("the server reported insufficient_scope for the bearer token ({scopes})")
+        }
+        None => "the server reported insufficient_scope for the bearer token".to_owned(),
+    };
     if success {
         match explanation.notes.first_mut() {
-            Some(note) => *note = format!("{line} ({note})"),
-            None => explanation.notes.push(line),
+            Some(note) => *note = format!("{} ({note})", line()),
+            None => explanation.notes.push(line()),
         }
     } else {
-        explanation.details.push(line);
-        if explanation.hints.is_empty()
+        if scope_remedy {
+            explanation.details.extend(declared);
+        } else {
+            explanation.details.push(line());
+        }
+        if !scope_remedy
+            && explanation.hints.is_empty()
             && !explanation.request_rejected
             && exchange
                 .hops

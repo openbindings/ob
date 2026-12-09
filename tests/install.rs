@@ -2284,8 +2284,8 @@ fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
     assert!(stderr.starts_with(cause), "{stderr}");
     assert!(
         stderr.ends_with(
-            " answered with status 500: The final status 500 is not a 2xx, and the binding's failure lists no key for it (OA31-117). (openbindings.openapi.status)\n\
-             hint: ob delegate list shows registration d_0001\n"
+            " answered with status 500: The final status 500 is not a 2xx (OA31-117). The service's response content may explain the status (openbindings.openapi.status)\n\
+             hint: ask the owner of d_0001 to check the service before you retry the command\n"
         ),
         "{stderr}"
     );
@@ -2325,7 +2325,10 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
         let head = format!("error: {sentence} through delegate d_0001: its {op} call failed: ");
         assert!(stderr.starts_with(&head), "{stderr}");
         assert!(
-            stderr.ends_with(" answered with status 500: The final status 500 is not a 2xx, and the binding's failure lists no key for it (OA31-117). (openbindings.openapi.status)\n"),
+            stderr.ends_with(
+                " answered with status 500: The final status 500 is not a 2xx (OA31-117). The service's response content may explain the status (openbindings.openapi.status)\n\
+                 hint: ask the owner of d_0001 to check the service before you retry the command\n"
+            ),
             "{stderr}"
         );
     };
@@ -2357,7 +2360,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
         "openbindings.source-puller.pullSource",
     );
     assert!(paths.lock().unwrap().contains(&"/pullSource".to_owned()));
-    // One that could not be asked: the registration says how ob reaches it.
+    // A request that could not be sent still reports the connection failure.
     let mut away = doc.clone();
     away["sources"]["http"]["data"]["document"]["paths"]["/pullSource"]["servers"] =
         json!([{"url": CLOSED}]);
@@ -2372,7 +2375,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
         "error: mini.text@1 could not read source t through delegate d_0001: its \
          openbindings.source-puller.pullSource call failed: nothing was sent to \
          http://127.0.0.1:9: connection refused (ERR_EXECUTION_FAILED)\n\
-         hint: ob delegate list shows registration d_0001\n"
+         hint: ask the owner of d_0001 to check the service before you retry the command\n"
     );
 }
 /// B-P3 of e2e10 (e2e10-delegate 2): a delegate that does not check a kind

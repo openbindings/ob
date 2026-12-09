@@ -2,7 +2,7 @@
 use crate::kinds::{CONTENT_SHOWN, Diagnosed, Exchange, Response};
 use dynamic_openapi_client::uri;
 use openbindings_openapi::{
-    Outcome,
+    Outcome, bearer_challenge_has_error,
     transport::{BodyState, DispatchEvidence, HeaderDelivery, PreparedRequest},
 };
 
@@ -113,7 +113,7 @@ impl Exchange {
             media_type,
             empty_note: empty_note(request, outcome),
             insufficient_scope: (outcome.status() == Some(403)
-                && bearer_error(authenticate(outcome), b"insufficient_scope"))
+                && bearer_challenge_has_error(authenticate(outcome), b"insufficient_scope"))
             .then(|| declared_scopes(request)),
             unauthorized: unauthorized(outcome),
         });
@@ -220,7 +220,7 @@ fn unauthorized(outcome: &Outcome) -> Option<Unauthorized> {
     })?;
     Some(Unauthorized {
         response: Box::new(response),
-        invalid_token: bearer_error(authenticate(outcome), b"invalid_token"),
+        invalid_token: bearer_challenge_has_error(authenticate(outcome), b"invalid_token"),
     })
 }
 
@@ -271,58 +271,6 @@ fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<EmptyNote>
         declared,
         sentence: format!("status {status} returned no content ({declaration})"),
     })
-}
-
-// Match the fixed error value only when it belongs to a Bearer challenge.
-fn bearer_error<'a>(fields: impl IntoIterator<Item = &'a [u8]>, expected: &[u8]) -> bool {
-    let mut bearer = false;
-    for field in fields {
-        let mut quoted = false;
-        let mut escaped = false;
-        let challenges = field.split(|&byte| {
-            if escaped {
-                escaped = false;
-            } else if quoted && byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                quoted = !quoted;
-            }
-            byte == b',' && !quoted
-        });
-        for part in challenges {
-            let part = part.trim_ascii();
-            if part.is_empty() {
-                continue;
-            }
-            let end = part
-                .iter()
-                .position(|b| b.is_ascii_whitespace() || *b == b'=')
-                .unwrap_or(part.len());
-            let (name, rest) = part.split_at(end);
-            let rest = rest.trim_ascii_start();
-            let param = if rest.starts_with(b"=") {
-                part
-            } else {
-                bearer = name.eq_ignore_ascii_case(b"Bearer");
-                rest
-            };
-            if bearer
-                && let Some(eq) = param.iter().position(|b| *b == b'=')
-                && param[..eq].trim_ascii_end().eq_ignore_ascii_case(b"error")
-            {
-                let value = param[eq + 1..].trim_ascii();
-                if value == expected
-                    || value
-                        .strip_prefix(b"\"")
-                        .and_then(|v| v.strip_suffix(b"\""))
-                        == Some(expected)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
 }
 
 fn declared_scopes(request: &PreparedRequest) -> Vec<String> {
@@ -408,7 +356,10 @@ mod tests {
             (vec!["Bearer error=INSUFFICIENT_SCOPE"], false),
         ] {
             assert_eq!(
-                bearer_error(fields.iter().map(|s| s.as_bytes()), b"insufficient_scope"),
+                bearer_challenge_has_error(
+                    fields.iter().map(|s| s.as_bytes()),
+                    b"insufficient_scope"
+                ),
                 matched,
                 "{fields:?}"
             );
