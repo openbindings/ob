@@ -40,7 +40,7 @@ pub(crate) struct SourceCommands<'a> {
     key: &'a str,
     attempt: Option<&'a ArgMatches>,
     prior: &'a [Warning],
-    keep_context: bool,
+    keep_context: Option<&'a openbindings_context::Context>,
 }
 impl<'a> SourceCommands<'a> {
     pub(crate) fn new(document: &'a str, key: &'a str) -> Self {
@@ -49,7 +49,7 @@ impl<'a> SourceCommands<'a> {
             key,
             attempt: None,
             prior: &[],
-            keep_context: false,
+            keep_context: None,
         }
     }
 }
@@ -68,10 +68,10 @@ impl SourceHints for SourceCommands<'_> {
         )
     }
     fn readd(&self, options: &str) -> String {
-        readd_command(&self.add(""), options, self.keep_context)
+        readd_command(&self.add(""), options, self.keep_context.is_some())
     }
     fn readd_note(&self) -> &'static str {
-        readd_note(self.keep_context)
+        readd_note(self.keep_context.is_some())
     }
     fn retry_add(&self, options: &str) -> String {
         match self.attempt {
@@ -90,6 +90,21 @@ impl SourceHints for SourceCommands<'_> {
             hint_document(document),
             text::shell(self.key)
         )
+    }
+    fn set_context(&self) -> String {
+        let command = format!(
+            "ob context set {} {} -",
+            hint_document(self.document),
+            text::shell(self.key)
+        );
+        if let Some(stored) = self.keep_context {
+            format!(
+                "{command}. This {}",
+                context::replacement_note(stored.value().value().view())
+            )
+        } else {
+            command
+        }
     }
     fn prior_details(&self, hint: &str) -> &[String] {
         self.prior

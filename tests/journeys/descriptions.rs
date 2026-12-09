@@ -1402,3 +1402,50 @@ fn kind_describes_the_input_and_output_member_maps() {
     }
     j.finish();
 }
+
+#[test]
+fn a_relative_server_warning_names_the_example_and_stored_members_once() {
+    let j = Journey::new("correct a server URL missing its scheme", 0);
+    let spec = api(
+        "3.1.0",
+        "api.example.test/api/v1",
+        json!({
+            "/a": {"get": empty("first")}, "/b": {"get": empty("second")}
+        }),
+    );
+    j.file("service.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--location",
+            "https://kiln.example/spec",
+        ],
+        0,
+    );
+    let pull = ["source", "pull", DOC, "kiln", "--dry-run"];
+    let command = format!("ob context set {DOC} kiln -");
+    let expected = format!(
+        r#"hint: if the URL lacks its scheme, store the service's base URL, for example {{"server":{{"baseUrl":"https://api.example.test/api/v1"}}}}, with {command}"#
+    );
+    let initial = j.run(&pull, 0);
+    initial.says(&[
+        "The context member server.baseUrl sets another base URL.",
+        &expected,
+    ]);
+    assert_eq!(initial.err.matches(&expected).count(), 1);
+    assert!(!initial.err.contains("replaces the stored object"));
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(r#"{"server":{"baseUrl":"https://other.example"},"note":"private-note"}"#),
+        0,
+    );
+    let stored = j.run(&pull, 0);
+    stored.says(&[&expected,"replaces the stored object, which holds note and server (include the members you want to keep)"]);
+    assert!(!stored.err.contains("private-note"));
+    j.finish();
+}

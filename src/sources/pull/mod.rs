@@ -67,7 +67,7 @@ struct Pulled {
     /// when it does: the document holds data for it, and this ob runs the
     /// kind's check, which ob source add needs.
     re_add: bool,
-    keep_context: bool,
+    keep_context: Option<Context>,
     /// The pull run again once the proposals a conflict waited on were applied.
     after: Option<After>,
     /// For each entry the latest report omits, in its order, what a conflict
@@ -163,7 +163,7 @@ struct Observed {
     used: Option<Context>,
     form: Option<Form>,
     re_add: bool,
-    keep_context: bool,
+    keep_context: Option<Context>,
     schemas: data::Schemas,
 }
 /// Why a source was not pulled: the reason a skipped row's JSON gives, and
@@ -588,6 +588,7 @@ pub(super) fn after_add(
     plan: Plan,
     key: &str,
     context: Option<&Context>,
+    kept: Option<&Context>,
     m: &ArgMatches,
     registry: &Registry,
     warnings: &Warnings,
@@ -605,7 +606,7 @@ pub(super) fn after_add(
         within: None,
     };
     let doc = plan.doc.clone();
-    let Pulling { rows, plan, .. } = pulling(
+    let Pulling { mut rows, plan, .. } = pulling(
         Pull {
             loaded: &added,
             keys: vec![key],
@@ -618,6 +619,20 @@ pub(super) fn after_add(
         plan,
         result,
     )?;
+    if let Some(stored) = result
+        .stored
+        .iter()
+        .rev()
+        .find(|(source, _)| source == key)
+        .map(|(_, ctx)| ctx)
+        .or(kept)
+        && let Some(pull) = rows
+            .iter_mut()
+            .find(|row| row.key == key)
+            .and_then(|r| r.pulled.as_mut())
+    {
+        pull.keep_context = Some(stored.clone());
+    }
     let mut rendered = Output::default();
     let (fields, mut notes, summary) =
         report::render(&rows, &plan.doc, m, &mut rendered, Some(&result.warnings))?;
@@ -734,7 +749,7 @@ fn stage(
     let report = result.report();
     if flag(m, "prune") && !can_prune(&report) {
         let commands = SourceCommands {
-            keep_context,
+            keep_context: keep_context.as_ref(),
             ..SourceCommands::new(one(m, "obi"), &row.key)
         };
         let error = prune_refusal(row, &report, re_add, &commands);
@@ -1158,7 +1173,10 @@ impl Command<'_> {
         } else {
             None
         };
-        let keep_context = re_add && provider.credentials_stay_bound() && stored.is_some();
+        let keep_context = stored
+            .as_ref()
+            .filter(|_| re_add && provider.credentials_stay_bound())
+            .cloned();
         let mut ctx = if builtin {
             explicit.cloned().or(stored)
         } else {
@@ -1821,7 +1839,7 @@ fn apply(
             plan.batch(removals)?;
         }
         if !flag(m, "dry-run") && result.forgotten.contains(&row.key) {
-            p.keep_context = false;
+            p.keep_context = None;
         }
         if let Some(ctx) = p.stored.take()
             && one(m, "obi") != "-"
@@ -1841,7 +1859,9 @@ fn apply(
                 crate::service::prompt::CONTEXT_HINT,
             )?
         {
-            p.keep_context = p.re_add && row.provider.is_some_and(Provider::credentials_stay_bound);
+            p.keep_context = (p.re_add
+                && row.provider.is_some_and(Provider::credentials_stay_bound))
+            .then(|| ctx.clone());
             result.stored.push((row.key.clone(), ctx));
         }
     }

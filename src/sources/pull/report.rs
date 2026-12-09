@@ -90,7 +90,7 @@ pub(super) fn render(
             let p = row.pulled.as_ref()?;
             let hints = SourceCommands {
                 prior: prior.unwrap_or_default(),
-                keep_context: p.keep_context,
+                keep_context: p.keep_context.as_ref(),
                 ..SourceCommands::new(one(m, "obi"), &row.key)
             };
             let explained = row.explain(
@@ -2054,7 +2054,7 @@ impl Steps {
                 ));
             }
             let commands = SourceCommands {
-                keep_context: p.keep_context,
+                keep_context: p.keep_context.as_ref(),
                 ..SourceCommands::new(one(m, "obi"), &row.key)
             };
             let mut hints = row
@@ -2072,7 +2072,7 @@ impl Steps {
         }
         if mode != Mode::Check && self.refresh && p.re_add {
             let commands = SourceCommands {
-                keep_context: p.keep_context,
+                keep_context: p.keep_context.as_ref(),
                 ..SourceCommands::new(one(m, "obi"), &row.key)
             };
             self.compared.extend(
@@ -2276,7 +2276,10 @@ fn warnings(
 ) {
     let dry = flag(m, "dry-run");
     let key = text::visible(&row.key);
-    let commands = SourceCommands::new(one(m, "obi"), &row.key);
+    let commands = SourceCommands {
+        keep_context: p.keep_context.as_ref(),
+        ..SourceCommands::new(one(m, "obi"), &row.key)
+    };
     // What the pull left out, other than as a conflict, which is a row of
     // the report whose remedy is a next step; and what the additions lose.
     // Count one cause once, retaining each item's own explanation.
@@ -2403,7 +2406,13 @@ fn warnings(
         } else {
             format!("{n} bindings")
         };
-        let explained = row.explain(SourceFinding::Loss { code: &code }, &commands);
+        let explained = row.explain(
+            SourceFinding::Loss {
+                code: &code,
+                message: &items[0].1,
+            },
+            &commands,
+        );
         let code = text::visible(&code);
         let message = &items[0].1;
         let warning = if items.len() == 1 {
