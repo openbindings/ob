@@ -4,17 +4,18 @@ use openbindings_context::Context;
 
 pub(super) struct Advice<'a> {
     pub example: String,
-    pub remaining: Vec<&'a str>,
+    pub remaining: Vec<(&'a str, &'a str, bool)>,
 }
 
 /// Compare the bindings with one concrete choice that the provider can
 /// disclose. The advisory preflight also sees any other context it would
 /// ask for next. Nothing is sent or stored.
 pub(super) fn advice<'a>(
-    needs: &[(&'a str, &str, JsonObject)],
+    needs: &[(&'a str, &'a str, JsonObject)],
+    other_bindings: &[(&str, &str)],
     provider: &Provider,
     stored: Option<&Found>,
-    mut predict: impl FnMut(&str, &str, &Found) -> Option<ContextNeed>,
+    mut predict: impl FnMut(&str, &str, Option<&Found>) -> Option<ContextNeed>,
     separate_commands: bool,
 ) -> Option<Advice<'a>> {
     if needs.len() < 2 || provider.choices().is_empty() {
@@ -58,13 +59,29 @@ pub(super) fn advice<'a>(
         )
         .ok()?;
     record.context = Context::try_from(after.value().clone()).ok()?;
+    // A source-wide choice also applies to unchanged bindings and additions
+    // that needed nothing. Stop at the first one it could break.
+    for &(binding, op) in other_bindings {
+        if !matches!(
+            predict(binding, op, Some(&record)),
+            Some(ContextNeed::NoChallenge)
+        ) && !matches!(
+            predict(binding, op, stored),
+            Some(ContextNeed::Required { .. })
+        ) {
+            return None;
+        }
+    }
     let mut remaining = Vec::new();
     let mut helped = 0;
     for (binding, op, initial) in needs {
-        match predict(binding, op, &record)? {
+        match predict(binding, op, Some(&record))? {
             ContextNeed::NoChallenge => helped += 1,
-            ContextNeed::Required { schema, .. } => {
-                remaining.push(*binding);
+            ContextNeed::Required {
+                schema,
+                operation_choice,
+            } => {
+                remaining.push((*binding, *op, operation_choice));
                 helped += usize::from(initial.value().semantic_eq(schema.value()) == Some(false));
             }
         }
@@ -73,7 +90,8 @@ pub(super) fn advice<'a>(
         return None;
     }
     // Equal challenges already share one command and a per-operation example.
-    if !separate_commands
+    if other_bindings.is_empty()
+        && !separate_commands
         && remaining.is_empty()
         && needs
             .iter()

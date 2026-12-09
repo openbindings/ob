@@ -1716,8 +1716,105 @@ fn shared_choice_after_pull_gives_one_operation_example() {
         "delta.kiln",
         "gamma.kiln",
     ]);
-    assert!(!different.err.contains("--operation"));
-    assert_eq!(different.err.matches("ob context set").count(), 1);
+    different.says(&[
+        "delta.kiln: ob context set different.obi kiln --operation delta -",
+        "gamma.kiln: ob context set different.obi kiln -",
+    ]);
+    assert!(!different.err.contains("--operation alpha"));
+    assert!(!different.err.contains("--operation beta"));
+    j.finish();
+}
+
+#[test]
+fn a_shared_choice_must_preserve_working_bindings_of_the_source() {
+    let mut spec = api(
+        "3.1.0",
+        "https://a.example",
+        json!({
+            "/one":{"get":empty("one")}, "/two":{"get":empty("two")},
+            "/three":{"get":empty("three")}, "/four":{"get":empty("four")}
+        }),
+    );
+    spec["servers"] = json!([{"url":"https://a.example"},{"url":"https://b.example"}]);
+    spec["paths"]["/three"]["get"]["servers"] = json!([{"url":"https://c.example"}]);
+    spec["paths"]["/four"]["get"]["servers"] =
+        json!([{"url":"https://d.example"},{"url":"https://e.example"}]);
+
+    for existing in [false, true] {
+        let j = Journey::new("keep a working binding when supplying a choice", 0);
+        j.file("service.json", spec.to_string());
+        j.run(&["source", "add", DOC, "api", "--from", "service.json"], 0);
+        let pull = ["source", "pull", DOC, "api"];
+        if existing {
+            j.run(&[&pull[..], &["--add", "three.api"]].concat(), 0);
+            call(&j, "three", &["--preflight"], 0);
+            // The two selected additions have identical challenges. Even the
+            // short command for that case must respect the stored binding.
+            let subset = j.run(
+                &[
+                    &pull[..],
+                    &["--dry-run", "--add", "one.api", "--add", "two.api"],
+                ]
+                .concat(),
+                0,
+            );
+            assert!(
+                !subset
+                    .err
+                    .contains(&format!("ob context set {DOC} api -\n")),
+                "{}",
+                subset.err
+            );
+            for op in ["one", "two"] {
+                subset.says(&[&format!("ob context set {DOC} api --operation {op} -")]);
+            }
+        }
+        for flags in [&["--dry-run"][..], &[]] {
+            let report = j.run(&[&pull[..], flags].concat(), 0);
+            assert!(
+                !report.err.contains(&format!("ob context set {DOC} api -,")),
+                "{}",
+                report.err
+            );
+            for op in ["one", "two", "four"] {
+                report.says(&[&format!("ob context set {DOC} api --operation {op} -")]);
+            }
+        }
+        for (op, url) in [("one", "a"), ("two", "b"), ("four", "d")] {
+            j.input(
+                &["context", "set", DOC, "api", "--operation", op, "-"],
+                Some(&json!({"server":{"url":format!("https://{url}.example")}}).to_string()),
+                0,
+            );
+            call(&j, op, &["--preflight"], 0);
+            call(&j, "three", &["--preflight"], 0);
+        }
+        j.finish();
+    }
+}
+
+#[test]
+fn remaining_choice_commands_stop_at_ten_bindings() {
+    let j = Journey::new("find each outstanding choice after a shared choice", 0);
+    let mut spec = api("3.1.0", "https://a.example", json!({}));
+    spec["servers"] = json!([{"url":"https://a.example"},{"url":"https://b.example"}]);
+    for i in 0..25 {
+        let op = format!("read{i:02}");
+        let mut get = empty(&op);
+        if i >= 13 {
+            get["servers"] = json!([{"url":"https://c.example"},{"url":"https://d.example"}]);
+        }
+        spec["paths"][format!("/{op}")] = json!({"get":get});
+    }
+    let report = add(&j, &spec);
+    report.says(&["12 bindings still need context", "and 2 more", "-F json"]);
+    for i in 13..23 {
+        let op = format!("read{i:02}");
+        report.says(&[&format!(
+            "{op}.kiln: ob context set {DOC} kiln --operation {op} -"
+        )]);
+    }
+    assert_eq!(report.err.matches("--operation").count(), 10);
     j.finish();
 }
 

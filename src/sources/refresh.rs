@@ -259,13 +259,26 @@ pub(super) fn report(
             }
             changes.push(Json::Object(fields));
         }
+        let mut other_bindings = Vec::new();
+        if !needs.is_empty() {
+            let reported: HashSet<_> = needs.iter().map(|(key, _, _)| *key).collect();
+            other_bindings.extend(entries(edited.value().view(), "bindings").filter_map(
+                |(key, binding)| {
+                    if reported.contains(key) || binding.get("source")?.as_str()? != source {
+                        return None;
+                    }
+                    Some((key, binding.get("operation")?.as_str()?))
+                },
+            ));
+        }
         let shared = pair.as_ref().and_then(|(_, new)| {
             shared::advice(
                 &needs,
+                &other_bindings,
                 provider?,
                 new.stored.as_ref(),
                 |binding, op, record| {
-                    new.prediction(registry, rt.as_ref()?, binding, source, op, Some(record))
+                    new.prediction(registry, rt.as_ref()?, binding, source, op, record)
                 },
                 changed.len() > 1,
             )
@@ -310,15 +323,34 @@ pub(super) fn report(
             if !advice.remaining.is_empty() {
                 writeln!(
                     io.err(),
-                    "    With that choice, {} still {} context: {}.",
+                    "    With that choice, {} still {} context:",
                     crate::documents::count(advice.remaining.len(), "binding"),
                     if advice.remaining.len() == 1 {
                         "needs"
                     } else {
                         "need"
                     },
-                    binding_names(advice.remaining.into_iter())
                 )?;
+                let mut remaining = advice.remaining;
+                // Show operation-specific remedies first. Credentials belong
+                // to the source record, alongside the shared choice.
+                remaining.sort_by_key(|(_, _, operation_choice)| !operation_choice);
+                for &(binding, op, operation_choice) in remaining.iter().take(crate::output::SHOWN)
+                {
+                    let step = if operation_choice {
+                        format!("{command} --operation {} -", text::shell(op))
+                    } else {
+                        format!("{command} - (include the shared choice and other members to keep)")
+                    };
+                    writeln!(io.err(), "    {}: {step}", text::visible(binding))?;
+                }
+                if remaining.len() > crate::output::SHOWN {
+                    writeln!(
+                        io.err(),
+                        "    and {} more; -F json lists each binding and its command before that choice",
+                        remaining.len() - crate::output::SHOWN
+                    )?;
+                }
             }
             io.append(details);
             continue;
@@ -338,7 +370,7 @@ pub(super) fn report(
                 text::visible(source),
                 binding_names(lost.into_iter())
             )?;
-            commands.write(&mut io.err(), &command)?;
+            commands.write(&mut io.err(), &command, other_bindings.is_empty())?;
         }
         for (command, bindings) in changed {
             let n = bindings.len();
@@ -384,7 +416,7 @@ pub(super) fn report(
                 "{new_needs} new {noun} of source {} {verb} context according to preflight. ",
                 text::visible(source)
             )?;
-            new_commands.write(&mut io.err(), &command)?;
+            new_commands.write(&mut io.err(), &command, other_bindings.is_empty())?;
         }
     }
     if !changes.is_empty() {
@@ -427,8 +459,10 @@ impl Supply {
         self.commands.insert(command.to_owned());
     }
 
-    fn write(self, err: &mut impl Write, source_command: &str) -> Result<()> {
-        if let Some((_, example)) = self.shared {
+    fn write(self, err: &mut impl Write, source_command: &str, all_reported: bool) -> Result<()> {
+        if let Some((_, example)) = self.shared
+            && (example.is_none() || all_reported)
+        {
             writeln!(err, "Supply it with {source_command} -")?;
             if let Some(example) = example {
                 writeln!(err, "    or per operation, such as: {example}")?;
