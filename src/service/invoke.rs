@@ -665,11 +665,14 @@ impl Deadline {
         error
             .details
             .push(format!("{} to {origin}{dispatch}", request.line()));
-        error.report.diagnostic = Some(serde_json::Map::from_iter([
+        let mut diagnostic = serde_json::Map::from_iter([
             ("kind".into(), kind.clone().into()),
             ("origin".into(), origin.into()),
-            ("request".into(), request.full.into()),
-        ]));
+        ]);
+        if !flight.unsent {
+            diagnostic.insert("request".into(), request.full.into());
+        }
+        error.report.diagnostic = Some(diagnostic);
         if let Some(opts) = timed_out {
             let hint = if flight.unsent {
                 "a longer --timeout gives ob more time to set up the connection"

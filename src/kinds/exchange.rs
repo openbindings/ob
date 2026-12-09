@@ -243,10 +243,14 @@ pub(super) struct MessageMask {
 
 impl MessageMask {
     pub(super) fn for_call(credentials: Option<JsonRef<'_>>) -> Self {
+        Self::with_location(credentials, None)
+    }
+
+    fn with_location(credentials: Option<JsonRef<'_>>, location: Option<&str>) -> Self {
         let mut values = Vec::new();
         let mut sent = Vec::new();
         let _ = CURRENT.try_with(|record| {
-            values = record.credentials(record.credential_location.get());
+            values = record.credentials(location.or(record.credential_location.get()));
             sent = record
                 .sent
                 .borrow()
@@ -795,13 +799,15 @@ impl Exchange {
         });
     }
 
-    /// Mask prefixes with the same forms as the full request, including
-    /// values the transport recorded for this hop.
-    pub fn request_mask<'a>(text: &'a str, credentials: &str) -> impl Fn(usize) -> Shown + use<'a> {
-        let forms = CURRENT
-            .try_with(|record| record.mask_forms(Some(credentials)))
-            .unwrap_or_default();
-        move |limit| Shown::of(text.as_bytes(), &forms, limit).expect("a string is UTF-8")
+    /// Mask only value spans for ordinary request values. Credentials can
+    /// occur anywhere, including across the boundaries of those spans.
+    pub fn request_mask<'a>(
+        text: &'a str,
+        credentials: &str,
+        values: Vec<Range<usize>>,
+    ) -> impl Fn(usize) -> Shown + use<'a> {
+        let mask = MessageMask::with_location(None, Some(credentials));
+        move |limit| mask.show(text, Some(&values), limit)
     }
 
     pub fn status_line(&self, message: String) -> String {

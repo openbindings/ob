@@ -28,9 +28,10 @@ fn a_response_over_the_value_limit_offers_a_smaller_response() {
         let failure = call(&j, "read", flags, 1);
         failure.says(&[
             "exceeds the limit of 1,000,000 JSON values",
-            "ob reads at most 1,000,000 JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter.",
+            "ob has a fixed limit of 1,000,000 JSON values per response. Ask for a smaller one if the operation offers a way, such as a page size or a filter.",
         ]);
         assert!(!failure.err.contains("limit: limits.nodes"));
+        assert!(!failure.err.contains("raise limits.nodes"));
         if !flags.is_empty() {
             let report: serde_json::Value =
                 serde_json::from_str(failure.err.lines().last().unwrap()).unwrap();

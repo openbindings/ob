@@ -63,6 +63,19 @@ fn a_deadline_distinguishes_tls_setup_from_a_sent_post() {
                     serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
                 assert_eq!(error["code"], "ERR_CANCELLED");
                 assert_eq!(error["mayHaveTakenEffect"], scheme == "http");
+                if scheme == "https" {
+                    assert!(error["diagnostic"].get("request").is_none(), "{error}");
+                    assert_eq!(
+                        error["details"],
+                        json!([format!(
+                            "POST /orders to https://127.0.0.1:{port} was not sent"
+                        )])
+                    );
+                    report
+                        .says(&["a longer --timeout gives ob more time to set up the connection"]);
+                } else {
+                    assert_eq!(error["diagnostic"]["request"], "POST /orders");
+                }
             }
             if flags.contains(&"--frames") {
                 let frames: Vec<Value> = report

@@ -254,15 +254,25 @@ fn diagnostic_message(
     bound: usize,
 ) -> crate::kinds::Shown {
     let raw = diagnostic.to_string();
-    let mut shown = masked_reason(&raw, diagnostic.message_spans(), mask, bound);
-    if diagnostic.limit() == Some("limits.nodes") && diagnostic.response().is_some() {
+    if diagnostic.limit() == Some("limits.nodes")
+        && diagnostic.response().is_some()
+        && let Some(cause) = raw.strip_suffix(" Reduce the work or raise limits.nodes.")
+    {
+        let mut shown = masked_reason(
+            &raw,
+            diagnostic.message_spans(),
+            mask,
+            bound.min(cause.len()),
+        );
+        shown.bytes = cause.len();
         let maximum = super::options().limits.nodes;
         shown.text = shown.text.replace(
             &format!("{maximum} JSON values"),
             &format!("{} JSON values", crate::text::grouped(maximum)),
         );
+        return shown;
     }
-    shown
+    masked_reason(&raw, diagnostic.message_spans(), mask, bound)
 }
 
 fn set_challenge_reason(explanation: &mut Explanation, reason: &'static str) {
@@ -1206,7 +1216,7 @@ fn call_remedy(
             let maximum = crate::text::grouped(super::options().limits.nodes);
             if response {
                 format!(
-                    "ob reads at most {maximum} JSON values in a response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."
+                    "ob has a fixed limit of {maximum} JSON values per response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."
                 )
             } else {
                 format!(

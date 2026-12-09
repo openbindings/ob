@@ -246,11 +246,23 @@ fn record_request(
 }
 
 fn masked_request(method: &str, path: &str) -> MaskedRequest {
-    let mask = Exchange::request_mask(path, CREDENTIALS);
-    let shown = mask(path.len());
+    let target = format!("{method} {path}");
+    let mut values = Vec::new();
+    if let Some((prefix, query)) = target.split_once('?') {
+        let mut start = prefix.len() + 1;
+        for pair in query.split('&') {
+            if let Some((name, value)) = pair.split_once('=') {
+                let value_at = start + name.len() + 1;
+                values.push(value_at..value_at + value.len());
+            }
+            start += pair.len() + 1;
+        }
+    }
+    let mask = Exchange::request_mask(&target, CREDENTIALS, values);
+    let shown = mask(target.len());
     MaskedRequest {
-        full: format!("{method} {}", shown.line()),
-        preview: query_preview(&shown.text, path, mask).map(|line| format!("{method} {line}")),
+        full: shown.line(),
+        preview: query_preview(&shown.text, &target, mask),
     }
 }
 
