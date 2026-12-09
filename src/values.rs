@@ -389,7 +389,7 @@ impl Outcome {
 pub(crate) struct Problem {
     pub(crate) pointer: Pointer,
     pub(crate) place: Option<Place>,
-    /// The SDK's code, an open string, as JSON gives it.
+    /// The code JSON gives, using the keyword for an extra object member.
     pub(crate) code: String,
     /// The JSON Schema keyword text gives in place of the rule ([keyword]).
     pub(crate) keyword: String,
@@ -599,6 +599,9 @@ pub(crate) fn judged_with(
                             alternatives: vec![],
                         },
                     };
+                    if worded.keyword == "additionalProperties" {
+                        worded.code.clone_from(&worded.keyword);
+                    }
                     worded
                         .message
                         .push_str(&within(p, through, *problems_complete));
@@ -921,17 +924,12 @@ fn problem(
 ) -> Problem {
     let at = value.at_pointer(&problem.instance);
     let keyword = keyword(problem);
-    let code = if view == ProblemView::InvokeInput && keyword == "additionalProperties" {
-        keyword.to_owned()
-    } else {
-        problem.code.clone()
-    };
     Problem {
         pointer: problem.instance.clone(),
         place: value
             .locate(&problem.instance)
             .map(|at| Place::new(value.original_source(), &at)),
-        code,
+        code: problem.code.clone(),
         output_schema: None,
         null_type_at: None,
         forbidden_member: (problem.code == "not")
@@ -1481,7 +1479,7 @@ mod tests {
 
     // provider F9, contracts F10, dogfood C2: a false schema's problem is
     // labelled in text by the keyword whose subschema is false, `false` for
-    // a whole schema; JSON keeps the SDK's code.
+    // a whole schema. AL-206 uses the keyword in JSON for an extra member.
     #[test]
     fn a_false_schema_is_labelled_by_the_keyword_that_holds_it() {
         for (schema, value, label) in [
@@ -1536,7 +1534,11 @@ mod tests {
                 .iter()
                 .map(|p| (p.code.as_str(), p.keyword.as_str()))
                 .collect();
-            assert_eq!(labels, [("falseSchema", label)], "{schema}");
+            let code = match label {
+                "additionalProperties" => "additionalProperties",
+                _ => "falseSchema",
+            };
+            assert_eq!(labels, [(code, label)], "{schema}");
         }
     }
 

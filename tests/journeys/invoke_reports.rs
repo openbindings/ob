@@ -279,8 +279,9 @@ fn output_help_distinguishes_service_and_preparation_rejections() {
     let help = j.run(&["help", "output"], 0).out;
     assert!(help.contains("diagnostic.request identifies a request ob dispatched"));
     assert!(help.contains("contextRejected means the binding asked again after receiving context"));
-    assert!(help.contains("Read diagnostic.reason to distinguish a service rejection"));
-    assert!(help.contains("from a refusal during request preparation"));
+    assert!(help.contains("Read the kind's diagnostic.reason to distinguish a service rejection"));
+    assert!(help.contains("a refusal during request preparation"));
+    assert!(!help.contains("openbindings.openapi."));
     j.finish();
 }
 

@@ -508,3 +508,8 @@
 {"name": "invoke-capped-input-alternatives", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "true"], "files": {"doc.obi": "invoke-capped-input-alternatives/doc.obi"}}
 {"name": "invoke-operation-suffix", "args": ["invoke", "doc.obi", "findOne", "--preflight", "--no-input"], "files": {"doc.obi": "invoke-operation-suffix/doc.obi"}}
 {"name": "invoke-withheld-adapted-output", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "invoke-withheld-adapted-output/doc.obi"}}
+{"name": "invoke-output-problem-limit-adapted", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "invoke-output-problem-limit-adapted/doc.obi"}}
+{"name": "invoke-extra-output-member", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "invoke-extra-output-member/doc.obi"}}
+{"name": "validate-extra-input-member", "args": ["validate", "doc.obi", "--operation", "read", "--input", "{\"u\":1}"], "files": {"doc.obi": "validate-extra-members/doc.obi"}}
+{"name": "validate-extra-output-member", "args": ["validate", "doc.obi", "--operation", "read", "--output", "{\"v\":2}"], "files": {"doc.obi": "validate-extra-members/doc.obi"}}
+{"name": "invoke-encoded-credential", "args": ["invoke", "doc.obi", "read", "--no-input", "--context", "@context.json"], "files": {"doc.obi": "invoke-encoded-credential/doc.obi", "context.json": "invoke-encoded-credential/context.json"}}

@@ -2047,7 +2047,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     j.file(DOC, original.to_string());
     let offline = report
         .err
-        .find("Check the binding's output mapping against the provider's response shape.")
+        .find("First compare the operation with the embedded description.")
         .unwrap();
     let live = report
         .err
@@ -2055,8 +2055,9 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         .unwrap();
     let publisher = report
         .err
-        .find("If you intend to change the operation's output contract")
+        .find("If neither changed, the publisher's description may be wrong")
         .unwrap();
+    assert!(!report.err.contains("Check the binding's output mapping"));
     assert!(offline < live && live < publisher);
     assert_eq!(
         report

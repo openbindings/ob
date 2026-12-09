@@ -31,6 +31,10 @@ class Server(http.server.BaseHTTPRequestHandler):
                 headers["Retry-After"] = "5"
         elif route == "/empty-500":
             status, body = 500, b""
+        elif route == "/credential-echo" and self.headers.get("X-Key") == "hdr secret/Value9":
+            status = 503
+            headers = {"Content-Type": "text/plain", "Retry-After": "5"}
+            body = b"echoed hdr%20secret%2fValue9 and hdr+secret%2FValue9"
         elif route == "/description":
             body = json.dumps(SPEC).encode()
         elif route == "/bad-description":

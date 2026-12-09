@@ -174,6 +174,8 @@ pub struct Explanation {
     pub hints: Vec<String>,
     /// How to read a fresh description for the withheld-output comparison.
     pub compare_source: Option<String>,
+    /// The binding adapts the service's response before the output check.
+    pub output_adapted: bool,
     pub unreached: bool,
     /// The binding attempt reached its own time limit.
     pub attempt_timed_out: bool,

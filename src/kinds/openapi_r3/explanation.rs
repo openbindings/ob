@@ -159,9 +159,12 @@ pub(super) fn explain<T: Transport>(
             };
             explain_scope(&mut explanation, &exchange, false, None);
             explain_authentication(&mut explanation, &exchange);
-            let data = hints
-                .and_then(CallHints::binding)
-                .and_then(|b| b.source().data());
+            let binding = hints.and_then(CallHints::binding);
+            explanation.output_adapted = binding.and_then(|b| b.data()).is_some_and(|data| {
+                data.get("output")
+                    .is_some_and(|output| output.members().is_some())
+            });
+            let data = binding.and_then(|b| b.source().data());
             let location = data.as_ref().and_then(|d| d.get("location")?.as_str());
             explanation.compare_source = super::findings::readd(
                 location,
@@ -253,26 +256,22 @@ fn diagnostic_message(
     mask: &MessageMask,
     bound: usize,
 ) -> crate::kinds::Shown {
-    let raw = diagnostic.to_string();
     if diagnostic.limit() == Some("limits.nodes")
-        && diagnostic.response().is_some()
-        && let Some(cause) = raw.strip_suffix(" Reduce the work or raise limits.nodes.")
+        && let Some(response) = diagnostic.response()
     {
-        let mut shown = masked_reason(
-            &raw,
-            diagnostic.message_spans(),
-            mask,
-            bound.min(cause.len()),
+        let maximum = crate::text::grouped(super::options().limits.nodes);
+        let message = format!(
+            "The response with status {} exceeds the limit of {maximum} JSON values (limits.nodes).",
+            response.status()
         );
-        shown.bytes = cause.len();
-        let maximum = super::options().limits.nodes;
-        shown.text = shown.text.replace(
-            &format!("{maximum} JSON values"),
-            &format!("{} JSON values", crate::text::grouped(maximum)),
-        );
-        return shown;
+        return mask.show(&message, Some(&[]), bound);
     }
-    masked_reason(&raw, diagnostic.message_spans(), mask, bound)
+    masked_reason(
+        &diagnostic.to_string(),
+        diagnostic.message_spans(),
+        mask,
+        bound,
+    )
 }
 
 fn set_challenge_reason(explanation: &mut Explanation, reason: &'static str) {

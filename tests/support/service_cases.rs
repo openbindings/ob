@@ -2588,7 +2588,7 @@ fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
         1,
         "",
         &format!(
-            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}hint: check the binding's output mapping against the provider's response shape, and compare the current description with the one used for this binding\n",
+            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}hint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
             lines(13, true)
         ),
     );
@@ -2709,7 +2709,7 @@ fn a_withheld_output_is_named_at_its_deepest_failing_location() {
         r#""output":{"anyOf":[{"type":"object","properties":{"satellites":{"type":"array","items":{"properties":{"orbit":{"properties":{"planet":{"type":"object"}}}}}}}},{"type":"string"}]}"#,
     );
     let galaxy = r#"{"satellites":[{"orbit":{"planet":null}}]}"#;
-    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: null is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: check the binding's output mapping against the provider's response shape, and compare the current description with the one used for this binding\n";
+    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: null is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n";
     d.run(&["invoke", "echo", "echo", "--input", galaxy], "")
         .exact(1, "", failed);
     d.run(
@@ -2785,7 +2785,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&[], "").exact(
         1,
         "1\n",
-        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: false is not an integer\nhint: check the binding's output mapping against the provider's response shape, and compare the current description with the one used for this binding\n",
+        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: false is not an integer\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
     );
 }
 /// The first value from -, a pipe or a device is read and checked before the

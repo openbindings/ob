@@ -1535,11 +1535,17 @@ impl Unavailable {
             Self::Uncallable { key, why, .. } => {
                 let sentence = why.sentence(&format!("binding {}'s data", text::visible(key)));
                 match &why.problem {
-                    Some(problem) => format!(
-                        "{} (at {})",
-                        text::visible(&sentence),
-                        text::visible(text::pointer_text(problem.at()))
-                    ),
+                    Some(problem) => {
+                        let sentence = text::visible(&sentence);
+                        if problem.remedy().is_some_and(|r| r.target == problem.at()) {
+                            sentence.into_owned()
+                        } else {
+                            format!(
+                                "{sentence} (at {})",
+                                text::visible(text::pointer_text(problem.at()))
+                            )
+                        }
+                    }
                     None => sentence,
                 }
             }
@@ -3162,6 +3168,7 @@ impl Advice<'_> {
         &self,
         schemas: &OutputSchemaEdits,
         keep_context: bool,
+        unresolved: Option<&ValidationEvidence>,
     ) -> kinds::Explanation {
         let mut why = self.call.provider.explain(
             kinds::CallEnd::WithheldOutput {
@@ -3170,7 +3177,36 @@ impl Advice<'_> {
             },
             Some(self),
         );
-        if let Some(compare) = why.compare_source.take() {
+        if let Some(evidence) = unresolved {
+            let origin = match evidence {
+                ValidationEvidence::Preparation(failure) => failure.origin.as_ref(),
+                ValidationEvidence::Evaluation(openbindings::ValueOutcome::Undefined {
+                    detail,
+                }) => detail.location.as_ref(),
+                ValidationEvidence::Evaluation(openbindings::ValueOutcome::NoVerdict {
+                    detail,
+                }) => detail.location.as_ref(),
+                _ => None,
+            };
+            let pointer = origin
+                .filter(|origin| origin.retrieval_uri.is_none())
+                .map(|origin| &origin.pointer);
+            let at =
+                pointer.map_or_else(String::new, |pointer| format!(" at {}", text::at(pointer)));
+            let mut hint = format!("Correct the output schema{at} so it can give a verdict");
+            if why.compare_source.take().is_some() {
+                let schema = pointer
+                    .and_then(|pointer| pointer.as_str()?.strip_prefix("/schemas/"))
+                    .and_then(|path| path.split('/').next())
+                    .map(|key| key.replace("~1", "/").replace("~0", "~"));
+                hint.push_str(&format!(
+                    " and keep the change:\n    {} {}",
+                    self.pull_command(),
+                    self.keep_option(schema.as_deref())
+                ));
+            }
+            why.hints.insert(0, hint);
+        } else if let Some(compare) = why.compare_source.take() {
             let pull = self.pull_command();
             let options: Vec<_> = schemas
                 .keys()
@@ -3199,10 +3235,28 @@ impl Advice<'_> {
                 edits.push(format!("edit {}", text::series(&targets, "and")));
             }
             let edit = text::series(&edits, "and");
+            let (first, change) = if why.output_adapted {
+                (
+                    "Check the binding's output mapping against the service's response shape. Compare the operation with the embedded description.",
+                    "If you intend to change the operation's output contract,",
+                )
+            } else {
+                (
+                    "First compare the operation with the embedded description.",
+                    "If neither changed, the publisher's description may be wrong, so",
+                )
+            };
             why.hints.push(format!(
-                "Check the binding's output mapping against the provider's response shape. Compare the operation with the embedded description.\n    {pull} --check\n  {compare}\n  If you intend to change the operation's output contract, {edit} and keep the change{end}\n    {pull} {}",
+                "{first}\n    {pull} --check\n  {compare}\n  {change} {edit} and keep the change{end}\n    {pull} {}",
                 options.join(" ")
             ));
+        }
+        if why.hints.is_empty() {
+            why.hints.push(if why.output_adapted {
+                "check the binding's output mapping against the service's response shape, and compare the current description with the one used for this binding".into()
+            } else {
+                "if the service no longer matches its description, compare its current description with the one used for this binding".into()
+            });
         }
         why
     }
@@ -3825,16 +3879,14 @@ fn invalid_value(
                 };
                 details.push(message);
             }
-            let why = advice.withheld_output(&schemas, keep_context);
+            let unresolved = (e.code() == "ERR_SCHEMA_UNRESOLVED").then_some(failure.evidence());
+            let why = advice.withheld_output(&schemas, keep_context, unresolved);
             error.report.diagnostic = why.diagnostic;
             error.details = details;
             error.report.text_details = why.text_details;
             error.details.extend(why.details);
             error.details.extend(why.notes);
             error.hints = why.hints;
-            if error.hints.is_empty() {
-                error.hints.push("check the binding's output mapping against the provider's response shape, and compare the current description with the one used for this binding".into());
-            }
         }
     }
     error
