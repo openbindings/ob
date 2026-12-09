@@ -1263,7 +1263,7 @@ impl Store {
         if !key.current() {
             return Ok(None);
         }
-        let (stored, write) =
+        let (mut stored, write) =
             self.prepare_store(key, value, Some(open), choice, acquired_renewals, false)?;
         if let Some(mut write) = write {
             // Another process can add to the record while the question is open.
@@ -1275,6 +1275,36 @@ impl Store {
                     .record
                     .renewals
                     .retain(|p, _| !acquired_renewals.contains_key(p));
+            }
+            if !acquired_renewals.is_empty()
+                && let Some((before, at)) = self.read_for(&key.document, &key.source)?
+                && key.matches(&before)
+            {
+                let old = before
+                    .context(&at)
+                    .map_err(|e| e.stored_for(&key.document, &key.source))?;
+                let new = context::parse(write.record.context.as_bytes())?;
+                for (member, _) in context::members(&old) {
+                    let prefix = format!("/{}/", super::challenge::token(&member));
+                    let replaced = acquired_renewals.keys().any(|pointer| {
+                        if !pointer.starts_with(&prefix) {
+                            return false;
+                        }
+                        let old_access = old.value().value().at(pointer).and_then(|v| v.as_str());
+                        let new_access = new.value().value().at(pointer).and_then(|v| v.as_str());
+                        old_access.is_some()
+                            && (old_access != new_access
+                                || before.renewals.get(pointer)
+                                    != write.record.renewals.get(pointer))
+                    });
+                    if replaced {
+                        stored.kept.retain(|name| name != &member);
+                        stored.updated.retain(|name| name != &member);
+                        if !stored.replaced.contains(&member) {
+                            stored.replaced.push(member);
+                        }
+                    }
+                }
             }
             write.save(self)?;
         }

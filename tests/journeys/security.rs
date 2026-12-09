@@ -612,7 +612,7 @@ fn context_lists_short_rows_and_names_noncanonical_credential_keys() {
     assert!(members.contains(&long));
     assert!(members.contains("member-5-with-a-long-name"));
     let mut counts = Vec::new();
-    for (columns, width) in [("", 80), ("100", 100)] {
+    for (columns, width) in [("80", 80), ("", 160)] {
         let listing = j.at_columns(&list, columns).out;
         let lines: Vec<_> = listing.lines().collect();
         assert!(
@@ -1711,10 +1711,12 @@ fn pulled_sign_in_and_basic_prompts() {
     basic["security"] = json!([{"basic":[]}]);
     let mut oauth = empty("login");
     oauth["security"] = json!([{"login":[]}]);
+    let mut rotate = empty("rotate");
+    rotate["security"] = json!([{"login":[]}, {"basic":[]}]);
     let mut spec = api(
         "3.1.0",
         &host.url,
-        json!({"/account":{"get":basic},"/login":{"get":oauth}}),
+        json!({"/account":{"get":basic},"/login":{"get":oauth},"/rotate":{"get":rotate}}),
     );
     spec["components"] = json!({"securitySchemes":{
         "basic":{"type":"http","scheme":"basic"},
@@ -1883,6 +1885,58 @@ assert connection.getresponse().status == 200
         &[("BROWSER", "python3 browser.py"), ("JOURNEY_OAUTH_CLIENT", "other-client")],
     )
     .says(&[r#"answered HTTP 400; error="invalid_grant"; error_description="The code <masked> expired.\nTry again.""#]);
+
+    // A rejected token is replaced while its operation's election is reused.
+    let new_token = "journey-replacement-token";
+    let origin = host.url.clone();
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"credentials":{(&origin):{"login":TOKEN}}}).to_string()),
+        0,
+    );
+    j.input(
+        &["context", "set", DOC, "kiln", "--operation", "rotate", "-"],
+        Some(r#"{"security":["login"]}"#),
+        0,
+    );
+    let host = &j.servers[0];
+    host.expect(
+        Wire::new("GET", "/rotate", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+        Reply::new(401, ""),
+    );
+    host.expect(
+        Wire::new("POST", "/token", "*/*").form(&[
+            ("grant_type", "authorization_code"),
+            ("code", "fixture-authorization-code"),
+            ("client_id", "other-client"),
+        ]),
+        json_reply(&json!({"access_token": new_token})),
+    );
+    host.expect(
+        Wire::new("GET", "/rotate", "*/*").field("authorization", format!("Bearer {new_token}")),
+        Reply::new(204, ""),
+    );
+    let replaced = j.terminal_with_env(
+        &["invoke", DOC, "rotate"],
+        &[
+            ("for login? [y/N] ", "y"),
+            (r#"(Enter to use "other-client"): "#, ""),
+            ("once used? [Y/n] ", "y"),
+        ],
+        0,
+        &[
+            ("BROWSER", "python3 browser.py"),
+            ("JOURNEY_OAUTH_CLIENT", "other-client"),
+        ],
+    );
+    replaced.says(&["replaced 1 member: credentials"]);
+    assert!(!replaced.err.contains(new_token));
+    host.expect(
+        Wire::new("GET", "/rotate", "*/*").field("authorization", format!("Bearer {new_token}")),
+        Reply::new(204, ""),
+    );
+    call(&j, "rotate", &[], 0);
+    j.run(&["context", "remove", DOC, "kiln"], 0);
 
     // A different endpoint on the same server, or the same endpoint
     // paired with a different token origin, gets no remembered ID.
