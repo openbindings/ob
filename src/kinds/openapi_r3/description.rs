@@ -30,6 +30,38 @@ pub(super) struct Reader;
 
 mod kept_server;
 
+impl crate::kinds::Provider {
+    /// Options to add to a file refresh command for this source's description.
+    pub fn file_refresh_options(&self, data: Option<JsonRef<'_>>) -> &'static str {
+        if self.description_reader().is_none() || !matches!(self.kind(), KIND_30 | KIND_31) {
+            return "";
+        }
+        let Some(data) = data.filter(|d| d.get("location").is_none()) else {
+            return "";
+        };
+        let Some(description) = embedded(data) else {
+            return "";
+        };
+        file_location(&description, || References::read(&description).relative)
+    }
+}
+
+fn file_location(description: &OpenApi, relative_refs: impl FnOnce() -> bool) -> &'static str {
+    if offers_relative(description)
+        || relative_refs()
+        || description.operations().any(|op| {
+            // A publisher's bundled copy can also supply an omitted Operation Object.
+            op.value()
+                .get("$ref")
+                .is_some_and(|v| v.as_str().is_some_and(relative_reference))
+        })
+    {
+        " --location '<url>'"
+    } else {
+        ""
+    }
+}
+
 impl DescriptionReader for Reader {
     fn recognise(&self, text: DescriptionText<'_>) -> Option<Recognised> {
         let kind = match text {
@@ -84,11 +116,11 @@ impl DescriptionReader for Reader {
         data: JsonRef<'_>,
         hints: &dyn crate::kinds::SourceHints,
     ) -> Vec<Warning> {
-        let Some(resources) = References::from_data(data) else {
+        let Some(description) = embedded(data) else {
             return Vec::new();
         };
         let location = data.get("location").and_then(JsonRef::as_str);
-        resources.warnings(bundle(location, |opts| hints.add(opts)))
+        References::read(&description).warnings(&description, location, |opts| hints.add(opts))
     }
 
     fn may_require_context(&self, data: JsonRef<'_>) -> bool {
@@ -199,8 +231,8 @@ impl DescriptionReader for Reader {
         if input.location.is_none() && needs_base(&description) {
             notes.push(relative(key));
         }
-        let hint = bundle(input.location, |opts| input.hints.add(opts));
-        notes.extend(resources.warnings(hint));
+        notes
+            .extend(resources.warnings(&description, input.location, |opts| input.hints.add(opts)));
         Ok(Some(Ingested {
             kind,
             data,
@@ -1046,11 +1078,6 @@ struct References {
 }
 
 impl References {
-    fn from_data(data: JsonRef<'_>) -> Option<Self> {
-        let description = embedded(data)?;
-        Some(Self::read(&description))
-    }
-
     fn read(description: &OpenApi) -> Self {
         let mut found = Self::default();
         for issue in description.graph_issues() {
@@ -1157,12 +1184,23 @@ impl References {
         true
     }
 
-    fn warnings(self, hint: String) -> Vec<Warning> {
+    fn warnings(
+        self,
+        description: &OpenApi,
+        location: Option<&str>,
+        add: impl FnOnce(&str) -> String,
+    ) -> Vec<Warning> {
         let noun = match self.files.len() {
             0 => return Vec::new(),
             1 => "a resource",
             _ => "resources",
         };
+        let file_options = if location.is_none() {
+            file_location(description, || self.relative)
+        } else {
+            ""
+        };
+        let hint = bundle(location, |opts| add(&format!("{opts}{file_options}")));
         let mut message = format!("the description refers to {noun} it does not hold");
         let single_site = self.files.len() == 1 && self.other_sites.len() == 1;
         if single_site && let Some(pointer) = self.other_sites.first() {
@@ -1226,10 +1264,7 @@ pub(super) fn bundle_hint(
             " with the same location",
             format!(" --location {}", text::hint_url(location)),
         ),
-        None => (
-            ". If the description needs a base URL, give its URL as --location. Otherwise omit that option",
-            " --location '<url>'".into(),
-        ),
+        None => ("", String::new()),
     };
     let command = add(&format!(" --from '<file>'{location} --replace --pull"));
     format!("{instruction}{same}:\n    {command}")

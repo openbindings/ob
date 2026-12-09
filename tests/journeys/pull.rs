@@ -1403,7 +1403,7 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
         "the binding is unmatched",
         "edit the path and method",
         "redocly bundle",
-        &format!("ob source add {DOC} kiln --from '<file>' --location '<url>' --replace --pull"),
+        &format!("ob source add {DOC} kiln --from '<file>' --replace --pull --location '<url>'"),
         "or remove the binding in your editor",
     ]);
     assert!(!refused.err.contains("--prune"));

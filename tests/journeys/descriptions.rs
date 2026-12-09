@@ -36,6 +36,38 @@ fn an_omitted_operation_ref_gives_the_publishers_bundle_hint_once() {
     spec["paths"] = json!({"/a":{"get":{"$ref":"#/components/example"}},"/b":{"post":{}}});
     j.file("service.json", spec.to_string());
     assert!(!j.run(&args, 0).err.contains(hint));
+    // An external operation reference can be the only relative part.
+    for (reference, needs_location) in [("a.yaml", true), ("https://parts.example/a.yaml", false)] {
+        spec["paths"] = json!({"/a":{"get":{"$ref":reference}}});
+        j.file("service.json", spec.to_string());
+        let local = j.run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "kiln",
+                "--from",
+                "service.json",
+                "--replace",
+                "--pull",
+            ],
+            0,
+        );
+        let hint = local
+            .err
+            .split("a bundled copy of the description")
+            .nth(1)
+            .unwrap();
+        let command = hint
+            .lines()
+            .find(|l| l.contains("--from '<file>'"))
+            .unwrap();
+        assert_eq!(
+            command.contains("--location '<url>'"),
+            needs_location,
+            "{command}"
+        );
+    }
     j.finish();
 }
 
@@ -507,11 +539,13 @@ fn changing_only_the_location_does_not_move_an_absolute_server() {
         for command in [&args[..], &located[..]] {
             let report = j.run(command, 0);
             if command == &args[..] {
-                j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
-                    .says(&[
-                        "If the description needs a base URL",
-                        "--from '<file>' --location '<url>' --replace --dry-run",
-                    ]);
+                let check = j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
+                assert_eq!(
+                    check.err.contains("--location '<url>'"),
+                    moves,
+                    "{}",
+                    check.err
+                );
             }
             assert_eq!(
                 report.err.contains("drops its recorded location"),
@@ -769,6 +803,52 @@ fn prune_caps_its_missing_files_and_omissions_separately() {
 }
 
 #[test]
+fn only_a_description_that_depends_on_a_base_gets_a_location_placeholder() {
+    for (server, reference, needs_location) in [
+        (
+            "https://kiln.example",
+            "https://parts.example/a.yaml",
+            false,
+        ),
+        ("../service", "https://parts.example/a.yaml", true),
+        ("", "https://parts.example/a.yaml", true),
+        ("https://kiln.example", "parts/a.yaml", true),
+    ] {
+        let j = Journey::new("supply a location only when the description needs it", 0);
+        let mut spec = api(
+            "3.1.0",
+            server,
+            json!({
+                "/ok":{"get":empty("read")}, "/split":{"$ref":reference}, "/omitted":{"get":{"$ref":reference}}
+            }),
+        );
+        if server.is_empty() {
+            spec.as_object_mut().unwrap().remove("servers");
+        }
+        j.file("service.json", spec.to_string());
+        let add = j.run(&["source", "add", DOC, "api", "--from", "service.json"], 0);
+        let pull = j.run(&["source", "pull", DOC, "api"], 0);
+        let check = j.run(&["source", "pull", DOC, "api", "--check"], 0);
+        for report in [add, pull, check] {
+            let commands: Vec<_> = report
+                .err
+                .lines()
+                .filter(|line| line.contains("--from '<file>'"))
+                .collect();
+            assert!(!commands.is_empty(), "{}", report.err);
+            for command in commands {
+                assert_eq!(
+                    command.contains("--location '<url>'"),
+                    needs_location,
+                    "{command}"
+                );
+            }
+        }
+        j.finish();
+    }
+}
+
+#[test]
 fn check_names_the_missing_path_item_file_without_a_location() {
     let j = Journey::new("check a split description added from a file", 0);
     let spec = api(
@@ -818,7 +898,7 @@ fn check_names_the_missing_path_item_file_without_a_location() {
     );
     let prune = j.run(&["source", "pull", DOC, "kiln", "--prune"], 3);
     let bundle =
-        format!("ob source add {DOC} kiln --from '<file>' --location '<url>' --replace --pull");
+        format!("ob source add {DOC} kiln --from '<file>' --replace --pull --location '<url>'");
     prune.says(&["parts/paths.yaml", "redocly bundle", &bundle]);
     assert!(!prune.err.contains("--keep-context"));
     j.input(

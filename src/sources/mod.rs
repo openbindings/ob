@@ -40,6 +40,7 @@ pub(crate) struct SourceCommands<'a> {
     key: &'a str,
     attempt: Option<&'a ArgMatches>,
     prior: &'a [Warning],
+    file_options: Option<&'a dyn Fn() -> &'static str>,
     keep_context: Option<&'a openbindings_context::Context>,
 }
 impl<'a> SourceCommands<'a> {
@@ -49,8 +50,16 @@ impl<'a> SourceCommands<'a> {
             key,
             attempt: None,
             prior: &[],
+            file_options: None,
             keep_context: None,
         }
+    }
+    fn add_command(&self, options: &str, file_options: &str) -> String {
+        format!(
+            "ob source add {} {}{options}{file_options}",
+            hint_document(self.document),
+            text::shell(self.key)
+        )
     }
 }
 impl SourceHints for SourceCommands<'_> {
@@ -61,27 +70,21 @@ impl SourceHints for SourceCommands<'_> {
         check_source_hint(self.document, self.key)
     }
     fn add(&self, options: &str) -> String {
-        format!(
-            "ob source add {} {}{options}",
-            hint_document(self.document),
-            text::shell(self.key)
-        )
+        // Pull uses the original add command to look up an ingestion warning.
+        // With no prior warning there is no file hint to reconstruct.
+        let file_options = self
+            .file_options
+            .filter(|_| !self.prior.is_empty())
+            .map_or("", |options| options());
+        self.add_command(options, file_options)
     }
     fn readd(&self, options: &str) -> String {
-        let add = self.add("");
-        let command = |options: &str| readd_command(&add, options, self.keep_context.is_some());
-        let plain = command(options);
-        if let Some(flags) = options.strip_prefix(" --from '<file>' --replace") {
-            // Once the location has been dropped there is no URL to repeat.
-            let located = command(&format!(
-                " --from '<file>' --location '<url>' --replace{flags}"
-            ));
-            format!(
-                "{plain}\n    If the description needs a base URL, give its location:\n    {located}"
-            )
-        } else {
-            plain
-        }
+        let file_options = self.file_options.map_or("", |options| options());
+        readd_command(
+            &self.add_command(options, file_options),
+            "",
+            self.keep_context.is_some(),
+        )
     }
     fn readd_note(&self) -> &'static str {
         readd_note(self.keep_context.is_some())

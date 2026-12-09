@@ -26,7 +26,7 @@ and is not kept.
 
 - When a reported rename candidate was omitted, pull names the candidate, the omission reason and any conflicting entry.
 
-- A replacement scopes server changes to the affected operations and reports a stored location dropped when replacing from a file or standard input. File refresh and bundle commands show how to supply the location.
+- A replacement scopes server changes to the affected operations and reports a stored location dropped when replacing from a file or standard input. File refresh and bundle commands request a missing location when the description uses it for relative servers or references.
 
 - Source add names a missing destination directory and tells the user to create it.
 
