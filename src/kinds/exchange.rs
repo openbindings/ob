@@ -1022,7 +1022,7 @@ mod tests {
     #[tokio::test]
     async fn an_interrupted_send_keeps_evidence_from_an_earlier_hop() {
         let request = MaskedRequest {
-            full: "POST /items".into(),
+            full: "write items".into(),
             preview: None,
         };
         let dispatches = Dispatches::default();
