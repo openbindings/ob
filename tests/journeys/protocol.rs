@@ -87,13 +87,19 @@ fn context_set_names_the_add_command_and_counts_removed_credentials() {
     add(&j, &spec);
     j.input(
         &args,
-        Some(r#"{"credentials":{"https://kiln.example.test":{"basic":{"username":"private-user","password":"private-password"}}}}"#),
+        Some(r#"{"server":{"baseUrl":"https://other.example.test"},"credentials":{"https://kiln.example.test":{"basic":{"username":"private-user","password":"private-password"}}}}"#),
         0,
     );
-    let removed = j.input(&args, Some("{}"), 0);
-    removed.says(&["removed 1 credential: /credentials/https:~1~1kiln.example.test/basic"]);
-    assert!(!removed.err.contains("/password"));
-    assert!(!removed.err.contains("/username"));
+    for args in [&[&args[..], &["--dry-run"]].concat()[..], &args[..]] {
+        let removed = j.input(args, Some("{}"), 0);
+        removed.says(&[
+            "removed 1 credential: /credentials/https:~1~1kiln.example.test/basic",
+            "removed 1 member: server",
+        ]);
+        for nested in ["/password", "/username", "/server/baseUrl"] {
+            assert!(!removed.err.contains(nested));
+        }
+    }
     j.finish();
 }
 
@@ -210,6 +216,57 @@ fn malformed_inline_input_and_usage_end_in_error_frames() {
         assert_eq!(result.json()["error"]["code"], code);
         assert_eq!(stderr["code"], code);
     }
+    j.finish();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires terminal consent and a loopback response before storage fails"]
+fn a_store_error_after_completion_does_not_print_an_error_frame() {
+    let j = Journey::new(
+        "fail to save a consented answer after a no-output completion",
+        1,
+    );
+    let service = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &service.url,
+        json!({"/read":{"get":empty("read")}}),
+    );
+    spec["components"] =
+        json!({"securitySchemes":{"tag":{"type":"apiKey","in":"header","name":"X-Kiln-Key"}}});
+    spec["security"] = json!([{"tag":[]}]);
+    add(&j, &spec);
+
+    j.input(&["context", "set", DOC, "kiln", "-"], Some("{}"), 0);
+    let contexts = j.path("config/contexts");
+    service.expect(
+        Wire::new("GET", "/read", "*/*").field("x-kiln-key", "journey-test-save"),
+        Reply::new(204, "").before_send(move || {
+            std::fs::rename(&contexts, contexts.with_extension("previous")).unwrap();
+            std::fs::write(contexts, "").unwrap();
+        }),
+    );
+    let result = j.terminal(
+        &["invoke", DOC, "read", "--frames", "-Fjson"],
+        &[
+            ("tag (not echoed):", "journey-test-save"),
+            ("once used? [Y/n] ", "y"),
+        ],
+        2,
+    );
+    let frames: Vec<serde_json::Value> = result
+        .out
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let terminal: Vec<_> = frames
+        .iter()
+        .filter(|f| matches!(f["kind"].as_str(), Some("complete" | "error")))
+        .collect();
+    assert_eq!(terminal.len(), 1, "{}", result.out);
+    assert_eq!(terminal[0]["kind"], "complete");
+    result.says(&["ERR_USAGE", "contexts"]);
     j.finish();
 }
 

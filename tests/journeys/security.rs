@@ -148,41 +148,72 @@ fn a_second_rejection_masks_the_first_attempts_credential() {
     j.finish();
 }
 
-#[cfg(unix)]
-#[test]
-#[ignore = "requires a terminal and a loopback origin for bearer credentials"]
-fn an_unsendable_credential_is_not_stored_and_a_stored_one_has_a_repair() {
-    let mut j = Journey::new("refuse an unsendable bearer credential", 1);
-    j.protect(&[TOKEN]);
-    let service = &j.servers[0];
+fn add_bearer_read(j: &Journey) {
     let mut spec = api(
         "3.1.0",
-        &service.url,
+        &j.servers[0].url,
         json!({"/read":{"get":empty("read")}}),
     );
     spec["components"] = json!({"securitySchemes":{"bear":{"type":"http","scheme":"bearer"}}});
     spec["security"] = json!([{"bear":[]}]);
-    add(&j, &spec);
+    add(j, &spec);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a terminal and a loopback origin for bearer credentials"]
+fn an_unsendable_terminal_answer_reports_it_was_not_stored() {
+    let mut j = Journey::new("refuse an unsendable terminal credential", 1);
+    j.protect(&[TOKEN]);
+    add_bearer_read(&j);
     let invalid = format!("{TOKEN} ");
     j.terminal(
         &["invoke", DOC, "read"],
         &[("not echoed):", &invalid), ("once used? [Y/n] ", "y")],
         3,
     )
-    .says(&["credential-unsendable"]);
+    .says(&[
+        "credential-unsendable",
+        "the answer was not stored because no request carried it",
+    ]);
     let report = j.run(&["context", "list", DOC, "kiln", "-Fjson"], 0).json();
     assert_eq!(report["contexts"], json!([]));
-    j.input(
-        &["context", "set", DOC, "kiln", "-"],
-        Some(&json!({"credentials":{(&service.url):{"bear":invalid}}}).to_string()),
-        0,
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to verify the repaired context reaches the stored destination"]
+fn the_stored_credential_repair_keeps_other_members() {
+    let mut j = Journey::new(
+        "repair a stored credential and preserve the server choice",
+        1,
     );
+    j.protect(&[TOKEN]);
+    add_bearer_read(&j);
+    let service = &j.servers[0];
+    let invalid = format!("{TOKEN} ");
+    let args = ["context", "set", DOC, "kiln", "-"];
+    let stored = |token: &str| {
+        json!({
+            "server":{"baseUrl":format!("{}/override", service.url)},
+            "credentials":{(&service.url):{"bear":token}},
+        })
+        .to_string()
+    };
+    j.input(&args, Some(&stored(&invalid)), 0);
     let repair = call(&j, "read", &[], 3);
     repair.says(&[
         "credential-unsendable",
-        "ob context set",
-        "ob context remove",
+        &format!("ob context set {DOC} kiln - replaces the stored object"),
+        r#"Carry forward the parts of "credentials" and "server" the replacement should keep"#,
+        &format!("ob context remove {DOC} kiln removes it"),
     ]);
+    j.input(&args, Some(&stored(TOKEN)), 0);
+    service.expect(
+        Wire::new("GET", "/override/read", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+        Reply::new(204, ""),
+    );
+    call(&j, "read", &[], 0);
     j.finish();
 }
 

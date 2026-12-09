@@ -107,9 +107,10 @@ on standard error.
 --frames prints every frame of the call on standard output instead of the
 output values, one JSON object per line, in the format the interfaces define:
 each output, the binding closing its input early, and
-the final complete or error frame. A failure ends with an error frame even
-if no call opened. The frame carries the code and any data, such as a
-CONTEXT_REQUIRED challenge. The message goes to standard error.
+one final complete or error frame. A failure before completion ends in an
+error frame even if no call opened. The frame carries the code and any data,
+such as a CONTEXT_REQUIRED challenge. Standard error describes the failure,
+including a context store failure after completion.
 
 With -F json, a failure ends standard error with one JSON error object.
 It gives the call's code, or ob's own code for an error such as malformed

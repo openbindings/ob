@@ -515,6 +515,12 @@ and is not kept.
 
 ### Fixed
 
+- A refused terminal answer reports that it was not stored. The repair for an unsendable stored credential names the members to carry forward.
+
+- Invoke reports a context store failure after a complete frame on standard error and keeps one terminal frame on standard output.
+
+- Context set counts a removed top-level member once.
+
 - Invoke explains a query credential dropped by a same-origin redirect. Redirect and response negotiation details now also appear in JSON errors.
 
 - Cross-origin redirects that need consent to resend the body give a distinct diagnostic cause and name the origin that received the request.

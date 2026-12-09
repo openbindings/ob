@@ -161,6 +161,8 @@ pub struct Reply {
     bytes: Vec<u8>,
     delay: Duration,
     advertised_length: Option<usize>,
+    #[cfg(unix)]
+    before_send: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Reply {
@@ -171,6 +173,8 @@ impl Reply {
             bytes: bytes.into(),
             delay: Duration::ZERO,
             advertised_length: None,
+            #[cfg(unix)]
+            before_send: None,
         }
     }
     pub fn disconnect() -> Self {
@@ -193,7 +197,17 @@ impl Reply {
         self
     }
 
+    #[cfg(unix)]
+    pub fn before_send(mut self, before: impl FnOnce() + Send + 'static) -> Self {
+        self.before_send = Some(Box::new(before));
+        self
+    }
+
     fn send(self, mut stream: TcpStream) -> std::io::Result<()> {
+        #[cfg(unix)]
+        if let Some(before) = self.before_send {
+            before();
+        }
         thread::sleep(self.delay);
         let Some(status) = self.status else {
             return Ok(());

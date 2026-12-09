@@ -420,8 +420,10 @@ pub(crate) struct Stored {
     pub updated: Vec<String>,
     /// Members the object adds to what was stored before.
     pub added: Vec<String>,
-    /// Members stored before that a whole new object no longer has.
+    /// JSON Pointers to members a replacement drops, including descendants.
     pub removed: Vec<String>,
+    /// Top-level members of the current object the replacement drops.
+    pub removed_whole: Vec<String>,
     /// What was stored belonged to an earlier kind or data of the source,
     /// so none of it was kept.
     pub earlier: bool,
@@ -1789,7 +1791,7 @@ fn compared(
             }
             Some(_) => stored.replaced.push(name.clone()),
             None if merge => stored.kept.push(name.clone()),
-            None => stored.removed.push(name.clone()),
+            None => stored.removed_whole.push(name.clone()),
         }
     }
 }

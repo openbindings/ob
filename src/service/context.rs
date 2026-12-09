@@ -194,6 +194,7 @@ fn changes(stored: &Stored, group: Option<(&str, usize, &str)>) -> Vec<String> {
         }
     }
     let mut removed: Vec<_> = stored.removed.iter().map(String::as_str).collect();
+    let mut whole: Vec<_> = stored.removed_whole.iter().map(String::as_str).collect();
     if let Some((member, depth, noun)) = group {
         let prefix = format!("/{}", super::challenge::token(member));
         let prefix_slash = format!("{prefix}/");
@@ -209,12 +210,16 @@ fn changes(stored: &Stored, group: Option<(&str, usize, &str)>) -> Vec<String> {
             })
             .collect();
         if !grouped.is_empty() {
-            removed.retain(|path| {
-                *path != member && *path != prefix && !path.starts_with(&prefix_slash)
-            });
+            removed.retain(|path| *path != prefix && !path.starts_with(&prefix_slash));
+            whole.retain(|name| *name != member);
             clauses.push(change("removed", noun, grouped.into_iter()));
         }
     }
+    for name in &whole {
+        let prefix = format!("/{}/", super::challenge::token(name));
+        removed.retain(|path| !path.starts_with(&prefix));
+    }
+    removed.extend(whole);
     if !removed.is_empty() {
         clauses.push(change("removed", "member", removed.into_iter()));
     }

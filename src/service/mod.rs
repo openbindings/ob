@@ -104,6 +104,7 @@ pub(crate) struct Error {
 }
 #[derive(Default)]
 struct ErrorFrame {
+    ended: bool,
     data: Option<openbindings::JsonValue>,
     binding: Option<String>,
 }
@@ -212,7 +213,7 @@ impl Error {
         };
         // Made first, as a warning may be about it.
         let mut frame = Vec::new();
-        if frames && self.status != 0 {
+        if frames && !self.frame.ended && self.status != 0 {
             let data = self
                 .frame
                 .data

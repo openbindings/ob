@@ -28,6 +28,7 @@ struct Options<'a> {
     inputs: Vec<String>,
     context: Option<&'a str>,
     frames: bool,
+    terminal_sent: Cell<bool>,
     json: bool,
     /// Selected binding until the first caller-visible frame, including across retries.
     first_binding: Cell<Option<String>>,
@@ -65,6 +66,7 @@ impl<'a> Options<'a> {
             first_binding: Cell::default(),
             selected_binding: Cell::default(),
             frames: m.get_flag("frames"),
+            terminal_sent: Cell::default(),
             json: arg(m, "format") == "json",
             preflight: m.get_flag("preflight"),
             yes: m.get_flag("yes"),
@@ -246,6 +248,7 @@ pub(super) fn run(
         })
         .map_err(|mut error| {
             error.frame.binding = opts.first_binding.take();
+            error.frame.ended = opts.terminal_sent.get();
             if let Some(binding) = opts.selected_binding.take() {
                 error.report.binding = Some(binding.key);
                 error.report.source = Some(binding.source);
@@ -892,9 +895,14 @@ async fn execute(
                 .await;
                 if let Some(pending) = held.pending.take()
                     && !matches!(&result, Ok((Some(e), _)) if e.code() == "CONTEXT_REQUIRED")
-                    && pending.was_used()
                 {
-                    pending.save(call)?;
+                    if pending.was_used() {
+                        pending.save(call)?;
+                    } else if matches!(&result, Ok((Some(e), _)) if e.code() == "ERR_REFUSED") {
+                        call.warnings.warn(Warning::new(
+                            "the answer was not stored because no request carried it",
+                        ));
+                    }
                 }
                 let (outcome, outputs) = result?;
                 let end = kinds::CallEnd::Invocation {
@@ -2920,8 +2928,9 @@ impl kinds::CallHints for Advice<'_> {
         }
         let doc = copyable(self.call.opts.doc);
         let source = text::shell(self.call.binding.source_key());
+        let repair = self.call.set_stores(None, true);
         Some(format!(
-            "ob context set {doc} {source} - replaces the stored context, or ob context remove {doc} {source} removes it"
+            "{repair}. Or ob context remove {doc} {source} removes it"
         ))
     }
     fn check_source(&self) -> String {
@@ -3234,6 +3243,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     // its answer.
                     let written = writeln!(out, "{{\"kind\":\"complete\"{}}}", binding());
                     crate::output::unless_gone(written).map_err(Error::undelivered)?;
+                    opts.terminal_sent.set(true);
                 }
                 return Ok((None, outputs));
             }
