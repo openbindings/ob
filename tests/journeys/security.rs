@@ -1916,7 +1916,7 @@ assert connection.getresponse().status == 200
         Wire::new("GET", "/rotate", "*/*").field("authorization", format!("Bearer {new_token}")),
         Reply::new(204, ""),
     );
-    let replaced = j.terminal_with_env(
+    let updated = j.terminal_with_env(
         &["invoke", DOC, "rotate"],
         &[
             ("for login? [y/N] ", "y"),
@@ -1929,8 +1929,8 @@ assert connection.getresponse().status == 200
             ("JOURNEY_OAUTH_CLIENT", "other-client"),
         ],
     );
-    replaced.says(&["replaced 1 member: credentials"]);
-    assert!(!replaced.err.contains(new_token));
+    updated.says(&["updated 1 member: credentials"]);
+    assert!(!updated.err.contains(new_token));
     host.expect(
         Wire::new("GET", "/rotate", "*/*").field("authorization", format!("Bearer {new_token}")),
         Reply::new(204, ""),
