@@ -20,24 +20,27 @@ pub(super) fn advice<'a>(
     if needs.len() < 2 || provider.choices().is_empty() {
         return None;
     }
-    // Prefer the most widely offered choice, then declaration order.
+    // Prefer the first choice the most bindings declare. A later choice
+    // common to more lists can be a fallback, such as a development service.
     let mut counts = BTreeMap::new();
     for (_, _, schema) in needs {
         let mut seen = BTreeSet::new();
-        for (name, value) in choices(provider, schema) {
+        for (index, (name, value)) in choices(provider, schema).into_iter().enumerate() {
             if seen.insert((name, value.clone())) {
                 let order = counts.len();
-                let (count, _) = counts
-                    .entry((name, value))
-                    .or_insert((0, std::cmp::Reverse(order)));
-                *count += 1;
+                let (first, offered, _) =
+                    counts
+                        .entry((name, value))
+                        .or_insert((0, 0, std::cmp::Reverse(order)));
+                *first += usize::from(index == 0);
+                *offered += 1;
             }
         }
     }
-    let ((name, value), (count, _)) = counts.into_iter().max_by_key(|(_, rank)| *rank)?;
-    if count < 2 {
-        return None;
-    }
+    let ((name, value), _) = counts
+        .into_iter()
+        .filter(|(_, (_, offered, _))| *offered >= 2)
+        .max_by_key(|(_, rank)| *rank)?;
     let mut record = match stored {
         Some(record) => record.clone(),
         None => Found {

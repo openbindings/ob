@@ -300,6 +300,13 @@ pub(super) fn report(
                 text::visible(source),
                 text::visible(&advice.example)
             )?;
+            if let Some(stored) = pair.as_ref().and_then(|(_, new)| new.stored.as_ref()) {
+                writeln!(
+                    io.err(),
+                    "    This command {}.",
+                    context::replacement_note(stored.context.value().value().view())
+                )?;
+            }
             if !advice.remaining.is_empty() {
                 writeln!(
                     io.err(),

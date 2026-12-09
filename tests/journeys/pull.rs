@@ -1673,14 +1673,21 @@ fn shared_choice_after_pull_gives_one_operation_example() {
             format!("ob context set {DOC} kiln --operation {op} -")
         );
     }
+    spec["servers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"url":"https://fallback.example"}));
     spec["paths"]["/b"]["get"]["servers"] =
-        json!([{"url":"https://first.example"},{"url":"https://third.example"}]);
+        json!([{"url":"https://first.example"},{"url":"https://fallback.example"}]);
+    spec["paths"]["/d"] = json!({"get":empty("delta")});
+    spec["paths"]["/d"]["get"]["servers"] =
+        json!([{"url":"https://other.example"},{"url":"https://fallback.example"}]);
     spec["paths"]["/c"] = json!({"get":empty("gamma")});
     spec["paths"]["/c"]["get"]["security"] = json!([{"token":[]}]);
     spec["components"] = json!({"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}});
     j.file("service.json", spec.to_string());
     j.run(&["init", "different.obi"], 0);
-    let different = j.run(
+    j.run(
         &[
             "source",
             "add",
@@ -1688,13 +1695,26 @@ fn shared_choice_after_pull_gives_one_operation_example() {
             "kiln",
             "--from",
             "service.json",
-            "--pull",
         ],
         0,
     );
+    j.input(
+        &["context", "set", "different.obi", "kiln", "-"],
+        Some(r#"{"note":"private value"}"#),
+        0,
+    );
+    let different = j.run(&["source", "pull", "different.obi", "kiln", "-Fjson"], 0);
+    assert_eq!(
+        different.json()["contextChanges"].as_array().unwrap().len(),
+        4
+    );
+    assert!(!different.err.contains("private value"));
     different.says(&[
         r#"Supply a shared choice with ob context set different.obi kiln -, for example {"server":{"url":"https://first.example"}}."#,
-        "1 binding still needs context: gamma.kiln.",
+        "This command replaces the stored object, which holds note (include the members you want to keep).",
+        "2 bindings still need context:",
+        "delta.kiln",
+        "gamma.kiln",
     ]);
     assert!(!different.err.contains("--operation"));
     assert_eq!(different.err.matches("ob context set").count(), 1);
