@@ -178,6 +178,7 @@ pub(super) fn report(
         let mut lost = 0;
         let mut commands = Supply::default();
         let mut new_commands = Supply::default();
+        let mut changed = BTreeMap::<String, Vec<(&str, &str)>>::new();
         let mut details = Output::default();
         for ((binding, op, added), was) in bindings.into_iter().zip(prior) {
             let (was, without) = was.unzip();
@@ -209,11 +210,6 @@ pub(super) fn report(
                     } else {
                         format!("{command} -")
                     };
-                    let verb = if preview(m) {
-                        "would newly need"
-                    } else {
-                        "newly needs"
-                    };
                     if added {
                         new_needs += 1;
                         if !preview(m) {
@@ -235,12 +231,10 @@ pub(super) fn report(
                             commands.add(schema, operation_choice, &command);
                         }
                     } else {
-                        writeln!(
-                            details.err(),
-                            "{} through {} {verb} context according to preflight. Supply it with {command}",
-                            text::visible(op),
-                            text::visible(binding)
-                        )?;
+                        changed
+                            .entry(command.clone())
+                            .or_default()
+                            .push((binding, op));
                     }
                     fields.push(("status", Json::string("newly-required")));
                     fields.push(("command", Json::string(&command)));
@@ -279,6 +273,39 @@ pub(super) fn report(
                 text::visible(source)
             )?;
             commands.write(&mut io.err(), &command)?;
+        }
+        for (command, bindings) in changed {
+            let n = bindings.len();
+            let verb = if preview(m) {
+                "would newly need"
+            } else if n == 1 {
+                "newly needs"
+            } else {
+                "newly need"
+            };
+            if let [(binding, op)] = bindings.as_slice() {
+                writeln!(
+                    io.err(),
+                    "{} through {} {verb} context according to preflight. Supply it with {command}",
+                    text::visible(op),
+                    text::visible(binding)
+                )?;
+            } else {
+                let mut names: Vec<_> = bindings
+                    .iter()
+                    .take(crate::output::SHOWN)
+                    .map(|(binding, _)| text::visible(binding).into_owned())
+                    .collect();
+                if n > names.len() {
+                    names.push(format!("and {} more", n - names.len()));
+                }
+                writeln!(
+                    io.err(),
+                    "{n} bindings of source {} {verb} context according to preflight: {}. Supply it with {command}",
+                    text::visible(source),
+                    names.join(", ")
+                )?;
+            }
         }
         io.append(details);
         if new_needs > 0 {
