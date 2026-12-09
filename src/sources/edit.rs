@@ -189,6 +189,7 @@ pub(super) fn finish(
                 .document()
                 .ok_or_else(|| Error::usage("missing input document"))?;
             let forgot = commit(path, old, &plan, &result)?;
+            io.committed = true;
             let files = changed.then(|| text::name(path));
             io.done = crate::output::written(files.as_slice());
             if forgot {

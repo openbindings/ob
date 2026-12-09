@@ -4496,6 +4496,14 @@ fn the_output_topic_names_where_the_report_schemas_are() {
     // for its command, beside the definitions several reports share
     // (section 5).
     assert!(page.contains("under schemas/reports/1.\n"), "{page}");
+    assert!(
+        page.contains("ob invoke, ob source add and ob source pull"),
+        "{page}"
+    );
+    assert!(
+        page.contains("Source failures include hints even with\n-q"),
+        "{page}"
+    );
     let reports = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schemas/reports");
     let folders: Vec<_> = fs::read_dir(&reports)
         .unwrap()
@@ -4511,13 +4519,13 @@ fn the_output_topic_names_where_the_report_schemas_are() {
         files,
         [
             "bundle.json",
+            "command-error.json",
             "common.json",
             "compat.json",
             "context-list.json",
             "delegate-list.json",
             "delegate.json",
             "fmt.json",
-            "invoke-error.json",
             "invoke-note.json",
             "kind.json",
             "merge.json",

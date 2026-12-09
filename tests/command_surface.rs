@@ -878,7 +878,7 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     let (_, output, _) = run_in(path, &["help", "output"]);
     assert!(!output.contains("result, and with -F json standard output is exactly one JSON value"));
     for said in [
-        "A command that stops with an error: line prints no result, in text or in\nJSON",
+        "A command that stops prints an error: line or a JSON failure report on\nstandard error.",
         "with -F json one for each document it\ncould not check, carrying the error",
         "Otherwise, with -F json, standard output is exactly one\nJSON value.",
         "the root of a document or value as /, where JSON gives the\npointer \"\"",
@@ -904,8 +904,8 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
          holds each warning's message and details in order. Text may group items under a shared \
          sentence. JSON lists one detail per item in those groups.",
         "When a capped warning lists more than eleven like details, text shows the first ten \
-         and how many more there are. JSON lists every detail.",
-        "hint: lines, progress lines and questions are not facts of the result and stay text.",
+         and how many more there are. The JSON result lists every detail.",
+        "A failure report can give the capped text details. Progress and questions stay text.",
         // What a failure's JSON holds beside its code (choice 77).
         "for a document ob could not read, reason, such as not-found, sign-in, http-status, \
          unreachable or deadline, and status, the HTTP status when a server answered",

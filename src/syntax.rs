@@ -510,6 +510,57 @@ pub(crate) fn invoke_usage_options<S: AsRef<str>>(root: &Command, words: &[S]) -
     (json, frames)
 }
 
+/// Read source reporting options even when parsing the command failed.
+pub(crate) fn source_usage_options<S: AsRef<str>>(root: &Command, words: &[S]) -> (bool, bool) {
+    if words.first().map(AsRef::as_ref) != Some("source") {
+        return (false, false);
+    }
+    let (_, leaf) = command_named(root, words);
+    let mut args = words.iter().skip(1).map(AsRef::as_ref).peekable();
+    let (mut json, mut quiet) = (false, false);
+    while let Some(word) = args.next() {
+        if word == "--" {
+            break;
+        }
+        if let Some(long) = word.strip_prefix("--") {
+            match long {
+                "quiet" => quiet = true,
+                "format=json" => json = true,
+                "format" => json |= args.next_if(|arg| !arg.starts_with('-')) == Some("json"),
+                _ if long_takes_value(leaf, long) => {
+                    args.next_if(|arg| !arg.starts_with('-'));
+                }
+                _ => {}
+            }
+        } else if let Some(short) = word.strip_prefix('-') {
+            for (index, name) in short.char_indices() {
+                if name == 'q' {
+                    quiet = true;
+                }
+                if name == 'F' {
+                    let attached = &short[index + 1..];
+                    json |= if attached.is_empty() {
+                        args.next_if(|arg| !arg.starts_with('-')) == Some("json")
+                    } else {
+                        attached.trim_start_matches('=') == "json"
+                    };
+                    break;
+                }
+                if short_takes_value(leaf, name) {
+                    if index + name.len_utf8() == short.len() {
+                        args.next_if(|arg| !arg.starts_with('-'));
+                    }
+                    break;
+                }
+                if !short_flag(leaf, name) && name != 'h' {
+                    break;
+                }
+            }
+        }
+    }
+    (json, quiet)
+}
+
 /// A dash argument the parser would misread, said before it parses: a
 /// word such as a file named `-h.obi.json`, which it would take as the
 /// cluster `-h`, and a value that starts with `-` given after an option,

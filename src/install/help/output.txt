@@ -9,8 +9,8 @@ it is its result. Redirecting standard error (2>/dev/null) keeps only the
 result. A hint: line names a next step, such as a command to run or a name
 you may have meant; it is advice, never a requirement.
 
-A command that stops with an error: line prints no result, in text or in
-JSON, so a script checks the exit status before it reads standard output
+A command that stops prints an error: line or a JSON failure report on
+standard error. A script checks the exit status before reading the result
 (ob help exit-codes). Two commands that take several documents still
 print what they found in the others: ob validate prints an entry for
 each document it checked, and with -F json one for each document it
@@ -26,18 +26,22 @@ ob invoke --preflight prints its answer before the error that gives its
 exit status. Otherwise, with -F json, standard output is exactly one
 JSON value.
 
-With ob invoke -F json, read the last line of standard error for the
-failure report or, on success, a kind's note report when it gives one.
-A failure has formatVersion, code, message, mayHaveTakenEffect and
-binding and source when selected. details holds ob's detail lines when present.
+With -F json, ob invoke, ob source add and ob source pull print a failure
+report as the last line of standard error in place of the error: line.
+The report gives formatVersion, code, message and mayHaveTakenEffect, plus
+any details from the text error. Source failures include hints even with
+-q and the source key when one is named. Invoke includes the binding and
+source when selected.
+
 When present, diagnostic.request identifies a request ob dispatched.
 contextRejected means the binding asked again after receiving context.
 Read the kind's diagnostic.reason to distinguish a service rejection from
 a refusal during request preparation.
-A note report has formatVersion, binding and diagnostic. The diagnostic
-holds the note sentence and its facts, labelled with the kind. Warnings,
-progress and hints before the object stay text. See invoke-error.json
-and invoke-note.json under schemas/reports/1/.
+
+On success, invoke may end standard error with a note giving
+formatVersion, binding and diagnostic. The diagnostic holds the kind's
+note and facts. Warnings, progress and hints before the report stay text.
+See command-error.json and invoke-note.json under schemas/reports/1/.
 
 -F text (the default) is for people and may change between versions.
 
@@ -52,9 +56,9 @@ proposal. Each stdout report's warnings array holds each warning's message
 and details in order. Text may group items under a shared sentence. JSON
 lists one detail per item in those groups.
 When a capped warning lists more than eleven like details, text shows the
-first ten and how many more there are. JSON lists every detail. hint:
-lines, progress lines and questions are not facts of the result and stay
-text. The exit status is the run's answer (ob help exit-codes): a
+first ten and how many more there are. The JSON result lists every detail.
+A failure report can give the capped text details. Progress and questions
+stay text. The exit status is the run's answer (ob help exit-codes): a
 validate entry's conclusion is whether the document meets the rules,
 whatever examples, values or kind data fail beside it.
 

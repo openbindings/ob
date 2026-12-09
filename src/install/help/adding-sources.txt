@@ -115,18 +115,20 @@ refuses --pull before anything runs. --dry-run shows both changes in one
 diff, --context and --yes serve both steps, and -F json adds the pull's
 report as pull.
 
-For a curated document, run source add with --replace alone. Review the
-offers with source pull --check, then write a named --apply or --add.
-With -F json, a refusal (exit 3) ends standard error with a JSON report.
-It gives the code, message and hints. ERR_DOCUMENT_CHANGED means a
-concurrent edit won. Run the same command again to read the updated file.
-When an incomplete pull prevents pruning, use source pull --check -F json
-for the complete list of omissions and missing resources.
+To refresh a document whose operations you chose, give --replace without
+--pull. Check the offers with ob source pull --check, then take the ones
+you want with --apply=<entry> or --add=<binding>.
+
+If another command changes the file while ob works, ob writes nothing
+(ERR_DOCUMENT_CHANGED). Run the command again.
+
+When an incomplete pull prevents pruning, use ob source pull --check
+-F json for the complete list of omissions and missing resources.
 
 After replacing a description that omitted the received media type, run
-source pull --check. If it offers no binding proposal, check whether the
-binding's responseMedia admits the received type. Edit responseMedia in
-the binding's data to select that declared type.
+ob source pull --check. If it offers no binding proposal, check whether
+the binding's responseMedia matches the received type. If it does not,
+edit responseMedia in the binding's data to select the received type.
 
 Like every command that changes a document, ob source add changes <obi> in
 place, or filters - to standard output, keeps the bytes it does not change,

@@ -1326,13 +1326,7 @@ impl Command<'_> {
                     ));
                 }
                 Err(PullError::Validation(PullValidationError::Prospective(after))) => {
-                    return Err(refused_result(
-                        key,
-                        provider,
-                        loaded,
-                        after,
-                        flag(m, "quiet"),
-                    ));
+                    return Err(refused_result(key, provider, loaded, after, m));
                 }
                 Err(PullError::Validation(e)) => return Err(invalid(kind, key, provider, e)),
                 Err(PullError::Provider(PullFailure::Operational(e))) => {
@@ -1462,7 +1456,7 @@ fn refused_result(
     provider: &Provider,
     before: &Loaded,
     after: openbindings::DocumentValidation,
-    quiet: bool,
+    m: &ArgMatches,
 ) -> Skip {
     let report = after.report();
     let named = |evidence: Evidence| {
@@ -1500,10 +1494,15 @@ fn refused_result(
         validation: after,
         within: None,
     };
-    // A hint follows the finding it explains, and -q prints none (STYLE S11).
+    // In text a hint follows the finding it explains (STYLE S11). The
+    // JSON error report carries these separately, even in quiet mode.
     for (mut line, hints) in crate::documents::Guard::named("pull").refused(before, &after) {
-        for hint in hints.into_iter().filter(|_| !quiet) {
-            line.push_str(&format!("\nhint: {hint}"));
+        if one(m, "format") == "json" {
+            error.hints.extend(hints);
+        } else if !flag(m, "quiet") {
+            for hint in hints {
+                line.push_str(&format!("\nhint: {hint}"));
+            }
         }
         error = error.detail(line);
     }

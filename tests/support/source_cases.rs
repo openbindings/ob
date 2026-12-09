@@ -1889,13 +1889,25 @@ fn a_quiet_check_answers_through_the_exit_status() {
                 .cmd(&[&["pull", "doc", "--check", "-q"], args, format].concat())
                 .code(status);
             assert!(r.stdout.is_empty());
-            if status == 3 && !format.is_empty() {
+            if matches!(status, 2 | 3) && !format.is_empty() {
                 let report: Value = serde_json::from_str(&r.stderr).unwrap();
-                assert_eq!(report["code"], "ERR_REFUSED");
-                assert_eq!(
-                    report["message"],
-                    stderr.trim().strip_prefix("error: ").unwrap()
-                );
+                let code = if status == 3 {
+                    "ERR_REFUSED"
+                } else {
+                    "ERR_USAGE"
+                };
+                assert_eq!(report["code"], code);
+                assert_eq!(report["mayHaveTakenEffect"], false);
+                let mut text = stderr
+                    .trim_end()
+                    .strip_prefix("error: ")
+                    .unwrap()
+                    .split("\n  ");
+                assert_eq!(report["message"], text.next().unwrap());
+                let details = text.collect::<Vec<_>>();
+                if !details.is_empty() {
+                    assert_eq!(report["details"], json!(details));
+                }
             } else {
                 assert_eq!(r.stderr, stderr);
             }
@@ -3404,7 +3416,17 @@ fn add_errors_name_the_value_and_the_way_out() {
             "error: --context file nope.json does not exist\nhint: give the path of an existing file\n",
         ),
     ] {
-        assert_eq!(s.cmd(&args).code(2).stderr, expected, "{args:?}");
+        let stderr = s.cmd(&args).code(2).stderr;
+        if args.contains(&"-F") {
+            let mut expected = expected.trim_end().split("\nhint: ");
+            let message = expected.next().unwrap().strip_prefix("error: ").unwrap();
+            let report: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+            assert_eq!(report["code"], "ERR_USAGE");
+            assert_eq!(report["message"], message);
+            assert_eq!(report["hints"], json!(expected.collect::<Vec<_>>()));
+        } else {
+            assert_eq!(stderr, expected, "{args:?}");
+        }
     }
     assert_eq!(s.text("doc"), EMPTY);
 }
@@ -3416,9 +3438,19 @@ fn add_without_a_kind_hints_a_command_for_sources_that_take_no_data() {
     let missing_kind = s
         .cmd(&["add", "doc", "x", "--dry-run", "-F", "json"])
         .code(2);
+    let report: Value = serde_json::from_str(missing_kind.stderr.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "ERR_USAGE");
     assert_eq!(
-        missing_kind.stderr,
-        "error: --from or --kind is required without a terminal\nhint: ob source add doc x --from '<file-or-url>' --dry-run -F json adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects\nhint: ob source add doc x --kind '<kind>' --dry-run -F json runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n"
+        report["message"],
+        "--from or --kind is required without a terminal"
+    );
+    assert_eq!(
+        report["hints"],
+        json!([
+            "ob source add doc x --from '<file-or-url>' --dry-run -F json adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects",
+            "ob source add doc x --kind '<kind>' --dry-run -F json runs without a terminal for a kind whose sources carry no data",
+            "ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'"
+        ])
     );
     let no_data = s
         .cmd(&[

@@ -230,6 +230,73 @@ impl Error {
         self.hints.push(hint.into());
         self
     }
+
+    fn write_report(
+        &self,
+        err: &mut impl Write,
+        source: Option<&str>,
+        quiet: bool,
+        may_have_taken_effect: bool,
+    ) -> io::Result<()> {
+        let code = if self.code.is_empty() {
+            match self.status {
+                Status::Trouble => "ERR_USAGE",
+                Status::Refused => "ERR_REFUSED",
+                Status::Cancelled => "ERR_CANCELLED",
+                _ => "ERR_SOURCE_FAILED",
+            }
+        } else {
+            &self.code
+        };
+        // The shared document guard supplies some errors already laid out for
+        // text. Keep those detail and hint lines in their own report members.
+        let mut lines = self.message.split('\n');
+        let mut message = lines.next().unwrap_or_default().to_owned();
+        let mut details = Vec::new();
+        let mut hints = Vec::<String>::new();
+        let mut in_hint = false;
+        for line in lines {
+            if let Some(hint) = line.strip_prefix("hint: ") {
+                hints.push(hint.to_owned());
+                in_hint = true;
+                continue;
+            }
+            if in_hint && line.starts_with("    ") {
+                let hint = hints.last_mut().expect("a continued hint");
+                hint.push('\n');
+                hint.push_str(line);
+                continue;
+            }
+            in_hint = false;
+            if let Some(detail) = line.strip_prefix("  ") {
+                details.push(detail);
+            } else {
+                message.push('\n');
+                message.push_str(line);
+            }
+        }
+        details.extend(self.details.iter().map(String::as_str));
+        hints.extend_from_slice(&self.hints);
+        let mut fields = vec![
+            ("formatVersion", Json::Number(1)),
+            ("code", Json::string(code)),
+            ("message", Json::string(message)),
+            ("mayHaveTakenEffect", Json::Bool(may_have_taken_effect)),
+        ];
+        if let Some(key) = source {
+            fields.push(("source", Json::string(key)));
+        }
+        if !details.is_empty() {
+            fields.push(("details", strings(details)));
+        }
+        fields.push(("hints", strings(&hints)));
+        if !quiet {
+            for hint in hints {
+                crate::output::diagnostic(err, "hint", hint)?;
+            }
+        }
+        writeln!(err, "{}", Json::Object(fields).compact())
+    }
 }
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
@@ -290,6 +357,7 @@ impl From<Error> for crate::error::Error {
 #[derive(Default)]
 pub(crate) struct Output {
     written: Vec<Chunk>,
+    committed: bool,
     /// What the command did all the same, should standard output fail
     /// (STYLE S4).
     done: Option<String>,
@@ -344,11 +412,20 @@ impl Output {
             .written
             .into_iter()
             .partition(|chunk| matches!(chunk, Chunk::Text(Fd::Out, _) | Chunk::Diff { .. }));
-        let done = self.done;
-        let output = |written, done| Output { written, done };
-        (output(out, done), output(err, None))
+        (
+            Output {
+                written: out,
+                committed: self.committed,
+                done: self.done,
+            },
+            Output {
+                written: err,
+                ..Output::default()
+            },
+        )
     }
     fn append(&mut self, other: Output) {
+        self.committed |= other.committed;
         self.done = other.done.or(self.done.take());
         self.written.extend(other.written);
     }
@@ -430,6 +507,29 @@ pub(crate) fn handles(id: CommandId) -> bool {
 pub(crate) type Installed<'a> =
     &'a dyn Fn(Option<&[String]>) -> std::result::Result<Registry, crate::obi::Problem>;
 
+pub(crate) fn usage(
+    usage: crate::syntax::Usage,
+    quiet: bool,
+    matches: Option<&ArgMatches>,
+) -> io::Result<u8> {
+    let mut error = Error::usage(usage.message);
+    error.hints.extend(usage.hint);
+    error.write_report(
+        &mut crate::output::stderr(),
+        matches.and_then(report_source),
+        quiet,
+        false,
+    )?;
+    Ok(error.status.code())
+}
+
+fn report_source(m: &ArgMatches) -> Option<&str> {
+    match many(m, "key").as_slice() {
+        [key] => Some(*key),
+        _ => None,
+    }
+}
+
 pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     let mut output = Output::default();
     // Asked once the document is read, only the delegates that could decide
@@ -446,13 +546,25 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> io::Res
         }
     };
     let status = execute(id, m, &installed, &mut output, warnings);
+    let committed = output.committed;
     // A reader that went away leaves the answer, such as --check's.
     let emitted = output.emit(
         &mut crate::output::stdout(),
         &mut crate::output::stderr(),
         warnings,
     );
-    crate::output::unless_gone(emitted)?;
+    if let Err(err) = crate::output::unless_gone(emitted) {
+        if one(m, "format") != "json" {
+            return Err(err);
+        }
+        let mut stderr = crate::output::stderr();
+        warnings.print(&mut stderr)?;
+        let error = Error::from(err)
+            .coded("ERR_OUTPUT")
+            .hint("give standard output a writable destination");
+        error.write_report(&mut stderr, report_source(m), flag(m, "quiet"), committed)?;
+        return Ok(error.status.code());
+    }
     Ok(status.code())
 }
 
@@ -470,31 +582,11 @@ pub(crate) fn execute(
             // -q keeps the error line, which is no answer, and its details,
             // and no hint, as validate's does (STYLE S11).
             let hints = if flag(m, "quiet") { &[] } else { &e.hints[..] };
-            if e.status == Status::Refused && one(m, "format") == "json" {
-                let mut fields = vec![
-                    ("formatVersion", Json::Number(1)),
-                    (
-                        "code",
-                        Json::string(if e.code.is_empty() {
-                            "ERR_REFUSED"
-                        } else {
-                            &e.code
-                        }),
-                    ),
-                    ("message", Json::string(&e.message)),
-                ];
-                if let [key] = many(m, "key").as_slice() {
-                    fields.push(("source", Json::string(*key)));
-                }
-                if !e.details.is_empty() {
-                    fields.push(("details", strings(&e.details)));
-                }
-                fields.push(("hints", strings(&e.hints)));
-                let mut err = io.err();
-                for hint in hints {
-                    let _ = writeln!(err, "hint: {hint}");
-                }
-                let _ = writeln!(err, "{}", Json::Object(fields).compact());
+            if one(m, "format") == "json" {
+                io.defer_warnings();
+                let committed = io.committed;
+                let _ =
+                    e.write_report(&mut io.err(), report_source(m), flag(m, "quiet"), committed);
             } else {
                 let _ = crate::output::message(&mut io.err(), "error", e.text(), &[], hints);
             }

@@ -305,10 +305,20 @@ fn a_description_given_as_source_data_gets_the_route_that_embeds_it() {
     work.file("doc", doc);
     let route = |output: Output| {
         let said = notes(&output);
-        let (head, hint) = said.split_once("hint: ").unwrap();
-        let refused =
-            format!("error: {KIND_31}: source data does not satisfy the kind's schema\n  at /");
-        assert!(head.starts_with(&refused), "{said}");
+        let message = format!("{KIND_31}: source data does not satisfy the kind's schema");
+        let hint = if let Ok(report) = serde_json::from_str::<Value>(said.lines().last().unwrap()) {
+            assert_eq!(report["code"], "ERR_USAGE");
+            assert_eq!(report["message"], message);
+            assert!(report["details"][0].as_str().unwrap().starts_with("at /"));
+            report["hints"][0].as_str().unwrap().to_owned() + "\n"
+        } else {
+            let (head, hint) = said.split_once("hint: ").unwrap();
+            assert!(
+                head.starts_with(&format!("error: {message}\n  at /")),
+                "{said}"
+            );
+            hint.to_owned()
+        };
         hint.strip_prefix(
             "it is an OpenAPI description, which a source of an OBI can stand for:\n    ",
         )
