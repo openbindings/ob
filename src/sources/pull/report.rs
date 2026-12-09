@@ -496,6 +496,7 @@ pub(super) fn rename_hints(
     only: Option<&str>,
 ) -> Vec<String> {
     let mut alternatives = BTreeMap::<String, BTreeSet<(String, String)>>::new();
+    let mut omitted = BTreeMap::<String, BTreeSet<String>>::new();
     let mut pull = format!(
         "ob source pull {} {}",
         hint_document(one(m, "obi")),
@@ -519,6 +520,12 @@ pub(super) fn rename_hints(
     let first = (&p.report, p.after.as_ref().map(|_| &p.additions.chosen));
     let reports = std::iter::once(first).chain(p.after.iter().map(|a| (&a.report, None)));
     for (report, selected) in reports {
+        let omissions = std::cell::LazyCell::new(|| {
+            report.omitted().into_iter().flatten().filter_map(|loss| {
+                let item = word(loss.item()?);
+                Some((item, loss))
+            }).collect::<BTreeMap<_, _>>()
+        });
         for e in report
             .existing()
             .into_iter()
@@ -547,10 +554,27 @@ pub(super) fn rename_hints(
                         .entry(word(key))
                         .or_default()
                         .insert((new.clone(), binding.to_owned()));
+                } else {
+                    let operation = label.strip_prefix("operations/").or_else(|| {
+                        label.strip_prefix("bindings/")?.strip_suffix(&format!(".{}", row.key))
+                    });
+                    if let Some(op) = operation
+                        && let Some(loss) = omissions.get(&format!("operations/{op}"))
+                    {
+                        let existing = loss.existing().map(|entry| format!(" at {}", word(entry))).unwrap_or_default();
+                        omitted.entry(word(key)).or_default().insert(format!(
+                            "{label} was omitted{existing}: {} ({})", word(loss.message()), word(loss.reason_code())
+                        ));
+                    }
                 }
             }
         }
     }
+    let blocked = omitted.into_iter().map(|(key, reasons)| {
+        let reasons: Vec<_> = reasons.into_iter().collect();
+        let shown = crate::output::capped(&reasons, |n| format!("and {n} more"));
+        format!("for bindings/{key}, the source reports a possible rename. Resolve the omission before adding its binding:\n    {}", shown.join("\n    "))
+    });
     alternatives
         .into_iter()
         .filter_map(|(key, candidates)| {
@@ -568,6 +592,7 @@ pub(super) fn rename_hints(
                 &candidates,
             ))
         })
+        .chain(blocked)
         .collect()
 }
 

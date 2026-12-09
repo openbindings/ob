@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- When a reported rename candidate was omitted, pull names the candidate, the omission reason and any conflicting entry.
+
 - A replacement scopes server changes to the affected operations and reports a location dropped on a file import. Bundle commands show the location option.
 
 - Source add names a missing destination directory and tells the user to create it.
