@@ -73,12 +73,15 @@ fn a_same_origin_redirect_explains_a_dropped_query_credential() {
             } else {
                 "no credential"
             };
-            let detail = format!(
-                "{what} was sent to {}: query credentials are not sent again after a redirect (OA31-115)",
-                host.url
-            );
+            let detail = format!("{what} was sent to {}", host.url);
+            let step = "Use a binding for the redirect destination directly, or ask the service to avoid the redirect when it requires a query credential";
+            assert_eq!(result.err.matches(step).count(), 1, "{}", result.err);
+            assert!(!result.err.contains("Correct binding data at /failure"));
             if flags.is_empty() {
-                result.says(&[&detail]);
+                result.says(&[
+                    &detail,
+                    "Query credentials are not sent again after a redirect (OA31-115)",
+                ]);
             } else {
                 let report: serde_json::Value =
                     serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
@@ -89,6 +92,10 @@ fn a_same_origin_redirect_explains_a_dropped_query_credential() {
                         .contains(&json!(detail))
                 );
                 assert_eq!(report["diagnostic"]["credentialSent"], send_bearer);
+                assert_eq!(
+                    report["diagnostic"]["remedy"],
+                    json!({"kind":"service", "target":"the redirect that dropped the query credential"})
+                );
             }
         }
     }
@@ -678,13 +685,12 @@ fn redirected_operations() {
             }
             let result = call(&j, "read", &args, 1);
             assert!(!result.err.contains(&other.url), "{}", result.err);
-            let line = format!(
-                "no credential was sent to {shown}: none is sent after a redirect to another origin (OA31-115)"
-            );
+            let line = format!("no credential was sent to {shown}");
             if format.is_empty() {
                 result.says(&[
                     &format!("{shown} answered with status 401"),
                     &format!("\n  {line}\n"),
+                    "Credentials are not sent after a redirect to another origin (OA31-115)",
                 ]);
             } else {
                 let error: serde_json::Value =
@@ -699,6 +705,12 @@ fn redirected_operations() {
                     .as_array()
                     .is_some_and(|lines| lines.contains(&json!(line)));
                 assert_eq!(present, status == 401);
+                let remedy = if status == 401 {
+                    json!({"kind":"service", "target":"the redirect across origins"})
+                } else {
+                    json!({"kind":"service", "target":"the response with status 403"})
+                };
+                assert_eq!(error["diagnostic"]["remedy"], remedy);
             }
         }
         for status in [301, 302, 303, 307, 308] {
@@ -1903,16 +1915,24 @@ fn a_forbidden_response_names_the_elected_operations_scopes() {
     let mut j = Journey::new("read an insufficient scope challenge", 1);
     j.protect(&[TOKEN]);
     let host = &j.servers[0];
-    let mut spec = api("3.1.1", &host.url, json!({"/items":{"get":empty("items")}}));
+    let mut open = empty("open");
+    open["security"] = json!([]);
+    let mut spec = api(
+        "3.1.1",
+        &host.url,
+        json!({"/items":{"get":empty("items")}, "/open":{"get":open}}),
+    );
     spec["components"] = json!({"securitySchemes":{
+        "apiKey":{"type":"apiKey","in":"header","name":"X-Api-Key"},
         "oidc":{"type":"openIdConnect","openIdConnectUrl":"https://issuer.test/openid"},
         "unused":{"type":"openIdConnect","openIdConnectUrl":"https://other.test/openid"}
     }});
-    spec["security"] = json!([{"oidc":["items:read","list"]},{"unused":["admin"]}]);
+    spec["security"] = json!([{"apiKey":[],"oidc":["items:read","list"]},{"unused":["admin"]}]);
     add(&j, &spec);
     j.file(
         "ctx",
-        json!({"security":["oidc"],"credentials":{(&host.url):{"oidc":TOKEN}}}).to_string(),
+        json!({"security":["apiKey","oidc"],"credentials":{(&host.url):{"apiKey":HEADER,"oidc":TOKEN}}})
+            .to_string(),
     );
     let preflight = call(&j, "items", &["--context", "@ctx", "--preflight"], 0);
     assert!(preflight.json()["challenge"].is_null());
@@ -1933,7 +1953,9 @@ fn a_forbidden_response_names_the_elected_operations_scopes() {
             reply = reply.field("WWW-Authenticate", header);
         }
         host.expect(
-            Wire::new("GET", "/items", "*/*").field("authorization", format!("Bearer {TOKEN}")),
+            Wire::new("GET", "/items", "*/*")
+                .field("authorization", format!("Bearer {TOKEN}"))
+                .field("x-api-key", HEADER),
             reply,
         );
         let result = call(&j, "items", &["--context", "@ctx", "-Fjson"], 1);
@@ -1957,6 +1979,27 @@ fn a_forbidden_response_names_the_elected_operations_scopes() {
         if matched {
             assert_eq!(d["bearerError"], "insufficient_scope");
             assert_eq!(d["scopes"], json!(["items:read", "list"]));
+            assert_eq!(
+                d["remedy"],
+                json!({"kind":"context", "target":format!("/credentials/{}/oidc", host.url.replace('/', "~1"))})
+            );
+            assert_eq!(
+                result
+                    .err
+                    .matches("Supply a credential with the required scopes")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                result
+                    .err
+                    .lines()
+                    .filter(|line| line.starts_with("hint: "))
+                    .collect::<Vec<_>>(),
+                [
+                    "hint: --context @FILE supplies context for one call. ob context set stores it for later calls"
+                ]
+            );
             assert!(
                 report["details"]
                     .as_array()
@@ -1966,8 +2009,26 @@ fn a_forbidden_response_names_the_elected_operations_scopes() {
             );
         } else {
             assert!(d.get("bearerError").is_none() && d.get("scopes").is_none());
+            assert_eq!(
+                d["remedy"],
+                json!({"kind":"service", "target":format!("the response with status {status}")})
+            );
         }
     }
+    host.expect(
+        Wire::new("GET", "/open", "*/*"),
+        Reply::new(403, "").field("WWW-Authenticate", r#"Bearer error="insufficient_scope""#),
+    );
+    let result = call(&j, "open", &["-Fjson"], 1);
+    let report: serde_json::Value =
+        serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        report["diagnostic"]["remedy"],
+        json!({"kind":"service", "target":"the response with status 403"})
+    );
+    assert_eq!(report["diagnostic"]["bearerError"], "insufficient_scope");
+    assert!(!result.err.contains("--context @FILE"));
+    assert!(!result.err.contains("Supply a credential"));
     j.finish();
 }
 

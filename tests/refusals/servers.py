@@ -29,6 +29,8 @@ class Server(http.server.BaseHTTPRequestHandler):
             status = int(route[1:])
             if status in (429, 503):
                 headers["Retry-After"] = "5"
+        elif route == "/empty-500":
+            status, body = 500, b""
         elif route == "/description":
             body = json.dumps(SPEC).encode()
         elif route == "/bad-description":

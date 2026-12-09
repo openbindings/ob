@@ -521,6 +521,10 @@ and is not kept.
 
 ### Fixed
 
+- Unmapped OpenAPI statuses point to the service response. For a 401 after a
+  redirect dropped credentials, ob shows the adapter's step once. For a Bearer
+  403 reporting insufficient scope after a credential was sent, ob also shows
+  how to supply context for one call or store it. JSON includes the remedy.
 - An invocation deadline or signal during OpenAPI connection setup reports
   that the connection was still being set up and nothing was sent when no
   request could have been written. Earlier requests still count for the
