@@ -45,8 +45,15 @@ pub(super) fn invocation_rule<T: 'static>(
         if let Some(check) = binding_data_check(document, binding, &refusal) {
             return Checked(check);
         }
-        if refusal.code() != "server-url-unusable" || !super::options().caller_base_url {
-            return Checked(check(document, binding));
+        if !matches!(
+            refusal.code(),
+            "server-url-unusable" | "server-scheme-excluded" | "server-profile-unimplemented"
+        ) || !super::options().caller_base_url
+        {
+            return profile_refusal(&refusal).map_or_else(
+                || Checked(check(document, binding)),
+                InvocationBindingCheck::Refused,
+            );
         }
         let server_context = context
             .filter(|context| context.value().value().at(super::BASE_URL_AT).is_some())
@@ -63,7 +70,10 @@ pub(super) fn invocation_rule<T: 'static>(
                 Ok(Preflight::Refused(reason))
                     if !matches!(reason.code(), "base-url-invalid" | "context-server-invalid") =>
                 {
-                    return Checked(BindingCheck::Problem(invocation_problem(&reason)));
+                    return profile_refusal(&reason).map_or_else(
+                        || Checked(BindingCheck::Problem(invocation_problem(&reason))),
+                        InvocationBindingCheck::Refused,
+                    );
                 }
                 _ => {}
             }
@@ -74,16 +84,90 @@ pub(super) fn invocation_rule<T: 'static>(
 
 fn invocation_problem(refusal: &openbindings_openapi::Refusal) -> BindingProblem {
     let code = refusal.code();
+    refusal_problem(
+        refusal,
+        format!("{code}: {}", refusal.message().unwrap_or(code)),
+    )
+}
+
+/// Refusals of the source or operation profile, before input or context can
+/// make the call ready. The invoker can relay them itself for a sole binding.
+fn profile_refusal(refusal: &openbindings_openapi::Refusal) -> Option<Uncallable> {
+    let code = refusal.code();
+    // A location without embedded bytes already has its own source check
+    // and embedding advice. No operation profile was available to check.
+    if code == "document-retrieval-unimplemented" {
+        return None;
+    }
+    let remedy = refusal.remedy();
+    if !matches!(remedy.kind(), "description" | "resource")
+        && !matches!(
+            code,
+            "ambiguous-path-item-merge"
+                | "content-parameter-unusable"
+                | "cookie-parameter-unusable"
+                | "header-parameter-unusable"
+                | "literal-unicode-path-unimplemented"
+                | "operation-description-unavailable"
+                | "operation-responses-absent"
+                | "parameter-declaration-unusable"
+                | "parameter-list-unusable"
+                | "parameter-name-unusable"
+                | "parameter-representation-unimplemented"
+                | "parameter-style-unusable"
+                | "path-dot-segment-unusable"
+                | "path-key-unusable"
+                | "path-template-ambiguous"
+                | "request-media-excluded"
+                | "request-media-unimplemented"
+                | "response-declaration-unusable"
+                | "response-media-key-unusable"
+                | "security-alternative-unusable"
+                | "security-scheme-excluded"
+                | "security-unimplemented"
+                | "server-profile-unimplemented"
+                | "server-url-unusable"
+                | "trace-unsendable"
+                | "unqualified-method"
+        )
+    {
+        return None;
+    }
+    Some(Uncallable {
+        at: "",
+        reason: code.into(),
+        problem: Some(refusal_problem(
+            refusal,
+            refusal.message().unwrap_or(code).into(),
+        )),
+    })
+}
+
+fn refusal_problem(refusal: &openbindings_openapi::Refusal, message: String) -> BindingProblem {
+    let remedy = refusal.remedy();
+    let target = remedy.target();
+    let at = if remedy.kind() == "bindingData" {
+        target
+    } else {
+        ""
+    };
     BindingProblem {
-        at: "/path",
-        message: format!("{code}: {}", refusal.message().unwrap_or(code)),
-        code: qualified(code),
-        hint: (refusal.remedy().kind() == "context").then(|| {
-            let target = crate::text::visible(refusal.remedy().target());
+        at: "",
+        message: message.clone(),
+        code: qualified(refusal.code()),
+        hint: (remedy.kind() == "context").then(|| {
+            let target = crate::text::visible(target);
             let member = if target == "/server/baseUrl" { "server.baseUrl" } else { &target };
             format!("supply context member {member} with --context @FILE or store it with ob context set")
         }),
-        explanation: None,
+        explanation: Some(BindingExplanation {
+            at: at.into(),
+            message,
+            remedy: BindingRemedy {
+                kind: remedy.kind(),
+                target: target.into(),
+            },
+        }),
     }
 }
 
@@ -249,6 +333,15 @@ impl Checks {
             .sources
             .entry(source.key().to_owned())
             .or_insert_with(|| Source::check(source.kind(), source.data()));
+        let request = BindingRequest::new(document.clone(), key);
+        let result = prepared
+            .api
+            .preflight_details(&request, &CancellationToken::new());
+        if let Ok(Preflight::Refused(refusal)) = &result
+            && let Some(why) = profile_refusal(refusal)
+        {
+            return BindingCheck::Uncallable(why);
+        }
         if let Some((why, code)) = &prepared.unreadable {
             return BindingCheck::NotChecked(Unchecked {
                 at: "/path",
@@ -258,11 +351,7 @@ impl Checks {
                 code: code.clone(),
             });
         }
-        let request = BindingRequest::new(document.clone(), key);
-        let Ok(Preflight::Refused(refusal)) = prepared
-            .api
-            .preflight_details(&request, &CancellationToken::new())
-        else {
+        let Ok(Preflight::Refused(refusal)) = result else {
             return BindingCheck::Met;
         };
         let code = refusal.code();
@@ -276,13 +365,6 @@ impl Checks {
                 code: qualified(code),
                 hint: None,
                 explanation: None,
-            })
-        };
-        let warning = |at| {
-            BindingCheck::Uncallable(Uncallable {
-                at,
-                reason: code.into(),
-                problem: None,
             })
         };
         match code {
@@ -304,34 +386,6 @@ impl Checks {
                 problem("/responseMedia", refusal.message().unwrap_or(code).into())
             }
             "member-map-unusable" => problem("/input", refusal.message().unwrap_or(code).into()),
-            // Refusals of the pinned adapter's operation profile, before
-            // input or context could make the call ready.
-            "ambiguous-path-item-merge"
-            | "content-parameter-unusable"
-            | "cookie-parameter-unusable"
-            | "header-parameter-unusable"
-            | "literal-unicode-path-unimplemented"
-            | "operation-description-unavailable"
-            | "operation-responses-absent"
-            | "parameter-declaration-unusable"
-            | "parameter-list-unusable"
-            | "parameter-name-unusable"
-            | "parameter-representation-unimplemented"
-            | "parameter-style-unusable"
-            | "path-dot-segment-unusable"
-            | "path-key-unusable"
-            | "path-template-ambiguous"
-            | "request-media-excluded"
-            | "request-media-unimplemented"
-            | "response-declaration-unusable"
-            | "response-media-key-unusable"
-            | "security-alternative-unusable"
-            | "security-scheme-excluded"
-            | "security-unimplemented"
-            | "server-profile-unimplemented"
-            | "server-url-unusable"
-            | "trace-unsendable"
-            | "unqualified-method" => warning("/path"),
             _ => BindingCheck::Met,
         }
     }

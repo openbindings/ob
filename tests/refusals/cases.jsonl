@@ -528,3 +528,50 @@
 {"name":"pull-many-missing-paths","args":["source","pull","doc.obi","api"],"files":{"doc.obi":"prune-many/doc.obi"}}
 {"name":"replace-host-template","args":["source","add","doc.obi","api","--from","next.json","--replace","--dry-run"],"setup":[["source","add","doc.obi","api","--from","api.json","--location","http://127.0.0.1:19940/description","--pull"]],"files":{"doc.obi":"compare-unknown-operation/empty.obi","api.json":"replace-host-template/api.json","next.json":"replace-host-template/next.json"}}
 {"name":"source-output-full","args":["source","add","doc.obi","api","--from","api.json"],"files":{"doc.obi":"compare-unknown-operation/empty.obi","api.json":"context-choice-nonchoice/api.json"},"output_full":true,"after":[["show","doc.obi","sources/api","-F","json"]]}
+{"name": "pull-unread-path-item", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-unread-path-item/doc.obi"}}
+{"name": "pull-keep-unread-path-item", "args": ["source", "pull", "doc.obi", "api", "--keep=bindings/read.api"], "files": {"doc.obi": "pull-unread-path-item/doc.obi"}}
+{"name": "invoke-unread-path-item", "args": ["invoke", "doc.obi", "read", "--preflight", "--no-input"], "files": {"doc.obi": "pull-unread-path-item/doc.obi"}}
+{"name": "pull-meshery-form", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-meshery-form/doc.obi"}}
+{"name": "invoke-meshery-form", "args": ["invoke", "doc.obi", "read", "--input", "{\"payload\":\"adapter\"}", "--no-input"], "files": {"doc.obi": "pull-meshery-form/doc.obi"}}
+{"name": "pull-null-security", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-null-security/doc.obi"}}
+{"name": "pull-held-null-security", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "preflight-null-security/doc.obi"}}
+{"name": "preflight-null-security", "args": ["invoke", "doc.obi", "read", "--preflight", "--no-input"], "files": {"doc.obi": "preflight-null-security/doc.obi"}}
+{"name": "pull-shared-authorization", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-shared-authorization/doc.obi"}}
+{"name": "pull-shared-header", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-shared-header/doc.obi"}}
+{"name": "pull-shared-query", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-shared-query/doc.obi"}}
+{"name": "pull-shared-cookie", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-shared-cookie/doc.obi"}}
+{"name": "pull-selected-part-media", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-selected-part-media/doc.obi"}}
+{"name": "pull-unjudged-failure", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-unjudged-failure/doc.obi"}}
+{"name": "pull-unchecked-constraint", "args": ["source", "pull", "doc.obi", "api", "--dry-run"], "files": {"doc.obi": "pull-unchecked-constraint/doc.obi"}}
+{"name": "pull-wildcard-json", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "pull-wildcard-json/api.json"}, "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]]}
+{"name": "pull-move-last-query", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-move-last-query/doc.obi"}}
+{"name": "source-replace-binding-range", "args": ["source", "add", "doc.obi", "api", "--from", "api.json", "--replace"], "files": {"doc.obi": "source-replace-binding-range/doc.obi", "api.json": "source-replace-unusable-binding/api.json"}}
+{"name": "source-replace-binding-expression", "args": ["source", "add", "doc.obi", "api", "--from", "api.json", "--replace"], "files": {"doc.obi": "source-replace-binding-expression/doc.obi", "api.json": "source-replace-unusable-binding/api.json"}}
+{"name": "check-corrected-response-media", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "invoke-wrong-media/api.json", "corrected.json": "invoke-wrong-media/corrected.json"}, "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"], ["source", "add", "doc.obi", "api", "--from", "corrected.json", "--replace"]]}
+{"name": "select-with-unread-path-item", "args": ["invoke", "doc.obi", "read", "--preflight", "--no-input"], "files": {"doc.obi": "select-with-unread-path-item/doc.obi"}}
+{"name": "validate-with-unread-path-item", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "select-with-unread-path-item/doc.obi"}}
+{"name": "select-with-null-security", "args": ["invoke", "doc.obi", "read", "--preflight", "--no-input"], "files": {"doc.obi": "select-with-null-security/doc.obi"}}
+{"name": "validate-with-null-security", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "select-with-null-security/doc.obi"}}
+{"name": "pull-query-path-item", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "query-path-item/doc.obi"}}
+{"name": "preflight-query-path-item", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "query-path-item/doc.obi"}}
+{"name": "validate-query-path-item", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "query-path-item/doc.obi"}}
+{"name": "select-query-path-item", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "select-query-path-item/doc.obi"}}
+{"name": "select-two-source-refusals", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "select-two-source-refusals/doc.obi"}}
+{"name": "source-replace-query-path-item", "args": ["source", "add", "doc.obi", "api", "--from", "api.json", "--replace"], "files": {"doc.obi": "source-replace-profile/doc.obi", "api.json": "source-replace-query-path-item/api.json"}}
+{"name": "source-replace-null-security", "args": ["source", "add", "doc.obi", "api", "--from", "api.json", "--replace"], "files": {"doc.obi": "source-replace-profile/doc.obi", "api.json": "source-replace-null-security/api.json"}}
+{"name": "validate-nonarray-security", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "nonarray-security/doc.obi"}}
+{"name": "invoke-meshery-optional-form", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"payload\":\"adapter\"}"], "files": {"doc.obi": "invoke-meshery-optional-form/doc.obi"}}
+{"name": "preflight-held-header-collision", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "held-header-collision/doc.obi"}}
+{"name": "invoke-held-header-collision", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "held-header-collision/doc.obi"}}
+{"name": "validate-held-header-collision", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "held-header-collision/doc.obi"}}
+{"name": "preflight-held-cookie-collision", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "held-cookie-collision/doc.obi"}}
+{"name": "invoke-held-cookie-collision", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "held-cookie-collision/doc.obi"}}
+{"name": "validate-held-cookie-collision", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "held-cookie-collision/doc.obi"}}
+{"name": "preflight-held-inherited-cookie-collision", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "held-inherited-cookie-collision/doc.obi"}}
+{"name": "invoke-held-inherited-cookie-collision", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "held-inherited-cookie-collision/doc.obi"}}
+{"name": "validate-held-inherited-cookie-collision", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "held-inherited-cookie-collision/doc.obi"}}
+{"name": "pull-kept-unjudged-failure", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-unjudged-failure/doc.obi"}, "setup": [["source", "pull", "doc.obi", "api", "--keep=bindings/read.api"]]}
+{"name": "validate-held-server-scheme", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "server-scheme-refused/doc.obi", "context.json": "server-scheme-refused/context.json"}}
+{"name": "preflight-held-server-scheme", "args": ["invoke", "doc.obi", "read", "--preflight", "--no-input"], "files": {"doc.obi": "server-scheme-refused/doc.obi", "context.json": "server-scheme-refused/context.json"}}
+{"name": "preflight-held-server-scheme-with-base", "args": ["invoke", "doc.obi", "read", "--preflight", "--context", "@context.json", "--no-input"], "files": {"doc.obi": "server-scheme-refused/doc.obi", "context.json": "server-scheme-refused/context.json"}}
+{"name": "source-replace-relative-query-path-item", "args": ["source", "add", "doc.obi", "api", "--from", "api.json", "--replace"], "files": {"doc.obi": "source-replace-profile/doc.obi", "api.json": "source-replace-relative-query-path-item/api.json"}}

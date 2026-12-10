@@ -1,7 +1,7 @@
 //! Local explanations of findings returned by the kind's SDK roles.
 use super::SourceNote;
 use openbindings::JsonRef;
-use openbindings_source_pull::{OmittedEntry, PullNotice, PullReport};
+use openbindings_source_pull::{ExistingEntry, OmittedEntry, PullNotice, PullReport};
 
 #[derive(Clone, Copy)]
 pub enum SourceFinding<'a> {
@@ -14,6 +14,7 @@ pub enum SourceFinding<'a> {
         report: &'a PullReport,
         can_add: bool,
     },
+    KeptObservation(&'a ExistingEntry),
     Loss {
         code: &'a str,
         message: &'a str,

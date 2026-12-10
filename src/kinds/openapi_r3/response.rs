@@ -51,6 +51,7 @@ impl Exchange {
         request: &PreparedRequest,
         outcome: &Outcome,
         prompt_hints: Vec<String>,
+        invalid_gzip: bool,
     ) {
         let mut types = outcome
             .headers()
@@ -77,29 +78,14 @@ impl Exchange {
             && outcome.body_state() == Some(BodyState::Complete)
             && outcome.raw().is_some_and(|body| !body.is_empty())
             && super::negotiation::gzip_layers(values("content-encoding")) != Some(0))
-        .then(|| {
-            // The native decoder attempts a complete response with gzip layers only.
-            // A mixed or unknown coding stays on the wire without a decode attempt.
-            let invalid_gzip = outcome.header_delivery() == Some(HeaderDelivery::Complete)
-                && request.method().as_str() != "HEAD"
-                && !matches!(outcome.status(), Some(204 | 304))
-                && values("content-encoding")
-                    .flat_map(|field| field.split(|&b| b == b','))
-                    .map(<[u8]>::trim_ascii)
-                    .filter(|coding| !coding.is_empty())
-                    .all(|coding| {
-                        coding.eq_ignore_ascii_case(b"gzip")
-                            || coding.eq_ignore_ascii_case(b"x-gzip")
-                    });
-            UnremovedCoding {
-                field: shown(
-                    &values("content-encoding")
-                        .map(String::from_utf8_lossy)
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                ),
-                invalid_gzip,
-            }
+        .then(|| UnremovedCoding {
+            field: shown(
+                &values("content-encoding")
+                    .map(String::from_utf8_lossy)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            invalid_gzip,
         });
         Exchange::set_response(ResponseFacts {
             sent_accept,

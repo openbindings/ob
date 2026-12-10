@@ -303,12 +303,34 @@ impl Checks {
                             // Satisfies the kind, which allows the data; that
                             // this ob cannot call it is a warning, as another
                             // implementation may.
-                            let mut warning = format!(
-                                "{}: {}",
-                                loaded.shown(),
-                                uncallable.sentence(&format!("binding {key}'s data"))
-                            );
-                            if let Some(problem) = &uncallable.problem {
+                            let mut warning = format!("{}: ", loaded.shown());
+                            if let Some(problem) = &uncallable.problem
+                                && let Some(remedy) = problem.source_remedy()
+                                && let Some((source, _)) = &source_data
+                            {
+                                let message = format!(
+                                    "this ob cannot call binding {key}: {} (at {})",
+                                    problem.message(),
+                                    crate::findings::source_place(remedy),
+                                );
+                                warning.push_str(&message);
+                                let mut finding = LocatedFinding::kind(entry, message, problem);
+                                finding.source_location =
+                                    Some(crate::findings::source_location(remedy, source));
+                                warnings.push(finding);
+                                if loaded.within.is_none() {
+                                    let hint = crate::sources::source_repair_hint(
+                                        remedy, argument, source,
+                                    );
+                                    if !checks.hints.contains(&hint) {
+                                        checks.hints.push(hint);
+                                    }
+                                }
+                                checks.warnings.push(Warning::new(text::visible(&warning)));
+                            } else if let Some(problem) = &uncallable.problem {
+                                warning.push_str(
+                                    &uncallable.sentence(&format!("binding {key}'s data")),
+                                );
                                 let node = at(problem.at());
                                 let place = loaded.place(&node.location());
                                 let pointer =
@@ -322,13 +344,18 @@ impl Checks {
                                 if loaded.within.is_none()
                                     && let Some((source, _)) = &source_data
                                 {
-                                    let hint = crate::sources::check_source_hint(argument, source);
+                                    let hint = problem.hint.clone().unwrap_or_else(|| {
+                                        crate::sources::check_source_hint(argument, source)
+                                    });
                                     if !checks.hints.contains(&hint) {
                                         checks.hints.push(hint);
                                     }
                                 }
                                 checks.warnings.push(Warning::new(text::visible(&warning)));
                             } else {
+                                warning.push_str(
+                                    &uncallable.sentence(&format!("binding {key}'s data")),
+                                );
                                 warnings.push(LocatedFinding::new(
                                     at(uncallable.at),
                                     uncallable.sentence("the data"),
@@ -788,6 +815,7 @@ fn keys<'a>(doc: &'a ConformantDocument, map: &str) -> impl Iterator<Item = &'a 
 /// A located kind check or descriptor schema finding.
 struct LocatedFinding<'a> {
     node: JsonRef<'a>,
+    source_location: Option<Json>,
     message: String,
     code: Option<String>,
     remedy: Option<crate::kinds::BindingRemedy>,
@@ -797,6 +825,7 @@ impl<'a> LocatedFinding<'a> {
     fn new(node: JsonRef<'a>, message: String) -> Self {
         Self {
             node,
+            source_location: None,
             message,
             code: None,
             remedy: None,
@@ -806,6 +835,7 @@ impl<'a> LocatedFinding<'a> {
     fn kind(node: JsonRef<'a>, message: String, problem: &crate::kinds::BindingProblem) -> Self {
         Self {
             node,
+            source_location: None,
             message,
             code: Some(problem.code.clone()),
             remedy: problem.remedy().cloned(),
@@ -814,7 +844,10 @@ impl<'a> LocatedFinding<'a> {
 
     fn report(self, at: &crate::findings::Place) -> Json {
         let mut fields = vec![
-            ("location", location(at)),
+            (
+                "location",
+                self.source_location.unwrap_or_else(|| location(at)),
+            ),
             ("message", Json::string(self.message)),
         ];
         if let Some(code) = self.code {

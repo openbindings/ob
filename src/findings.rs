@@ -15,6 +15,28 @@ use openbindings::{
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use std::collections::HashSet;
 
+/// The adapter's location in a source description or a referenced resource.
+pub(crate) fn source_location(
+    remedy: &crate::kinds::BindingRemedy,
+    source: &str,
+) -> crate::json::Json {
+    use crate::json::Json;
+    let member = if remedy.kind == "resource" {
+        "resource"
+    } else {
+        "pointer"
+    };
+    Json::Line(vec![
+        ("source", Json::string(source)),
+        (member, Json::string(&remedy.target)),
+    ])
+}
+
+pub(crate) fn source_place(remedy: &crate::kinds::BindingRemedy) -> String {
+    let target = text::visible(text::pointer_text(&remedy.target));
+    format!("{} {target}", remedy.kind)
+}
+
 /// A location as ob shows it: the SDK's pointer, line and byte offset, with
 /// the column counted in characters of the text the location refers to.
 pub(crate) struct Place {

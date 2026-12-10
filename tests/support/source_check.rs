@@ -5,6 +5,111 @@ fn description(version: &str, paths: Value) -> Value {
 }
 
 #[test]
+fn pull_keeps_a_binding_when_its_path_item_cannot_be_read() {
+    let s = Session::new();
+    let mut api = description(
+        "3.1.0",
+        json!({"/read":{"get":{"operationId":"read","responses":{"204":{"description":"Done"}}}}}),
+    );
+    s.put("doc", BASE);
+    s.put_json("api.json", &api);
+    s.ob(&[
+        "source", "add", "doc", "api", "--from", "api.json", "--pull",
+    ])
+    .code(0);
+    api["paths"]["/read"] = json!({"$ref":"common.yaml#/components/pathItems/Read"});
+    s.put_json("api.json", &api);
+    s.ob(&[
+        "source",
+        "add",
+        "doc",
+        "api",
+        "--from",
+        "api.json",
+        "--replace",
+    ])
+    .code(0);
+    let check = s
+        .ob(&["source", "pull", "doc", "api", "--check", "-F", "json"])
+        .code(4);
+    let report: Value = serde_json::from_str(&check.stdout).unwrap();
+    let binding = &report["sources"][0]["report"]["existing"][0];
+    assert_eq!(binding["binding"], "read.api");
+    assert_eq!(binding["status"], "unassessed");
+    assert_eq!(
+        binding["reasonCode"],
+        "openbindings.openapi.path-item-resource-missing"
+    );
+    assert_eq!(
+        binding["details"]["remedy"],
+        json!({"kind":"resource","target":"common.yaml"})
+    );
+    s.ob(&["source", "pull", "doc", "api", "--keep=bindings/read.api"])
+        .code(0);
+    assert!(s.json("doc")["sources"]["api"]["x-ob-pull"]["kept"]["read.api"].is_string());
+}
+
+#[test]
+fn a_replacement_locates_unusable_binding_data_and_gives_the_kind_remedy() {
+    let s = Session::new();
+    let mut api = description(
+        "3.1.0",
+        json!({"/read":{"get":{"operationId":"read","responses":{"204":{"description":"Done"}}}}}),
+    );
+    s.put("doc", BASE);
+    s.put_json("api.json", &api);
+    s.ob(&[
+        "source", "add", "doc", "api", "--from", "api.json", "--pull",
+    ])
+    .code(0);
+    let held = s.json("doc");
+    api["info"]["version"] = json!("2");
+    s.put_json("api.json", &api);
+    for (member, value, finding) in [
+        (
+            "media",
+            "image/*",
+            "media is not a media type with no *, CR, LF or boundary parameter (OA31-024)",
+        ),
+        ("output", "$", "(OA31-045). A member map evaluates nothing"),
+    ] {
+        let mut doc = held.clone();
+        doc["bindings"]["read.api"]["data"][member] = json!(value);
+        s.put_json("doc", &doc);
+        let result = s
+            .ob(&[
+                "source",
+                "add",
+                "doc",
+                "api",
+                "--from",
+                "api.json",
+                "--replace",
+                "-F",
+                "json",
+            ])
+            .code(0);
+        let report: Value = serde_json::from_str(&result.stdout).unwrap();
+        let detail = report["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|warning| warning["details"].as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|detail| detail.contains("binding read.api:"))
+            .unwrap_or_else(|| panic!("missing {member} finding in {report}"));
+        assert!(detail.contains(finding), "{detail}");
+        assert!(
+            detail.ends_with(&format!(
+                "Correct binding data at /{member}. (at /bindings/read.api/data/{member})"
+            )),
+            "{detail}"
+        );
+    }
+}
+
+#[test]
 fn built_in_pull_and_check_report_source_deprecation_without_editing() {
     let s = Session::new();
     let mut api = description(

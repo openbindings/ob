@@ -103,7 +103,18 @@ pub(super) fn render(
                 },
                 &hints,
             );
-            let entries = entries(p, mode, bare_apply, selected_adds, selective, &explained);
+            let entries = entries(
+                p,
+                mode,
+                bare_apply,
+                selected_adds,
+                selective,
+                &explained,
+                |entry| {
+                    row.explain(SourceFinding::KeptObservation(entry), &hints)
+                        .sentence
+                },
+            );
             Some((entries, hints, explained))
         })
         .collect();
@@ -1237,6 +1248,7 @@ fn entries(
     selective_add: bool,
     selective: bool,
     explanation: &FindingExplanation,
+    kept_observation: impl Fn(&ExistingEntry) -> Option<String>,
 ) -> Vec<Entry> {
     let mut rows = Vec::new();
     let existing: Vec<_> = p.report.existing().into_iter().flatten().collect();
@@ -1331,7 +1343,7 @@ fn entries(
         for entry in existing.iter().filter(|e| e.status() == status) {
             // Applied entries already have a row above. Their old notices
             // describe the binding before the change.
-            let Some(row) = existing_entry(p, entry, mode, bare_apply) else {
+            let Some(row) = existing_entry(p, entry, mode, bare_apply, &kept_observation) else {
                 continue;
             };
             if row.0 == "current" {
@@ -1496,7 +1508,13 @@ fn what_changed(p: &Pulled, e: &ExistingEntry, label: &str) -> String {
         .unwrap_or_default()
 }
 /// Each entry is named by its label, `<map>/<key>`, the name --apply takes.
-fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -> Option<Entry> {
+fn existing_entry(
+    p: &Pulled,
+    e: &ExistingEntry,
+    mode: Mode,
+    bare_apply: bool,
+    kept_observation: impl FnOnce(&ExistingEntry) -> Option<String>,
+) -> Option<Entry> {
     let (map, key) = proposal::target(e);
     let label = format!("{map}/{key}");
     if p.applied.contains(&label) {
@@ -1519,7 +1537,15 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
     {
         return None;
     }
-    let mut detail = format!("{label}{}", what_changed(p, e, &label));
+    let kept = p.kept.get(&label);
+    let change = if matches!(kept, Some(Comparison::Observation(true)))
+        && let Some(message) = kept_observation(e)
+    {
+        format!(": {}", text::visible(&message))
+    } else {
+        what_changed(p, e, &label)
+    };
+    let mut detail = format!("{label}{change}");
     if let Some(judged) = judgment(e, proposal) {
         detail.push_str(&format!(" (proposal, {judged}"));
         for note in proposal.map(ProposalEdit::notes).unwrap_or_default() {
@@ -1561,7 +1587,7 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode, bare_apply: bool) -
     {
         detail.push_str("; check passes for this binding");
     }
-    let Some(matches) = p.kept.get(&label) else {
+    let Some(matches) = kept else {
         return Some((e.status().as_str(), detail));
     };
     let status = match matches {

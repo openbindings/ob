@@ -6,6 +6,60 @@ use super::{
 use serde_json::json;
 
 #[test]
+#[ignore = "requires a loopback socket for a response under a new media type"]
+fn a_corrected_description_can_leave_a_response_selector_to_edit() {
+    let j = Journey::new(
+        "correct a response declaration and update the held selector",
+        1,
+    );
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/read":{"get":output("read",JSON,json!({"type":"string"}))}}),
+    );
+    add(&j, &spec);
+    let reply = || Reply::new(200, "glaze").field("Content-Type", "text/plain");
+    let saved = || Wire::new("GET", "/read", JSON);
+    host.expect(saved(), reply());
+    call(&j, "read", &[], 1).says(&[
+        "The service sent a media type its description does not declare for this status",
+        &format!("ob source pull {DOC} kiln --check"),
+        "edit responseMedia in the binding's data to select text/plain",
+    ]);
+
+    spec["paths"]["/read"]["get"]["responses"]["200"]["content"]["text/plain"] =
+        json!({"schema":{"type":"string"}});
+    j.file("corrected.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "corrected.json",
+            "--replace",
+        ],
+        0,
+    );
+    let check = j
+        .run(&["source", "pull", DOC, "kiln", "--check", "-F", "json"], 0)
+        .json();
+    let row = &check["sources"][0]["report"]["existing"][0];
+    assert_eq!(row["status"], "current");
+    assert!(row.get("proposal").is_none(), "{row}");
+    let mut doc = j.obi();
+    let selector = &mut doc["bindings"]["read.kiln"]["data"]["responseMedia"];
+    assert_eq!(*selector, JSON);
+    *selector = json!("text/plain");
+    j.file(DOC, doc.to_string());
+    host.expect(Wire::new("GET", "/read", "text/plain"), reply());
+    assert_eq!(call(&j, "read", &[], 0).json(), "glaze");
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires a loopback socket to compare encoded request and response bodies"]
 fn media_on_the_wire() {
     let j = Journey::new("publish kiln labels in JSON, plain text and XML", 1);

@@ -37,6 +37,9 @@ pub(super) type InvocationBindingRule =
 
 pub enum InvocationBindingCheck {
     Checked(BindingCheck),
+    /// A source refusal that rules out this candidate when choosing among
+    /// bindings. A call through this binding alone lets the kind report it.
+    Refused(Uncallable),
     /// The binding fails without a context that remedies this problem.
     NeedsContext(BindingProblem),
 }
@@ -248,6 +251,11 @@ impl BindingProblem {
 
     pub fn remedy(&self) -> Option<&BindingRemedy> {
         self.explanation.as_ref().map(|detail| &detail.remedy)
+    }
+
+    pub fn source_remedy(&self) -> Option<&BindingRemedy> {
+        self.remedy()
+            .filter(|remedy| matches!(remedy.kind, "description" | "resource"))
     }
 }
 
