@@ -1837,7 +1837,7 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
     spec["paths"]["/legacy"] = json!({"get":legacy});
     spec["parameters"]["legacy"] = json!({"in":"query","name":"legacy"});
     spec["components"]["parameters"]["ids"] = json!({
-        "in":"cookie","name":"ids","schema":{"type":"array","items":{"type":"string"}}
+        "in":"cookie","name":"ids kept","schema":{"type":"string"}
     });
     add(&j, &spec);
     for (op, input, location, rule) in [
@@ -1849,7 +1849,7 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
         ),
         (
             "read",
-            r#"{"id":"one","ids":["one"]}"#,
+            r#"{"id":"one","ids kept":"one"}"#,
             "cookie parameter",
             "OA31-072",
         ),

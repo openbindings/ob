@@ -249,8 +249,8 @@ fn openapi_32_sends_a_whole_query_form() {
 }
 
 #[test]
-#[ignore = "the pinned OpenAPI 3.2 adapter does not yet offer additional methods"]
-fn known_failure_openapi_32_pulls_and_sends_additional_methods_as_written() {
+#[ignore = "requires loopback to send additional HTTP methods"]
+fn openapi_32_pulls_and_sends_additional_methods_as_written() {
     let j = journey("send declared additional HTTP methods", 19957);
     let service = &j.servers[0];
     let description = api(

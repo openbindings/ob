@@ -379,11 +379,13 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "dynamic-openapi-client"
 version = "0.0.0"
-source = "git+https://github.com/openbindings/openapi-client?rev=da7a83f9dd1aaad9813410cc3b920f97f8c4eb93#da7a83f9dd1aaad9813410cc3b920f97f8c4eb93"
+source = "git+https://github.com/openbindings/openapi-client?rev=185a4706e8e031cbd59af5f718ae3daeff44f072#185a4706e8e031cbd59af5f718ae3daeff44f072"
 dependencies = [
  "base64 0.23.1",
+ "fancy-regex",
  "fluent-uri",
  "granit-parser",
+ "jsonschema-regex",
  "serde",
  "serde_json",
  "url",
@@ -392,7 +394,7 @@ dependencies = [
 [[package]]
 name = "dynamic-openapi-client-reqwest"
 version = "0.0.0"
-source = "git+https://github.com/openbindings/openapi-client?rev=da7a83f9dd1aaad9813410cc3b920f97f8c4eb93#da7a83f9dd1aaad9813410cc3b920f97f8c4eb93"
+source = "git+https://github.com/openbindings/openapi-client?rev=185a4706e8e031cbd59af5f718ae3daeff44f072#185a4706e8e031cbd59af5f718ae3daeff44f072"
 dependencies = [
  "bytes",
  "dynamic-openapi-client",
@@ -1271,7 +1273,7 @@ dependencies = [
 [[package]]
 name = "openbindings-openapi"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=0852ab1b50a9e934dac9543790219e6a81a93f72#0852ab1b50a9e934dac9543790219e6a81a93f72"
+source = "git+https://github.com/openbindings/openapi?rev=8d068eecd0b68614ddb6ec0816c58ef64cb40b90#8d068eecd0b68614ddb6ec0816c58ef64cb40b90"
 dependencies = [
  "base64 0.23.1",
  "dynamic-openapi-client",
