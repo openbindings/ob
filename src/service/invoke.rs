@@ -2357,7 +2357,10 @@ impl Call<'_> {
         let crate::values::Outcome::Fails { problems, .. } = outcome else {
             return;
         };
-        let slots = kinds::Exchange::protect_invalid_keys(&self.binding, value);
+        let slots = self
+            .provider
+            .input_credentials()
+            .map_or_else(Vec::new, |protect| protect(&self.binding, value));
         for problem in &mut *problems {
             let Some(pointer) = problem.pointer.as_str() else {
                 continue;
@@ -2373,11 +2376,11 @@ impl Call<'_> {
                         .strip_prefix(parent)
                         .is_some_and(|suffix| suffix.starts_with('/'))
             };
-            if let Some(slot) = slots.iter().find(|slot| within(at, slot)) {
+            let slot = slots.iter().find(|slot| within(at, slot));
+            let value = value.and_then(|v| v.at(pointer));
+            problem.mask_enum_value(value, slot.is_some());
+            if let Some(slot) = slot {
                 problem.withhold_credential(slot);
-            } else if slots.iter().any(|slot| within(slot, at)) {
-                let at = at.to_owned();
-                problem.withhold_credential(&at);
             }
         }
         let extras: Vec<_> = problems
@@ -2406,7 +2409,7 @@ impl Call<'_> {
                 message.clone_from(explanation);
             }
         }
-        if !slots.is_empty() {
+        if self.provider.input_credentials().is_some() {
             for problem in problems {
                 problem.mask_api_keys();
             }
@@ -4102,7 +4105,9 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     let frames = opts.frames;
     let control = invocation.control();
     let (input, mut output) = invocation.split();
-    kinds::Exchange::capture_key_input(&advice.call.binding);
+    if advice.call.provider.input_credentials().is_some() {
+        kinds::Exchange::capture_key_input(&advice.call.binding);
+    }
     let mut sending = std::pin::pin!(input::feed(inputs, input, sent));
     let mut done = false;
     let mut outputs = 0;
@@ -4173,7 +4178,11 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 }
             }
             Some(OutputEvent::Error(e)) => {
-                kinds::Exchange::protect_unsent_keys(&advice.call.binding);
+                if let Some((binding, value)) = kinds::Exchange::take_key_input()
+                    && let Some(protect) = advice.call.provider.input_credentials()
+                {
+                    protect(&binding, value.as_ref());
+                }
                 if let Some(failure) = control.validation_failure() {
                     // The SDK withholds a failing value: an input was accepted
                     // but never delivered, an output never printed. ob wrote

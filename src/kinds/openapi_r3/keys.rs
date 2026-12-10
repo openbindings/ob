@@ -1,7 +1,8 @@
 //! Where the effective OpenAPI parameters supply an API key (OA31-098).
+use super::Exchange;
 use super::{description, input::member_pointer};
 use dynamic_openapi_client::{ParameterLocation, inspect::Parameter};
-use openbindings::{Binding, JsonMember, JsonRef};
+use openbindings::{Binding, JsonMember, JsonRef, JsonValue};
 
 pub(crate) fn fields(parameters: &[Parameter]) -> impl Iterator<Item = (&str, &str)> {
     parameters.iter().filter_map(|parameter| {
@@ -44,7 +45,6 @@ pub(crate) fn input_paths(
                     .unwrap_or(name);
                 Some(format!("/{location}{}", member_pointer(name)))
             }
-            Some(map) if map.as_str().is_some() => Some(String::new()),
             Some(map) => member(Some(map), location, name)?
                 .value
                 .as_str()
@@ -65,7 +65,6 @@ pub(crate) fn supplied_values<'a>(
     let (location, name) = field;
     match map {
         None => member(input, location, name).map(|item| item.value),
-        Some(map) if map.as_str().is_some() => input,
         Some(map) => {
             let slot = member(Some(map), location, name)?.value;
             slot.get("const").or_else(|| input?.get(slot.as_str()?))
@@ -120,4 +119,56 @@ pub(crate) fn wire_values(
         }
     }
     values
+}
+
+fn supplied(parameters: &[Parameter], binding: &Binding, value: Option<&JsonValue>) -> Vec<String> {
+    let mut values = Vec::new();
+    for field in fields(parameters) {
+        let Some(value) = supplied_values(
+            field,
+            binding.value().at("/data/input"),
+            value.map(JsonValue::view),
+        ) else {
+            continue;
+        };
+        let mut pending = vec![value];
+        while let Some(node) = pending.pop() {
+            if let Some(members) = node.members() {
+                for member in members {
+                    pending.extend([member.name, member.value]);
+                }
+            } else if let Some(items) = node.elements() {
+                pending.extend(items);
+            } else {
+                let text = node.as_str().unwrap_or_else(|| node.text());
+                if !text.is_empty() {
+                    values.push(text.to_owned());
+                }
+            }
+        }
+    }
+    values
+}
+
+pub(super) fn protect(binding: &Binding, value: Option<&JsonValue>) -> Vec<String> {
+    let Some(parameters) = parameters(binding) else {
+        return Vec::new();
+    };
+    Exchange::withhold_input_keys(supplied(&parameters, binding, value));
+    input_paths(
+        &parameters,
+        binding.value().at("/data/input"),
+        value.map(JsonValue::view),
+    )
+}
+
+pub fn protect_prepared(
+    request: &dynamic_openapi_client::transport::PreparedRequest,
+    parameters: &[Parameter],
+    url: &url::Url,
+) {
+    if let Some((binding, value)) = Exchange::take_key_input() {
+        Exchange::withhold_input_keys(supplied(parameters, &binding, value.as_ref()));
+    }
+    Exchange::withhold_input_keys(wire_values(parameters, request, url));
 }

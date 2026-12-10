@@ -547,6 +547,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_context_summary_group("credentials", 3, "credential")
             .marked_local_preflight()
             .marked_own_errors()
+            .with_input_credentials(keys::protect)
             .with_input_coverage(coverage.clone())
             .with_binding_check(check.clone())
             .with_invocation_binding_check(invocation_check)

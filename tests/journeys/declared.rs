@@ -144,6 +144,7 @@ fn trello_input_and_saved_login_send_the_same_call() {
     });
     let (operation, added) = pull(&j, description, &["idBoard", "key", "token"]);
     added.says(&["parameter-credential", "api_key", "api_token"]);
+    call(&j, &operation, &["--input", "{}"], 3).says(&["required", "idBoard", "is missing"]);
     let target = format!("/1/boards/board7?key={KEY}&token={TOKEN}");
     let input = json!({"idBoard":"board7","key":KEY,"token":TOKEN}).to_string();
     service.expect(
@@ -328,11 +329,7 @@ fn ordinary_api_keys_stay_masked_in_diagnostics() {
     }
     let input = json!({"key":{(KEY):"wrong type"}}).to_string();
     let bad = call(&j, "fromHeader", &["--input", &input, "-Fjson"], 3);
-    bad.says(&[
-        "ERR_OPERATION_VALIDATION_FAILED",
-        "The input containing an API key",
-        "/key",
-    ]);
+    bad.says(&["ERR_OPERATION_VALIDATION_FAILED", "is not a string", "/key"]);
     j.finish();
 }
 

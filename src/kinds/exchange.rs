@@ -7,8 +7,6 @@
 //! the OpenAPI provider interprets it in [super::Provider::explain].
 
 use super::diagnosed::{self, CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Form, Shown};
-use super::openapi_r3::keys;
-use dynamic_openapi_client::{inspect::Parameter, transport::PreparedRequest};
 use openbindings::{Binding, JsonRef, JsonValue, Pointer};
 use serde_json::{Map, Value};
 use std::{
@@ -290,13 +288,8 @@ pub fn field_display() -> impl Fn(&str) -> String {
     Exchange::field_display()
 }
 
-struct KeyInput {
-    map: Option<JsonValue>,
-    value: Option<JsonValue>,
-}
-
 struct Record {
-    key_input: RefCell<Option<KeyInput>>,
+    key_input: RefCell<Option<(Binding, Option<JsonValue>)>>,
     api_keys: Rc<RefCell<Vec<String>>>,
     exchange: RefCell<Exchange>,
     response: RefCell<super::openapi_r3::ResponseFacts>,
@@ -508,40 +501,6 @@ fn api_key_forms() -> Vec<Form> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn collect_api_keys(
-    values: &mut Vec<String>,
-    input: &KeyInput,
-    parameters: &[Parameter],
-    unsent: bool,
-) {
-    let map = input.map.as_ref().map(JsonValue::view);
-    let value = input.value.as_ref().map(JsonValue::view);
-    if !unsent && map.is_some_and(|map| map.as_str().is_some()) {
-        // The transport can identify what an expression actually sent.
-        return;
-    }
-    for field in keys::fields(parameters) {
-        let Some(value) = keys::supplied_values(field, map, value) else {
-            continue;
-        };
-        let mut pending = vec![value];
-        while let Some(node) = pending.pop() {
-            if let Some(members) = node.members() {
-                for member in members {
-                    pending.extend([member.name, member.value]);
-                }
-            } else if let Some(items) = node.elements() {
-                pending.extend(items);
-            } else {
-                let text = node.as_str().unwrap_or_else(|| node.text());
-                if !text.is_empty() {
-                    values.push(text.to_owned());
-                }
-            }
-        }
-    }
 }
 
 /// The native transport's words for a connection, TLS included, that could
@@ -802,74 +761,26 @@ impl Exchange {
     }
 
     pub fn capture_key_input(binding: &Binding) {
-        if super::openapi_r3::supports(binding.source().kind()) {
-            let _ = CURRENT.try_with(|record| {
-                record.key_input.replace(Some(KeyInput {
-                    map: binding.value().at("/data/input").map(JsonRef::to_owned),
-                    value: None,
-                }));
-            });
-        }
+        let _ = CURRENT.try_with(|record| record.key_input.replace(Some((binding.clone(), None))));
     }
 
     pub fn accepted_key_input(value: &JsonValue) {
         let _ = CURRENT.try_with(|record| {
-            if let Some(input) = record.key_input.borrow_mut().as_mut()
-                && input.value.is_none()
-            {
-                input.value = Some(value.clone());
+            if let Some((_, first)) = record.key_input.borrow_mut().as_mut() {
+                first.get_or_insert_with(|| value.clone());
             }
         });
     }
 
-    /// Find input locations and withhold their values before printing validation problems.
-    pub fn protect_invalid_keys(binding: &Binding, value: Option<&JsonValue>) -> Vec<String> {
-        if !super::openapi_r3::supports(binding.source().kind()) {
-            return Vec::new();
-        }
-        let Some(parameters) = keys::parameters(binding) else {
-            return Vec::new();
-        };
-        let map = binding.value().at("/data/input");
-        let _ = CURRENT.try_with(|record| {
-            collect_api_keys(
-                &mut record.api_keys.borrow_mut(),
-                &KeyInput {
-                    map: map.map(JsonRef::to_owned),
-                    value: value.cloned(),
-                },
-                &parameters,
-                true,
-            );
-        });
-        keys::input_paths(&parameters, map, value.map(JsonValue::view))
+    pub fn take_key_input() -> Option<(Binding, Option<JsonValue>)> {
+        CURRENT
+            .try_with(|record| record.key_input.take())
+            .ok()
+            .flatten()
     }
 
-    pub fn protect_prepared_keys(
-        request: &PreparedRequest,
-        parameters: &[Parameter],
-        url: &url::Url,
-    ) {
-        let _ = CURRENT.try_with(|record| {
-            let input = record.key_input.take();
-            let mut values = record.api_keys.borrow_mut();
-            if let Some(input) = input {
-                collect_api_keys(&mut values, &input, parameters, false);
-            }
-            values.extend(keys::wire_values(parameters, request, url));
-        });
-    }
-
-    /// A refusal before request preparation can still carry input details.
-    pub fn protect_unsent_keys(binding: &Binding) {
-        let _ = CURRENT.try_with(|record| {
-            if let Some(input) = record.key_input.take()
-                && (input.value.is_some() || input.map.is_some())
-                && let Some(parameters) = keys::parameters(binding)
-            {
-                collect_api_keys(&mut record.api_keys.borrow_mut(), &input, &parameters, true);
-            }
-        });
+    pub fn withhold_input_keys(values: Vec<String>) {
+        let _ = CURRENT.try_with(|record| record.api_keys.borrow_mut().extend(values));
     }
 
     /// Redact the keys a caller gave as input from words ob prints about a call. A

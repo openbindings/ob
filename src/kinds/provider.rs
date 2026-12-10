@@ -119,6 +119,7 @@ type StoredChallenge = Rc<
 type ProtectChoice = fn(&ContextChallenge, &JsonValue, &Rejected) -> Option<ProtectedChoice>;
 type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
 type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<SourceNote>;
+type ProtectInput = fn(&Binding, Option<&JsonValue>) -> Vec<String>;
 type InputOmissions = Rc<
     dyn Fn(&openbindings::Binding, &BTreeSet<&str>, &CancellationToken) -> BTreeMap<String, String>,
 >;
@@ -386,6 +387,7 @@ pub struct Provider {
     stored_entries: Option<StoredEntries>,
     context_warnings: Option<ContextWarnings>,
     context_summary_group: Option<(&'static str, usize, &'static str)>,
+    protect_input: Option<ProtectInput>,
     input_omissions: Option<InputOmissions>,
     preview: bool,
     one_value: bool,
@@ -522,6 +524,7 @@ impl Provider {
             stored_entries: None,
             context_warnings: None,
             context_summary_group: None,
+            protect_input: None,
             input_omissions: None,
             preview: false,
             one_value: false,
@@ -1120,6 +1123,15 @@ impl Provider {
     ) -> Vec<SourceNote> {
         self.context_warnings
             .map_or_else(Vec::new, |warnings| warnings(source, value))
+    }
+
+    pub fn input_credentials(&self) -> Option<ProtectInput> {
+        self.protect_input
+    }
+
+    pub(super) fn with_input_credentials(mut self, protect: ProtectInput) -> Self {
+        self.protect_input = Some(protect);
+        self
     }
 
     pub(super) fn with_input_omissions(mut self, omissions: InputOmissions) -> Self {

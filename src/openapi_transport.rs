@@ -370,7 +370,7 @@ fn query_preview(masked: &str, target: &str, mask: impl Fn(usize) -> Shown) -> O
 fn noted(request: &PreparedRequest, url: &Url, route: Option<&Route>) {
     use dynamic_openapi_client::ParameterLocation;
     let parameters = request.operation().parameters().unwrap_or_default();
-    Exchange::protect_prepared_keys(request, &parameters, url);
+    crate::kinds::protect_prepared(request, &parameters, url);
     let declared: Vec<_> = parameters
         .iter()
         .filter(|p| {

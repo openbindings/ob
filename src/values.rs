@@ -442,13 +442,26 @@ pub(crate) struct Problem {
 }
 
 impl Problem {
+    pub(crate) fn mask_enum_value(&mut self, value: Option<JsonRef<'_>>, credential: bool) {
+        if self.code == "enum"
+            && let Some(value) = value
+            && let Some(rule) = self.message.strip_prefix(&preview_enum(value.text()))
+        {
+            let shown = if credential {
+                "<masked>".into()
+            } else {
+                preview_enum(&crate::kinds::Exchange::mask_api_key_text(value.text()))
+            };
+            self.message = format!("{shown}{rule}");
+        }
+    }
+
     pub(crate) fn withhold_credential(&mut self, slot: &str) {
         self.pointer = slot.parse().expect("the input location is a JSON pointer");
         self.place = None;
         self.forbidden_member = None;
         self.alternatives.clear();
         self.scalar = None;
-        self.message = "The input containing an API key fails this schema rule. Correct the credential input at the reported location.".into();
     }
 
     pub(crate) fn mask_api_keys(&mut self) {
