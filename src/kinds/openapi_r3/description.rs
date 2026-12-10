@@ -81,7 +81,8 @@ impl DescriptionReader for Reader {
 
     fn add_hint(&self, command: &str) -> String {
         format!(
-            "{command} adds an OpenAPI 3.0, 3.1 or 3.2 description, under the kind its edition selects"
+            "{command} adds an OpenAPI {} description, under the kind its edition selects",
+            super::edition_names("or")
         )
     }
 

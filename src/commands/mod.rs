@@ -49,10 +49,19 @@ const TOPICS: &[(&str, &str)] = &[
     ("delegation", include_str!("../install/help/delegation.txt")),
 ];
 
-pub(crate) fn topic(name: &str) -> Option<&'static str> {
+fn editions(page: &str) -> std::borrow::Cow<'_, str> {
+    if page.contains("{editions}") {
+        page.replace("{editions}", &crate::kinds::edition_names("and"))
+            .into()
+    } else {
+        page.into()
+    }
+}
+
+pub(crate) fn topic(name: &str) -> Option<std::borrow::Cow<'static, str>> {
     TOPICS
         .iter()
-        .find_map(|(key, text)| (*key == name).then_some(*text))
+        .find_map(|(key, text)| (*key == name).then(|| editions(text)))
 }
 
 /// Every word of `ob help` names a command or a topic, so a parser error
@@ -91,7 +100,7 @@ pub(crate) fn root() -> Command {
             Command::new(name)
                 .about("Help topic")
                 .override_usage(HELP_USAGE)
-                .override_help(text.trim_end())
+                .override_help(editions(text.trim_end()))
         }));
     commands.push(help);
     value_hints(
@@ -149,7 +158,7 @@ fn page(
     Command::new(name)
         .about(summary)
         .override_usage(usage)
-        .override_help(text)
+        .override_help(editions(text))
 }
 
 fn leaf(

@@ -554,7 +554,7 @@ fn short_help(root: &clap::Command, args: &[Cow<'_, str>]) -> Option<String> {
                 return Some(commands::page_summary(help));
             }
             Some(topic) if commands::topic(topic).is_some() => {
-                return commands::topic(topic).map(str::to_owned);
+                return commands::topic(topic).map(|text| text.into_owned());
             }
             _ => (),
         }

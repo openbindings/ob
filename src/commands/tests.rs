@@ -738,7 +738,7 @@ fn command_pages_use_plain_words_and_stay_short() {
 #[test]
 fn help_describes_renewal_and_the_choices_an_operation_accepts() {
     let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let openapi = words(topic("openapi").unwrap());
+    let openapi = words(&topic("openapi").unwrap());
     for phrase in [
         "only from an HTTPS token endpoint",
         "Plain HTTP keeps none, even on loopback",
@@ -986,7 +986,7 @@ fn pages_describe_the_round_five_edits_behaviour() {
 #[test]
 fn pages_describe_the_round_five_follow_up_edits_behaviour() {
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let fmt = words(topic("formatting").unwrap());
+    let fmt = words(&topic("formatting").unwrap());
     assert!(!fmt.contains("the one ob's edits write"));
     assert!(
         words(&page_text(&["fmt"]))

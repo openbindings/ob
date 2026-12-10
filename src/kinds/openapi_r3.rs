@@ -30,6 +30,18 @@ pub const EDITIONS: [(Edition, &str); 3] = [
     (Edition::OpenApi30, KIND_30),
 ];
 
+pub fn edition_names(conjunction: &str) -> String {
+    let editions: Vec<_> = EDITIONS
+        .iter()
+        .rev()
+        .map(|(_, kind)| {
+            kind.trim_start_matches("local.openapi-")
+                .trim_end_matches(".r3")
+        })
+        .collect();
+    crate::text::series(&editions, conjunction)
+}
+
 pub(super) fn supports(kind: &str) -> bool {
     EDITIONS.iter().any(|(_, supported)| *supported == kind)
 }

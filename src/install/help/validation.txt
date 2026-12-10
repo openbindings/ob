@@ -42,12 +42,14 @@ binding's data against the schema its kind gives for it (what
 ob kind <kind> shows), for data written or edited by hand. The built-in
 OpenAPI kinds also check binding targets in embedded descriptions and
 warn when the operation's input and the binding's input share no JSON
-type. A target they could not check gets a warning. A local source that
-holds only a URL can get an ob source add --from hint to embed the
-description. Warnings appear in the binding's JSON warnings and leave
-its result alone. Data that fails is a finding in
-the format above, the kind in place of the rule; one a delegate's schema
-judged says checked by delegate d_0001, and the result line names it. An
+type. An input map must place each declared top-level member: plain
+validate warns when one is missing and --kinds exits 1. A target they could
+not check gets a warning. A local source that holds only a URL can get an
+ob source add --from hint to embed the description. Warnings appear in the
+binding's JSON warnings and leave its result alone. Data that fails is a
+finding in the format above, the kind in place of the rule; one a
+delegate's schema judged says checked by delegate d_0001, and the result
+line names it. An
 entry of a kind nothing this ob can ask describes gets a no verdict line.
 
 Checking examples. --examples adds a check of the examples of every
