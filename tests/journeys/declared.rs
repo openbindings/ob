@@ -249,6 +249,50 @@ fn openapi_32_sends_a_whole_query_form() {
 }
 
 #[test]
+#[ignore = "the pinned OpenAPI 3.2 adapter does not yet offer additional methods"]
+fn known_failure_openapi_32_pulls_and_sends_additional_methods_as_written() {
+    let j = journey("send declared additional HTTP methods", 19957);
+    let service = &j.servers[0];
+    let description = api(
+        "3.2.0",
+        &service.url,
+        json!({"/item":{"additionalOperations":{
+            "COPY":empty("copyItem"),"ReIndex":empty("indexItem")
+        }}}),
+    );
+    j.file("description.json", description.to_string());
+    let added = j
+        .run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "api",
+                "--from",
+                "description.json",
+                "--pull",
+                "-Fjson",
+            ],
+            0,
+        )
+        .json();
+    let report = &added["pull"]["sources"][0]["report"];
+    let offers = report["added"].as_array().expect("pull lists its offers");
+    validate(&j);
+    for (method, id) in [("COPY", "copyItem"), ("ReIndex", "indexItem")] {
+        let offer = offers
+            .iter()
+            .find(|o| o["operation"] == id)
+            .unwrap_or_else(|| panic!("pull did not offer {method}: {report}"));
+        let key = offer["binding"].as_str().unwrap();
+        assert_eq!(j.obi()["bindings"][key]["data"]["additionalMethod"], method);
+        service.expect(Wire::new(method, "/item", "*/*"), Reply::new(204, ""));
+        call(&j, id, &[], 0);
+    }
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires loopback to check API-key input in headers, cookies and Paths keys"]
 fn ordinary_api_keys_stay_masked_in_diagnostics() {
     const KEY: &str = "a-test-key-value";
