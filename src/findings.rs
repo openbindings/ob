@@ -33,7 +33,11 @@ pub(crate) fn source_location(
 }
 
 pub(crate) fn source_place(remedy: &crate::kinds::BindingRemedy) -> String {
-    let target = text::visible(text::pointer_text(&remedy.target));
+    let target = if remedy.kind == "resource" {
+        text::resource_url(&remedy.target)
+    } else {
+        text::visible(text::pointer_text(&remedy.target))
+    };
     format!("{} {target}", remedy.kind)
 }
 

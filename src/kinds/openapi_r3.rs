@@ -380,6 +380,28 @@ pub fn reported_schemas(
     .unwrap_or_default()
 }
 
+fn has_input_proposal(
+    binding: &openbindings::Binding,
+    context: Option<openbindings_context::Context>,
+) -> bool {
+    use openbindings_source_pull::{ExistingTarget, Proposal};
+    observe_pull(
+        &adapter(),
+        binding.document(),
+        &binding.source(),
+        context,
+        &CancellationToken::new(),
+    )
+    .is_some_and(|report| {
+        report.existing().is_some_and(|mut entries| {
+            entries.any(|entry| {
+                matches!(entry.target(), ExistingTarget::Binding(key) if key.as_str() == Some(binding.key()))
+                    && matches!(entry.proposal(), Some(Proposal::Binding(proposal)) if proposal.input().is_some())
+            })
+        })
+    })
+}
+
 pub fn omitted_operation(
     document: &openbindings::ConformantDocument,
     name: &str,

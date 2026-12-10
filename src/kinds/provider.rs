@@ -67,9 +67,12 @@ pub trait CallHints {
     fn context(&self) -> Option<&JsonValue> {
         None
     }
+    fn stored_context(&self) -> Option<&openbindings_context::Context> {
+        None
+    }
     fn destination(&self) -> Option<String>;
     fn supplied_destination(&self) -> Option<String>;
-    fn stored_context_repair(&self, _member: &str) -> Option<String> {
+    fn stored_credential_repair(&self, _pointer: &str) -> Option<String> {
         None
     }
     fn show(&self, part: &str) -> Option<String> {

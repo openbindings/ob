@@ -348,9 +348,13 @@ fn the_stored_credential_repair_keeps_other_members() {
     let repair = call(&j, "read", &[], 3);
     repair.says(&[
         "credential-unsendable",
+        &format!(
+            "correct /credentials/{}/bear in the replacement",
+            service.url.replace('/', "~1")
+        ),
         &format!("ob context set {DOC} kiln - replaces the stored object"),
         r#"Carry forward the parts of "credentials" and "server" the replacement should keep"#,
-        &format!("ob context remove {DOC} kiln removes it"),
+        &format!("ob context remove {DOC} kiln removes the stored object"),
     ]);
     j.input(&args, Some(&stored(TOKEN)), 0);
     service.expect(

@@ -658,9 +658,14 @@ fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output
     assert!(
         whole
             .stdout
-            .contains("openbindings.openapi.schema-contract-not-projected"),
+            .contains("openbindings.openapi.referenced-resource-missing"),
         "{}",
         whole.stdout
+    );
+    assert!(
+        whole
+            .stdout
+            .contains("Supply the resource at https://example.test/schemas/common.json.")
     );
     assert!(!whole.stdout.contains("check passes"));
     // getFacets keeps the resolved external URI as its entire output.
