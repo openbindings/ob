@@ -9,7 +9,7 @@ fn journey(name: &str, port: u16) -> Journey {
     Journey::with_services(name, vec![Origin::on_port(port)])
 }
 
-fn pull(j: &Journey, description: Value) -> (String, Report) {
+fn pull(j: &Journey, description: Value, input_members: &[&str]) -> (String, Report) {
     j.file("description.json", description.to_string());
     let added = j.run(
         &[
@@ -31,6 +31,13 @@ fn pull(j: &Journey, description: Value) -> (String, Report) {
         .to_owned();
     validate(j);
     j.run(&["source", "pull", DOC, "api", "--check"], 0);
+    let contract = j.run(&["show", DOC, &operation, "-Fjson"], 0).json();
+    for member in input_members {
+        assert!(
+            contract["input"]["properties"].get(member).is_some(),
+            "the displayed input must describe {member}: {contract}"
+        );
+    }
     (operation, added)
 }
 
@@ -56,6 +63,7 @@ fn google_speech_sends_the_declared_base64_string_in_json() {
             &service.url,
             json!({"/v1/speech:recognize":{"post":recognize}}),
         ),
+        &["payload"],
     );
     let payload = r#"{"audio":{"content":"AP8="},"config":{"languageCode":"en-US"}}"#;
     service.expect(
@@ -86,6 +94,7 @@ fn stripe_subscriptions_sends_the_list_as_repeated_brackets() {
             &service.url,
             json!({"/v1/subscriptions":{"get":list}}),
         ),
+        &["expand"],
     );
     added.says(&["array-format-chosen", "brackets", "expand"]);
     service.expect(
@@ -133,7 +142,7 @@ fn trello_input_and_saved_login_send_the_same_call() {
         "api_key":{"type":"apiKey","in":"query","name":"key"},
         "api_token":{"type":"apiKey","in":"query","name":"token"}
     });
-    let (operation, added) = pull(&j, description);
+    let (operation, added) = pull(&j, description, &["idBoard", "key", "token"]);
     added.says(&["parameter-credential", "api_key", "api_token"]);
     let target = format!("/1/boards/board7?key={KEY}&token={TOKEN}");
     let input = json!({"idBoard":"board7","key":KEY,"token":TOKEN}).to_string();
@@ -193,6 +202,7 @@ fn s3_style_paths_key_sends_a_literal_query_before_the_version() {
             &service.url,
             json!({"/{Bucket}/{Key}?acl":{"get":read}}),
         ),
+        &["Bucket", "Key", "versionId"],
     );
     added.says(&["paths-key-components", "?acl"]);
     service.expect(
@@ -223,6 +233,7 @@ fn openapi_32_sends_a_whole_query_form() {
     let (operation, _) = pull(
         &j,
         api("3.2.0", &service.url, json!({"/read":{"get":read}})),
+        &["filters"],
     );
     j.run(&["kind", "local.openapi-3.2.r3", "-Fjson"], 0)
         .says(&["querystring"]);
@@ -262,12 +273,13 @@ fn ordinary_api_keys_stay_masked_in_output_and_diagnostics() {
         description["components"]["securitySchemes"][location] =
             json!({"type":"apiKey","in":location,"name":"key"});
     }
-    let (_, added) = pull(&j, description);
+    let (_, added) = pull(&j, description, &["key"]);
     let additions = added.json()["pull"]["sources"][0]["report"]["added"]
         .as_array()
         .unwrap()
         .clone();
     let input = json!({"key":KEY}).to_string();
+    let document = j.run(&["show", DOC, "-Fjson"], 0).json();
     for (path, wire) in [
         (
             "/header",
@@ -287,7 +299,6 @@ fn ordinary_api_keys_stay_masked_in_output_and_diagnostics() {
         } else {
             path
         };
-        let document = j.obi();
         let operation = additions
             .iter()
             .find_map(|offer| {
