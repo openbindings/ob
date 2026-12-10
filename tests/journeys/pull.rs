@@ -1100,6 +1100,47 @@ fn recover_a_binding_whose_operation_contract_is_shared() {
 }
 
 #[test]
+fn a_shared_operation_that_carries_the_stored_prefix_needs_another_one() {
+    let j = Journey::new("separate an operation whose key has the prefix", 0);
+    for (source, shape) in [("catalog", "string"), ("orders", "number")] {
+        let schema = json!({"$ref":"#/components/schemas/Item"});
+        let mut spec = api(
+            "3.1.1",
+            "http://127.0.0.1",
+            json!({"/item":{"get":output("getItem",JSON,schema)}}),
+        );
+        spec["components"] = json!({"schemas":{"Item":{"type":shape}}});
+        j.file("service.json", spec.to_string());
+        j.run(&["source", "add", DOC, source, "--from", "service.json"], 0);
+    }
+    j.run(
+        &["source", "pull", DOC, "catalog", "--prefix", "orders."],
+        0,
+    );
+    let mut doc = j.obi();
+    let mut binding = doc["bindings"]["orders.getItem.catalog"].clone();
+    binding["source"] = json!("orders");
+    doc["bindings"]["orders.getItem.orders"] = binding;
+    doc["sources"]["orders"]["x-ob-pull"] = json!({"prefix":"orders."});
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "--check"], 4).says(&[&format!(
+        "to give bindings/orders.getItem.orders its own operation, remove that binding in your editor and run ob source pull {DOC} orders --prefix '<prefix>' with an unused prefix you choose"
+    )]);
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("orders.getItem.orders");
+    j.file(DOC, doc.to_string());
+    j.run(&["source", "pull", DOC, "orders", "--prefix", "desk."], 0)
+        .says(&["operations/desk.getItem, bindings/desk.getItem.orders"]);
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    let after = j.obi();
+    assert_eq!(after["schemas"]["desk.Item"], json!({"type":"number"}));
+    assert_eq!(after["schemas"]["orders.Item"], json!({"type":"string"}));
+    j.finish();
+}
+
+#[test]
 fn recover_two_named_additions_with_the_stored_prefix() {
     let j = Journey::new("move two bindings under the stored prefix", 0);
     let paths = json!({"/one":{"get":empty("one")}, "/two":{"get":empty("two")}, "/three":{"get":empty("three")}});

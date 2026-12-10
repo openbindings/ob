@@ -160,12 +160,7 @@ pub(super) fn render(
     // Offer the operation repair before any source's keep hints.
     for (row, rendered) in rows.iter().zip(&reports) {
         if let (Some(p), Some((_, commands, _))) = (&row.pulled, rendered)
-            && shared_contract_hints(
-                latest(p),
-                stored_prefix(doc, &row.key),
-                commands,
-                &mut notes,
-            )
+            && shared_contract_hints(latest(p), doc, &row.key, commands, &mut notes)
             && mode == Mode::Check
             && p.re_add
         {
@@ -739,12 +734,16 @@ pub(super) fn stored_prefix<'a>(doc: &'a Document, key: &str) -> Option<&'a str>
 }
 
 /// A puller can report that changing the operation would affect other bindings.
+/// The stored prefix separates the operations unless the shared key already
+/// carries it, since the pull would then offer that same key.
 fn shared_contract_hints(
     report: &PullReport,
-    prefix: Option<&str>,
+    doc: &Document,
+    source: &str,
     commands: &SourceCommands<'_>,
     notes: &mut Notes,
 ) -> bool {
+    let prefix = stored_prefix(doc, source);
     let mut found = false;
     for entry in report.existing().into_iter().flatten() {
         if entry.status() != ExistingStatus::Unassessed
@@ -757,7 +756,11 @@ fn shared_contract_hints(
         if map != "bindings" {
             continue;
         }
-        let (options, choice) = if prefix.is_some() {
+        let separates = prefix.is_some_and(|prefix| {
+            super::binding_operations(doc, source)
+                .all(|(binding, operation)| binding != key || !operation.starts_with(prefix))
+        });
+        let (options, choice) = if separates {
             ("", "")
         } else {
             (" --prefix '<prefix>'", " with an unused prefix you choose")
