@@ -293,7 +293,12 @@ fn invoke_and_source_errors_satisfy_the_same_published_schema() {
             json!("api"),
         ),
     ] {
-        let (stdout, stderr) = run(args, r#"{"openbindings":"0.2.0","operations":{}}"#, 2);
+        let stdin = if key.is_null() {
+            ""
+        } else {
+            r#"{"openbindings":"0.2.0","operations":{}}"#
+        };
+        let (stdout, stderr) = run(args, stdin, 2);
         assert!(stdout.is_empty(), "{stdout}");
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
         let source = JsonValue::parse(stderr.trim()).unwrap();
@@ -872,9 +877,8 @@ mod http {
         let slow = format!("{}/slow.json", server.url);
         let doc = json!({"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":slow}}}});
         fs::write(dir.path().join("d.obi.json"), doc.to_string()).unwrap();
-        let document = " (ERR_DOCUMENT_UNREADABLE)";
-        // A schema is no document: no code, and the reference that needs it.
-        let reference = "\n  d.obi.json:1:63 (at /operations/get/output/$ref)";
+        let document = " (ERR_DOCUMENT_UNREADABLE)\nhint: check the service and retry the read, or give ob a readable local document";
+        let reference = "\n  d.obi.json:1:63 (at /operations/get/output/$ref)\nhint: correct the reference URI or ask the schema publisher to restore a readable copy";
         let commands = [
             (vec!["bundle", "d.obi.json"], slow.clone(), reference),
             (vec!["show", slow.as_str()], slow.clone(), document),
@@ -1116,7 +1120,7 @@ mod http {
             cli(&["bundle", "d.obi.json", meta], 2).1,
             format!(
                 "error: \"{meta}\" is not an external schema the document references; \
-                 it references no external schemas\n"
+                 it references no external schemas\nhint: add a reference to the resource before bundling it\n"
             )
         );
         assert_eq!(server.paths(), ["/real.json"]);
@@ -1246,7 +1250,7 @@ mod http {
         assert_eq!(
             run(&["show", &format!("{}/absent", server.url)], "", 2).1,
             format!(
-                "error: {}/absent does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+                "error: {}/absent does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: give the document's final URL or a local document file\n",
                 server.url
             )
         );

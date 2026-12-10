@@ -1469,8 +1469,14 @@ fn reauthentication_uses_the_real_query_and_header_challenge_and_hides_both_valu
     for secret in ["old-header", "old-query", "new-header", "new-query"] {
         assert!(!notes(&refreshed).contains(secret));
     }
-    assert!(server.request().line.contains("key=old-query"));
-    assert!(server.request().line.contains("key=new-query"));
+    for (query, header) in [("old-query", "old-header"), ("new-query", "new-header")] {
+        let request = server.request();
+        assert!(
+            request.line.contains(&format!("key={query}")),
+            "{request:?}"
+        );
+        assert_eq!(request.field("x-key"), Some(header));
+    }
     server.empty();
 
     let mut anonymous = held;
@@ -1485,8 +1491,19 @@ fn reauthentication_uses_the_real_query_and_header_challenge_and_hides_both_valu
         &[INVOKE, &["--context", "@anonymous.json"], &input].concat(),
         3,
     );
-    assert!(notes(&explicit).contains("ob does not choose another in its place"));
-    assert_eq!(server.request().field("x-key"), None);
+    let words = notes(&explicit);
+    for expected in [
+        "CONTEXT_REQUIRED",
+        "refused the anonymous request with status 401",
+        "correct the object in anonymous.json",
+        r#"set security to ["headerKey","queryKey"]"#,
+    ] {
+        assert!(words.contains(expected), "{words}");
+    }
+    let request = server.request();
+    assert_eq!(request.line, "GET /read HTTP/1.1");
+    assert_eq!(request.field("x-key"), None);
+    server.empty();
     work.run(
         &["context", "set", "call.obi.json", "api", "@anonymous.json"],
         0,
@@ -1581,6 +1598,7 @@ fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
         json!({"path":"/read", "method":"get", "input":{}}),
     );
     doc["operations"]["read"]["input"] = json!({
+        "$id":"urn:test:coverage",
         "allOf":[{"$ref":"#/$defs/parts"}],
         "$defs":{"parts":{"anyOf":[true,{"oneOf":[false,{"required":["filter"]}]}]}}
     });
@@ -1627,7 +1645,11 @@ fn a_member_map_refuses_extra_input_that_the_operation_accepts() {
     doc["operations"]["read"]["input"] = json!({"type":"object"});
     work.file("call.obi.json", doc.to_string());
     let refused = work.run(&[INVOKE, &["--input", r#"{"extra":12}"#]].concat(), 3);
-    for fragment in ["extra", "input-member-unplaced", "nothing was sent"] {
+    for fragment in [
+        "input-member-unplaced",
+        "supplied member \"extra\"",
+        "correct /extra",
+    ] {
         assert!(notes(&refused).contains(fragment), "{}", notes(&refused));
     }
 }
@@ -2680,14 +2702,12 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
         said.contains(&format!("\nwarning: api: bindings/r00.api: {lost}\n")),
         "{said}"
     );
-    // What the pull leaves out alike is one warning too, naming each item:
-    // here what a kind rule excludes, with the rule.
+    // Every shared template still has an offer. The warning groups their
+    // notices and identifies the binding's exact selected key.
     let mut paths = serde_json::Map::new();
-    let mut keys = Vec::new();
     for i in 0..12 {
         let name = format!("p{i:02}");
         let key = format!("/p/{{{name}}}");
-        keys.push(format!(r#""{key}""#));
         paths.insert(
             key,
             json!({"get":{
@@ -2702,14 +2722,15 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
         api("3.1.0", "https://api.example.test", Value::Object(paths)).to_string(),
     );
     let said = notes(&work.run(&args, 0)).to_owned();
-    assert!(
-        said.contains(&format!("\nwarning: api: excluded 12 items under OA31-027: The Paths keys {} are equal once template names are disregarded. No binding can call these paths (OA31-027).\n  Correct the description at the representative location /paths/~1p~1{{p00}}.\n  operations/g00\n", keys.join(", "))),
-        "{said}"
-    );
-    assert!(
-        said.contains("\n  and 2 more omissions; -F json lists them all\n"),
-        "{said}"
-    );
+    for expected in [
+        "api: 12 bindings have notices",
+        "openbindings.openapi.path-template-shared",
+        "bindings/g00.api",
+        r#"This binding selects "/p/{p00}""#,
+        "and 2 more; -F json lists them all",
+    ] {
+        assert!(said.contains(expected), "{said}");
+    }
 }
 
 /// A description that refers to files the source does not hold is read in

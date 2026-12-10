@@ -2169,7 +2169,7 @@ fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
 
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
-fn a_delegate_carriers_text_facts_stay_with_its_diagnostic() {
+fn a_delegate_carrier_explains_its_406_without_attributing_it_to_the_operation() {
     let (doc, _) = mini_invoker(|path| match path {
         "/listKinds" => (200, MINI_ECHO),
         "/describeKind" => (
@@ -2189,7 +2189,10 @@ fn a_delegate_carriers_text_facts_stay_with_its_diagnostic() {
         "{stderr}"
     );
     assert!(stderr.contains("answered with status 406"), "{stderr}");
-    assert!(!stderr.contains("request sent Accept:"), "{stderr}");
+    assert!(
+        stderr.contains("request sent Accept: application/json, Accept-Encoding: gzip, identity"),
+        "{stderr}"
+    );
     args.push("-Fjson");
     let out = s.call(&args, 4);
     let report: Value = serde_json::from_str(text(&out.stderr).lines().last().unwrap()).unwrap();
@@ -2276,7 +2279,7 @@ fn a_delegate_that_exits_mid_call_is_not_said_to_be_unreachable() {
         assert_eq!(
             text(&out.stderr),
             format!(
-                "warning: delegate d_0001 could not be asked: its {listing} call failed: {words}\n"
+                "warning: delegate d_0001 could not be asked: its {listing} call failed: {words}\nhint: ask the owner of d_0001 to check the service before you retry the command\n"
             )
         );
     }
@@ -2512,7 +2515,7 @@ fn an_add_says_why_a_listed_check_cannot_be_called() {
             add(3),
             format!(
                 "error: delegate d_0001 cannot check mini.text@1: {cause}; nothing was written\n\
-                 hint: ob delegate list shows registration d_0001\n"
+                 hint: ob delegate list shows registration d_0001. Give checkSource a binding that uses a built-in invokable kind\n"
             )
         );
         assert_eq!(fs::read_to_string(s.0.join("doc.obi.json")).unwrap(), empty);
@@ -2579,7 +2582,12 @@ fn a_kind_check_names_the_delegate_that_could_not_describe_the_kind_and_why() {
         "{out}"
     );
     let warning = format!("could not describe mini.text@1 through delegate d_0001: {cause}");
-    assert_eq!(err, format!("warning: {warning}\n"));
+    assert_eq!(
+        err,
+        format!(
+            "warning: {warning}\nhint: ask the owner of d_0001 to correct the operation's answer\n"
+        )
+    );
     assert_eq!(
         report["warnings"],
         json!([{"message": warning, "details": []}])
@@ -2596,7 +2604,10 @@ fn a_kind_check_names_the_delegate_that_could_not_describe_the_kind_and_why() {
     let (out, err, report) = checked(&doc);
     assert!(
         err.starts_with("warning: delegate d_0001 could not be asked: ")
-            && err.lines().count() == 1,
+            && err.contains(
+                "hint: ask the owner of d_0001 to check the service before you retry the command\n"
+            )
+            && err.ends_with("hint: restore the delegate and retry ob validate --kinds\n"),
         "{err}"
     );
     let why =
@@ -2612,7 +2623,10 @@ fn a_kind_check_names_the_delegate_that_could_not_describe_the_kind_and_why() {
         ),
     });
     let (out, err, report) = checked(&doc);
-    assert_eq!(err, "");
+    assert_eq!(
+        err,
+        "hint: ask its owner to correct that schema in describeKind\n"
+    );
     assert!(
         out.contains(
             "source data: no verdict (schema-undetermined): the source-data schema delegate \
@@ -2749,7 +2763,11 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
         let kind = s.call(&["kind", "mini.text@1"], 0);
         let stderr = warned(&kind, "kind");
         assert!(
-            stderr.ends_with("; it might have ranked above the provider chosen\n"),
+            stderr
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with("; it might have ranked above the provider chosen"),
             "{stderr}"
         );
         assert!(
@@ -2813,12 +2831,15 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
     let kind = s.call(&["kind", "mini.text@1"], 4);
     let lines: Vec<_> = text(&kind.stderr).lines().collect();
     assert!(
-        lines.len() == 3
+        lines.len() == 4
             && lines[0]
                 .starts_with("warning: could not describe mini.text@1 through delegate d_0002: ")
-            && lines[1]
+            && lines[2]
                 .starts_with("error: could not describe mini.text@1 through delegate d_0001: ")
-            && lines[2] == "hint: ob delegate list shows registration d_0001",
+            && lines[1]
+                == "hint: ask the owner of d_0002 to check the service before you retry the command"
+            && lines[3]
+                == "hint: ask the owner of d_0001 to check the service before you retry the command",
         "{lines:?}"
     );
     // Built-in support is the next in rank like any other.
@@ -2842,7 +2863,11 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
         text(&kind.stdout)
     );
     assert!(
-        text(&kind.stderr).ends_with("; it might have ranked above the provider chosen\n"),
+        text(&kind.stderr)
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with("; it might have ranked above the provider chosen"),
         "{}",
         text(&kind.stderr)
     );
@@ -2974,8 +2999,8 @@ fn a_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
     );
     let refused = format!(
         "error: delegate d_0001 could not be asked: {}\
-         hint: ob delegate list shows registration d_0001\n",
-        unsupplied(&doc)
+         hint: ask the owner of d_0001 to provide a binding ob can call without context\n",
+        unsupplied(&doc).replace(". (CONTEXT_REQUIRED)", " (CONTEXT_REQUIRED)")
     );
     let pull = s.call(&["source", "pull", "doc.obi.json", "t"], 3);
     assert_eq!(text(&pull.stderr), refused);
@@ -2990,7 +3015,7 @@ fn a_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
     assert_eq!(report["sources"][0]["skipped"], "delegate-unavailable");
     assert_eq!(
         text(&check.stderr),
-        "hint: ob delegate list shows registration d_0001\n"
+        "hint: ask the owner of d_0001 to provide a binding ob can call without context\n"
     );
     let asked = paths.lock().unwrap().clone();
     assert!(
@@ -3014,14 +3039,14 @@ fn a_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
         let out = s.call(&command, status);
         let expected = if secure == "listKinds" {
             format!(
-                "warning: delegate d_0001 could not be asked: {}",
-                unsupplied(&doc)
+                "warning: delegate d_0001 could not be asked: {}hint: ask the owner of d_0001 to provide a binding ob can call without context\n",
+                unsupplied(&doc).replace(". (CONTEXT_REQUIRED)", " (CONTEXT_REQUIRED)")
             )
         } else {
             format!(
                 "error: could not describe mini.text@1 through delegate d_0001: {}\
-                 hint: ob delegate list shows registration d_0001\n",
-                unsupplied(&doc)
+                 hint: ask the owner of d_0001 to provide a binding ob can call without context\n",
+                unsupplied(&doc).replace(". (CONTEXT_REQUIRED)", " (CONTEXT_REQUIRED)")
             )
         };
         assert_eq!(text(&out.stderr), expected);
@@ -3095,7 +3120,7 @@ fn a_malformed_answer_names_where_it_fails_the_output_schema() {
     assert_eq!(
         text(&listed.stderr),
         "warning: delegate d_0001 could not be asked: its openbindings.kind-descriptor.listKinds \
-         answer fails the operation's output schema\n  at /0: required: \"kind\" is missing\n"
+         answer fails the operation's output schema\n  at /0: required: \"kind\" is missing\nhint: ask the owner of d_0001 to correct the operation's answer\n"
     );
     assert_eq!(
         s.json(&["kind"])["warnings"][0]["details"],
@@ -3122,7 +3147,7 @@ fn a_malformed_answer_names_where_it_fails_the_output_schema() {
         "error: could not describe mini.echo@1 through delegate d_0001: its \
          openbindings.kind-descriptor.describeKind answer fails the operation's output schema\n  \
          at /description: type: 5 is not a string\n\
-         hint: ob delegate list shows registration d_0001\n"
+         hint: ask the owner of d_0001 to correct the operation's answer\n"
     );
     // A pull whose report says nothing of whether it read the whole source.
     let (doc, _) = mini_puller(|path| match path {
@@ -3147,7 +3172,7 @@ fn a_malformed_answer_names_where_it_fails_the_output_schema() {
          at /report/exhaustive: const: the value is not the value the schema requires; in oneOf/0 at /, the closest of 2 failing alternatives; in \
          oneOf/0 at /report, the closest of 2 failing alternatives\n  \
          at /report/exhaustive: type: the value is not a boolean; in oneOf/0 at /, the closest of 2 failing alternatives\n\
-         hint: ob delegate list shows registration d_0001\n"
+         hint: ask the owner of d_0001 to correct the operation's answer\n"
     );
 }
 
@@ -3274,7 +3299,7 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
         assert!(text(&out.stdout).lines().all(|line| !line.ends_with(' ')));
     }
     // JSON says it as an empty array, as ever.
-    assert_eq!(s.json(&["kind"])["kinds"][2]["supports"], json!([]));
+    assert_eq!(s.json(&["kind"])["kinds"][3]["supports"], json!([]));
     assert_eq!(s.json(&["kind", "mini.none@1"])["supports"], json!([]));
 }
 /// A delegate ranked below the provider chosen cannot be chosen, so it is

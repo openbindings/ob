@@ -266,11 +266,10 @@ fn a_source_that_cannot_be_read_says_why() {
     );
 }
 
-/// A description at a host nothing listens on: what the kinds read is no
-/// next step there, so no hint names it (STYLE S6; panel g9, S6).
+/// The refused description read identifies the service and the local-file route.
 #[test]
 #[ignore = "requires a loopback socket; run with --include-ignored on a socket-enabled host"]
-fn a_description_at_a_host_nothing_listens_on_gets_no_hint() {
+fn a_refused_description_read_names_the_service_and_local_file_route() {
     let s = Session::new();
     s.put("missing.json", BASE);
     let closed = TcpListener::bind("127.0.0.1:0")
@@ -283,7 +282,9 @@ fn a_description_at_a_host_nothing_listens_on_gets_no_hint() {
         .code(2);
     assert_eq!(
         r.stderr,
-        format!("error: cannot read {url}: the connection was refused\n")
+        format!(
+            "error: cannot read {url}: the connection was refused (ERR_DOCUMENT_UNREADABLE)\nhint: check that the service at {closed} is running, or give a file with --from FILE --location URL\n"
+        )
     );
     assert_eq!(s.text("missing.json"), BASE);
 }
@@ -906,7 +907,8 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     let r = add("openapi");
     assert!(
         r.stderr.ends_with(&format!(
-            "{}hint: did you mean local.openapi-3.1.r3?\n\
+            "{}hint: did you mean local.openapi-3.2.r3?\n\
+             hint: did you mean local.openapi-3.1.r3?\n\
              hint: did you mean local.openapi-3.0.r3?\n{registrations}",
             unestablished("openapi")
         )),
