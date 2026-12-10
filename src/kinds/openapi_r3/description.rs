@@ -505,7 +505,9 @@ pub(super) fn bound_operation(
 
 pub(super) fn binding_method(data: JsonRef<'_>) -> Option<(&'static str, Method)> {
     match (data.get("method"), data.get("additionalMethod")) {
-        (Some(method), None) => Some(("/method", Method::parse(method.as_str()?)?)),
+        (Some(method), None) if !method.as_str()?.bytes().any(|b| b.is_ascii_uppercase()) => {
+            Some(("/method", Method::parse(method.as_str()?)?))
+        }
         (None, Some(method)) => Some((
             "/additionalMethod",
             Method::from_token(method.as_str()?).ok()?,
