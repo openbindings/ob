@@ -53,6 +53,20 @@ pub(super) fn explain(
     let location = data.and_then(|d| d.get("location")?.as_str());
     let url = location.filter(|url| text::is_url(url));
     match finding {
+        SourceFinding::KeptObservation(entry) => {
+            if entry.reason_code().and_then(|code| code.as_str())
+                == Some("openbindings.openapi.output-adapted")
+                && let Some(cause) = entry.message().and_then(|message| {
+                    message.as_str()?.strip_suffix(
+                        " Review the mapped failure values and record a keep for this binding.",
+                    )
+                })
+            {
+                explained.sentence = Some(format!(
+                    "{cause} The keep records the pull's observation for later checks."
+                ));
+            }
+        }
         SourceFinding::Check {
             code,
             message,
@@ -409,6 +423,22 @@ pub(super) fn readd(
 
 fn unread(report: &PullReport, prior: &[String]) -> BTreeSet<String> {
     let mut files: BTreeSet<_> = prior.iter().cloned().collect();
+    let path_items = std::cell::LazyCell::new(|| {
+        report
+            .omitted()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                if entry.reason_code().as_str()?
+                    != "openbindings.openapi.path-item-resource-missing"
+                {
+                    return None;
+                }
+                let details = entry.details()?;
+                Some(details.at("/remedy/target")?.as_str()?.to_owned())
+            })
+            .collect::<BTreeSet<_>>()
+    });
     let mut collect = |details: Option<JsonValue>| {
         let Some(details) = details else { return };
         let resources = details
@@ -416,7 +446,13 @@ fn unread(report: &PullReport, prior: &[String]) -> BTreeSet<String> {
             .and_then(|i| i.get("requiredResources"))
             .and_then(|r| r.elements());
         for uri in resources.into_iter().flatten().filter_map(|v| v.as_str()) {
-            files.insert(text::public_url(uri).into_owned());
+            let resource = uri.split('#').next().unwrap_or(uri);
+            let shown = if path_items.contains(resource) {
+                text::visible(resource)
+            } else {
+                text::public_url(uri)
+            };
+            files.insert(shown.into_owned());
         }
     };
     collect(

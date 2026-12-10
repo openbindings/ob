@@ -504,10 +504,15 @@ mod tests {
 
     /// A request whose client keeps at most `body` bytes of a response body.
     fn read(body: usize) -> PreparedRequest {
+        request_for("read", body)
+    }
+
+    fn request_for(operation: &str, body: usize) -> PreparedRequest {
         let document = Document::parse(
             br#"{"openapi":"3.1.0","info":{"title":"test","version":"1"},
             "servers":[{"url":"http://127.0.0.1:3210"}],
-            "paths":{"/read":{"get":{"operationId":"read","responses":{"204":{"description":"done"}}}}}}"#,
+            "paths":{"/read":{"get":{"operationId":"read","responses":{"204":{"description":"done"}}},
+            "head":{"operationId":"head","responses":{"204":{"description":"done"}}}}}}"#,
             None,
             Limits {
                 body_bytes: body,
@@ -515,11 +520,102 @@ mod tests {
             },
         ).unwrap();
         document
-            .operation_id("read")
+            .operation_id(operation)
             .unwrap()
             .request()
             .prepare()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_complete_nonempty_gzip_wire_bodies_signal_decoder_rejection() {
+        use BodyState::{Complete, Failed, Truncated};
+        use Provenance::{Decoded, HostDelivered, Wire};
+        let gzip = &b"gzip"[..];
+        let data = &b"body"[..];
+        let delivered = HeaderDelivery::Complete;
+        for (operation, status, coding, bytes, state, provenance, delivery, rejected) in [
+            ("read", 200, gzip, data, Complete, Wire, delivered, true),
+            (
+                "read",
+                200,
+                b"gzip, X-GZIP",
+                data,
+                Complete,
+                Wire,
+                delivered,
+                true,
+            ),
+            ("read", 200, gzip, data, Complete, Decoded, delivered, false),
+            (
+                "read",
+                200,
+                gzip,
+                data,
+                Truncated,
+                HostDelivered,
+                delivered,
+                false,
+            ),
+            ("read", 200, gzip, data, Truncated, Wire, delivered, false),
+            ("read", 200, gzip, data, Failed, Wire, delivered, false),
+            (
+                "read",
+                200,
+                b"gzip, br",
+                data,
+                Complete,
+                Wire,
+                delivered,
+                false,
+            ),
+            ("read", 200, b"", data, Complete, Wire, delivered, false),
+            ("read", 200, gzip, b"", Complete, Wire, delivered, false),
+            (
+                "read",
+                200,
+                gzip,
+                data,
+                Complete,
+                Wire,
+                HeaderDelivery::Incomplete,
+                false,
+            ),
+            ("head", 200, gzip, data, Complete, Wire, delivered, false),
+            ("read", 204, gzip, data, Complete, Wire, delivered, false),
+            ("read", 304, gzip, data, Complete, Wire, delivered, false),
+        ] {
+            let mut response = ResponseInput::new(
+                status,
+                vec![Header::new("content-encoding", coding)],
+                Arc::from(bytes),
+                state,
+                provenance,
+            );
+            response.header_delivery = delivery;
+            let request = request_for(operation, 64);
+            let outcome = request
+                .clone()
+                .invoke(
+                    Cancellation::default(),
+                    &HostCapabilities::programmable(),
+                    move |_, _| async move {
+                        TransportResult {
+                            upload: UploadState::Unknown,
+                            response: Some(response),
+                            error_detail: None,
+                        }
+                    },
+                )
+                .await;
+            assert_eq!(
+                rejected_gzip(&request, &outcome),
+                rejected,
+                "{operation}: {coding:?}, {outcome:?}"
+            );
+        }
+        let failed = ended(Some(BODY_DEADLINE), b"", Complete).await;
+        assert!(!rejected_gzip(&read(64), &failed));
     }
 
     /// The outcome of a request that failed with the client's words

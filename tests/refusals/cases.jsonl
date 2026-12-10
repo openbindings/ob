@@ -552,3 +552,25 @@
 {"name": "validate-with-unread-path-item", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "select-with-unread-path-item/doc.obi"}}
 {"name": "select-with-null-security", "args": ["invoke", "doc.obi", "read", "--preflight", "--no-input"], "files": {"doc.obi": "select-with-null-security/doc.obi"}}
 {"name": "validate-with-null-security", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "select-with-null-security/doc.obi"}}
+{"name": "pull-query-path-item", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "query-path-item/doc.obi"}}
+{"name": "preflight-query-path-item", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "query-path-item/doc.obi"}}
+{"name": "validate-query-path-item", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "query-path-item/doc.obi"}}
+{"name": "select-query-path-item", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "select-query-path-item/doc.obi"}}
+{"name": "select-two-source-refusals", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "select-two-source-refusals/doc.obi"}}
+{"name": "source-replace-query-path-item", "args": ["source", "add", "doc.obi", "api", "--from", "api.json", "--replace"], "files": {"doc.obi": "source-replace-profile/doc.obi", "api.json": "source-replace-query-path-item/api.json"}}
+{"name": "source-replace-null-security", "args": ["source", "add", "doc.obi", "api", "--from", "api.json", "--replace"], "files": {"doc.obi": "source-replace-profile/doc.obi", "api.json": "source-replace-null-security/api.json"}}
+{"name": "validate-nonarray-security", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "nonarray-security/doc.obi"}}
+{"name": "invoke-meshery-optional-form", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"payload\":\"adapter\"}"], "files": {"doc.obi": "invoke-meshery-optional-form/doc.obi"}}
+{"name": "preflight-held-header-collision", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "held-header-collision/doc.obi"}}
+{"name": "invoke-held-header-collision", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "held-header-collision/doc.obi"}}
+{"name": "validate-held-header-collision", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "held-header-collision/doc.obi"}}
+{"name": "preflight-held-cookie-collision", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "held-cookie-collision/doc.obi"}}
+{"name": "invoke-held-cookie-collision", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "held-cookie-collision/doc.obi"}}
+{"name": "validate-held-cookie-collision", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "held-cookie-collision/doc.obi"}}
+{"name": "preflight-held-inherited-cookie-collision", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "held-inherited-cookie-collision/doc.obi"}}
+{"name": "invoke-held-inherited-cookie-collision", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "held-inherited-cookie-collision/doc.obi"}}
+{"name": "validate-held-inherited-cookie-collision", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "held-inherited-cookie-collision/doc.obi"}}
+{"name": "pull-kept-unjudged-failure", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-unjudged-failure/doc.obi"}, "setup": [["source", "pull", "doc.obi", "api", "--keep=bindings/read.api"]]}
+{"name": "validate-held-server-scheme", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "server-scheme-refused/doc.obi", "context.json": "server-scheme-refused/context.json"}}
+{"name": "preflight-held-server-scheme", "args": ["invoke", "doc.obi", "read", "--preflight", "--no-input"], "files": {"doc.obi": "server-scheme-refused/doc.obi", "context.json": "server-scheme-refused/context.json"}}
+{"name": "preflight-held-server-scheme-with-base", "args": ["invoke", "doc.obi", "read", "--preflight", "--context", "@context.json", "--no-input"], "files": {"doc.obi": "server-scheme-refused/doc.obi", "context.json": "server-scheme-refused/context.json"}}

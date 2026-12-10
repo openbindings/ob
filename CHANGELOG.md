@@ -521,6 +521,10 @@ and is not kept.
 
 ### Fixed
 
+- Binding selection, invoke, kind validation and source replacement report the adapter's cause and remedy for unavailable OpenAPI operations. Description findings name their declaration, and unread Path Items name their resource with its query. Source replacement tells the user how to correct or supply the description.
+
+- Invoke gives replay advice once the service has corrected an invalid gzip response and uses the adapter's omission advice for an optional form body. A kept failure map says what the keep records.
+
 - OpenAPI pull and invoke distinguish unread Path Items from absent targets and report remedies for incompatible form media and invalid security declarations. Pull honors selected multipart part media, recommends keeping bindings with unjudged failure mappings, and omits empty query maps when moving their last slot.
 
 - OpenAPI pull identifies unchecked schema constraints and discloses a wildcard response media choice that already selects JSON.

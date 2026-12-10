@@ -1151,7 +1151,7 @@ impl References {
                 .or_else(|| description.root().pointer(&issue.location()?.pointer).ok());
             if let Some(reference) = reference
                 && let Some(raw) = reference.as_str()
-                && found.record(raw, &issue, false)
+                && found.record(raw, &issue, false, false)
             {
                 found.relative |= relative_reference(raw);
             }
@@ -1190,7 +1190,7 @@ impl References {
                     self.relative |= schema.effective_base() == resource.description_base()
                         && relative_reference(raw);
                     if let Err(issue) = edge.resolve_static()
-                        && self.record(raw, &issue, schema.effective_base().is_none())
+                        && self.record(raw, &issue, schema.effective_base().is_none(), false)
                     {
                         self.other_sites.insert(authored.location().pointer);
                     }
@@ -1219,7 +1219,7 @@ impl References {
             {
                 self.relative |= relative_reference(raw);
                 if let Err(issue) = doc.resolve_protocol(&site)
-                    && self.record(raw, &issue, false)
+                    && self.record(raw, &issue, false, site.kind() == PathItem)
                     && site.kind() != PathItem
                 {
                     self.other_sites.insert(reference.location().pointer);
@@ -1228,9 +1228,19 @@ impl References {
         }
     }
 
-    fn record(&mut self, raw: &str, issue: &Diagnostic, private_base: bool) -> bool {
+    fn record(
+        &mut self,
+        raw: &str,
+        issue: &Diagnostic,
+        private_base: bool,
+        path_item: bool,
+    ) -> bool {
         use dynamic_openapi_client::graph::ResourceNeedKind;
-        let uri = match issue.resource_need() {
+        let need = issue.resource_need();
+        let path_item = path_item
+            || need.as_ref().and_then(|need| need.reference_kind())
+                == Some(ReferenceKind::PathItem);
+        let uri = match need {
             Some(need) if need.kind() == ResourceNeedKind::Bytes => {
                 need.requested_uri().unwrap_or(raw)
             }
@@ -1244,7 +1254,17 @@ impl References {
             None if issue.code() == Code::MissingResourceBase => raw,
             _ => return false,
         };
-        self.files.insert(text::public_url(uri).into_owned());
+        let label = if path_item
+            && let Ok(reference) = fluent_uri::UriRef::parse(uri)
+            && reference
+                .authority()
+                .is_none_or(|authority| authority.userinfo().is_none())
+        {
+            text::visible(reference.strip_fragment().as_str()).into_owned()
+        } else {
+            text::public_url(uri).into_owned()
+        };
+        self.files.insert(label);
         true
     }
 

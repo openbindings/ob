@@ -2677,7 +2677,20 @@ fn gzip_descriptions_are_bounded() {
                     .field("Content-Type", JSON),
             );
             let corrupt = call(&j, "read", args, 1);
-            corrupt.says(&["hint: the status arrived and the content does not decode as its Content-Encoding says. The request asked for no change and can be sent again. If it fails again, the service must correct it."]);
+            let replay = "The request asked for no change and can be sent again.";
+            if status == 200 {
+                corrupt.says(&[&format!("hint: {replay}")]);
+                assert_eq!(corrupt.err.matches(replay).count(), 1, "{}", corrupt.err);
+                assert!(
+                    !corrupt
+                        .err
+                        .contains("does not decode as its Content-Encoding says"),
+                    "{}",
+                    corrupt.err
+                );
+            } else {
+                corrupt.says(&[&format!("hint: the status arrived and the content does not decode as its Content-Encoding says. {replay} If it fails again, the service must correct it.")]);
+            }
             assert!(
                 !corrupt.err.contains("host did not remove"),
                 "{}",

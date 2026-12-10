@@ -746,10 +746,15 @@ fn explain_negotiation(
             .get_or_insert_with(|| exchange_fields(exchange));
         if encoding.invalid_gzip {
             fields.insert("invalidGzip".into(), true.into());
-            explanation.hints.push(format!(
-                "the status arrived and the content does not decode as its Content-Encoding says. {} If it fails again, the service must correct it.",
-                facts.repeat_hint
-            ));
+            let hint = if coding_diagnosed {
+                facts.repeat_hint.to_owned()
+            } else {
+                format!(
+                    "the status arrived and the content does not decode as its Content-Encoding says. {} If it fails again, the service must correct it.",
+                    facts.repeat_hint
+                )
+            };
+            explanation.hints.push(hint);
             let coding = format!("response Content-Encoding: {}", encoding.field);
             let cause = "invalid gzip response body";
             if coding_diagnosed {
@@ -992,15 +997,20 @@ fn describe(
         }
     }
     let remedy = diagnostic.remedy();
+    let code = diagnostic.refusal().map_or("", |refusal| refusal.code());
+    let target = remedy_target(code, remedy.kind(), remedy.target(), mask);
     fields.insert(
         "remedy".into(),
         json!({
             "kind": remedy.kind(),
-            "target": remedy_target(remedy.kind(), remedy.target(), mask),
+            "target": target,
         }),
     );
-    let code = diagnostic.refusal().map_or("", |refusal| refusal.code());
+    let omit_optional_body = code == "body-unsendable"
+        && remedy.kind() == "input"
+        && raw_message.ends_with("Omit the optional body if the operation allows it.");
     if explanation.hints.is_empty()
+        && !omit_optional_body
         && (diagnostic.response().is_none()
             || diagnostic.limit().is_some()
             || diagnostic.response_reason().is_some_and(|reason| {
@@ -1145,7 +1155,7 @@ fn call_remedy(
     response: bool,
 ) -> Option<String> {
     let kind = remedy.kind();
-    let target = remedy_target(kind, remedy.target(), mask);
+    let target = remedy_target(code, kind, remedy.target(), mask);
     let binding = hints.and_then(CallHints::binding);
     let show = |part: &str| hints.and_then(|hints| hints.show(part));
     let show_source = || binding.and_then(|b| show(&format!("sources/{}", b.source_key())));
@@ -1250,8 +1260,14 @@ fn call_remedy(
     })
 }
 
-fn remedy_target(kind: &str, target: &str, mask: &MessageMask) -> String {
-    if kind == "resource" {
+fn remedy_target(code: &str, kind: &str, target: &str, mask: &MessageMask) -> String {
+    // The adapter's referenced resources are publisher content and already omit userinfo.
+    if kind == "resource"
+        && matches!(
+            code,
+            "" | "document-retrieval-unimplemented" | "location-document-unusable"
+        )
+    {
         return mask.words(&crate::text::public_url(target));
     }
     mask.words(target)

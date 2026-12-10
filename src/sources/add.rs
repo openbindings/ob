@@ -956,6 +956,8 @@ fn unbound(
     let doc = written.validate().ok()?.conformant()?;
     let dry = preview(m);
     let mut failing = Vec::new();
+    let mut hints = Vec::new();
+    let mut binding_data = 0;
     for (binding, entry) in entries(written.value().view(), "bindings") {
         if entry.get("source").and_then(JsonRef::as_str) != Some(key) {
             continue;
@@ -968,6 +970,25 @@ fn unbound(
             }) => problem,
             _ => continue,
         };
+        if let Some(remedy) = problem.source_remedy() {
+            failing.push(format!(
+                "binding {}: {} (at {})",
+                text::visible(binding),
+                text::visible(problem.message()),
+                findings::source_place(remedy),
+            ));
+            let hint = super::source_repair_hint(remedy, one(m, "obi"), key);
+            if !hints.contains(&hint) {
+                hints.push(hint);
+            }
+            continue;
+        }
+        if problem
+            .remedy()
+            .is_some_and(|remedy| remedy.kind == "bindingData")
+        {
+            binding_data += 1;
+        }
         let data = entry.get("data");
         let node = problem
             .at()
@@ -998,6 +1019,21 @@ fn unbound(
     if failing.is_empty() {
         return None;
     }
+    if binding_data > 0 || hints.is_empty() {
+        let command = format!(
+            "ob source pull {} {} --check",
+            hint_document(one(m, "obi")),
+            text::shell(key)
+        );
+        let step = if binding_data == failing.len() {
+            " and update the listed bindings"
+        } else if binding_data > 0 {
+            " and update the bindings with binding data findings"
+        } else {
+            ""
+        };
+        hints.push(format!("check the replacement with {command}{step}"));
+    }
     let mut warning = Warning::new(format!(
         "the source add {} {} of source {} failing {}'s check, so a call through {} is refused",
         if dry { "would leave" } else { "left" },
@@ -1010,11 +1046,7 @@ fn unbound(
     for line in failing {
         warning.detail(line);
     }
-    Some(warning.hints(vec![format!(
-        "check the replacement with ob source pull {} {} --check and update the listed bindings",
-        hint_document(one(m, "obi")),
-        text::shell(key)
-    )]))
+    Some(warning.hints(hints))
 }
 /// Check the source context and each stored choice against its operation targets.
 fn kept_context_warnings(

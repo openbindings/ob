@@ -252,6 +252,11 @@ impl BindingProblem {
     pub fn remedy(&self) -> Option<&BindingRemedy> {
         self.explanation.as_ref().map(|detail| &detail.remedy)
     }
+
+    pub fn source_remedy(&self) -> Option<&BindingRemedy> {
+        self.remedy()
+            .filter(|remedy| matches!(remedy.kind, "description" | "resource"))
+    }
 }
 
 /// The kind's full finding for a caller diagnosing binding data.

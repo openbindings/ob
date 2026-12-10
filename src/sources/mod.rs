@@ -43,6 +43,20 @@ pub(crate) struct SourceCommands<'a> {
     file_options: Option<&'a dyn Fn() -> &'static str>,
     keep_context: Option<&'a openbindings_context::Context>,
 }
+
+pub(crate) fn source_repair_hint(
+    remedy: &crate::kinds::BindingRemedy,
+    doc: &str,
+    key: &str,
+) -> String {
+    let step = if remedy.kind == "resource" {
+        "supply the missing resource or obtain a bundled description"
+    } else {
+        "correct the source description"
+    };
+    let replace = SourceCommands::new(doc, key).add(" --from FILE --replace");
+    format!("{step}, then replace the source with {replace}")
+}
 impl<'a> SourceCommands<'a> {
     pub(crate) fn new(document: &'a str, key: &'a str) -> Self {
         Self {
