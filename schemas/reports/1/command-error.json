@@ -42,8 +42,23 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["location", "code", "message"],
+        "required": ["code", "message"],
+        "oneOf": [
+          { "required": ["location"], "properties": { "outcome": false, "schemaLocation": false } },
+          { "required": ["outcome"], "properties": { "location": false, "alternatives": false, "remedy": false } }
+        ],
         "properties": {
+          "outcome": { "const": "undefined" },
+          "schemaLocation": {
+            "description": "Original schema location from the evaluator, when available.",
+            "type": "object",
+            "required": ["pointer"],
+            "properties": {
+              "pointer": { "type": "string" },
+              "retrievalUri": { "type": "string" }
+            },
+            "additionalProperties": false
+          },
           "location": {
             "type": "object",
             "properties": {

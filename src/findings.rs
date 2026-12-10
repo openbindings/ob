@@ -700,8 +700,7 @@ pub(crate) fn fields(map: Option<&str>) -> &'static [&'static str] {
 /// A text the SDK could not admit as JSON. A syntax error says first, in
 /// plain words, that the text is not JSON, then where the parser stopped
 /// (e2e3-newcomer #35, F13). An admission limit reads in the words and
-/// figures ob help documents gives (e2e3-ci C11): ob admits every document
-/// under the SDK's default limits.
+/// figures ob help documents gives (e2e3-ci C11).
 fn unadmitted(finding: &Finding) -> Option<String> {
     const SYNTAX: [&str; 13] = [
         "colon",
@@ -734,12 +733,15 @@ pub(crate) struct Limit {
     /// How a result would pass it: `would exceed`.
     pub(crate) would: &'static str,
     /// The limit, in the words and figures ob help documents gives: `the
-    /// admission limit of 32 MiB (33,554,432 bytes)`.
+    /// admission limit of 72 MiB (75,497,472 bytes)`.
     pub(crate) limit: String,
 }
 
 pub(crate) fn admission_limit(code: &str) -> Option<Limit> {
-    let limits = openbindings::JsonLimits::default();
+    admission_limit_for(code, crate::document_limits::json())
+}
+
+pub(crate) fn admission_limit_for(code: &str, limits: openbindings::JsonLimits) -> Option<Limit> {
     let (passes, would, limit) = match code {
         "byte-limit" => (
             "exceeds",

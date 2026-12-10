@@ -39,7 +39,7 @@ pub(crate) async fn supplied(arg: &str, option: &'static str) -> Result<Context>
     }
     let arg = arg.to_owned();
     read_on_worker(move || {
-        let text = values::referenced(&arg, option)?
+        let text = values::referenced(&arg, option, openbindings::JsonLimits::default().max_bytes)?
             .ok_or_else(|| Error::usage(format!("{option} takes @FILE or -")))?;
         let label = values::label(option, None, &arg);
         object(values::parse(text, &label)?, &label)

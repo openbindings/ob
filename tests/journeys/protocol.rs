@@ -1147,7 +1147,13 @@ fn request_origins_and_client_wording_survive_matching_query_values() {
         error["diagnostic"]["clientCause"]["message"],
         "the HTTP transport failed"
     );
-    assert!(!result.err.contains("client cause:"), "{}", result.err);
+    assert_eq!(
+        error["diagnostic"]["remedy"],
+        json!({"kind":"retry","target":"the request"}),
+    );
+    result.says(&[
+        "The connection closed before a response was received. You may send the request again.",
+    ]);
     j.finish();
 }
 
@@ -2633,7 +2639,7 @@ fn gzip_descriptions_are_bounded() {
         &host.url,
         json!({"/read":{"get":output("read",JSON,json!({"type":"object"}))}}),
     );
-    let limit = openbindings::JsonLimits::default().max_bytes;
+    let limit = openbindings_cli::document_limits::BYTES;
     let mut large = spec.to_string().into_bytes();
     large.resize(limit, b' ');
     let mut compressed = gzip(&large);
@@ -2809,7 +2815,7 @@ fn gzip_descriptions_are_bounded() {
     ]);
     assert!(!limit.err.contains("raise limits.body_bytes"));
     for (path, body, reason) in [
-        ("/bomb", gzip(&large), "over the 33,554,432 bytes"),
+        ("/bomb", gzip(&large), "over the 75,497,472 bytes"),
         ("/truncated", compressed, "invalid gzip response body"),
         ("/zero", Vec::new(), "empty"),
     ] {

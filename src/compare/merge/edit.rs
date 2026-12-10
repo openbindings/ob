@@ -4,11 +4,11 @@
 //! and token spellings come from the SDK. Existing layout stays in the
 //! gaps.
 use super::*;
-use openbindings::{JsonLimits, JsonRef, JsonValue};
+use openbindings::{JsonRef, JsonValue};
 use std::collections::BTreeMap;
 
 pub(super) fn value(text: &str) -> Result<JsonValue> {
-    JsonValue::parse(text).map_err(|e| {
+    crate::document_limits::value(text).map_err(|e| {
         refused(format!(
             "cannot construct the merged entry: {e}\nhint: merge that entry in your editor"
         ))
@@ -54,7 +54,7 @@ fn reindent(value: &str, indent: &str, newline: &str) -> Result<String> {
         if out
             .len()
             .saturating_add(newline.len() + line.len() + indent.len())
-            > JsonLimits::default().max_bytes
+            > crate::document_limits::BYTES
         {
             return Err(crate::documents::past_limit().into());
         }
@@ -76,7 +76,7 @@ fn splice(source: &str, mut edits: Vec<Splice>) -> Result<String> {
     let size = edits.iter().fold(source.len(), |n, s| {
         n.saturating_sub(s.end - s.at).saturating_add(s.value.len())
     });
-    if size > JsonLimits::default().max_bytes {
+    if size > crate::document_limits::BYTES {
         return Err(crate::documents::past_limit().into());
     }
     let mut result = String::with_capacity(size);
@@ -208,7 +208,7 @@ fn render_members(fields: Vec<Member>, indent: &str, newline: &str, sep: &str) -
         if pairs
             .len()
             .saturating_add(key.len() + value.len() + sep.len() + 2)
-            > JsonLimits::default().max_bytes
+            > crate::document_limits::BYTES
         {
             return Err(crate::documents::past_limit().into());
         }
@@ -276,7 +276,8 @@ pub(super) fn source_records(
             Edit::set(&["x-ob-pull"], value(&format!(r#"{{"kept":{kept}}}"#))?)
         }
     };
-    let document = Document::from_json(source.to_owned())
+    let document = crate::document_limits::document(source.text())
+        .map_err(refused)?
         .edit(&[change])
         .map_err(refused)?;
     Ok(document.value().clone())

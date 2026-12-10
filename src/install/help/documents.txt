@@ -51,13 +51,15 @@ CurrentUser Trusted Root Certification Authorities store on Windows.
 For calls through the built-in kinds, see 'ob help openapi'.
 
 Limits: ob admits a document, from a file, standard input or a URL, up
-to the SDK's default admission limits, 32 MiB (33,554,432 bytes),
-1,000,000 JSON values and 10,000 levels of nesting, and reads no
-further. ob validate finds a larger document's conformance
-undetermined (exit 4); a command that needs a conformant document stops
-as it does for any undetermined one, and the others cannot read it
+to 72 MiB (75,497,472 bytes), 3,000,000 JSON values including member
+names, and 10,000 levels of nesting. Other tools built on the SDK may
+use its defaults of 32 MiB and 1,000,000 JSON values. ob uses those
+defaults for input, output and context values. Past ob's document limits,
+ob validate finds conformance undetermined (exit 4); a command that
+needs a conformant document stops as it does for any undetermined one,
+and the others cannot read it
 (exit 2). Within those limits, ob follows the references of a document
-of up to 100,000 schemas and subschemas; a larger one is still validated
+of up to 140,000 schemas and subschemas; a larger one is still validated
 and shown, and what needs its references says so and stops.
 
 Stored context lives in the OS keychain where there is one, otherwise in

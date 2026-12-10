@@ -189,6 +189,10 @@ fn binding_member(key: Option<&str>) -> String {
 }
 type Result<T> = std::result::Result<T, Error>;
 impl Error {
+    pub(crate) fn terminal_input_ended(&self) -> bool {
+        self.report.terminal_eof
+    }
+
     fn new(status: u8, code: &str, message: impl Into<String>) -> Self {
         Self {
             status,

@@ -33,7 +33,12 @@ fn referenced_at(doc: &Document, key: &str) -> (Vec<String>, Option<crate::outpu
         .filter(|reference| super::reached(reference).as_deref() == Some(key))
         .map(|reference| &reference.location.pointer)
         .collect();
-    sites.sort_by_cached_key(|pointer| doc.value().locate(pointer).map(|at| at.byte_offset));
+    // Ordering needs only the start of each token in the same document.
+    sites.sort_by_cached_key(|pointer| {
+        doc.value()
+            .at_pointer(pointer)
+            .map(|node| text::offset(doc.as_bytes(), node.text()))
+    });
     let mut rows: Vec<String> = sites.into_iter().map(text::at).collect();
     if warning.is_some() {
         let unknown = if rows.is_empty() {

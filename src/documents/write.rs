@@ -49,7 +49,7 @@ pub(crate) fn write(doc: &Document, changes: &[Change]) -> Result<Document> {
 /// (e2e2-provider); `None` when it holds none. The value means the same, and
 /// every other token keeps its spelling.
 fn short_escapes(value: &JsonValue) -> Option<JsonValue> {
-    short_escapes_text(value.text()).and_then(|text| JsonValue::parse(text).ok())
+    short_escapes_text(value.text()).and_then(|text| crate::document_limits::value(text).ok())
 }
 
 fn short_escapes_text(text: &str) -> Option<String> {
@@ -123,25 +123,38 @@ impl Style {
         let indent = root
             .members()
             .and_then(|mut m| m.next())
-            .map(|first| {
-                let line = source[..first.name.location().byte_offset]
-                    .rsplit('\n')
-                    .next()
-                    .unwrap_or("");
-                line[..line.len() - line.trim_start_matches([' ', '\t']).len()].to_owned()
+            .and_then(|first| {
+                let body = root.text();
+                let at = text::offset(body.as_bytes(), first.name.text());
+                let (_, line) = body[..at].rsplit_once('\n')?;
+                Some(&line[..line.len() - line.trim_start_matches([' ', '\t']).len()])
             })
             .filter(|indent| !indent.is_empty())
+            .map(str::to_owned)
             .unwrap_or_else(|| "  ".to_owned());
         // JSON holds a line break only as whitespace, never in a token.
         let bytes = doc.as_bytes();
-        let breaks = bytes.iter().filter(|&&b| b == b'\n').count();
-        let crlf = bytes.windows(2).filter(|w| *w == b"\r\n").count();
-        let newline = if 2 * crlf > breaks { "\r\n" } else { "\n" };
+        let newline = if source.contains('\r') {
+            let mut breaks = 0;
+            let mut crlf = 0;
+            for (at, _) in source.match_indices('\n') {
+                breaks += 1;
+                crlf += usize::from(at > 0 && bytes[at - 1] == b'\r');
+            }
+            if 2 * crlf > breaks { "\r\n" } else { "\n" }
+        } else {
+            "\n"
+        };
+        let one_line = !root.text().contains('\n') && !root.text().contains('\r');
         Self {
             indent,
             newline,
-            expanded: layout::expanded(root, bytes),
-            one_line: !root.text().contains(['\n', '\r']),
+            expanded: if one_line {
+                Expanded::default()
+            } else {
+                layout::expanded(root, bytes)
+            },
+            one_line,
         }
     }
 }
@@ -254,7 +267,12 @@ pub(crate) fn source_data_layout(
         column,
         comma,
         &style,
-        usize::MAX,
+        // A kind may shrink this entry before the write. Allow up to one
+        // document of extra whitespace while preparing the checked spelling.
+        source
+            .bytes()
+            .len()
+            .saturating_add(crate::document_limits::BYTES),
     )?;
     parse_for_source_check(laid)?
         .get("data")
@@ -264,7 +282,7 @@ pub(crate) fn source_data_layout(
 
 /// Parse the JSON ob assembled for a source check. The checked entry is
 /// admitted under the document's limits when it is placed for writing.
-pub(crate) fn parse_for_source_check(text: String) -> Result<JsonValue> {
+fn parse_for_source_check(text: String) -> Result<JsonValue> {
     let mut limits = JsonLimits::default();
     limits.max_bytes = usize::MAX;
     limits.max_nodes = usize::MAX;
@@ -424,7 +442,7 @@ fn insert(doc: &Document, changes: &[Change], style: &Style) -> Result<Document>
                 raw.push_str(value.text());
             }
             raw.push('}');
-            let container = JsonValue::parse(raw).map_err(|e| {
+            let container = crate::document_limits::value(raw).map_err(|e| {
                 Error::refused(format!(
                     "cannot compose the edit at {}: {e}",
                     text::visible(at)
@@ -494,8 +512,8 @@ fn root_member(doc: &Document, key: &str, value: &JsonValue, style: &Style) -> R
     let mut splices = Splices::new(doc);
     let lay = |column, comma| lay(value.view(), &[key], column, comma, style);
     if root.is_empty() == Some(true) {
-        let whole =
-            JsonValue::parse(format!("{{{}:{}}}", quoted(key), value.text())).map_err(|e| {
+        let whole = crate::document_limits::value(format!("{{{}:{}}}", quoted(key), value.text()))
+            .map_err(|e| {
                 Error::refused(format!("cannot add {}: {e}", quoted(key)))
                     .hint("reduce the entry size and retry")
             })?;

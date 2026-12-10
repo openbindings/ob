@@ -3,7 +3,7 @@
 //! by ob's one network policy (`network`): an origin at its well-known path,
 //! any other URL as given.
 use crate::{exit::Status, json::Json, network, output::Warnings, text};
-use openbindings::{DocumentValidation, JsonLimits, VersionRefusal, validate_document};
+use openbindings::{DocumentValidation, VersionRefusal};
 use std::{
     io::{self, Read},
     sync::Arc,
@@ -226,7 +226,7 @@ pub(crate) struct Versioned {
 
 impl Versioned {
     pub(crate) fn from_bytes(bytes: Vec<u8>) -> Self {
-        let validation = validate_document(&bytes);
+        let validation = crate::document_limits::validate(&bytes);
         Self {
             text: bytes.into(),
             validation,
@@ -403,10 +403,10 @@ pub(crate) fn open(path: impl AsRef<std::path::Path>) -> io::Result<std::fs::Fil
     opened
 }
 
-/// Read at most one byte past the SDK's default admission limit: the SDK
+/// Read at most one byte past ob's document admission limit: the SDK
 /// judges a longer text by that byte (byte-limit) without the rest.
 pub(crate) fn admitted(reader: impl Read) -> io::Result<Vec<u8>> {
-    let limit = JsonLimits::default().max_bytes as u64;
+    let limit = crate::document_limits::BYTES as u64;
     let mut text = Vec::new();
     reader.take(limit + 1).read_to_end(&mut text)?;
     Ok(text)

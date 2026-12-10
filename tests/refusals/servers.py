@@ -78,7 +78,7 @@ class Server(http.server.BaseHTTPRequestHandler):
         elif route == "/invalid-schema":
             body = b'{"$id":"http://127.0.0.1:19940/different","type":"bogus"}'
         elif route == "/large-json":
-            body = b"[" + b"0," * 1000000 + b"0]"
+            body = b"[" + b"0," * 3000000 + b"0]"
         elif route == "/redirect-loop":
             status, headers = 302, {"Location": "/redirect-loop"}
         elif route == "/redirect-without-target":

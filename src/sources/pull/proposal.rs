@@ -1,7 +1,5 @@
 use super::*;
-use openbindings::{
-    Edit, ExternalSchemas, Pointer, PreparationLimits, ResolutionFailureKind, Schema,
-};
+use openbindings::{Edit, ExternalSchemas, Pointer, ResolutionFailureKind, Schema};
 use openbindings_schema_comparison as profile;
 use openbindings_source_pull::{ExistingTarget, Proposal};
 use std::{
@@ -29,7 +27,6 @@ pub(super) struct ProposalEdit {
     pub contested: BTreeSet<String>,
     /// An unreachable schema proposal must also yield to overlapping writes.
     pub outside_conflict: bool,
-    pub split: Option<prefix_split::Split>,
     /// What the proposal changes, in one line, for an entry the kind gives
     /// no message.
     pub carries: String,
@@ -240,7 +237,6 @@ impl ProposalEdit {
             change: entry.change(),
             contested: BTreeSet::new(),
             outside_conflict: false,
-            split: None,
             carries: String::new(),
             compatibility: vec![],
         };
@@ -494,7 +490,7 @@ impl ProposalEdit {
                 None => Edit::remove_at(path.as_str()),
             })
             .collect();
-        let Ok(after) = Document::from_json(pulled.value().clone()).edit(&edits) else {
+        let Ok(after) = pulled.edit(&edits) else {
             return;
         };
         let contexts = (
@@ -620,8 +616,9 @@ impl ProposalEdit {
             }
             let value = match value {
                 Some(v) if !edits.is_empty() => Some(
-                    Document::from_json(v.clone())
-                        .edit(&edits)
+                    crate::document_limits::document(v.text())
+                        .map_err(openbindings::EditError::from)
+                        .and_then(|doc| doc.edit(&edits))
                         .map_err(|e| annotation_failure(path, &e))?
                         .value()
                         .clone(),
@@ -770,7 +767,7 @@ fn annotations(schema: &Schema) -> Vec<(String, String, JsonValue, Place)> {
     let inventory = schema
         .environment(
             &ExternalSchemas::default(),
-            &PreparationLimits::default(),
+            &crate::document_limits::preparation(),
             &AtomicBool::new(false),
         )
         .map(|environment| environment.root());
@@ -846,7 +843,7 @@ impl Referrer {
     }
 }
 /// The entry a pointer lies in, `/<map>/<key>`, when it lies in one.
-pub(super) fn entry_of(pointer: &str) -> Option<&str> {
+fn entry_of(pointer: &str) -> Option<&str> {
     let mut slashes = pointer.match_indices('/').map(|(i, _)| i);
     if slashes.next() != Some(0) {
         return None;
@@ -1155,7 +1152,6 @@ mod tests {
             change: Some(Change::Breaking),
             contested: BTreeSet::new(),
             outside_conflict: false,
-            split: None,
             carries: String::new(),
             compatibility: vec![],
         };

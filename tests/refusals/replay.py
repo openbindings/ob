@@ -142,7 +142,7 @@ def execute(binary, case, mode, work, stack):
     for name, key in case["files"].items():
         data = value(key)
         if name == "a.obi" and (case.get("wide") or case.get("wide_proposal")):
-            schema = {"properties": {"p"+str(i): {} for i in range(100001)}}
+            schema = {"allOf": [True] * 140001}
             if case.get("wide_proposal"):
                 data["schemas"]["Wide"] = schema
             else:

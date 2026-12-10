@@ -760,8 +760,8 @@ fn redirected_operations() {
                         1,
                     );
                     ended.says(&[
-                        "terminal input ended",
-                        "was already sent",
+                        "terminal input ended before you confirmed resending the request body",
+                        "received status 307",
                         "hint: answer at a terminal to resend the body, refresh the source, or set server.baseUrl to the new base URL in context",
                     ]);
                     start.expect(
@@ -813,6 +813,7 @@ fn redirected_operations() {
                     error["diagnostic"]["clientCause"]["code"],
                     "RedirectResendNotConfirmed"
                 );
+                assert_eq!(error["diagnostic"]["status"], status);
                 assert_eq!(error["diagnostic"]["origin"], origin);
                 assert_eq!(error["diagnostic"]["redirectOrigin"], other.url);
             } else {

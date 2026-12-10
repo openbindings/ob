@@ -458,6 +458,11 @@ fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
     ] {
         put(name, text);
     }
+    let data_limit = openbindings_cli::document_limits::BYTES;
+    std::fs::File::create(scratch.path().join("large-data"))
+        .unwrap()
+        .set_len(data_limit as u64 + 1)
+        .unwrap();
     let ob = |args: &[&str], input: &str| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
             .current_dir(scratch.path())
@@ -501,9 +506,9 @@ fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
         (&invoke, "--context"),
         (&pull, "--context"),
     ];
-    let objects = [(&data[..], "--data")];
+    let objects = vec![(&data[..], "--data")];
     let mut values = contexts.to_vec();
-    values.extend(objects);
+    values.extend_from_slice(&objects);
     let mut every = values.clone();
     every.extend(inputs.map(|args| (args, "--input")));
     let file = |name: &str| format!(" file {name}");
@@ -546,7 +551,13 @@ fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
             "@large",
             file("large"),
             "exceeds the admission limit of 32 MiB (33,554,432 bytes)",
-            &values,
+            &contexts.to_vec(),
+        ),
+        (
+            "@large-data",
+            file("large-data"),
+            "exceeds the admission limit of 72 MiB (75,497,472 bytes)",
+            &objects,
         ),
     ] {
         for (args, option) in takes {

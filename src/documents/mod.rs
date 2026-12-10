@@ -11,7 +11,7 @@ use crate::{
     error::{Error, Result},
     storage,
 };
-pub(crate) use write::{Splices, Style, parse_for_source_check, source_data_layout, write};
+pub(crate) use write::{Splices, Style, source_data_layout, write};
 
 use crate::{
     command_id::CommandId,
@@ -159,7 +159,7 @@ pub(crate) fn report_value(
     let role: &[&str] = if document { &[] } else { &["x-value"] };
     layout::fragment_in(value, role, column, false, &Style::default())
         .ok()
-        .and_then(|laid| JsonValue::parse(laid).ok())
+        .and_then(|laid| crate::document_limits::value(laid).ok())
         .map_or_else(
             || crate::json::Json::Exact(value.to_owned()),
             crate::json::Json::Indented,
@@ -187,7 +187,7 @@ pub(crate) fn description_hint(input: &Loaded, argument: &str) -> Option<String>
     use crate::kinds::DescriptionText;
     let text = match input.validation.document() {
         Some(doc) if declares_version(doc) => return None,
-        Some(doc) => DescriptionText::Json(doc.value().text()),
+        Some(doc) => DescriptionText::Json(doc.value().view()),
         None => DescriptionText::Unparsed(&input.text),
     };
     let recognised = crate::installed_kinds::builtins().recognise(text)?;
@@ -294,7 +294,7 @@ fn init(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         let value = JsonValue::string(name).map_err(|e| Error::usage(e.to_string()))?;
         edits.push(Edit::set(&["name"], value));
     }
-    let doc = Document::new()
+    let doc = crate::document_limits::empty_document()
         .edit(&edits)
         .map_err(|e| Error::usage(e.to_string()))?;
     let validation = doc

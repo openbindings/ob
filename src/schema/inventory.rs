@@ -122,7 +122,7 @@ impl Inventory {
 }
 
 fn observe(doc: &Document) -> Result<Vec<Reference>> {
-    match doc.references() {
+    match doc.references_with_limits(crate::document_limits::references()) {
         ReferenceReport::Complete { references } => Ok(references),
         ReferenceReport::Incomplete { limitation, .. } => {
             let (message, hint) = super::references_unread(&limitation);

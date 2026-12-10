@@ -16,9 +16,22 @@ and is not kept.
 
 ### Added
 
+- Invoke reports the evaluator's reason and schema pointer when an invalid
+  regular expression leaves a value undefined. Its JSON error includes the
+  same evidence in `problems`.
+
+- Source checks repeat the reason and remedy for an omitted optional request
+  body. Invoke explains the omission when a caller supplies that body.
+
+- When ob stops a redirect, it names the reason, the preceding response's
+  status and both origins. An attempt to resend a body distinguishes a
+  missing terminal confirmation, a decline and closed terminal input.
+
+- Source adding help points to the shared document limits.
+
 - Pull offers a shared context choice when preflight finds it preserves working bindings of the source. It lists commands for up to ten bindings that still need context, counts the rest and points to the JSON report.
 
-- The late-prefix editor hint and pull help explain that a schema split requires prefixed operation keys bound exclusively through the source.
+- The built-in OpenAPI kinds propose binding changes and the schemas they need when separating contracts from different sources. Pull applies them through the ordinary proposal path.
 
 - A selective pull shows addition notices only for selected bindings. JSON retains the notices on every offer.
 
@@ -217,6 +230,8 @@ and is not kept.
   on its own line, with no POSIX loop.
 
 ### Changed
+
+- ob admits documents, schemas and checked OpenAPI source entries up to 72 MiB and 3,000,000 JSON values. This fits the stable Microsoft Graph description and its pulled OBI. Schema inspection accepts up to 140,000 schemas and subschemas.
 
 - Pull and invoke use the round 12 OpenAPI adapter and client. Refusals identify usable media, malformed header names, undefined security requirements and the exact credential to correct. Source add points to the indentation tab in YAML.
 
@@ -710,11 +725,11 @@ and is not kept.
 
 - For an unsupported OpenAPI operation declaration, pull and prune print its JSON Pointer when the adapter identifies it.
 
-- After a late prefix leaves a source's operations using a shared schema, pull offers a named proposal to copy the source's shape to the prefixed key and move its operations' references. JSON lists the choices in `prefixProposals`. A pull can apply proposals confirmed together.
+- When a puller cannot assess a change to a shared operation, pull names the binding to remove and gives the pull command that recreates it under its own operation. The command uses the stored prefix or asks the caller to choose one.
 
 - A named pull addition that a source already binds under its old key identifies that binding and gives the command to pull the prefixed key after removal, with the other requested names and options.
 
-- Pull excludes schema proposals outside their source's bindings from contests and their prefix and split hints.
+- Pull excludes schema proposals outside their source's bindings from contests and their hints.
 
 - OpenAPI context challenges name undeclared credential schemes for the requested origin and the schemes the operation declares. `ob context set` warns about a credential scheme that no operation of the source declares.
 

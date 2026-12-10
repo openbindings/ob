@@ -1372,15 +1372,14 @@ fn schema_show_prints_a_schema_as_show_views_print_values() {
 /// own status and code.
 #[test]
 fn schemas_past_a_limit_say_so_in_obs_words() {
-    let properties: Vec<String> = (0..100_001).map(|n| format!("\"p{n}\":{{}}")).collect();
+    let branches = "true,".repeat(140_000);
     let doc = format!(
-        r##"{{"openbindings":"0.2.0","operations":{{"get":{{"output":{{"$ref":"#/schemas/S"}}}}}},"schemas":{{"S":{{"properties":{{{}}}}},"T":{{"type":"string"}}}}}}"##,
-        properties.join(",")
+        r##"{{"openbindings":"0.2.0","operations":{{"get":{{"output":{{"$ref":"#/schemas/S"}}}}}},"schemas":{{"S":{{"allOf":[{branches}true]}},"T":{{"type":"string"}}}}}}"##,
     );
     let dir = dir();
     fs::write(dir.path().join("wide.obi.json"), &doc).unwrap();
     let run = |args: &[&str], status| output(ob(dir.path(), args, ""), status);
-    let reached = "the document holds more than 100,000 schemas and subschemas, ob's fixed limit";
+    let reached = "the document holds more than 140,000 schemas and subschemas, ob's fixed limit";
     let after = "the document is not at fault, and ob validate still checks its conformance";
     run(&["validate", "wide.obi.json"], 0);
     let (out, err) = run(

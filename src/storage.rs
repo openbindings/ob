@@ -691,7 +691,7 @@ pub(crate) fn diff_to(
     // so a file name holding a newline stays on its header line.
     // A tool such as patch reads the name, so a backslash stays as it is.
     let name = &text::visible(name);
-    // Millions of empty lines are admissible in 32 MiB of JSON. Switch to
+    // Millions of empty lines are admissible in a document. Switch to
     // a streamed replacement hunk before the diff's per-line indexes grow
     // much larger than the document itself.
     const INDEXED_LINES: usize = 250_000;

@@ -1145,6 +1145,21 @@ fn concurrent_registrations_are_not_lost() {
 }
 
 #[test]
+fn source_add_help_points_to_the_shared_document_limits() {
+    let s = Install::new();
+    let adding = s.call(&["help", "adding-sources"], 0).stdout;
+    let adding = std::str::from_utf8(&adding).unwrap().replace('\n', " ");
+    assert!(adding.contains(
+        "The description, checked source entry and resulting OBI share the document limits (ob help documents)."
+    ));
+    assert!(!adding.contains("72 MiB"));
+    let documents = s.call(&["help", "documents"], 0).stdout;
+    let documents = std::str::from_utf8(&documents).unwrap().replace('\n', " ");
+    assert!(documents.contains("72 MiB (75,497,472 bytes), 3,000,000 JSON values"));
+    assert!(documents.contains("Other tools built on the SDK may use its defaults"));
+}
+
+#[test]
 fn help_topics_and_full_and_short_command_pages() {
     let s = Install::new();
     for (name, expected) in [

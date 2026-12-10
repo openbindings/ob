@@ -157,6 +157,19 @@ pub(super) fn render(
         refresh: prior.is_none(),
         ..Steps::default()
     };
+    // Offer the operation repair before any source's keep hints.
+    for (row, rendered) in rows.iter().zip(&reports) {
+        if let (Some(p), Some((_, commands, _))) = (&row.pulled, rendered)
+            && shared_contract_hints(latest(p), doc, &row.key, commands, &mut notes)
+            && mode == Mode::Check
+            && p.re_add
+        {
+            steps.repair_refresh.extend(
+                row.explain(SourceFinding::ReAdd { check: true }, commands)
+                    .hints,
+            );
+        }
+    }
     let mut prefix_reach = None;
     for (row, report_rows) in rows.iter().zip(reports) {
         for (entry, key) in &row.records.orphaned {
@@ -273,29 +286,6 @@ pub(super) fn render(
                 }
                 for hint in repairs {
                     notes.hint(hint);
-                }
-            }
-            for proposal in &p.proposals {
-                if let Some(split) = &proposal.split
-                    && !p.applied.contains(&split.label)
-                {
-                    let schema = if split.operations.len() == 1 {
-                        "a schema of its own"
-                    } else {
-                        "a schema of their own"
-                    };
-                    let action = if replacement_preview {
-                        "write the replacement first. To keep"
-                    } else {
-                        "to keep"
-                    };
-                    notes.hint(format!(
-                        "{action} {} for {} and give {} {schema}, run {}",
-                        proposal.label,
-                        other_bindings(proposal),
-                        few(&split.operations),
-                        hints.pull(&format!(" --apply={}", text::shell(&split.label))),
-                    ));
                 }
             }
             let has_bundle = explained.warning.is_some();
@@ -743,6 +733,48 @@ pub(super) fn stored_prefix<'a>(doc: &'a Document, key: &str) -> Option<&'a str>
         .filter(|p| !p.is_empty())
 }
 
+/// A puller can report that changing the operation would affect other bindings.
+/// The stored prefix separates the operations unless the shared key already
+/// carries it, since the pull would then offer that same key.
+fn shared_contract_hints(
+    report: &PullReport,
+    doc: &Document,
+    source: &str,
+    commands: &SourceCommands<'_>,
+    notes: &mut Notes,
+) -> bool {
+    let prefix = stored_prefix(doc, source);
+    let mut found = false;
+    for entry in report.existing().into_iter().flatten() {
+        if entry.status() != ExistingStatus::Unassessed
+            || entry.reason_code().and_then(|code| code.as_str())
+                != Some("openbindings.openapi.operation-contract-shared")
+        {
+            continue;
+        }
+        let (map, key) = proposal::target(&entry);
+        if map != "bindings" {
+            continue;
+        }
+        let separates = prefix.is_some_and(|prefix| {
+            super::binding_operations(doc, source)
+                .all(|(binding, operation)| binding != key || !operation.starts_with(prefix))
+        });
+        let (options, choice) = if separates {
+            ("", "")
+        } else {
+            (" --prefix '<prefix>'", " with an unused prefix you choose")
+        };
+        found = true;
+        notes.hint(format!(
+            "to give bindings/{} its own operation, remove that binding in your editor and run {}{choice}",
+            text::visible(&key),
+            commands.pull(options),
+        ));
+    }
+    found
+}
+
 /// An old binding on an unprefixed operation can keep a schema shared
 /// between sources, or make its prefixed and unprefixed names ambiguous.
 fn prefixed_binding_hints(
@@ -884,22 +916,12 @@ fn shared_prefix_hints(
     Ok(())
 }
 
-fn other_bindings(proposal: &ProposalEdit) -> String {
-    let owners: BTreeSet<_> = proposal.affected.iter().flat_map(|a| &a.through).collect();
-    let owners: Vec<_> = owners.into_iter().collect();
-    match owners.as_slice() {
-        [owner] => format!("{owner}'s bindings"),
-        _ => format!("the bindings of {}", text::series(&owners, "and")),
-    }
-}
-
 #[derive(Default)]
 struct Contest {
     sources: BTreeSet<String>,
     /// Sources with an actionable proposal for this label. A source that
     /// vouches for the current shape has no proposal to apply.
     apply: BTreeSet<String>,
-    split_remedy: Option<String>,
 }
 
 impl Contest {
@@ -909,9 +931,6 @@ impl Contest {
             [source] => format!("{label} is contested by another proposal of {source}"),
             _ => format!("{label} is contested by {}", sources.join(", ")),
         };
-        if let Some(remedy) = self.split_remedy {
-            return format!("{warning}. {remedy}");
-        }
         if sources.len() == 1 {
             return format!("{warning}; make the change you choose in your editor");
         }
@@ -950,14 +969,6 @@ fn contests(rows: &[Row]) -> BTreeMap<String, Contest> {
             contest.sources.extend(item.contested.iter().cloned());
             if item.label.starts_with("schemas/") && !p.outside(&item.label) {
                 contest.apply.insert(row.key.clone());
-                if let Some(split) = &item.split {
-                    contest.split_remedy.get_or_insert_with(|| {
-                        let source = text::shell(&row.key);
-                        let shared = &item.label;
-                        format!("Pull {source} with --apply={} to keep {shared} for {}. Pulling {source} with --apply={} would change the schema those bindings use",
-                            text::shell(&split.label), other_bindings(item), text::shell(shared))
-                    });
-                }
             }
         }
     }
@@ -1036,21 +1047,6 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
         ("droppedAnnotations", Json::Array(dropped)),
         ("differs", Json::Array(differs.collect())),
     ];
-    let splits: Vec<_> = p
-        .proposals
-        .iter()
-        .filter_map(|proposal| {
-            let split = proposal.split.as_ref()?;
-            Some(Json::Object(vec![
-                ("entry", Json::string(&split.label)),
-                ("shared", Json::string(&proposal.label)),
-                ("operations", strings(&split.operations)),
-            ]))
-        })
-        .collect();
-    if !splits.is_empty() {
-        fields.push(("prefixProposals", Json::Array(splits)));
-    }
     if mode == Mode::Check {
         let passed: Vec<_> = p
             .report
@@ -1291,13 +1287,6 @@ fn entries(
                     detail.push_str(&format!(" ({judged})"));
                 }
                 detail
-            })
-            .or_else(|| {
-                p.proposals
-                    .iter()
-                    .filter_map(|q| q.split.as_ref())
-                    .find(|s| s.label == *label)
-                    .map(|s| format!(" for {}", few(&s.operations)))
             })
             .unwrap_or_default();
         rows.push((verb, format!("{label}{detail}")));
@@ -1562,11 +1551,6 @@ fn existing_entry(
         return Some(("current", label));
     }
     let proposal = p.proposals.iter().find(|p| p.label == label);
-    if let Some(split) = proposal.and_then(|q| q.split.as_ref())
-        && p.applied.contains(&split.label)
-    {
-        return None;
-    }
     let kept = p.kept.get(&label);
     let change = if matches!(kept, Some(Comparison::Observation(true)))
         && let Some(message) = kept_observation(e)
@@ -2116,17 +2100,7 @@ impl Contested {
                     .insert(source);
             }
         }
-        // A named split can settle a two-source contest. With more sources
-        // the remaining participants can still disagree after it is applied.
-        let settled: BTreeSet<_> = contested
-            .iter()
-            .filter(|(item, sources)| item.split.is_some() && sources.len() == 2)
-            .map(|(item, _)| item.label.as_str())
-            .collect();
         for (item, sources) in contested {
-            if settled.contains(item.label.as_str()) {
-                continue;
-            }
             if !found.schemas.contains(&item.label) {
                 found.schemas.push(item.label.clone());
             }
@@ -2177,9 +2151,6 @@ impl Contested {
                     ". Use --prefix when first pulling a source to keep its names separate",
                 );
             }
-        }
-        if self.has_prefix {
-            split.push_str(". A prefixed schema split is offered only for operations whose keys carry the source's prefix and whose bindings all belong to that source");
         }
         if !self.offered.is_empty() {
             split.push_str(&format!(
@@ -2239,12 +2210,7 @@ impl Steps {
         // --apply then speaks of the other proposals.
         let mut left = false;
         for item in &p.proposals {
-            if !item.contested.is_empty()
-                || item
-                    .split
-                    .as_ref()
-                    .is_some_and(|s| p.applied.contains(&s.label))
-            {
+            if !item.contested.is_empty() {
                 continue;
             }
             if p.outside(&item.label) {

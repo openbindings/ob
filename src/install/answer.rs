@@ -54,7 +54,7 @@ impl Answer {
     ) -> Result<Option<Self>, InvocationError> {
         Self::new(id, operation, v, || {
             BindingRequest::new(b.document().clone(), b.key().to_owned())
-                .to_json()
+                .to_json_with_limits(crate::document_limits::json())
                 .map_err(|_| InvocationError::frame_protocol())
         })
     }

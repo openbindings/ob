@@ -35,7 +35,7 @@ fn combine_catalogues() {
             0,
         );
         if index == 1 {
-            // Both schemas have the same reference before prefixing. Preview the reuse and its incompatible proposal.
+            // The names match, but reusing the operation would change its output contract.
             let dry = j.run(
                 &[
                     "source",
@@ -49,9 +49,8 @@ fn combine_catalogues() {
                 0,
             );
             dry.says(&[
-                "reused operations/blue_read",
-                "schemas/blue_Clay",
-                "incompatible",
+                "conflict    operations/blue_read (output schema differs)",
+                "use --prefix to give one of them another prefix",
             ]);
         }
         j.run(&["source", "pull", DOC, &source, "--prefix", prefix], 0);

@@ -1,7 +1,8 @@
 use super::{qualified, response::RedirectLocation};
 use crate::kinds::{CONNECT_FAILED, CONTENT_SHOWN, Hop, exchange::MessageMask};
 use crate::kinds::{
-    CallEnd, CallHints, Content, Exchange, Explanation, ProtectedChoice, Rejected, Response,
+    CallEnd, CallHints, Content, Exchange, Explanation, ProtectedChoice, RedirectConsent, Rejected,
+    Response,
 };
 use openbindings::{Document, JsonRef, JsonValue};
 use openbindings_context::ContextChallenge;
@@ -44,10 +45,22 @@ pub(super) fn explain<T: Transport>(
             let diagnostic = diagnostic
                 .as_deref()
                 .and_then(|d| d.downcast_ref::<OpenApiDiagnostic>());
+            let mut exchange = Exchange::current().unwrap_or_default();
+            // The client can enter its send callback and still fail to connect.
+            // The host's wire evidence distinguishes that from a sent request.
+            let unsent_hop = exchange
+                .hops
+                .last()
+                .is_some_and(|hop| !hop.dispatched && hop.status.is_none())
+                && exchange.sent_requests.last().is_some_and(|previous| {
+                    matches!(previous.status, Some(301 | 302 | 303 | 307 | 308))
+                });
+            if let Some(diagnostic) = diagnostic.filter(|d| d.redirect_not_sent() || unsent_hop) {
+                return stopped_redirect(diagnostic, &exchange, &mask);
+            }
             let coding_diagnosed = diagnostic.and_then(OpenApiDiagnostic::response_reason)
                 == Some(openbindings_openapi::ResponseReason::InvalidContentCoding);
             let mut facts = Exchange::response_facts();
-            let mut exchange = Exchange::current().unwrap_or_default();
             if let Some(diagnostic) = diagnostic
                 && let Some(response) = diagnostic.response()
             {
@@ -745,9 +758,6 @@ fn transport_hint(
         _ => None,
     };
     explanation.hints.extend(hint);
-    explanation
-        .hints
-        .extend(Exchange::response_facts().prompt_hints);
 }
 
 fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) {
@@ -1123,6 +1133,87 @@ fn route_diagnostic(
     fields
 }
 
+fn stopped_redirect(
+    diagnostic: &OpenApiDiagnostic,
+    exchange: &Exchange,
+    mask: &MessageMask,
+) -> Explanation {
+    let mut fields = route_diagnostic(exchange, mask, diagnostic.response());
+    let last = exchange.hops.last();
+    let failure = last.and_then(Hop::failure_reason);
+    let (code, reason, cause) = match exchange.stop_reason {
+        Some(consent) => (
+            "RedirectResendNotConfirmed",
+            consent.reason(),
+            consent.message().to_owned(),
+        ),
+        None => {
+            let cause = match (last.and_then(|hop| hop.bound), failure) {
+                (Some(bound), _) => bound.words(false),
+                (_, Some("connection-refused")) if last.is_some_and(|hop| hop.proxy.is_some()) => {
+                    "the proxy refused the connection".into()
+                }
+                (_, Some("connection-refused")) => "the destination refused the connection".into(),
+                (_, Some("dns-resolution")) => {
+                    "the destination's name could not be resolved".into()
+                }
+                (_, Some("tls-establishment")) => {
+                    "ob could not establish TLS with the destination".into()
+                }
+                (_, Some("connection-or-tls")) => "ob could not connect to the destination".into(),
+                _ => "ob's transport could not send the request to the destination".into(),
+            };
+            (
+                "RedirectNotSent",
+                failure.unwrap_or("redirect-not-sent"),
+                cause,
+            )
+        }
+    };
+    let origin = |name| fields.get(name).and_then(serde_json::Value::as_str);
+    let words = match (
+        fields.get("status").and_then(serde_json::Value::as_u64),
+        origin("origin"),
+        origin("redirectOrigin"),
+    ) {
+        (Some(status), Some(from), Some(to)) => {
+            format!(
+                "the earlier request to {from} received status {status}. ob stopped the redirect to {to} because {cause}"
+            )
+        }
+        _ => {
+            format!("ob stopped the redirect because {cause}. The earlier request was already sent")
+        }
+    };
+    let hint = match exchange.stop_reason {
+        Some(RedirectConsent::Declined) => {
+            "check the result of the earlier request before you invoke again. If the service moved, update the source or supply its new server.baseUrl in context"
+        }
+        Some(_) => {
+            "answer at a terminal to resend the body, refresh the source, or set server.baseUrl to the new base URL in context"
+        }
+        None => {
+            "check that the redirect destination can be reached, or correct the server address in the source or context server.baseUrl"
+        }
+    };
+    let remedy = diagnostic.remedy();
+    fields.insert(
+        "remedy".into(),
+        json!({"kind": remedy.kind(), "target": mask.words(remedy.target())}),
+    );
+    fields.insert(
+        "clientCause".into(),
+        json!({"code": code, "reason": reason, "message": cause}),
+    );
+    Explanation {
+        words: Some(mask.words(&words)),
+        details: exchange.earlier_lines().collect(),
+        hints: vec![hint.into()],
+        diagnostic: Some(fields),
+        ..Default::default()
+    }
+}
+
 fn describe(
     diagnostic: &OpenApiDiagnostic,
     exchange: &Exchange,
@@ -1264,16 +1355,7 @@ fn describe(
     let client_cause = diagnostic
         .source()
         .and_then(|e| e.downcast_ref::<Diagnostic>());
-    if let Some(reason) = exchange.stop_reason {
-        fields.insert("clientCause".into(), json!({
-            "code": "RedirectResendNotConfirmed",
-            "reason": reason,
-            "message": "the redirect would resend the request body to another origin without confirmation"
-        }));
-        if reason == "body-resend-declined" {
-            explanation.hints.push("check the result of the earlier request before you invoke again. If the service moved, update the source or supply its new server.baseUrl in context".into());
-        }
-    } else if let Some(cause) = client_cause {
+    if let Some(cause) = client_cause {
         let code = format!("{:?}", cause.code());
         // The adapter words the client's code and structured reason for a
         // person, without raw host data.
@@ -1364,7 +1446,6 @@ fn describe(
         }
     }
     match &explanation.words {
-        Some(_) if exchange.stop_reason.is_some() => {}
         Some(_) if exchange.diagnosed.is_none() => explanation.details.insert(0, words),
         None => explanation.words = Some(words),
         _ => {}

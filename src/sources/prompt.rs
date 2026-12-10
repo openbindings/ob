@@ -230,7 +230,7 @@ impl<'a> Form<'a> {
                     let value = self.within(p.value, &at, title).fill(root, depth + 1)?;
                     members.push(format!("{}:{}", p.name.text(), value.text()));
                 }
-                return JsonValue::parse(format!("{{{}}}", members.join(",")))
+                return crate::document_limits::value(format!("{{{}}}", members.join(",")))
                     .map_err(|e| Error::usage(e.to_string()));
             }
         }
@@ -270,7 +270,7 @@ impl<'a> Form<'a> {
                         continue;
                     }
                 }
-            } else if let Ok(value) = JsonValue::parse(answer) {
+            } else if let Ok(value) = crate::document_limits::value(answer) {
                 value
             } else {
                 again(format_args!("{label} takes a JSON value"));

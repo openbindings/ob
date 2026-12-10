@@ -65,12 +65,13 @@ fn file_location(description: &OpenApi, relative_refs: impl FnOnce() -> bool) ->
 impl DescriptionReader for Reader {
     fn recognise(&self, text: DescriptionText<'_>) -> Option<Recognised> {
         let kind = match text {
-            DescriptionText::Json(json) => openbindings_openapi::kind_for(json),
+            DescriptionText::Json(json) => openbindings_openapi::kind_for_value(json),
             DescriptionText::Unparsed(bytes) => {
                 let options = super::options();
-                openbindings_openapi::check_description_yaml(bytes, &options.limits).ok()?;
+                openbindings_openapi::check_description_yaml(bytes, &options.description_limits())
+                    .ok()?;
                 let description = parse(bytes, None, &options).ok()?;
-                openbindings_openapi::kind_for(description.root().raw())
+                kind("description", &description).ok()
             }
         }?;
         Some(Recognised {
@@ -87,7 +88,7 @@ impl DescriptionReader for Reader {
 
     fn retrieval(&self) -> &'static Retrieval {
         static POLICY: std::sync::LazyLock<Retrieval> = std::sync::LazyLock::new(|| Retrieval {
-            limit: super::options().limits.document_bytes,
+            limit: crate::document_limits::BYTES,
             accept: None,
             status: 200,
             status_hint: "; ob reads a description only from a complete 200 response",
@@ -194,8 +195,8 @@ impl DescriptionReader for Reader {
             return Err(too_large(what, input.size, limit));
         }
         let options = super::options();
-        openbindings_openapi::check_description_yaml(input.bytes, &options.limits).map_err(
-            |error| {
+        openbindings_openapi::check_description_yaml(input.bytes, &options.description_limits())
+            .map_err(|error| {
                 let problem = Error::usage(format!(
                     "cannot read {what}: {}",
                     text::visible(&error.to_string())
@@ -206,18 +207,14 @@ impl DescriptionReader for Reader {
                 } else {
                     problem
                 }
-            },
-        )?;
+            })?;
         let description = parse(input.bytes, input.location, &options)
             .map_err(|d| unreadable(what, &d, input.bytes))?;
         let root = description.root();
-        let kind = match self.recognise(DescriptionText::Json(root.raw())) {
-            Some(recognised) => recognised.kind,
-            None if root.get("openapi").is_none() && root.get("swagger").is_none() => {
-                return Ok(None);
-            }
-            None => kind(what, &description)?,
-        };
+        if root.get("openapi").is_none() && root.get("swagger").is_none() {
+            return Ok(None);
+        }
+        let kind = kind(what, &description)?;
         if let Some(named) = input.named.filter(|named| *named != kind) {
             return Err(Error::usage(format!(
                 "{what} is an OpenAPI {} description, which {kind} reads, not {}",
@@ -470,7 +467,7 @@ fn too_large(what: &str, size: Option<u64>, limit: usize) -> Error {
 /// one YAML document, each scalar mapping key as its text, so a status code
 /// written `200:` is the key "200", the tolerance the kind names (adoption
 /// round, ruling 3). `location` is its retrieval URI and base.
-fn parse(
+pub(super) fn parse(
     bytes: &[u8],
     location: Option<&str>,
     options: &openbindings_openapi::Options,
@@ -480,7 +477,8 @@ fn parse(
         None => ResourceInput::anonymous(bytes.to_vec()),
     }
     .yaml_keys(YamlKeys::ScalarText);
-    let mut builder = DocumentBuilder::new(options.limits.clone(), options.graph_limits.clone());
+    let mut builder =
+        DocumentBuilder::new(options.description_limits(), options.graph_limits.clone());
     let entry = builder.add(input)?;
     builder.build(entry)
 }
@@ -770,7 +768,10 @@ fn server_choices_changed(
 }
 
 fn same_json(a: &str, b: &str) -> bool {
-    match (JsonValue::parse(a), JsonValue::parse(b)) {
+    match (
+        crate::document_limits::value(a),
+        crate::document_limits::value(b),
+    ) {
         (Ok(a), Ok(b)) => a.semantic_eq(&b) == Some(true),
         _ => false,
     }
@@ -849,6 +850,7 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
         }
         (Code::UnsupportedString, _) => "a string holds text JSON cannot carry".into(),
         (Code::Limit, Some(DiagnosticReason::Limit { kind, maximum, .. })) => {
+            let mib = maximum >> 20;
             let maximum = text::grouped(*maximum);
             match kind {
                 LimitKind::DocumentBytes | LimitKind::NormalizedBytes => {
@@ -856,6 +858,14 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
                 }
                 LimitKind::Depth => format!("it nests more than {maximum} levels deep"),
                 LimitKind::Nodes => format!("it holds more than {maximum} values"),
+                LimitKind::GraphRetainedBytes => {
+                    format!(
+                        "preparing the OpenAPI description exceeds ob's {mib} MiB memory allowance for its source graph"
+                    )
+                }
+                LimitKind::GraphReferenceEdges => {
+                    format!("the OpenAPI source graph has more than {maximum} references")
+                }
                 LimitKind::AliasSteps => {
                     format!("its YAML aliases chain more than {maximum} steps")
                 }
@@ -881,6 +891,10 @@ fn unreadable(what: &str, diagnostic: &Diagnostic, read: &[u8]) -> Error {
             kind: LimitKind::Nodes | LimitKind::DocumentBytes | LimitKind::NormalizedBytes,
             ..
         }) => description_limit(error),
+        Some(DiagnosticReason::Limit {
+            kind: LimitKind::GraphRetainedBytes | LimitKind::GraphReferenceEdges,
+            ..
+        }) => error.hint("extract the operations you need with their references and components"),
         _ => error,
     }
 }
@@ -1020,7 +1034,7 @@ fn data(description: &OpenApi, location: Option<&str>) -> Result<JsonValue> {
     source_data(
         description.root().raw(),
         location,
-        openbindings::JsonLimits::default(),
+        crate::document_limits::json(),
     )
 }
 fn source_data(

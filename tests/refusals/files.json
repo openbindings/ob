@@ -230,13 +230,11 @@
   "no-desc-route/job.obi": {"base": "delegate-incompatible-operation/delegate.obi", "patch": [[["name"], "Source Puller"], [["version"], "0.1"], [["description"], "Pull one source of an OpenBindings interface document: read the source's data under its kind, express what the source offers as operations, schemas and bindings naming the source, reconcile with the entries that already name that source, and return additions plus a report of the same pull. A complete pull is a condition on that report that callers apply; a partial result makes its gaps explicit.\n\nThis operation is offered for voluntary adoption by name. Its schemas and descriptions identify the exchanged values and the capability they describe; they do not prescribe an SDK, internal algorithm, validation or recovery policy, or process architecture. Correspondence is an author claim, not verification of an implementation.\n\nInterface documents and added entries are OpenBindings 0.2 values. Fields defined by OpenBindings keep the types and meanings it assigns them. Members prefixed with x- are extensions. Source data and binding data preserve absence versus JSON null and are read under the source's kind. What that data means, and what the kind consults to read it, is the kind's definition; this interface exchanges documents and keys and says nothing about it. The open carrier schemas are not complete document-conformance checks. Handling malformed carriers is implementation policy; it does not make those carriers conformant."], [["operations", "openbindings.source-puller.pullSource", "input"], {"$ref": "#/schemas/PullSourceInput"}], [["sources"], {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": {"openapi": "3.1.0", "info": {"title": "Audit", "version": "1"}, "paths": {"/pullSource": {"post": {"responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}}, "requestBody": {"content": {"application/json": {"schema": {}}}}}}, "/checkSource": {"post": {"responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}}, "requestBody": {"content": {"application/json": {"schema": {}}}}}}, "/listKinds": {"post": {"responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}}}}, "/describeKind": {"post": {"responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}}, "requestBody": {"content": {"application/json": {"schema": {}}}}}}}, "servers": [{"url": "http://127.0.0.1:19944/ok"}]}}}}], [["bindings"], {"pullSource": {"operation": "openbindings.source-puller.pullSource", "source": "api", "data": {"method": "post", "path": "/pullSource", "input": {"body": "*"}}}, "checkSource": {"operation": "openbindings.kind-descriptor.checkSource", "source": "api", "data": {"method": "post", "path": "/checkSource", "input": {"body": "*"}}}, "listKinds": {"operation": "openbindings.kind-descriptor.listKinds", "source": "api", "data": {"method": "post", "path": "/listKinds", "input": {}}}}]]},
   "no-kind-edited/a.obi": {"value": {"openbindings": "0.2.0", "operations": {}, "sources": {"t": {"data": {}}}}},
   "pointer-duplicate/a.obi": {"value": "{\"part\":{},\"part\":{}}"},
-  "prefix-choice/a.obi": {"value": {"openbindings": "0.2.0", "operations": {"page": {"input": {"type": "object", "properties": {}, "additionalProperties": false}, "output": {"$ref": "#/schemas/Page"}}, "desk.page": {"input": {"type": "object", "properties": {}, "additionalProperties": false}, "output": {"$ref": "#/schemas/Page"}}}, "sources": {"catalog": {"kind": "local.openapi-3.1.r3", "data": {"document": {"openapi": "3.1.0", "info": {"title": "Audit", "version": "1"}, "paths": {"/page": {"get": {"operationId": "page", "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Page"}}}}}}}}, "servers": [{"url": "http://127.0.0.1:19944"}], "components": {"schemas": {"Page": {"type": "object", "properties": {"a": {"$ref": "#/components/schemas/A"}, "b": {"$ref": "#/components/schemas/B"}}}, "A": {"type": "string"}, "B": {"type": "string"}}}}}}, "desk": {"kind": "local.openapi-3.1.r3", "data": {"document": {"openapi": "3.1.0", "info": {"title": "Audit", "version": "1"}, "paths": {"/page": {"get": {"operationId": "page", "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Page"}}}}}}}}, "servers": [{"url": "http://127.0.0.1:19944"}], "components": {"schemas": {"Page": {"type": "object", "properties": {"a": {"$ref": "#/components/schemas/A"}, "b": {"$ref": "#/components/schemas/B"}}}, "A": {"type": "integer"}, "B": {"type": "integer"}}}}}, "x-ob-pull": {"prefix": "desk."}}}, "bindings": {"page.catalog": {"operation": "page", "source": "catalog", "data": {"method": "get", "path": "/page", "responseMedia": "application/json", "input": {}}}, "desk.page.desk": {"operation": "desk.page", "source": "desk", "data": {"method": "get", "path": "/page", "responseMedia": "application/json", "input": {}}}}, "schemas": {"Page": {"type": "object", "properties": {"a": {"$ref": "#/schemas/A"}, "b": {"$ref": "#/schemas/B"}}}, "A": {"type": "string"}, "B": {"type": "string"}}}},
-  "prefix-collision/a.obi": {"base": "prefix-choice/a.obi", "patch": [[["operations", "desk.page", "output", "$ref"], "#/schemas/desk.Page"], [["schemas", "desk.Page"], {"type": "object", "properties": {"a": {"$ref": "#/schemas/A"}, "b": {"$ref": "#/schemas/B"}}, "required": ["a"]}]]},
-  "prefix-combined/a.obi": {"base": "prefix-choice/a.obi", "patch": [[["operations", "lab.page"], {"input": {"type": "object", "properties": {}, "additionalProperties": false}, "output": {"$ref": "#/schemas/Page"}}], [["sources", "lab"], {"kind": "local.openapi-3.1.r3", "data": {"document": {"openapi": "3.1.0", "info": {"title": "Audit", "version": "1"}, "paths": {"/page": {"get": {"operationId": "page", "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Page"}}}}}}}}, "servers": [{"url": "http://127.0.0.1:19944"}], "components": {"schemas": {"Page": {"type": "object", "properties": {"a": {"$ref": "#/components/schemas/A"}, "b": {"$ref": "#/components/schemas/B"}}}, "A": {"type": "integer"}, "B": {"type": "integer"}}}}}, "x-ob-pull": {"prefix": "lab."}}], [["bindings", "lab.page.lab"], {"operation": "lab.page", "source": "lab", "data": {"method": "get", "path": "/page", "responseMedia": "application/json", "input": {}}}]]},
+  "shared-page/a.obi": {"value": {"openbindings": "0.2.0", "operations": {"page": {"input": {"type": "object", "properties": {}, "additionalProperties": false}, "output": {"$ref": "#/schemas/Page"}}, "desk.page": {"input": {"type": "object", "properties": {}, "additionalProperties": false}, "output": {"$ref": "#/schemas/Page"}}}, "sources": {"catalog": {"kind": "local.openapi-3.1.r3", "data": {"document": {"openapi": "3.1.0", "info": {"title": "Audit", "version": "1"}, "paths": {"/page": {"get": {"operationId": "page", "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Page"}}}}}}}}, "servers": [{"url": "http://127.0.0.1:19944"}], "components": {"schemas": {"Page": {"type": "object", "properties": {"a": {"$ref": "#/components/schemas/A"}, "b": {"$ref": "#/components/schemas/B"}}}, "A": {"type": "string"}, "B": {"type": "string"}}}}}}, "desk": {"kind": "local.openapi-3.1.r3", "data": {"document": {"openapi": "3.1.0", "info": {"title": "Audit", "version": "1"}, "paths": {"/page": {"get": {"operationId": "page", "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Page"}}}}}}}}, "servers": [{"url": "http://127.0.0.1:19944"}], "components": {"schemas": {"Page": {"type": "object", "properties": {"a": {"$ref": "#/components/schemas/A"}, "b": {"$ref": "#/components/schemas/B"}}}, "A": {"type": "integer"}, "B": {"type": "integer"}}}}}, "x-ob-pull": {"prefix": "desk."}}}, "bindings": {"page.catalog": {"operation": "page", "source": "catalog", "data": {"method": "get", "path": "/page", "responseMedia": "application/json", "input": {}}}, "desk.page.desk": {"operation": "desk.page", "source": "desk", "data": {"method": "get", "path": "/page", "responseMedia": "application/json", "input": {}}}}, "schemas": {"Page": {"type": "object", "properties": {"a": {"$ref": "#/schemas/A"}, "b": {"$ref": "#/schemas/B"}}}, "A": {"type": "string"}, "B": {"type": "string"}}}},
   "prefix-name/a.obi": {"value": {"openbindings": "0.2.0", "operations": {}, "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": {"openapi": "3.1.0", "info": {"title": "Audit", "version": "1"}, "paths": {}, "servers": [{"url": "http://127.0.0.1:19944"}]}}, "x-ob-pull": {"prefix": ""}}}}},
   "prefix-shared/invoices.json": {"value": {"openapi": "3.1.0", "info": {"title": "Audit", "version": "1"}, "paths": {"/items": {"get": {"operationId": "listItems", "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Item"}}}}}, "parameters": [{"in": "query", "name": "q", "schema": {"type": "integer"}}]}}}, "servers": [{"url": "http://127.0.0.1:19944"}], "components": {"schemas": {"Item": {"type": "integer"}}}}},
   "prefix-shared/billing.json": {"value": {"openapi": "3.1.0", "info": {"title": "Audit", "version": "1"}, "paths": {"/items": {"get": {"operationId": "listItems", "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Item"}}}}}, "parameters": [{"in": "query", "name": "q", "schema": {"type": "string"}}]}}}, "servers": [{"url": "http://127.0.0.1:19944"}], "components": {"schemas": {"Item": {"type": "string"}}}}},
-  "prefixed-add/a.obi": {"base": "prefix-choice/a.obi", "patch": [[["sources", "catalog", "x-ob-pull"], {"prefix": "new."}]]},
+  "prefixed-add/a.obi": {"base": "shared-page/a.obi", "patch": [[["sources", "catalog", "x-ob-pull"], {"prefix": "new."}]]},
   "proposal-annotation/a.obi": {"value": {"openbindings": "0.2.0", "operations": {"op": {}}, "sources": {"t": {"kind": "mini.text@1"}}, "bindings": {"b": {"operation": "op", "source": "t"}}, "schemas": {"S": {"properties": {"gone": {"description": "authored"}}}, "Item": {}}}},
   "proposal-annotation/config/delegates/d_0001.obi": {"record": "{\"jobs\":[\"pull\"],\"preferences\":{}}", "base": "delegate-incompatible-operation/delegate.obi", "patch": [[["name"], "Source Puller"], [["version"], "0.1"], [["description"], "Pull one source of an OpenBindings interface document: read the source's data under its kind, express what the source offers as operations, schemas and bindings naming the source, reconcile with the entries that already name that source, and return additions plus a report of the same pull. A complete pull is a condition on that report that callers apply; a partial result makes its gaps explicit.\n\nThis operation is offered for voluntary adoption by name. Its schemas and descriptions identify the exchanged values and the capability they describe; they do not prescribe an SDK, internal algorithm, validation or recovery policy, or process architecture. Correspondence is an author claim, not verification of an implementation.\n\nInterface documents and added entries are OpenBindings 0.2 values. Fields defined by OpenBindings keep the types and meanings it assigns them. Members prefixed with x- are extensions. Source data and binding data preserve absence versus JSON null and are read under the source's kind. What that data means, and what the kind consults to read it, is the kind's definition; this interface exchanges documents and keys and says nothing about it. The open carrier schemas are not complete document-conformance checks. Handling malformed carriers is implementation policy; it does not make those carriers conformant."], [["operations", "openbindings.source-puller.pullSource", "input"], {"$ref": "#/schemas/PullSourceInput"}], [["sources"], {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": {"openapi": "3.1.0", "info": {"title": "Audit", "version": "1"}, "paths": {"/pullSource": {"post": {"responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}}, "requestBody": {"content": {"application/json": {"schema": {}}}}}}, "/checkSource": {"post": {"responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}}, "requestBody": {"content": {"application/json": {"schema": {}}}}}}, "/listKinds": {"post": {"responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}}}}, "/describeKind": {"post": {"responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}}, "requestBody": {"content": {"application/json": {"schema": {}}}}}}}, "servers": [{"url": "http://127.0.0.1:19944/annotation"}]}}}}], [["bindings"], {"pullSource": {"operation": "openbindings.source-puller.pullSource", "source": "api", "data": {"method": "post", "path": "/pullSource", "input": {"body": "*"}}}, "checkSource": {"operation": "openbindings.kind-descriptor.checkSource", "source": "api", "data": {"method": "post", "path": "/checkSource", "input": {"body": "*"}}}, "listKinds": {"operation": "openbindings.kind-descriptor.listKinds", "source": "api", "data": {"method": "post", "path": "/listKinds", "input": {}}}, "describeKind": {"operation": "openbindings.kind-descriptor.describeKind", "source": "api", "data": {"method": "post", "path": "/describeKind", "input": {"body": "*"}}}}]]},
   "proposal-rename/config/delegates/d_0001.obi": {"record": "{\"jobs\":[\"pull\"],\"preferences\":{}}", "base": "delegate-incompatible-operation/delegate.obi", "patch": [[["name"], "Source Puller"], [["version"], "0.1"], [["description"], "Pull one source of an OpenBindings interface document: read the source's data under its kind, express what the source offers as operations, schemas and bindings naming the source, reconcile with the entries that already name that source, and return additions plus a report of the same pull. A complete pull is a condition on that report that callers apply; a partial result makes its gaps explicit.\n\nThis operation is offered for voluntary adoption by name. Its schemas and descriptions identify the exchanged values and the capability they describe; they do not prescribe an SDK, internal algorithm, validation or recovery policy, or process architecture. Correspondence is an author claim, not verification of an implementation.\n\nInterface documents and added entries are OpenBindings 0.2 values. Fields defined by OpenBindings keep the types and meanings it assigns them. Members prefixed with x- are extensions. Source data and binding data preserve absence versus JSON null and are read under the source's kind. What that data means, and what the kind consults to read it, is the kind's definition; this interface exchanges documents and keys and says nothing about it. The open carrier schemas are not complete document-conformance checks. Handling malformed carriers is implementation policy; it does not make those carriers conformant."], [["operations", "openbindings.source-puller.pullSource", "input"], {"$ref": "#/schemas/PullSourceInput"}], [["sources"], {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": {"openapi": "3.1.0", "info": {"title": "Audit", "version": "1"}, "paths": {"/pullSource": {"post": {"responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}}, "requestBody": {"content": {"application/json": {"schema": {}}}}}}, "/checkSource": {"post": {"responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}}, "requestBody": {"content": {"application/json": {"schema": {}}}}}}, "/listKinds": {"post": {"responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}}}}, "/describeKind": {"post": {"responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}}, "requestBody": {"content": {"application/json": {"schema": {}}}}}}}, "servers": [{"url": "http://127.0.0.1:19944/rename"}]}}}}], [["bindings"], {"pullSource": {"operation": "openbindings.source-puller.pullSource", "source": "api", "data": {"method": "post", "path": "/pullSource", "input": {"body": "*"}}}, "checkSource": {"operation": "openbindings.kind-descriptor.checkSource", "source": "api", "data": {"method": "post", "path": "/checkSource", "input": {"body": "*"}}}, "listKinds": {"operation": "openbindings.kind-descriptor.listKinds", "source": "api", "data": {"method": "post", "path": "/listKinds", "input": {}}}, "describeKind": {"operation": "openbindings.kind-descriptor.describeKind", "source": "api", "data": {"method": "post", "path": "/describeKind", "input": {"body": "*"}}}}]]},
@@ -396,5 +394,274 @@
     "base": "round13/prune.obi",
     "patch": [[["bindings", "old.api", "preference"]], [["bindings", "old.api", "idempotent"]], [["bindings", "old.api", "x-owner"]]]
   },
-  "round13/competing-server.json": {"value": {"server": {"baseUrl": "http://127.0.0.1:19986/other"}}}
+  "round13/competing-server.json": {"value": {"server": {"baseUrl": "http://127.0.0.1:19986/other"}}},
+  "omitted-optional-body/api.json": {
+    "value": {
+      "openapi": "3.1.0",
+      "info": {
+        "title": "Fixture",
+        "version": "1"
+      },
+      "servers": [
+        {
+          "url": "http://127.0.0.1:19940"
+        }
+      ],
+      "paths": {
+        "/upload": {
+          "post": {
+            "operationId": "read",
+            "requestBody": {
+              "content": {
+                "multipart/form-data": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "responses": {
+              "204": {
+                "description": "Empty"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "shared-pull-contract/doc.obi": {
+    "value": {
+      "openbindings": "0.2.0",
+      "operations": {
+        "read": {
+          "input": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "output": {
+            "$ref": "#/schemas/Zone"
+          }
+        }
+      },
+      "schemas": {
+        "Zone": {
+          "type": "string"
+        }
+      },
+      "bindings": {
+        "read.api": {
+          "source": "api",
+          "operation": "read",
+          "data": {
+            "path": "/one",
+            "method": "get",
+            "input": {},
+            "responseMedia": "application/json"
+          }
+        },
+        "read.other": {
+          "source": "other",
+          "operation": "read",
+          "data": {
+            "path": "/two",
+            "method": "get",
+            "input": {},
+            "responseMedia": "application/json"
+          }
+        }
+      },
+      "sources": {
+        "api": {
+          "kind": "local.openapi-3.1.r3",
+          "data": {
+            "document": {
+              "openapi": "3.1.0",
+              "info": {
+                "title": "api",
+                "version": "1"
+              },
+              "paths": {
+                "/one": {
+                  "get": {
+                    "operationId": "read",
+                    "responses": {
+                      "200": {
+                        "description": "OK",
+                        "content": {
+                          "application/json": {
+                            "schema": {
+                              "$ref": "#/components/schemas/Zone"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "components": {
+                "schemas": {
+                  "Zone": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "other": {
+          "kind": "local.openapi-3.1.r3",
+          "data": {
+            "document": {
+              "openapi": "3.1.0",
+              "info": {
+                "title": "other",
+                "version": "1"
+              },
+              "paths": {
+                "/two": {
+                  "get": {
+                    "operationId": "read",
+                    "responses": {
+                      "200": {
+                        "description": "OK",
+                        "content": {
+                          "application/json": {
+                            "schema": {
+                              "$ref": "#/components/schemas/Zone"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "components": {
+                "schemas": {
+                  "Zone": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "source-does-not-own-schema/doc.obi": {
+    "value": {
+      "openbindings": "0.2.0",
+      "operations": {
+        "read": {
+          "input": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "output": {
+            "$ref": "#/schemas/Zone"
+          }
+        }
+      },
+      "schemas": {
+        "Zone": {
+          "type": "string"
+        }
+      },
+      "bindings": {
+        "read.carrier": {
+          "source": "carrier",
+          "operation": "read",
+          "data": {
+            "path": "/track",
+            "method": "get",
+            "input": {},
+            "responseMedia": "application/json"
+          }
+        }
+      },
+      "sources": {
+        "carrier": {
+          "kind": "local.openapi-3.1.r3",
+          "data": {
+            "document": {
+              "openapi": "3.1.0",
+              "info": {
+                "title": "carrier",
+                "version": "1"
+              },
+              "paths": {
+                "/track": {
+                  "get": {
+                    "operationId": "read",
+                    "responses": {
+                      "200": {
+                        "description": "OK",
+                        "content": {
+                          "application/json": {
+                            "schema": {
+                              "$ref": "#/components/schemas/Zone"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "components": {
+                "schemas": {
+                  "Zone": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "weather": {
+          "kind": "local.openapi-3.1.r3",
+          "data": {
+            "document": {
+              "openapi": "3.1.0",
+              "info": {
+                "title": "weather",
+                "version": "1"
+              },
+              "paths": {
+                "/zones": {
+                  "get": {
+                    "operationId": "zone",
+                    "responses": {
+                      "200": {
+                        "description": "OK",
+                        "content": {
+                          "application/json": {
+                            "schema": {
+                              "$ref": "#/components/schemas/Zone"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "components": {
+                "schemas": {
+                  "Zone": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }

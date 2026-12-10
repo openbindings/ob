@@ -15,7 +15,6 @@ pub(in crate::kinds) struct ResponseFacts {
     pub(super) authenticate: Vec<String>,
     pub(super) sent_accept: Option<(String, String)>,
     pub(super) unremoved_coding: Option<UnremovedCoding>,
-    pub(super) prompt_hints: Vec<String>,
     pub(super) repeat_hint: &'static str,
     pub(super) redirect_location: Option<RedirectLocation>,
 }
@@ -59,7 +58,6 @@ impl Exchange {
     pub fn observe_native_openapi_response(
         request: &PreparedRequest,
         outcome: &Outcome,
-        prompt_hints: Vec<String>,
         invalid_gzip: bool,
     ) {
         let mut types = outcome
@@ -99,7 +97,6 @@ impl Exchange {
         Exchange::set_response(ResponseFacts {
             sent_accept,
             unremoved_coding,
-            prompt_hints,
             authenticate: authenticate(outcome)
                 .map(|value| shown(&String::from_utf8_lossy(value)))
                 .collect(),

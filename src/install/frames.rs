@@ -30,10 +30,17 @@ impl From<Failure> for InvocationError {
 }
 
 fn frame(kind: &str, field: Option<(&str, JsonValue)>) -> Result<JsonValue, InvocationError> {
+    // The opening carries the interface. Subsequent frames carry service values.
+    let limits = if kind == "open" {
+        crate::document_limits::json()
+    } else {
+        openbindings::JsonLimits::default()
+    };
     let kind = JsonValue::string(kind).map_err(|_| InvocationError::frame_protocol())?;
     let mut fields = std::collections::BTreeMap::from([("kind", kind)]);
     fields.extend(field);
-    JsonValue::from_serializable(&fields).map_err(|_| InvocationError::frame_protocol())
+    JsonValue::from_serializable_with_limits(&fields, limits)
+        .map_err(|_| InvocationError::frame_protocol())
 }
 
 async fn transmit(

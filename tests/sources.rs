@@ -385,53 +385,44 @@ fn pulling_two_sources_that_share_a_schema_converges() {
     s.ob(&["source", "add", "two.json", "adminApi", "--from", &v2])
         .code(0);
     let first = s.ob(&["source", "pull", "two.json", "--apply"]).code(0);
-    // adminApi's NewTask differs from the one httpApi added in the same run.
+    // adminApi needs a different createTask input, while both sources
+    // can reuse operations with the same contract.
     assert!(
         first
             .stderr
-            .contains("warning: schemas/NewTask is contested by adminApi, httpApi"),
+            .contains("conflict    operations/createTask (input schema differs)"),
         "{}",
         first.stderr
     );
+    assert!(first.stderr.contains("reused operations/listTasks"));
     let snapshot = s.text("two.json");
     for _ in 0..2 {
         let r = s.ob(&["source", "pull", "two.json", "--apply"]).code(0);
         assert_eq!(s.text("two.json"), snapshot, "{}", r.stderr);
     }
-    // The report describes the document as written: NewTask is httpApi's.
-    let r = s
-        .ob(&[
-            "source",
-            "pull",
-            "two.json",
-            "--apply",
-            "--dry-run",
-            "-F",
-            "json",
-        ])
-        .code(0);
-    let report: Value = serde_json::from_str(&r.stdout).unwrap();
-    assert_eq!(report["change"], "no-change");
-    let admin = &report["sources"][1];
+    let original = s.json("two.json");
+    s.ob(&[
+        "source",
+        "pull",
+        "two.json",
+        "adminApi",
+        "--prefix=admin.",
+        "--add=admin.createTask.adminApi",
+    ])
+    .code(0);
+    s.ob(&["source", "pull", "two.json", "--check"]).code(0);
+    let current = s.json("two.json");
     assert_eq!(
-        admin["contested"],
-        json!([{"entry":"schemas/NewTask","sources":["adminApi","httpApi"]}])
+        current["schemas"]["NewTask"],
+        original["schemas"]["NewTask"]
     );
     assert_eq!(
-        admin["affected"],
-        json!([{"entry":"schemas/NewTask","operation":"createTask","bindings":["createTask.httpApi"],"dependencies":[]}])
+        current["operations"]["createTask"],
+        original["operations"]["createTask"]
     );
-    // Choosing one source's shape leaves the other stale, as the warning says.
-    let choose = "--apply=schemas/NewTask";
-    s.ob(&["source", "pull", "two.json", "adminApi", choose])
-        .code(0);
-    let r = s
-        .ob(&["source", "pull", "two.json", "httpApi", "--check"])
-        .code(1);
-    assert!(
-        r.stdout.contains("\n  stale       schemas/NewTask: "),
-        "{}",
-        r.stdout
+    assert_eq!(
+        current["bindings"]["admin.createTask.adminApi"]["operation"],
+        "admin.createTask"
     );
 }
 
@@ -974,11 +965,9 @@ fn a_pull_updates_the_renamed_schema_in_place() {
         .code(0);
 }
 
-/// The contested hint's steps settle the contest (choice 78): under names of
-/// their own, with the operation both sources bind split, each source's shape
-/// is held and a check passes.
+/// Each binding needs an independent operation before the pull can assess its change.
 #[test]
-fn the_contested_hint_settles_the_contest() {
+fn splitting_a_shared_operation_lets_both_sources_check_their_contracts() {
     let s = Session::new();
     let api = |title: &str, own: &str| {
         let response = json!({"200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Order"}}}}});
@@ -1000,11 +989,22 @@ fn the_contested_hint_settles_the_contest() {
     add("billing", "invoice");
     add("orders", "status");
     let check = ["source", "pull", "c.json", "--check"];
-    let r = s.ob(&check).code(1);
+    let r = s.ob(&check).code(4);
+    for source in ["billing", "orders"] {
+        assert!(
+            r.stdout
+                .contains(&format!("unassessed   bindings/listOrders.{source}:")),
+            "{}",
+            r.stdout
+        );
+    }
     assert!(
-        r.stderr.contains("\nhint: to settle schemas/Order, give each source's schema a name of its own in your editor, and split listOrders, which both bind. Use --prefix when first pulling a source to keep its names separate\n"),
-        "{}",
-        r.stderr
+        r.stdout
+            .contains("Give the dependent bindings their own operations or schemas.")
+    );
+    assert!(
+        r.stdout
+            .contains("openbindings.openapi.operation-contract-shared")
     );
     let mut doc = s.json("c.json");
     for (key, own, schema, operation) in [

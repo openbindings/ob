@@ -12,7 +12,6 @@ mod additions;
 mod data;
 mod describe;
 mod kept;
-mod prefix_split;
 mod proposal;
 mod report;
 mod unreferenced;
@@ -537,28 +536,6 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             p.find_affected(&plan.doc, graph, &row.key, &mut remaining)?;
             p.judge(&plan.doc, &pulled);
         }
-        if row.provider.is_some_and(|p| p.origin() == "built-in")
-            && let Some(prefix) = report::stored_prefix(&plan.doc, &row.key)
-        {
-            let used = pull.used.clone();
-            prefix_split::offer(
-                &plan.doc,
-                graph,
-                pull,
-                prefix,
-                &row.key,
-                &mut remaining,
-                |candidate| {
-                    Some(
-                        command
-                            .observe(&row.kind, &row.key, candidate, Run::Again(used.as_ref()))
-                            .ok()?
-                            .result
-                            .report(),
-                    )
-                },
-            )?;
-        }
     }
     if let Some(graph) = reach.as_ref() {
         proposal::contests(&mut rows, &plan.doc, check.then_some(graph), &mut remaining)?;
@@ -996,7 +973,11 @@ fn differing(report: &PullReport, full: &Document) -> Vec<Option<Differs>> {
     // contains, even when a provider hands back part of its own source data:
     // compare a detached copy, whose pointer references still start at `full`.
     let offered_schema = |value: Option<JsonRef<'_>>| {
-        value.and_then(|v| JsonValue::parse(v.text()).ok().map(|v| context.schema(v)))
+        value.and_then(|v| {
+            crate::document_limits::value(v.text())
+                .ok()
+                .map(|v| context.schema(v))
+        })
     };
     report
         .omitted()
@@ -1331,9 +1312,10 @@ impl Command<'_> {
             if let Some(value) = ctx.take() {
                 request = request.with_context(value);
             }
+            let limits = pull_limits(&request);
             match rt.block_on(crate::install::answer::run(
                 answer,
-                puller.pull_source(request, CancellationToken::new()),
+                puller.pull_source_with_limits(request, CancellationToken::new(), limits),
             )) {
                 Ok(PullOutcome::Pulled((result, full))) => {
                     if let Some((i, entry)) = proposal::unchanged(&result.report(), &full) {
@@ -1387,7 +1369,9 @@ impl Command<'_> {
                 Err(PullError::Validation(PullValidationError::Prospective(after))) => {
                     return Err(refused_result(key, provider, loaded, after, m));
                 }
-                Err(PullError::Validation(e)) => return Err(invalid(kind, key, provider, e)),
+                Err(PullError::Validation(e)) => {
+                    return Err(invalid(kind, key, provider, e, limits));
+                }
                 Err(PullError::Provider(PullFailure::Operational(e))) => {
                     if let Some(error) = unasked(&e, provider) {
                         return Err(Skip::new("delegate-unavailable", error));
@@ -1432,12 +1416,36 @@ impl Command<'_> {
         }
     }
 }
+fn pull_limits(request: &PullRequest) -> PullLimits {
+    // The SDK charges the interface and the rest of the request together.
+    // Allow the JSON object punctuation and field names, up to six bytes per
+    // escaped source-name byte, and the already admitted prefix and context.
+    let overhead = 64usize
+        .saturating_add(request.source().len().saturating_mul(6))
+        .saturating_add(request.key_prefix().map_or(0, |p| p.json().text().len()))
+        .saturating_add(
+            request
+                .context()
+                .map_or(0, |c| c.value().value().bytes().len()),
+        );
+    let mut limits = PullLimits::default();
+    limits.max_request_bytes = crate::document_limits::BYTES.saturating_add(overhead);
+    limits.max_response_bytes = crate::document_limits::BYTES;
+    limits
+}
+
 /// A pull result ob cannot use, which the SDK found when it checked the
 /// result against the document. As an answer that fails the operation's
 /// output schema is worded (choice 73, STYLE S4): the kind, the source and
 /// the delegate that answered, then what is wrong, located in the answer
 /// where the SDK locates it; the source could not be read.
-fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationError) -> Skip {
+fn invalid(
+    kind: &str,
+    key: &str,
+    provider: &Provider,
+    error: PullValidationError,
+    limits: PullLimits,
+) -> Skip {
     let mut next_step = None;
     let why = match error {
         PullValidationError::Cancelled => {
@@ -1454,7 +1462,6 @@ fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationErro
             why
         }
         PullValidationError::LimitExceeded(resource) => {
-            let limits = PullLimits::default();
             let bound = match resource {
                 "request-bytes" => Some(limits.max_request_bytes),
                 "response-bytes" => Some(limits.max_response_bytes),
@@ -1982,9 +1989,7 @@ fn apply(
         .iter()
         .filter_map(|r| r.pulled.as_ref())
         .flat_map(|p| &p.proposals)
-        .flat_map(|e| {
-            std::iter::once(e.label.as_str()).chain(e.split.as_ref().map(|s| s.label.as_str()))
-        })
+        .map(|e| e.label.as_str())
         .filter(|label| seen.insert(*label))
         .collect();
     // An entry a pulled source's report finds current is as the source offers
@@ -2053,16 +2058,9 @@ fn apply(
         }
         return Err(error);
     }
-    prefix_split::apply(rows, &flags, plan, m)?;
     for row in rows {
         let Some(p) = &mut row.pulled else { continue };
         for proposal in &p.proposals {
-            if let Some(split) = &proposal.split
-                && flags.contains(&split.label.as_str())
-            {
-                p.applied.push(split.label.clone());
-                continue;
-            }
             if !proposal.selected(&flags, &p.kept) {
                 continue;
             }

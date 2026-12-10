@@ -431,7 +431,9 @@ pub(crate) fn external(reference: &openbindings::Reference) -> Option<External<'
 /// The external schemas a conformant document references, each once, in
 /// the order of its first reference.
 fn external_schemas(document: &ConformantDocument, loaded: &Loaded) -> Vec<ExternalSchema> {
-    let openbindings::ReferenceReport::Complete { references } = document.document().references()
+    let openbindings::ReferenceReport::Complete { references } = document
+        .document()
+        .references_with_limits(crate::document_limits::references())
     else {
         return vec![];
     };
@@ -980,7 +982,7 @@ fn value_step(outcome: &Outcome, operation: &str, side: &str) -> Option<String> 
             format!("correct the {side} value at the reported location to meet the schema of {key}")
         }
         Outcome::NoVerdict { reason, .. } if reason == "limit-exceeded" => return None,
-        Outcome::Undefined { .. }
+        Outcome::Undefined(_)
         | Outcome::NoVerdict {
             reference: None, ..
         } => format!("correct the reported {side} schema of {key} and check the value again"),
@@ -1161,7 +1163,7 @@ impl Listed {
             total += 1;
             match checked.outcome {
                 Outcome::Fails { .. } => failed += 1,
-                Outcome::Undefined { .. } | Outcome::NoVerdict { .. } => undecided += 1,
+                Outcome::Undefined(_) | Outcome::NoVerdict { .. } => undecided += 1,
                 Outcome::NoSchema => unschematic += 1,
                 Outcome::Satisfies => {}
             }
@@ -1214,7 +1216,7 @@ impl Listed {
         self.checked()
             .map(|c| match c.outcome {
                 Outcome::Fails { .. } => Status::No,
-                Outcome::Undefined { .. } | Outcome::NoVerdict { .. } => Status::NoVerdict,
+                Outcome::Undefined(_) | Outcome::NoVerdict { .. } => Status::NoVerdict,
                 _ => Status::Done,
             })
             .fold(Status::Done, Status::and)
@@ -1341,7 +1343,11 @@ fn print<'a>(
         let pad = width - c.label.chars().count();
         let mut line = format!("  {}{:pad$}{}", c.label, "", c.outcome.word());
         match &c.outcome {
-            Outcome::Undefined { code, message } => line.push_str(&format!(" ({code}): {message}")),
+            Outcome::Undefined(detail) => line.push_str(&format!(
+                " ({}): {}",
+                detail.code,
+                crate::values::undefined_message(detail)
+            )),
             Outcome::NoVerdict {
                 reason,
                 code,
@@ -1409,9 +1415,12 @@ fn results<'a>(checked: impl Iterator<Item = &'a Checked>) -> Json {
                         let problems = problems.iter().map(crate::values::Problem::report);
                         members.push(("problems", Json::Array(problems.collect())));
                     }
-                    Outcome::Undefined { code, message } => {
-                        members.push(("code", Json::string(code)));
-                        members.push(("message", Json::string(message)));
+                    Outcome::Undefined(detail) => {
+                        members.push(("code", Json::string(&detail.code)));
+                        members.push((
+                            "message",
+                            Json::string(crate::values::undefined_message(detail)),
+                        ));
                     }
                     Outcome::NoVerdict {
                         reason,

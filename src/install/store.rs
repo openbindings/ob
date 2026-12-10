@@ -3,7 +3,7 @@
 use super::{Problem, Result, trouble};
 use crate::service::store::{exposure, unfollowed};
 use crate::storage::Part;
-use openbindings::{ConformantDocument, JsonLimits, validate_document};
+use openbindings::{ConformantDocument, JsonLimits};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -248,9 +248,10 @@ impl Store {
                 Unreadable::Io(e)
             }
         })?;
-        let limit = JsonLimits::default().max_bytes;
+        let settings_limit = JsonLimits::default().max_bytes;
+        let document_limit = crate::document_limits::BYTES;
         let mut bytes = Vec::new();
-        file.take((2 * limit + 2) as u64)
+        file.take((settings_limit + document_limit + 2) as u64)
             .read_to_end(&mut bytes)
             .map_err(Unreadable::Io)?;
         let (head, body) = bytes.split_at(
@@ -259,12 +260,12 @@ impl Store {
                 .position(|b| *b == b'\n')
                 .ok_or(Unreadable::Invalid)?,
         );
-        if head.len() > limit || body.len() > limit + 1 {
+        if head.len() > settings_limit || body.len() > document_limit + 1 {
             return Err(Unreadable::Invalid);
         }
         let settings: Settings = serde_json::from_slice(head).map_err(|_| Unreadable::Invalid)?;
         settings.validate().map_err(|_| Unreadable::Invalid)?;
-        let document = validate_document(&body[1..])
+        let document = crate::document_limits::validate(&body[1..])
             .ok()
             .and_then(|v| v.conformant())
             .ok_or(Unreadable::Invalid)?;

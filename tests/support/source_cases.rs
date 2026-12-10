@@ -4,8 +4,6 @@ use crate::{command_id, commands, sources, syntax, task_fixture};
 mod kinds;
 #[path = "../journeys/omitted_rename.rs"]
 mod omitted_rename;
-#[path = "prefix_splits.rs"]
-mod prefix_splits;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -2839,8 +2837,8 @@ fn a_non_openapi_check_gets_the_data_as_written_and_can_shrink_it() {
     assert_ne!(seen, raw);
 
     let base = format!(
-        "{{\"openbindings\":\"0.2.0\",\"operations\":{{}},\"x-padding\":\"{}\"}}",
-        "x".repeat(openbindings::JsonLimits::default().max_bytes - 120)
+        "{{\"openbindings\":\"0.2.0\",\"operations\":{{}}}}{}",
+        " ".repeat(openbindings_cli::document_limits::BYTES - 120)
     );
     s.put("doc", &base);
     s.put(
@@ -3029,6 +3027,52 @@ fn plain_apply_counts_kept_bindings_and_schemas() {
             );
         }
     }
+}
+
+#[test]
+fn a_kept_binding_has_no_verdict_when_its_proposed_schema_is_ambiguous() {
+    let s = Session::new();
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[
+            {"binding":"b","status":"stale","change":"breaking","proposal":{"output":{"$ref":"#/schemas/S"}}},
+            {"schema":"S","status":"current"}
+        ]}),
+        json!({}),
+    );
+    let mut doc = s.doc();
+    doc["schemas"]["S"] = json!({"type":"integer"});
+    s.put("doc", &doc.to_string());
+    s.cmd(&["pull", "doc", "s", "--keep=bindings/b"]).code(0);
+    s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+
+    let mut ambiguous = s.doc();
+    ambiguous["sources"]["s"]["data"]["result"]["report"]["existing"][1] = json!({
+        "schema":"S","status":"unassessed","reasonCode":"openbindings.openapi.schema-reference-ambiguous",
+        "message":"The source schema corresponds to multiple names in the document."
+    });
+    s.put("doc", &ambiguous.to_string());
+    let check = s
+        .cmd(&["pull", "doc", "s", "--check", "-Fjson"])
+        .code(4)
+        .json();
+    let kept = &check["sources"][0]["kept"][0];
+    assert_eq!(kept["entry"], "bindings/b");
+    assert!(kept.get("matches").is_none());
+    let reason = kept["reason"].as_str().unwrap();
+    assert!(reason.contains("schemas/S is unassessed"), "{reason}");
+    assert!(
+        reason.contains("openbindings.openapi.schema-reference-ambiguous"),
+        "{reason}"
+    );
+    let note = s.cmd(&["pull", "doc", "s", "--check"]).code(4);
+    assert!(
+        note.stdout.lines().any(|line| line.contains("bindings/b")
+            && line.contains("no verdict on the kept proposal: schemas/S is unassessed")),
+        "{}",
+        note.stdout
+    );
+    s.cmd(&["pull", "doc", "s", "--keep=bindings/b"]).code(4);
+    assert_eq!(s.doc(), ambiguous);
 }
 
 #[test]
@@ -5215,6 +5259,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     // one of a's, so it takes no side.
     doc["sources"]["b"]["data"]["result"]["report"]["existing"][1] =
         json!({"binding":"bb","references":["schemas/Item"],"status":"current"});
+    doc["sources"]["b"]["x-ob-pull"] = json!({"prefix":"b."});
     s.put("doc", &doc.to_string());
     let r = s.cmd(&["pull", "doc", "--check"]).code(1);
     assert_eq!(
@@ -5588,7 +5633,7 @@ fn an_answer_an_add_cannot_use_is_asked_for_again() {
     );
     s.put("other.json", r#"{"x":1}"#);
     s.put("text", "openapi: 3.1.0\n");
-    let limit = openbindings::JsonLimits::default().max_bytes;
+    let limit = openbindings_cli::document_limits::BYTES;
     fs::File::create(s.path("big"))
         .unwrap()
         .set_len(limit as u64 + 1)

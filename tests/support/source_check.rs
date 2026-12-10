@@ -984,7 +984,7 @@ fn kept_schema_moves_between_additions_and_the_document() {
 }
 
 #[test]
-fn kept_schema_follows_the_proposed_name_and_reports_an_ambiguous_one() {
+fn a_kept_binding_follows_the_proposed_schema_name() {
     let s = kept_pair();
     pair_pull(&s, &["--add=B.api"]).code(0);
     let held = s.json("doc");
@@ -1015,44 +1015,49 @@ fn kept_schema_follows_the_proposed_name_and_reports_an_ambiguous_one() {
                 && row["proposal"]["output"]["$ref"] == "#/schemas/Other")
     );
 
-    let mut ambiguous = held;
-    ambiguous["schemas"]["Other"] = json!({"type":"boolean"});
-    ambiguous["operations"]["B"]["output"] = json!({"$ref":"#/schemas/Other"});
-    ambiguous["operations"]["C"] = ambiguous["operations"]["B"].clone();
-    ambiguous["operations"]["C"]["output"] = json!({"$ref":"#/schemas/S"});
-    ambiguous["bindings"]["C.api"] = json!({"operation":"C","source":"api","data":{"path":"/c","method":"get","responseMedia":"application/json","input":{}}});
-    let api = &mut ambiguous["sources"]["api"]["data"]["document"];
+    let mut competing = held;
+    competing["schemas"]["Other"] = json!({"type":"boolean"});
+    competing["operations"]["B"]["output"] = json!({"$ref":"#/schemas/Other"});
+    competing["operations"]["C"] = competing["operations"]["B"].clone();
+    competing["operations"]["C"]["output"] = json!({"$ref":"#/schemas/S"});
+    competing["bindings"]["C.api"] = json!({"operation":"C","source":"api","data":{"path":"/c","method":"get","responseMedia":"application/json","input":{}}});
+    let api = &mut competing["sources"]["api"]["data"]["document"];
     api["paths"]["/c"] = api["paths"]["/b"].clone();
     api["paths"]["/c"]["get"]["operationId"] = json!("C");
     for t in ["integer", "array"] {
-        ambiguous["sources"]["api"]["data"]["document"]["components"]["schemas"]["S"] =
+        competing["sources"]["api"]["data"]["document"]["components"]["schemas"]["S"] =
             json!({"type":t});
-        s.put_json("doc", &ambiguous);
-        let kept = &checked_pair(&s, 4)["kept"][0];
-        assert_eq!(kept["entry"], "bindings/A.api");
-        assert!(kept.get("matches").is_none());
-        assert!(
-            kept["reason"]
-                .as_str()
-                .unwrap()
-                .contains("schemas/S is unassessed")
+        s.put_json("doc", &competing);
+        let source = checked_pair(&s, 1);
+        assert_eq!(
+            source["kept"],
+            json!([{"entry":"bindings/A.api","matches":false}])
         );
-        assert!(
-            kept["reason"]
-                .as_str()
-                .unwrap()
-                .contains("openbindings.openapi.schema-reference-ambiguous")
+        let entries = source["report"]["existing"].as_array().unwrap();
+        let proposed = entries
+            .iter()
+            .find(|row| row["binding"] == "B.api")
+            .unwrap();
+        assert_eq!(proposed["status"], "stale");
+        assert_eq!(
+            proposed["proposal"]["output"],
+            json!({"$ref":"#/schemas/S"})
         );
-        let note = pair_pull(&s, &["--check"]).code(4);
-        assert!(
-            note.stdout
-                .lines()
-                .any(|line| line.contains("bindings/A.api")
-                    && line.contains("no verdict on the kept proposal: schemas/S is unassessed")),
-            "{}",
-            note.stdout
-        );
-        pair_pull(&s, &["--keep=A.api"]).code(4);
-        assert_eq!(s.json("doc"), ambiguous);
+        let schema = entries.iter().find(|row| row["schema"] == "S").unwrap();
+        assert_eq!(schema["proposal"]["schema"], json!({"type":t}));
+        let note = pair_pull(&s, &["--check"]).code(1);
+        assert!(note.stderr.contains("ob source pull doc api --apply applies the other proposals, --apply=<entry> the named ones"), "{}", note.stderr);
+        pair_pull(&s, &["--apply", "--apply=bindings/A.api"]).code(0);
+        let after = s.json("doc");
+        assert_eq!(after["schemas"]["S"], json!({"type":t,"title":"First"}));
+        assert_eq!(after["schemas"]["Other"], competing["schemas"]["Other"]);
+        assert_eq!(after["operations"]["C"], competing["operations"]["C"]);
+        for key in ["A", "B"] {
+            assert_eq!(
+                after["operations"][key]["output"],
+                json!({"$ref":"#/schemas/S"})
+            );
+        }
+        pair_pull(&s, &["--check"]).code(0);
     }
 }

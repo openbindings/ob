@@ -605,12 +605,44 @@ pub struct Carried {
     pub context: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedirectConsent {
+    NeedsTerminal,
+    Declined,
+    TerminalClosed,
+    TerminalUnavailable,
+}
+
+impl RedirectConsent {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::NeedsTerminal => "body-resend-needs-confirmation",
+            Self::Declined => "body-resend-declined",
+            Self::TerminalClosed => "body-resend-confirmation-closed",
+            Self::TerminalUnavailable => "body-resend-confirmation-unreadable",
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NeedsTerminal => "resending the request body needs confirmation at a terminal",
+            Self::Declined => "you declined to resend the request body",
+            Self::TerminalClosed => {
+                "terminal input ended before you confirmed resending the request body"
+            }
+            Self::TerminalUnavailable => {
+                "ob could not read confirmation to resend the request body"
+            }
+        }
+    }
+}
+
 /// What a call's requests showed, in the order they were sent. A call that
 /// sent no request, such as one refused first, has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Exchange {
     /// The host policy that stopped this attempt before its next request.
-    pub stop_reason: Option<&'static str>,
+    pub stop_reason: Option<RedirectConsent>,
     pub hops: Vec<Hop>,
     /// Method and masked target of the last dispatched request.
     pub request: Option<MaskedRequest>,
@@ -916,7 +948,7 @@ impl Exchange {
         })
     }
 
-    pub fn stopped(reason: &'static str) {
+    pub fn stopped(reason: RedirectConsent) {
         CURRENT.with(|record| record.exchange.borrow_mut().stop_reason = Some(reason));
     }
 
@@ -1118,10 +1150,7 @@ impl Exchange {
         let with_failure = |said: String| match (last.bound, &last.failure) {
             (Some(bound), _) => format!("{said}: {}", bound.words(last.status.is_some())),
             (None, Some(failure)) => {
-                let spans = self
-                    .stop_reason
-                    .or_else(|| last.failure_reason())
-                    .map(|_| [].as_slice());
+                let spans = last.failure_reason().map(|_| [].as_slice());
                 let failure = mask.show(failure, spans, CONTENT_SHOWN).line();
                 format!("{said}: {failure}")
             }

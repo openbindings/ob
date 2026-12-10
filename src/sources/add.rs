@@ -3,8 +3,8 @@ use edit::{Finish, Plan};
 use openbindings_context::Context;
 use openbindings_invocation::INVOKE_BINDING;
 use openbindings_kind_description::{
-    CHECK_SOURCE, CarrierErrorKind, CheckFailure, CheckResult, CheckSourceRequest,
-    DescriptionLimits, SourceCheckerExt, SourceEntry,
+    CHECK_SOURCE, CheckFailure, CheckResult, CheckSourceRequest, DescriptionLimits,
+    SourceCheckerExt, SourceEntry,
 };
 
 pub(super) fn run(
@@ -288,16 +288,22 @@ fn derived(
     } else {
         None
     };
-    let request =
-        CheckSourceRequest::new(provider.kind(), old.get("data").map(JsonRef::to_owned), ctx)
-            .ok()?;
+    let request = check_request(
+        provider.kind(),
+        old.get("data").map(JsonRef::to_owned).as_ref(),
+        ctx.as_ref(),
+    )
+    .ok()?;
+    let limits = check_limits(&request);
     let answer = crate::install::answer::Answer::check(provider.origin(), &request, None).ok()?;
     let source = rt
         .block_on(crate::install::answer::run(
             answer,
-            provider
-                .descriptor()
-                .check_source(request, CancellationToken::new()),
+            provider.descriptor().check_source_with_limits(
+                request,
+                CancellationToken::new(),
+                limits,
+            ),
         ))
         .ok()?
         .into_checked()?;
@@ -551,7 +557,7 @@ fn proposed_data(
 fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<String> {
     let recognised = provider
         .description_reader()?
-        .recognise(crate::kinds::DescriptionText::Json(data.text()))?;
+        .recognise(crate::kinds::DescriptionText::Json(data.view()))?;
     let file = arg(m, "data").and_then(|data| data.strip_prefix('@'));
     let from = match (arg(m, "data"), file) {
         (_, Some(file)) => text::document_argument(file),
@@ -615,7 +621,8 @@ fn write_checked(
         .value()
         .get("sources")
         .and_then(|sources| sources.get(key));
-    let mut source = Document::from_json(checked.source.value().value().clone());
+    let mut source = crate::document_limits::document(checked.source.value().value().text())
+        .map_err(|e| Error::usage(e.to_string()))?;
     if source.value().get("x-ob-pull").is_some() {
         source = source
             .remove("/x-ob-pull")
@@ -1287,10 +1294,7 @@ fn checked(
     let key = one(m, "key");
     let call = |ctx: Option<Context>, prompted: bool| -> Result<_> {
         let request = check_request(kind, data.as_ref(), ctx.as_ref())?;
-        let mut limits = DescriptionLimits::default();
-        limits.max_request_bytes = limits
-            .max_request_bytes
-            .max(request.value().value().text().len());
+        let limits = check_limits(&request);
         let answer = crate::install::answer::Answer::check(
             provider.origin(),
             &request,
@@ -1419,27 +1423,41 @@ fn checked(
     }
 }
 
+fn check_limits(request: &CheckSourceRequest) -> DescriptionLimits {
+    let mut limits = DescriptionLimits::default();
+    limits.max_response_bytes = crate::document_limits::BYTES;
+    limits.max_request_bytes =
+        crate::document_limits::BYTES.max(request.value().value().text().len());
+    limits
+}
+
 fn check_request(
     kind: &str,
     data: Option<&JsonValue>,
     context: Option<&Context>,
 ) -> Result<CheckSourceRequest> {
-    let error = match CheckSourceRequest::new(kind, data.cloned(), context.cloned()) {
-        Ok(request) => return Ok(request),
-        Err(error) => error,
-    };
-    let Some(data) = data.filter(|_| error.kind() == CarrierErrorKind::InputLimit) else {
-        return Err(Error::usage(error.to_string()));
-    };
-    // The default carrier builder uses the document's JSON limits. Data
-    // laid out for a check may grow beyond them before the kind shrinks it.
-    let mut body = format!("{{\"kind\":{},\"data\":{}", json::quoted(kind), data.text());
-    if let Some(context) = context {
-        body.push_str(",\"context\":");
-        body.push_str(context.value().value().text());
+    // The kind receives the final spelling of the proposed data. It can shrink
+    // that data before returning the checked entry. Bound the check envelope
+    // by the admitted data and context plus the document allowance.
+    let mut limits = crate::document_limits::json();
+    if let Some(data) = data {
+        limits.max_bytes = limits.max_bytes.max(data.text().len());
     }
-    body.push('}');
-    CheckSourceRequest::from_json(crate::documents::parse_for_source_check(body)?)
+    if let Some(context) = context {
+        limits.max_bytes = limits
+            .max_bytes
+            .saturating_add(context.value().value().text().len());
+        limits.max_nodes = limits
+            .max_nodes
+            .saturating_add(openbindings::JsonLimits::default().max_nodes);
+    }
+    limits.max_bytes = limits
+        .max_bytes
+        .saturating_add(json::quoted(kind).len())
+        .saturating_add(32);
+    limits.max_depth = limits.max_depth.saturating_add(1);
+    limits.max_nodes = limits.max_nodes.saturating_add(5);
+    CheckSourceRequest::new_with_limits(kind, data.cloned(), context.cloned(), limits)
         .map_err(|e| Error::usage(e.to_string()))
 }
 

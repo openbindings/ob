@@ -1,7 +1,7 @@
 //! Values to check (spine, R9) and their results against an operation's
 //! schemas (choice 29), through the SDK's default evaluator.
 use crate::{
-    findings::{Limit, Place, admission_limit, types},
+    findings::{Limit, Place, admission_limit_for, types},
     json::quoted,
     obi,
 };
@@ -57,22 +57,34 @@ pub(crate) fn read(
         let opened = obi::open(path).map_err(|error| unreadable(option, path, &error))?;
         return sequence(opened, &crate::text::visible(path), &label);
     }
-    Ok(vec![inline(argument, option, position, Takes::Value)?])
+    Ok(vec![inline(
+        argument,
+        option,
+        position,
+        Takes::Value,
+        JsonLimits::default(),
+    )?])
 }
 
 /// The one value an argument gives, for an option that takes one: inline
 /// JSON, or what `@FILE` or `-` holds.
 pub(crate) fn one(argument: &str, option: &str, takes: Takes) -> Result<JsonValue, Unread> {
-    match referenced(argument, option)? {
-        Some(text) => Ok(parse(text, &label(option, None, argument))?),
-        None => inline(argument, option, None, takes),
+    let limits = crate::document_limits::json();
+    let label = label(option, None, argument);
+    match referenced(argument, option, limits.max_bytes)? {
+        Some(text) => parse_with_limits(text, &label, limits),
+        None => inline(argument, option, None, takes, limits),
     }
 }
 
 /// The text of the `@FILE` or `-` an argument gives, as far as the admission
 /// limit's size and one byte more; none for inline text.
-pub(crate) fn referenced(argument: &str, option: &str) -> Result<Option<Vec<u8>>, Unread> {
-    let limit = JsonLimits::default().max_bytes as u64 + 1;
+pub(crate) fn referenced(
+    argument: &str,
+    option: &str,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, Unread> {
+    let limit = max_bytes as u64 + 1;
     let mut text = Vec::new();
     if argument == "-" {
         let read = io::stdin().lock().take(limit).read_to_end(&mut text);
@@ -98,9 +110,10 @@ pub(crate) fn inline(
     option: &str,
     position: Option<usize>,
     takes: Takes,
+    limits: JsonLimits,
 ) -> Result<JsonValue, Unread> {
     let label = label(option, position, argument);
-    parse(argument.into(), &label).map_err(|mut unread| {
+    parse_with_limits(argument.into(), &label, limits).map_err(|mut unread| {
         if let Some(specific) = hint(option, argument, takes) {
             unread.hint = Some(specific);
         }
@@ -110,11 +123,18 @@ pub(crate) fn inline(
 
 /// The one JSON value `text` holds, or why it holds none (STYLE S4).
 pub(crate) fn parse(text: Vec<u8>, label: &str) -> Result<JsonValue, Unread> {
+    parse_with_limits(text, label, JsonLimits::default())
+}
+
+fn parse_with_limits(text: Vec<u8>, label: &str, limits: JsonLimits) -> Result<JsonValue, Unread> {
     if text.iter().all(|byte| space(*byte)) {
         return Err(Unread::with_hint(empty(label), "supply a JSON value"));
     }
-    JsonValue::parse_owned_with_limits(text, JsonLimits::default())
-        .map_err(|error| not_json(label, &error, 0))
+    if text.len() > limits.max_bytes {
+        return Err(too_large_with_limits(label, limits));
+    }
+    JsonValue::parse_owned_with_limits(text, limits)
+        .map_err(|error| not_json_with_limits(label, &error, 0, limits))
 }
 
 /// The path of an argument that names a file, `@FILE`.
@@ -161,7 +181,16 @@ pub(crate) fn position(index: usize, count: usize) -> Option<usize> {
 /// the start of that text: `start` is where the value began in it, as in a
 /// file or stream that holds several values.
 pub(crate) fn not_json(label: &str, error: &InputError, start: usize) -> Unread {
-    if let Some(limit) = admission_limit(error.code()) {
+    not_json_with_limits(label, error, start, JsonLimits::default())
+}
+
+fn not_json_with_limits(
+    label: &str,
+    error: &InputError,
+    start: usize,
+    limits: JsonLimits,
+) -> Unread {
+    if let Some(limit) = admission_limit_for(error.code(), limits) {
         return Unread::with_hint(
             over(label, &limit),
             openbindings_cli::text::DOCUMENT_LIMIT_HINT,
@@ -186,7 +215,11 @@ fn over(label: &str, limit: &Limit) -> String {
 
 /// A value past the size ob admits.
 pub(crate) fn too_large(label: &str) -> Unread {
-    let limit = admission_limit("byte-limit").expect("the byte limit's code");
+    too_large_with_limits(label, JsonLimits::default())
+}
+
+fn too_large_with_limits(label: &str, limits: JsonLimits) -> Unread {
+    let limit = admission_limit_for("byte-limit", limits).expect("the byte limit's code");
     Unread::with_hint(
         over(label, &limit),
         openbindings_cli::text::DOCUMENT_LIMIT_HINT,
@@ -356,10 +389,7 @@ pub(crate) enum Outcome {
         problems: Vec<Problem>,
         complete: bool,
     },
-    Undefined {
-        code: String,
-        message: String,
-    },
+    Undefined(UndefinedResult),
     NoVerdict {
         reason: String,
         code: String,
@@ -375,7 +405,7 @@ impl Outcome {
         match self {
             Self::Satisfies => "satisfies",
             Self::Fails { .. } => "fails",
-            Self::Undefined { .. } => "undefined",
+            Self::Undefined(_) => "undefined",
             Self::NoVerdict { .. } => "no-verdict",
             Self::NoSchema => "no-schema",
         }
@@ -465,11 +495,14 @@ pub(crate) struct Side(Option<Result<PreparedSchema<DefaultValidator>, Preparati
 
 impl Side {
     fn new(schema: Option<Schema>) -> Self {
-        Self(
-            schema.map(|schema| {
-                schema.prepare(&DefaultEvaluator::new(), &ExternalSchemas::default())
-            }),
-        )
+        Self(schema.map(|schema| {
+            schema.prepare_with_control(
+                &DefaultEvaluator::new(),
+                &ExternalSchemas::default(),
+                &crate::document_limits::preparation(),
+                &openbindings::NeverCancelled,
+            )
+        }))
     }
 
     pub(crate) fn input(operation: &Operation) -> Self {
@@ -661,7 +694,7 @@ fn judged_at(
                 complete: *problems_complete,
             }
         }
-        ValueOutcome::Undefined { detail } => undefined(detail.clone()),
+        ValueOutcome::Undefined { detail } => Outcome::Undefined(detail.clone()),
         ValueOutcome::NoVerdict { detail } => no_verdict(detail, document),
     }
 }
@@ -876,7 +909,10 @@ fn matches_fixed(schema: JsonRef<'_>, actual: JsonRef<'_>) -> bool {
 /// Follow the SDK's resolved references, including resource bases and anchors.
 fn contained_refs(document: &ConformantDocument) -> std::collections::HashMap<Pointer, Pointer> {
     use openbindings::{ReferenceReport, ReferenceResolution};
-    let refs = match document.document().references() {
+    let refs = match document
+        .document()
+        .references_with_limits(crate::document_limits::references())
+    {
         ReferenceReport::Complete { references } => references,
         ReferenceReport::Incomplete { retained, .. } => retained,
     };
@@ -1386,20 +1422,14 @@ fn disallowed_member(problem: &ValueProblem, schemas: Option<JsonRef<'_>>) -> Op
     ))
 }
 
-fn undefined(detail: UndefinedResult) -> Outcome {
-    let mut message = detail.message;
-    if let Some(origin) = detail
-        .location
-        .filter(|origin| origin.retrieval_uri.is_none())
-    {
-        message.push_str(&format!(
-            " (schema at {})",
+pub(crate) fn undefined_message(detail: &UndefinedResult) -> String {
+    match detail.location.as_ref() {
+        Some(origin) if origin.retrieval_uri.is_none() => format!(
+            "{} (schema at {})",
+            detail.message,
             crate::text::at(&origin.pointer)
-        ));
-    }
-    Outcome::Undefined {
-        code: detail.code,
-        message,
+        ),
+        _ => detail.message.clone(),
     }
 }
 
