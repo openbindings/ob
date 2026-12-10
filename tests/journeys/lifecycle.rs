@@ -879,3 +879,54 @@ fn preview_then_select_prefixed_additions() {
     assert_eq!(j.obi()["sources"]["rates"]["x-ob-pull"]["prefix"], "r.");
     j.finish();
 }
+
+#[test]
+fn merge_retry_takes_the_remaining_pull_settings_after_copying_source_data() {
+    let j = Journey::new("follow the merge source copy and retry", 0);
+    let source = |title| {
+        json!({"kind":"local.openapi-3.1.r3","data":{"document":{
+            "openapi":"3.1.0","info":{"title":title,"version":"1"},"paths":{}
+        }}})
+    };
+    j.file(
+        DOC,
+        json!({"openbindings":"0.2.0","operations":{},"sources":{"rates":source("destination")}})
+            .to_string(),
+    );
+    let mut incoming = source("incoming");
+    incoming["x-ob-pull"] = json!({"prefix":"fx_"});
+    j.file(
+        "rates.obi",
+        json!({
+            "openbindings":"0.2.0",
+            "sources":{"rates":incoming},
+            "operations":{"pairRate":{}},
+            "bindings":{"pairRate.rates":{"operation":"pairRate","source":"rates"}}
+        })
+        .to_string(),
+    );
+    let args = ["merge", DOC, "rates.obi", "--operation", "pairRate"];
+    let refused = j.run(&args, 3);
+    refused.says(&[
+        "has a different kind or data",
+        "rerun the same merge with --theirs",
+    ]);
+    let copy = refused
+        .err
+        .lines()
+        .find(|line| line.trim_start().starts_with("ob source add"))
+        .unwrap();
+    let copy: Vec<_> = copy
+        .split_whitespace()
+        .skip(1)
+        .map(|arg| arg.trim_matches(['\'', '"']))
+        .collect();
+    j.run(&copy, 0);
+    j.run(&[&args[..], &["--theirs"]].concat(), 0);
+    assert_eq!(j.obi()["sources"]["rates"], incoming);
+    assert_eq!(
+        j.obi()["bindings"]["pairRate.rates"]["operation"],
+        "pairRate"
+    );
+    j.finish();
+}

@@ -41,8 +41,10 @@ changes what a binding's data is read against. ob names the key and
 hints renaming one of the two sources, with the bindings that name it,
 to make room, as for a named schema. An identical source is left as it
 is. Where the two have the same kind and <from>'s has data, a second
-hint gives the route that takes <from>'s source, then merge again. For a
-donor read from a URL or standard input, save it to a file first.
+hint gives the route that takes <from>'s source, then merge again. If
+source settings such as x-ob-pull also differ, rerun the merge with
+--theirs to take the remaining differences. For a donor read from a
+URL or standard input, save it to a file first.
 
   ob source add <obi> <key> --from '<file>#/sources/<key>' --replace
 

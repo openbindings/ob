@@ -521,6 +521,8 @@ and is not kept.
 
 ### Fixed
 
+- Merge recovery includes --theirs when source settings still differ after copying the source data.
+
 - Binding selection, invoke, kind validation and source replacement report the adapter's cause and remedy for unavailable OpenAPI operations. Description findings name their declaration, and unread Path Items name their resource with its query. Source replacement tells the user how to correct or supply the description.
 
 - Invoke gives replay advice once the service has corrected an invalid gzip response and uses the adapter's omission advice for an optional form body. A kept failure map says what the keep records.

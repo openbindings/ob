@@ -575,3 +575,4 @@
 {"name": "preflight-held-server-scheme", "args": ["invoke", "doc.obi", "read", "--preflight", "--no-input"], "files": {"doc.obi": "server-scheme-refused/doc.obi", "context.json": "server-scheme-refused/context.json"}}
 {"name": "preflight-held-server-scheme-with-base", "args": ["invoke", "doc.obi", "read", "--preflight", "--context", "@context.json", "--no-input"], "files": {"doc.obi": "server-scheme-refused/doc.obi", "context.json": "server-scheme-refused/context.json"}}
 {"name": "source-replace-relative-query-path-item", "args": ["source", "add", "doc.obi", "api", "--from", "api.json", "--replace"], "files": {"doc.obi": "source-replace-profile/doc.obi", "api.json": "source-replace-relative-query-path-item/api.json"}}
+{"name":"merge-source-settings","args":["merge","doc.obi","rates.obi","--operation","pairRate"],"files":{"doc.obi":"merge-source-settings/doc.obi","rates.obi":"merge-source-settings/rates.obi"}}
