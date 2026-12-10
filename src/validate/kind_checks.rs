@@ -135,7 +135,6 @@ impl Schemas {
 
 #[derive(Default)]
 pub(super) struct Checks {
-    pub(super) unplaced_input: bool,
     failed: usize,
     /// Of the entries that failed, the sources.
     failed_sources: usize,
@@ -276,7 +275,6 @@ impl Checks {
                         // what the kind left unchecked or of an input no
                         // call can take; the plain check counts what fails.
                         if let BindingCheck::Problem(problem) = check {
-                            checks.unplaced_input |= problem.code == crate::kinds::UNPLACED_INPUT;
                             let node = at(problem.at());
                             let mut message = problem.message().to_owned();
                             if listing.is_some()

@@ -1,6 +1,5 @@
 //! The private OpenAPI editions, over the adapter's shared SDK roles.
 mod coverage;
-pub use coverage::UNPLACED_INPUT;
 mod description;
 mod explanation;
 mod findings;

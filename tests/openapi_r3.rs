@@ -1606,7 +1606,8 @@ fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
     let name = "call.obi.json";
     work.file(name, &before);
 
-    assert!(notes(&work.run(&["validate", name], 1)).contains("1 binding"));
+    // Conformance never depends on a kind, so the plain check only warns.
+    assert!(notes(&work.run(&["validate", name], 0)).contains("1 binding"));
     for (args, status) in [
         (vec!["validate", name, "--kinds"], 1),
         (vec!["source", "pull", name, "api", "--check"], 1),

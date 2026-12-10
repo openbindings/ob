@@ -3960,11 +3960,9 @@ fn terminal(
     } else {
         sentence
     };
-    let relayed = (e
-        .data()
-        .and_then(|d| d.view().as_str().map(kinds::Exchange::mask_api_key_text)))
-    .or_else(|| explanation?.words.clone().filter(|_| e.data().is_none()))
-    .filter(|_| answered.is_none());
+    let relayed = (e.data().and_then(|d| d.view().as_str().map(str::to_owned)))
+        .or_else(|| explanation?.words.clone().filter(|_| e.data().is_none()))
+        .filter(|_| answered.is_none());
     let message = match relayed {
         Some(relayed) => format!("{sentence}: {}", text::visible(&relayed)),
         None => sentence,
@@ -4004,15 +4002,7 @@ fn terminal(
         );
     }
     error.report.may_have_taken_effect = Some(may_have_taken_effect);
-    error.frame.data = e.data().map(
-        |data| match kinds::Exchange::mask_api_key_json(data.view()) {
-            std::borrow::Cow::Borrowed(_) => data.clone(),
-            std::borrow::Cow::Owned(masked) => crate::document_limits::value(masked)
-                .unwrap_or_else(|_| {
-                    JsonValue::parse(r#""<masked>""#).expect("the masking marker fits")
-                }),
-        },
-    );
+    error.frame.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     if let Some(why) = explanation {
         let details = why.details.iter();
@@ -4144,7 +4134,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             Some(OutputEvent::Output(v)) => {
                 outputs += 1;
                 advice.call.deadline.emitted.set(true);
-                let value = text::compact(&kinds::Exchange::mask_api_key_json(v.view()));
+                let value = text::compact(v.text());
                 let line = if frames {
                     format!("{{\"kind\":\"output\"{},\"value\":{value}}}\n", binding())
                 } else {

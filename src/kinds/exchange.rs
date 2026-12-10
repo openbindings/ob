@@ -9,10 +9,9 @@
 use super::diagnosed::{self, CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Form, Shown};
 use super::openapi_r3::keys;
 use dynamic_openapi_client::{inspect::Parameter, transport::PreparedRequest};
-use openbindings::{Binding, JsonKind, JsonRef, JsonValue, Pointer};
+use openbindings::{Binding, JsonRef, JsonValue, Pointer};
 use serde_json::{Map, Value};
 use std::{
-    borrow::Cow,
     cell::{Cell, RefCell},
     future::Future,
     ops::Range,
@@ -873,55 +872,8 @@ impl Exchange {
         });
     }
 
-    /// Redact the key wherever a service echoes it in a structured value.
-    pub fn mask_api_key_json(value: JsonRef<'_>) -> Cow<'_, str> {
-        let forms = api_key_forms();
-        if forms.is_empty() {
-            return Cow::Borrowed(value.text());
-        }
-        let mut replacements = Vec::new();
-        let start = value.location().byte_offset;
-        let mut pending = vec![value];
-        while let Some(node) = pending.pop() {
-            if let Some(members) = node.members() {
-                for member in members {
-                    pending.extend([member.name, member.value]);
-                }
-            } else if let Some(items) = node.elements() {
-                pending.extend(items);
-            } else {
-                let decoded = node.as_str().unwrap_or_else(|| node.text());
-                let masked = Shown::of(decoded.as_bytes(), &forms, decoded.len()).expect("UTF-8");
-                if masked.text != decoded {
-                    let offset = node.location().byte_offset - start;
-                    let text = if node.kind() == JsonKind::String {
-                        masked.text.as_str()
-                    } else {
-                        diagnosed::MASK
-                    };
-                    replacements.push((
-                        offset,
-                        node.text().len(),
-                        serde_json::Value::from(text).to_string(),
-                    ));
-                }
-            }
-        }
-        if replacements.is_empty() {
-            return Cow::Borrowed(value.text());
-        }
-        replacements.sort_unstable_by_key(|(start, _, _)| *start);
-        let mut output = String::with_capacity(value.text().len());
-        let mut end = 0;
-        for (start, length, value_text) in replacements {
-            output.push_str(&value.text()[end..start]);
-            output.push_str(&value_text);
-            end = start + length;
-        }
-        output.push_str(&value.text()[end..]);
-        Cow::Owned(output)
-    }
-
+    /// Redact the keys a caller gave as input from words ob prints about a call. A
+    /// result the service returned is the caller's and is never changed.
     pub fn mask_api_key_text(text: &str) -> String {
         let forms = api_key_forms();
         if forms.is_empty() {

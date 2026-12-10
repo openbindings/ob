@@ -2,7 +2,7 @@ use crate::kinds::BindingProblem;
 use openbindings::{Binding, ExternalSchemas, JsonRef, Schema};
 use std::{collections::HashSet, sync::atomic::AtomicBool};
 
-pub const UNPLACED_INPUT: &str = "openbindings.openapi.input-member-unplaced";
+const UNPLACED_INPUT: &str = "openbindings.openapi.input-member-unplaced";
 const COMPOSITIONS: [&str; 3] = ["allOf", "anyOf", "oneOf"];
 
 /// OA31-044 covers top-level property and required names, including those of

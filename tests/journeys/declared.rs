@@ -148,12 +148,9 @@ fn trello_input_and_saved_login_send_the_same_call() {
     let input = json!({"idBoard":"board7","key":KEY,"token":TOKEN}).to_string();
     service.expect(
         Wire::new("GET", &target, JSON),
-        json_reply(&json!({"echo":[KEY,TOKEN]})),
+        json_reply(&json!({"name":"Board"})),
     );
-    assert_eq!(
-        call(&j, &operation, &["--input", &input], 0).out,
-        "{\"echo\":[\"<masked>\",\"<masked>\"]}\n"
-    );
+    call(&j, &operation, &["--input", &input], 0);
     service.expect(
         Wire::new("GET", &target, JSON),
         Reply::new(401, format!("Rejected {KEY} and {TOKEN}")),
@@ -252,7 +249,7 @@ fn openapi_32_sends_a_whole_query_form() {
 
 #[test]
 #[ignore = "requires loopback to check API-key input in headers, cookies and Paths keys"]
-fn ordinary_api_keys_stay_masked_in_output_and_diagnostics() {
+fn ordinary_api_keys_stay_masked_in_diagnostics() {
     const KEY: &str = "a-test-key-value";
     let mut j = journey("mask a key wherever the request carries it", 19955);
     j.protect(&[KEY]);
@@ -307,9 +304,6 @@ fn ordinary_api_keys_stay_masked_in_output_and_diagnostics() {
                     .then(|| offer["operation"].as_str().unwrap())
             })
             .unwrap();
-        service.expect(wire.clone(), json_reply(&json!({(KEY):KEY,"ok":true})));
-        let echoed = call(&j, operation, &["--input", &input], 0).json();
-        assert_eq!(echoed, json!({"<masked>":"<masked>","ok":true}));
         service.expect(wire, Reply::new(400, format!("Rejected {KEY}.")));
         let refused = call(&j, operation, &["--input", &input, "-Fjson", "--frames"], 1);
         refused.says(&["Rejected <masked>.", "openbindings.openapi.status"]);
@@ -339,5 +333,31 @@ fn ordinary_api_keys_stay_masked_in_output_and_diagnostics() {
         "The input containing an API key",
         "/key",
     ]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to check a result that repeats an API key"]
+fn a_result_that_repeats_the_key_is_unchanged() {
+    let j = journey("read a result that repeats the caller's key", 19956);
+    let service = &j.servers[0];
+    let mut read = output("read", JSON, json!({"type":"object"}));
+    read["parameters"] = json!([{"name":"key","in":"query","schema":{"type":"string"}}]);
+    read["security"] = json!([{"k":[]}]);
+    let mut description = api("3.1.0", &service.url, json!({"/read":{"get":read}}));
+    description["components"]["securitySchemes"] =
+        json!({"k":{"type":"apiKey","in":"query","name":"key"}});
+    let (operation, _) = pull(&j, description, &["key"]);
+    let held = json!({"credentials":{(&service.url):{"k":"7"}}}).to_string();
+    j.file("context.json", &held);
+    // A short key also matches parts of other values, numbers included.
+    let result = json!({"id":"board-7","count":7,"key":"7"});
+    for args in [
+        ["--input", r#"{"key":"7"}"#].as_slice(),
+        &["--input", "{}", "--context", "@context.json"],
+    ] {
+        service.expect(Wire::new("GET", "/read?key=7", JSON), json_reply(&result));
+        assert_eq!(call(&j, &operation, args, 0).json(), result);
+    }
     j.finish();
 }

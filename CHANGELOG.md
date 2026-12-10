@@ -17,7 +17,8 @@ and is not kept.
 ### Added
 
 - API-key parameters take their value from input or saved context. Invoke
-  masks the keys in messages, request reports and response echoes.
+  masks the keys in messages, request reports and the failed responses it
+  shows. A result is printed as the service sent it.
 - Invoke names supplied members with no place in the binding and explains
   when OpenAPI ignores a declared header parameter.
 
