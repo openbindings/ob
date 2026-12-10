@@ -249,8 +249,12 @@ pub struct Origin {
 
 impl Origin {
     pub fn start() -> Self {
+        Self::on_port(0)
+    }
+
+    pub fn on_port(port: u16) -> Self {
         let listener =
-            TcpListener::bind(("127.0.0.1", 0)).expect("journeys require a loopback socket");
+            TcpListener::bind(("127.0.0.1", port)).expect("journeys require a loopback socket");
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let script = Arc::new(Mutex::new(Script::default()));
