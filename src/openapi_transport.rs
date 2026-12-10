@@ -292,9 +292,13 @@ fn masked_request(method: &str, path: &str) -> MaskedRequest {
     }
     let mask = Exchange::request_mask(&target, CREDENTIALS, values);
     let shown = mask(target.len());
+    let without_query = target
+        .split_once('?')
+        .map(|(prefix, _)| mask(prefix.len()).text);
     MaskedRequest {
         full: shown.line(),
         preview: query_preview(&shown.text, &target, mask),
+        without_query,
     }
 }
 

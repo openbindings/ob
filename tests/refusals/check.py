@@ -51,6 +51,17 @@ def check_witness(result, check, needs_hint):
             return f"wrong JSON error report: {report}"
         if "mayHaveTakenEffect" in check and report.get("mayHaveTakenEffect") is not check["mayHaveTakenEffect"]:
             return f"wrong mayHaveTakenEffect in JSON error report: {report}"
+        diagnostic = report.get("diagnostic", {})
+        for key, expected in check.get("diagnostic", {}).items():
+            if key not in diagnostic or diagnostic[key] != expected:
+                return f"expected diagnostic.{key} to be {expected!r}, got {diagnostic.get(key)!r}"
+        for key in check.get("diagnosticAbsent", []):
+            if key in diagnostic:
+                return f"unexpected diagnostic.{key}: {diagnostic[key]!r}"
+        if "problemBindings" in check:
+            bindings = [problem.get("binding") for problem in report.get("problems", [])]
+            if bindings != check["problemBindings"]:
+                return f"expected problems for {check['problemBindings']!r}, got {bindings!r}"
         result = {**result, "message": report.get("message", ""),
                   "hints": report.get("hints", []), "details": report.get("details", [])}
     if "hintCount" in check:

@@ -137,14 +137,14 @@ context. The challenge schema describes the context still needed.
 limit names the bound that stopped the call. For a request deadline, limit
 is request-deadline and limitSeconds gives its duration. clientCause gives
 the client's code and message, and reason for a known native failure.
-method gives the binding's request method in uppercase, even before sending.
-origin names the last destination. request gives the method and masked
-path when sent. proxy, redirectedFrom and hostLimit identify the route
-and any limit ob reached. A final response can give status, retryAfter
-as received, and redirectOrigin for a stopped redirect. content is the
-masked UTF-8 excerpt. mediaType gives its Content-Type when available.
+method gives the binding's uppercase method. origin, request (method and
+masked target) and status describe the last request sent. If none was sent,
+origin gives the destination and request and status are absent.
+redirectOrigin gives the unsent redirect destination after a refusal,
+connection failure or setup deadline. redirectedFrom lists earlier sent
+requests in order as an array of {origin, request, status}, absent if empty.
+proxy, hostLimit, retryAfter, masked content and mediaType can also appear.
 After credentials are rejected, status and schemes identify the response
 and the schemes the request carried. contentLength counts delivered bytes,
-including for non-text content. ob masks before cutting content at 1024
-bytes and retryAfter at 64. When retryAfter is cut, retryAfterLength gives its
-original byte count.
+including non-text content. ob masks before cutting content at 1024 bytes
+and retryAfter at 64. retryAfterLength gives the byte count before a cut.

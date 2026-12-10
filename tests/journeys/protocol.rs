@@ -231,7 +231,8 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
         result.says(&[
             "using binding read.kiln",
             "foreign, whose kind is example.unknown",
-            "cannot call unusable at /input",
+            "cannot call unusable: The binding's input is a JSONata expression",
+            "Correct binding data at /input.",
         ]);
         assert!(result.err.find("foreign").unwrap() < result.err.find("unusable").unwrap());
     }
@@ -1392,7 +1393,7 @@ fn respond_to_a_call() {
     doc["bindings"]["unsupported"] = doc["bindings"]["read.kiln"].clone();
     doc["bindings"]["unsupported"]["data"]["input"] = json!("$");
     j.file(DOC, doc.to_string());
-    let selection = "using binding read.kiln; this ob cannot call unsupported at /input";
+    let selection = "using binding read.kiln; this ob cannot call unsupported: The binding's input is a JSONata expression";
     let preflight = call(&j, "read", &["--preflight"], 0);
     preflight.says(&[selection]);
     service.expect(get(), json_reply(&json!({"level":1})));
@@ -1686,7 +1687,7 @@ fn the_keep_target_follows_only_a_decided_branch() {
         let result = call(&j, "values", &[], 1);
         result.says(&[
             &format!("edit schema {expected} and keep"),
-            &format!("--keep=schemas/{expected}\n"),
+            "--keep=bindings/values.kiln\n",
         ]);
     }
     j.finish();
@@ -2002,8 +2003,12 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         json_reply(&json!({"count":"bad"})),
     );
     let named = call(&j, "read", &[], 1);
-    named.says(&["at /count", "edit schema Reading", "--keep=schemas/Reading"]);
-    assert!(!named.err.contains("--keep=bindings/"));
+    named.says(&[
+        "at /count",
+        "edit schema Reading",
+        "--keep=bindings/read.kiln",
+    ]);
+    assert!(!named.err.contains("--keep=schemas/"));
     start.expect(
         Wire::new("GET", "/read", JSON),
         json_reply(&json!({"count":null})),
@@ -2011,7 +2016,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     let nullable = call(&j, "read", &[], 1);
     nullable.says(&[
         r#"add "null" to the type at /properties/count in schema Reading and keep the change:"#,
-        "--keep=schemas/Reading",
+        "--keep=bindings/read.kiln",
     ]);
     doc["schemas"]["Reading"]["required"] = json!(["title"]);
     j.file(DOC, doc.to_string());
@@ -2024,7 +2029,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         r#"required: "title" is missing"#,
         "at /count",
         "edit schema Reading and keep the change.",
-        "--keep=schemas/Reading",
+        "--keep=bindings/read.kiln",
     ]);
     doc["schemas"]["Unit"] = json!({"type":"string"});
     doc["schemas"]["Reading"]["properties"]["unit"] = json!({"$ref":"#/schemas/Unit"});
@@ -2034,8 +2039,8 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         json_reply(&json!({"count":null,"unit":null})),
     );
     call(&j, "read", &[], 1).says(&[
-        r#"add "null" to the type at / in schema Unit and edit schema Reading"#,
-        "--keep=schemas/Reading --keep=schemas/Unit",
+        "allow null at /properties/unit in schema Reading by wrapping its reference in an anyOf with a null schema and edit schema Reading",
+        "--keep=bindings/read.kiln",
     ]);
     doc["operations"]["read"]["output"] = json!({"type":"integer"});
     j.file(DOC, doc.to_string());
@@ -2092,7 +2097,11 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     assert!(error["problems"][0]["code"].is_string());
     assert_eq!(d["kind"], KIND31);
     assert_eq!(d["origin"], end.url);
-    assert_eq!(d["redirectedFrom"], start.url);
+    assert_eq!(
+        d["redirectedFrom"],
+        json!([{"origin":start.url,"request":"GET /read","status":302}])
+    );
+    assert!(d.get("redirectOrigin").is_none());
     assert_eq!(d["status"], 200);
     assert_eq!(d["request"], "GET /changed?label=<masked>");
     assert!(report.out.is_empty());
@@ -2787,7 +2796,13 @@ fn gzip_descriptions_are_bounded() {
     compressed.pop();
     large.push(b' ');
     host.expect(read(), reply("gzip", gzip(&large)));
-    call(&j, "read", &[], 1).says(&["exceeds 32 MiB, ob's limit on a response body"]);
+    let limit = call(&j, "read", &[], 1);
+    limit.says(&[
+        "exceeds 32 MiB, ob's limit on a response body",
+        "ob's fixed body limit of 33,554,432 bytes",
+        "ask for a smaller response",
+    ]);
+    assert!(!limit.err.contains("raise limits.body_bytes"));
     for (path, body, reason) in [
         ("/bomb", gzip(&large), "over the 33,554,432 bytes"),
         ("/truncated", compressed, "invalid gzip response body"),

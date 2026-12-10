@@ -26,10 +26,19 @@ pub(super) struct UnremovedCoding {
     pub invalid_gzip: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RedirectLocation {
-    Sendable,
-    Unusable,
+    Sendable(String),
+    Unusable(Option<String>),
+}
+
+impl RedirectLocation {
+    pub(super) fn origin(&self) -> Option<&str> {
+        match self {
+            Self::Sendable(origin) => Some(origin),
+            Self::Unusable(origin) => origin.as_deref(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,9 +152,8 @@ fn sent_negotiation(request: &PreparedRequest) -> (String, String) {
     )
 }
 
-/// Read the one complete Location to which OA31-113 applies. Keep only
-/// whether it names a sendable destination. The adapter reports a stopped
-/// redirect's origin when it has one, but does not expose the stop reason.
+/// Read the one complete Location to which OA31-113 applies. Keep its origin
+/// for the report, including when the redirect ceiling stopped the call.
 fn redirect_location(request: &PreparedRequest, outcome: &Outcome) -> Option<RedirectLocation> {
     if !matches!(outcome.status(), Some(301 | 302 | 303 | 307 | 308))
         || outcome.error().is_some()
@@ -169,12 +177,11 @@ fn redirect_location(request: &PreparedRequest, outcome: &Outcome) -> Option<Red
         .and_then(|reference| uri::resolve(reference, request.target()).ok())
         .and_then(|resolved| url::Url::parse(resolved.split('#').next()?).ok())
         .and_then(|url| uri::origin(url.as_str()).ok());
-    let sendable = origin
-        .is_some_and(|to| !request.target().starts_with("https:") || to.starts_with("https:"));
-    Some(if sendable {
-        RedirectLocation::Sendable
-    } else {
-        RedirectLocation::Unusable
+    Some(match origin {
+        Some(origin) if !request.target().starts_with("https:") || origin.starts_with("https:") => {
+            RedirectLocation::Sendable(origin)
+        }
+        origin => RedirectLocation::Unusable(origin),
     })
 }
 

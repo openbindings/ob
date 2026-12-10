@@ -975,6 +975,13 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
              characters show as escapes (ob help output).",
         ),
         (
+            "openapi",
+            concat!(
+                "redirectedFrom lists earlier sent requests in order as an array of ",
+                "{origin, request, status}, absent if empty.",
+            ),
+        ),
+        (
             "documents",
             "An interrupted change removes the temporary file (.ob- and a suffix) it was \
              writing beside the document; a killed one can leave it.",

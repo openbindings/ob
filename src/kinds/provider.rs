@@ -78,6 +78,7 @@ pub trait CallHints {
     }
     fn check_source(&self) -> String;
     fn add_source(&self) -> Option<String>;
+    fn readd_source(&self, options: &str) -> Option<String>;
     fn apply_binding(&self) -> String;
     fn source_location(&self, member: &str) -> Option<String>;
 }
@@ -187,6 +188,8 @@ pub struct Explanation {
     pub service_answered: bool,
     /// The kind established that the request was rejected before this challenge.
     pub request_rejected: bool,
+    /// An anonymous request reached the service and received a challenge.
+    pub anonymous_rejected: bool,
     pub rejected: Option<Rejected>,
     /// The kind asked for a replacement for a value the context supplied.
     pub context_refused: bool,

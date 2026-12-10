@@ -73,7 +73,10 @@ fn a_same_origin_redirect_explains_a_dropped_query_credential() {
             } else {
                 "no credential"
             };
-            let detail = format!("{what} was sent to {}", host.url);
+            let detail = format!(
+                "{what} was sent on the final request to {0}/next (request 2). The redirect from {0} to {0} dropped the query credential at request 2 (OA31-115)",
+                host.url
+            );
             let step = "Use a binding for the redirect destination directly, or ask the service to avoid the redirect when it requires a query credential";
             assert_eq!(result.err.matches(step).count(), 1, "{}", result.err);
             assert!(!result.err.contains("Correct binding data at /failure"));
@@ -685,18 +688,27 @@ fn redirected_operations() {
             }
             let result = call(&j, "read", &args, 1);
             assert!(!result.err.contains(&other.url), "{}", result.err);
-            let line = format!("no credential was sent to {shown}");
+            let line = format!(
+                "no credential was sent on the final request to {shown}/private (request 2). The redirect from {origin} to {shown} crossed origins at request 2 (OA31-115)"
+            );
             if format.is_empty() {
                 result.says(&[
                     &format!("{shown} answered with status 401"),
                     &format!("\n  {line}\n"),
-                    "Credentials are not sent after a redirect to another origin (OA31-115)",
+                    &format!(
+                        "bind directly to {shown}/private and supply credentials for its origin"
+                    ),
                 ]);
             } else {
                 let error: serde_json::Value =
                     serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
                 assert_eq!(error["code"], "openbindings.openapi.status");
                 assert_eq!(error["diagnostic"]["origin"], shown);
+                assert_eq!(
+                    error["diagnostic"]["redirectedFrom"],
+                    json!([{"origin":origin,"request":"GET /items","status":302}])
+                );
+                assert!(error["diagnostic"].get("redirectOrigin").is_none());
                 assert_eq!(
                     error["diagnostic"]["credentialSent"].as_bool(),
                     (status == 401).then_some(false)
