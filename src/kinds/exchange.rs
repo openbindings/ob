@@ -8,6 +8,7 @@
 
 use super::diagnosed::{self, CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Form, Shown};
 use openbindings::{JsonRef, JsonValue, Pointer};
+use serde_json::{Map, Value};
 use std::{
     cell::{Cell, RefCell},
     future::Future,
@@ -31,6 +32,87 @@ pub struct InFlight {
     pub request: MaskedRequest,
     pub repeat_hint: Option<&'static str>,
     pub unsent: bool,
+    pub earlier: Vec<SentRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SentRequest {
+    pub origin: String,
+    pub request: MaskedRequest,
+    pub status: Option<u16>,
+}
+
+impl SentRequest {
+    fn evidence(&self) -> Value {
+        serde_json::json!({"origin": self.origin, "request": self.request.full, "status": self.status})
+    }
+
+    pub fn line(&self) -> String {
+        let status = self.status.map_or_else(String::new, |status| {
+            format!(" and answered with status {status}")
+        });
+        format!(
+            "earlier request {} to {} was sent{status}",
+            self.request.line(),
+            self.origin
+        )
+    }
+}
+
+/// Describe the last sent request separately from a redirect that was never sent.
+fn route_fields(
+    last: Option<&SentRequest>,
+    earlier: &[SentRequest],
+    destination: Option<String>,
+    observed: Option<(String, Option<u16>)>,
+) -> Map<String, Value> {
+    let mut fields = Map::new();
+    if let Some((origin, status)) = last
+        .map(|last| (last.origin.clone(), last.status))
+        .or(observed)
+    {
+        fields.insert("origin".into(), origin.into());
+        if let Some(last) = last {
+            fields.insert("request".into(), last.request.full.clone().into());
+        }
+        if let Some(status) = status {
+            fields.insert("status".into(), status.into());
+        }
+        if let Some(destination) = destination {
+            fields.insert("redirectOrigin".into(), destination.into());
+        }
+    } else if let Some(destination) = destination {
+        fields.insert("origin".into(), destination.into());
+    }
+    if !earlier.is_empty() {
+        fields.insert(
+            "redirectedFrom".into(),
+            earlier.iter().map(SentRequest::evidence).collect(),
+        );
+    }
+    fields
+}
+
+impl InFlight {
+    pub fn route_fields(&self) -> Map<String, Value> {
+        if self.unsent {
+            let (last, earlier) = split_requests(&self.earlier);
+            route_fields(last, earlier, Some(self.origin.clone()), None)
+        } else {
+            let last = SentRequest {
+                origin: self.origin.clone(),
+                request: self.request.clone(),
+                status: None,
+            };
+            route_fields(Some(&last), &self.earlier, None, None)
+        }
+    }
+}
+
+fn split_requests(requests: &[SentRequest]) -> (Option<&SentRequest>, &[SentRequest]) {
+    requests
+        .split_last()
+        .map_or((None, &[]), |(last, earlier)| (Some(last), earlier))
 }
 
 #[derive(Default)]
@@ -119,6 +201,8 @@ pub fn dispatch_started<F: FnOnce() -> bool + 'static>(
                 request: request.clone(),
                 repeat_hint,
                 unsent: false,
+                earlier: Exchange::current()
+                    .map_or_else(Vec::new, |exchange| exchange.sent_requests.clone()),
             },
             safe,
             may_have_sent: Some(Box::new(may_have_sent)),
@@ -277,6 +361,50 @@ impl MessageMask {
         Shown::of(text.as_bytes(), &self.credentials, text.len())
             .expect("UTF-8")
             .text
+    }
+
+    // The URL parser canonicalizes the host's case. Other parts of an origin
+    // and echoed request values retain the usual case-sensitive comparison.
+    fn origin(&self, origin: &str, echoed: bool) -> String {
+        if self.credentials.is_empty() && (!echoed || self.sent.is_empty()) {
+            return origin.to_owned();
+        }
+        let host = origin.split_once("://").map(|(scheme, authority)| {
+            let host = if authority.starts_with('[') {
+                authority
+                    .split_once(']')
+                    .map_or(authority, |(host, _)| host)
+            } else {
+                authority
+                    .split_once(':')
+                    .map_or(authority, |(host, _)| host)
+            };
+            let start = scheme.len() + 3;
+            start..start + host.len()
+        });
+        Shown::masked(origin, origin.len(), |at| {
+            let tail = &origin[at..];
+            let mut bytes = diagnosed::match_length(&self.credentials, tail);
+            if let Some(host) = &host
+                && host.contains(&at)
+            {
+                let tail = &origin.as_bytes()[at..host.end];
+                for form in &self.credentials {
+                    if let Form::Literal(value) = form
+                        && tail
+                            .get(..value.len())
+                            .is_some_and(|s| s.eq_ignore_ascii_case(value.as_bytes()))
+                    {
+                        bytes = bytes.max(value.len());
+                    }
+                }
+            }
+            if echoed {
+                bytes = bytes.max(diagnosed::match_length(&self.sent, tail));
+            }
+            bytes
+        })
+        .text
     }
 
     /// No ranges means no span information: search all bytes. An empty
@@ -449,6 +577,8 @@ pub struct Exchange {
     pub hops: Vec<Hop>,
     /// Method and masked target of the last dispatched request.
     pub request: Option<MaskedRequest>,
+    /// Dispatched requests of this attempt, including those before a redirect.
+    pub sent_requests: Vec<SentRequest>,
     /// The diagnostics of the response the call ended on, when its kind
     /// gave them: for the OpenAPI kinds, a status the binding does not map
     /// or a response that cannot become a value (OA31-134).
@@ -478,6 +608,8 @@ pub struct Response<'a> {
 pub struct MaskedRequest {
     pub full: String,
     pub preview: Option<String>,
+    /// The masked method and path when the original target had a query.
+    pub without_query: Option<String>,
 }
 
 impl MaskedRequest {
@@ -739,11 +871,11 @@ impl Exchange {
         CURRENT.with(|record| {
             let exchange = record.exchange.borrow();
             let Some(last) = exchange.hops.last() else {
-                return (None, mask.words(origin));
+                return (None, mask.origin(origin, false));
             };
             let previous =
                 (last.origin != origin).then(|| exchange.shown_origin(&last.origin, &mask));
-            (previous, mask.show(origin, None, origin.len()).text)
+            (previous, mask.origin(origin, true))
         })
     }
 
@@ -766,9 +898,17 @@ impl Exchange {
     }
 
     pub fn record_request(hop: Hop, request: MaskedRequest) {
+        let origin = Self::request_origins(&hop.origin).1;
         CURRENT.with(|record| {
             let mut exchange = record.exchange.borrow_mut();
             exchange.request = (hop.dispatched || hop.status.is_some()).then_some(request);
+            if let Some(request) = exchange.request.clone() {
+                exchange.sent_requests.push(SentRequest {
+                    origin,
+                    request,
+                    status: hop.status,
+                });
+            }
             exchange.hops.push(hop);
         });
     }
@@ -806,6 +946,15 @@ impl Exchange {
             .then_some(last)
     }
 
+    pub(super) fn earlier_lines(&self) -> impl Iterator<Item = String> + '_ {
+        let earlier = if self.request.is_some() {
+            split_requests(&self.sent_requests).1
+        } else {
+            &self.sent_requests
+        };
+        earlier.iter().map(SentRequest::line)
+    }
+
     /// The request the call ended on, when a server answered it and it
     /// carried credentials, so a call that ends asking for them again was
     /// refused them.
@@ -838,11 +987,35 @@ impl Exchange {
     /// Only the initial request supplies its own origin. A later hop can
     /// echo a sent value even if a redirect led back to the initial origin.
     pub(super) fn shown_origin(&self, origin: &str, mask: &MessageMask) -> String {
-        if matches!(self.hops.as_slice(), [first] if first.origin == origin) {
-            mask.words(origin)
+        mask.origin(
+            origin,
+            !matches!(self.hops.first(), Some(first) if first.origin == origin)
+                || self.hops.len() > 1,
+        )
+    }
+
+    pub(super) fn route_fields(
+        &self,
+        redirect: Option<&str>,
+        response: Option<(&str, u16)>,
+        mask: &MessageMask,
+    ) -> Map<String, Value> {
+        let (last, earlier) = split_requests(&self.sent_requests);
+        let hop = self.hops.last();
+        let destination = hop
+            .filter(|hop| !hop.dispatched && hop.status.is_none())
+            .map(|hop| self.shown_origin(&hop.origin, mask))
+            .or_else(|| redirect.map(|origin| mask.origin(origin, true)));
+        // Other hosts can report a hop without providing the request target.
+        let observed = if last.is_none() {
+            hop.filter(|hop| hop.dispatched || hop.status.is_some())
+                .map(|hop| (hop.origin.as_str(), hop.status))
+                .or_else(|| response.map(|(origin, status)| (origin, Some(status))))
+                .map(|(origin, status)| (self.shown_origin(origin, mask), status))
         } else {
-            mask.show(origin, None, origin.len()).text
-        }
+            None
+        };
+        route_fields(last, earlier, destination, observed)
     }
 
     fn redirect_source(&self, final_origin: &str) -> Option<String> {
@@ -852,7 +1025,7 @@ impl Exchange {
             format!(
                 " from {}, where a redirect from {} led",
                 self.shown_origin(final_origin, &mask),
-                mask.words(first)
+                mask.origin(first, false)
             )
         })
     }
@@ -971,6 +1144,7 @@ mod tests {
                 let request = MaskedRequest {
                     full: "write items".into(),
                     preview: None,
+                    without_query: None,
                 };
                 let start = || dispatch_started("service", &request, false, None, || true);
                 let finish = start();
@@ -981,6 +1155,7 @@ mod tests {
                         request: request.clone(),
                         repeat_hint: None,
                         unsent: false,
+                        earlier: Vec::new(),
                     })
                 );
                 finish(false);
@@ -1009,6 +1184,7 @@ mod tests {
         let request = MaskedRequest {
             full: "write items".into(),
             preview: None,
+            without_query: None,
         };
         let dispatches = Dispatches::default();
         dispatches

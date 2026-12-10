@@ -36,9 +36,11 @@ impl SchemaEvaluator for Evaluator {
         control: &dyn WorkControl,
     ) -> Result<Validator, PreparationFailure> {
         let output = match request.root {
-            SchemaRoot::Contained(schema) if Some(schema.location()) == self.output => {
-                Some((schema.document().clone(), self.problems.clone()))
-            }
+            SchemaRoot::Contained(schema) if Some(schema.location()) == self.output => Some((
+                schema.document().clone(),
+                schema.location().pointer,
+                self.problems.clone(),
+            )),
             _ => None,
         };
         Ok(Validator {
@@ -50,7 +52,11 @@ impl SchemaEvaluator for Evaluator {
 
 pub(super) struct Validator {
     inner: DefaultValidator,
-    output: Option<(openbindings::ConformantDocument, OutputProblems)>,
+    output: Option<(
+        openbindings::ConformantDocument,
+        openbindings::Pointer,
+        OutputProblems,
+    )>,
 }
 
 impl SchemaValidator for Validator {
@@ -64,16 +70,16 @@ impl SchemaValidator for Validator {
         control: &dyn WorkControl,
     ) -> ValueOutcome {
         let mut result = self.inner.evaluate(value, detail, control);
-        if let Some((document, display)) = &self.output
+        if let Some((document, root, display)) = &self.output
             && let ValueOutcome::Fails { problems, .. } = &mut result
         {
             let show = std::cell::OnceCell::new();
             describe_values(problems, value, &|s| show.get_or_init(field_display)(s));
-            display.set(Some(crate::values::judged_with(
+            display.set(Some(crate::values::judged_output(
                 &result,
                 Some(value),
                 document,
-                crate::values::ProblemView::InvokeOutput,
+                Some(root),
             )));
         }
         result

@@ -321,9 +321,10 @@ fn explain_exclusions() {
     );
     let missing = call(&j, "shelf_pong", &[], 2);
     missing.says(&[
-        "did you mean shelf_ping?",
-        &format!("ob source pull {DOC} --check lists anything the sources leave out"),
+        "Source kiln omitted \"shelf_pong\"",
+        &format!("ob source pull {DOC} kiln --check shows proposals and unmatched bindings"),
     ]);
+    assert!(!missing.err.contains("did you mean shelf_ping?"));
     // Exercise loss reporting again on a fresh pull, where every binding is added.
     j.run(&["init", "copy.obi"], 0);
     let added = j

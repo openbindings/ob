@@ -145,7 +145,7 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
     assert_eq!(
         problem(data(), "/tasks", "put"),
         Some((
-            "/path",
+            "/method",
             "the embedded OpenAPI document has no PUT operation at /tasks".to_owned()
         ))
     );
@@ -191,12 +191,12 @@ paths:
         let result = ob_at(dir.path(), &["validate", "tasks.obi.json", "--kinds"]);
         assert_eq!(result.status.code(), Some(1), "{format}: {result:?}");
         let report = String::from_utf8(result.stdout).unwrap();
-        for (binding, message) in [
-            ("op0.httpApi", "no path /nope"),
-            ("op1.httpApi", "no GET operation at /tasks/{id}"),
+        for (binding, member, message) in [
+            ("op0.httpApi", "path", "no path /nope"),
+            ("op1.httpApi", "method", "no GET operation at /tasks/{id}"),
         ] {
             let expected = format!(
-                ": local.openapi-3.1.r3: binding data: the embedded OpenAPI document has {message} (at /bindings/{binding}/data/path)"
+                ": local.openapi-3.1.r3: binding data: the embedded OpenAPI document has {message} (at /bindings/{binding}/data/{member})"
             );
             assert!(
                 report

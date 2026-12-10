@@ -598,6 +598,7 @@ fn dispatch() {
     let request = crate::kinds::MaskedRequest {
         full: "POST /".into(),
         preview: None,
+        without_query: None,
     };
     crate::kinds::dispatch_started("https://service.test", &request, false, None, || true)(true);
 }

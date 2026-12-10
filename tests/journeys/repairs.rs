@@ -1,0 +1,834 @@
+use super::{
+    http::{Reply, Wire},
+    openapi::*,
+    runner::{DOC, Journey, Report},
+};
+use serde_json::{Value, json};
+
+fn diagnostic(report: &Report) -> Value {
+    serde_json::from_str(report.err.lines().last().unwrap()).unwrap()
+}
+
+#[test]
+#[ignore = "requires loopback to check which requests carry the credential"]
+fn a_return_to_origin_reports_the_hop_that_dropped_the_credential() {
+    let mut j = Journey::new("send a credential before redirecting away and back", 2);
+    let key = "redirect-test-credential";
+    j.protect(&[key]);
+    let [first, second] = j.servers.as_slice() else {
+        unreachable!()
+    };
+    let mut spec = api("3.1.0", &first.url, json!({"/start":{"get":empty("read")}}));
+    spec["components"] =
+        json!({"securitySchemes":{"auth":{"type":"apiKey","in":"header","name":"X-Example"}}});
+    spec["security"] = json!([{"auth":[]}]);
+    add(&j, &spec);
+    j.file(
+        "ctx.json",
+        json!({"credentials":{(&first.url):{"auth":key}}}).to_string(),
+    );
+    first.expect(
+        Wire::new("GET", "/start", "*/*").field("x-example", key),
+        Reply::new(302, "").field("Location", format!("{}/away", second.url)),
+    );
+    second.expect(
+        Wire::new("GET", "/away", "*/*"),
+        Reply::new(302, "").field("Location", format!("{}/final", first.url)),
+    );
+    first.expect(Wire::new("GET", "/final", "*/*"), Reply::new(401, ""));
+    let report = call(&j, "read", &["--context", "@ctx.json", "-Fjson"], 1);
+    report.says(&[
+        &format!(
+            "no credential was sent on the final request to {}/final",
+            first.url
+        ),
+        &format!(
+            "The redirect from {} to {} crossed origins at request 2 (OA31-115)",
+            first.url, second.url
+        ),
+        &format!("bind directly to {}/final", first.url),
+    ]);
+    assert!(!report.err.contains("and supply credentials for its origin"));
+    assert_eq!(
+        diagnostic(&report)["diagnostic"]["redirectedFrom"],
+        json!([
+            {"origin":first.url,"request":"GET /start","status":302},
+            {"origin":second.url,"request":"GET /away","status":302}
+        ])
+    );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback for the anonymous request and service challenge"]
+fn an_anonymous_election_names_available_credentialed_alternatives() {
+    let mut j = Journey::new("decline anonymous access at the service", 1);
+    let key = "anonymous-test-credential";
+    j.protect(&[key]);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.0", &host.url, json!({"/read":{"get":empty("read")}}));
+    spec["components"] =
+        json!({"securitySchemes":{"auth":{"type":"apiKey","in":"header","name":"X-Example"}}});
+    spec["security"] = json!([{},{"auth":[]}]);
+    add(&j, &spec);
+    j.file(
+        "ctx.json",
+        json!({"security":[],"credentials":{(&host.url):{"auth":key}}}).to_string(),
+    );
+    host.expect(Wire::new("GET", "/read", "*/*"), Reply::new(401, ""));
+    let report = call(&j, "read", &["--context", "@ctx.json", "-Fjson"], 3);
+    report.says(&[
+        "refused the anonymous request with status 401",
+        "elect a credentialed alternative this context supplies: set security to [\"auth\"]",
+    ]);
+    assert_eq!(
+        diagnostic(&report)["diagnostic"]["reason"],
+        "openbindings.openapi.anonymous-unauthorized"
+    );
+    assert!(
+        !report
+            .err
+            .contains("the context gives a security the binding does not accept")
+    );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback during the redirected TLS connection setup"]
+fn a_redirected_tls_deadline_keeps_the_earlier_dispatch() {
+    use std::{net::TcpListener, thread, time::Duration};
+    let j = Journey::new(
+        "retain the request that received a redirect before a TLS deadline",
+        1,
+    );
+    let host = &j.servers[0];
+    let tls = TcpListener::bind("127.0.0.1:0").unwrap();
+    tls.set_nonblocking(true).unwrap();
+    let address = tls.local_addr().unwrap();
+    let listener = thread::spawn(move || {
+        let end = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            match tls.accept() {
+                Ok((stream, _)) => {
+                    thread::sleep(Duration::from_millis(850));
+                    drop(stream);
+                    return;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        std::time::Instant::now() < end,
+                        "TLS fixture received no connection"
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+    });
+    add(
+        &j,
+        &api("3.1.0", &host.url, json!({"/start":{"get":empty("read")}})),
+    );
+    host.expect(
+        Wire::new("GET", "/start", "*/*"),
+        Reply::new(302, "").field("Location", format!("https://{address}/stall")),
+    );
+    let report = call(&j, "read", &["--timeout", "500ms", "-Fjson"], 1);
+    listener.join().unwrap();
+    report.says(&[
+        "GET /stall",
+        "was not sent",
+        "earlier request GET /start",
+        "a longer --timeout gives ob more time to set up the connection",
+    ]);
+    let d = diagnostic(&report);
+    assert_eq!(d["diagnostic"]["request"], "GET /start");
+    assert_eq!(d["diagnostic"]["origin"], host.url);
+    assert_eq!(d["diagnostic"]["status"], 302);
+    assert_eq!(
+        d["diagnostic"]["redirectOrigin"],
+        format!("https://{address}")
+    );
+    assert!(d["diagnostic"].get("redirectedFrom").is_none());
+    assert_eq!(d["mayHaveTakenEffect"], false);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to follow the source repair and confirm the request destination"]
+fn the_media_repair_keeps_the_recorded_location_and_stored_base_url() {
+    let j = Journey::new(
+        "repair the road weather response with the stored base URL",
+        2,
+    );
+    let [declared, held] = j.servers.as_slice() else {
+        unreachable!()
+    };
+    let location = format!("{}/weather/openapi.json", declared.url);
+    let path = "/weather-sensors";
+    let mut spec = api(
+        "3.0.3",
+        &declared.url,
+        json!({(path):{"get":output("weatherSensors", JSON, json!({"type":"string"}))}}),
+    );
+    j.file("service.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "roads",
+            "--from",
+            "service.json",
+            "--location",
+            &location,
+            "--pull",
+        ],
+        0,
+    );
+    j.input(
+        &["context", "set", DOC, "roads", "-"],
+        Some(&json!({"server":{"baseUrl":held.url}}).to_string()),
+        0,
+    );
+    held.expect(
+        Wire::new("GET", path, JSON),
+        Reply::new(200, "sensor").field("Content-Type", "text/plain"),
+    );
+    let report = call(&j, "weatherSensors", &[], 1);
+    report.says(&["OA31-105"]);
+    let command = report
+        .err
+        .lines()
+        .find(|line| line.starts_with("    ob source add "))
+        .unwrap();
+    assert!(command.ends_with("--replace --keep-context"), "{command}");
+    spec["paths"][path]["get"]["responses"]["200"]["content"]["text/plain"] =
+        json!({"schema":{"type":"string"}});
+    j.file("corrected.json", spec.to_string());
+    let command = command.replace("'<file>'", "corrected.json");
+    let args: Vec<_> = command.split_whitespace().skip(1).collect();
+    j.run(&args, 0);
+    let mut obi = j.obi();
+    assert_eq!(obi["sources"]["roads"]["data"]["location"], location);
+    obi["bindings"]["weatherSensors.roads"]["data"]["responseMedia"] = json!("text/plain");
+    j.file(DOC, obi.to_string());
+    held.expect(
+        Wire::new("GET", path, "text/plain"),
+        Reply::new(200, "sensor").field("Content-Type", "text/plain"),
+    );
+    assert_eq!(call(&j, "weatherSensors", &[], 0).json(), "sensor");
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to check both operation and source context after the repair"]
+fn a_server_repair_replaces_the_operation_choice_only() {
+    let j = Journey::new("replace a stored server choice at its own scope", 1);
+    let host = &j.servers[0];
+    let one = format!("{}/v1", host.url);
+    let two = format!("{}/v2", host.url);
+    let bad = format!("{}/v9", host.url);
+    let spec = api(
+        "3.1.0",
+        &one,
+        json!({
+            "/read":{"get":{ "operationId":"read","servers":[{"url":one},{"url":two}],"responses":{"204":{"description":"ok"}} }},
+            "/status":{"get":empty("status")}
+        }),
+    );
+    add(&j, &spec);
+    let choice = |url: &str| json!({"server":{"url":url}}).to_string();
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&choice(&one)),
+        0,
+    );
+    j.input(
+        &["context", "set", DOC, "kiln", "--operation", "read", "-"],
+        Some(&choice(&bad)),
+        0,
+    );
+    let report = call(&j, "read", &[], 3);
+    let hint = format!("ob context set {DOC} kiln --operation read -");
+    report.says(&["server.url", &hint]);
+    let args: Vec<_> = hint.split_whitespace().skip(1).collect();
+    j.input(&args, Some(&choice(&two)), 0);
+    host.expect(Wire::new("GET", "/v2/read", "*/*"), Reply::new(204, ""));
+    call(&j, "read", &[], 0);
+    host.expect(Wire::new("GET", "/v1/status", "*/*"), Reply::new(204, ""));
+    call(&j, "status", &[], 0);
+    j.finish();
+}
+
+#[test]
+fn a_context_update_counts_a_removed_subtree_once() {
+    let j = Journey::new("replace a server context with fewer members", 0);
+    add(
+        &j,
+        &api(
+            "3.1.0",
+            "http://127.0.0.1:19985",
+            json!({"/read":{"get":empty("read")}}),
+        ),
+    );
+    let set = ["context", "set", DOC, "kiln", "-"];
+    j.input(&set, Some(r#"{"server":{"url":"http://127.0.0.1:{port}/{version}","variables":{"port":"19985","version":"v1"}}}"#),0);
+    let report = j.input(
+        &set,
+        Some(r#"{"server":{"url":"http://127.0.0.1:19985"}}"#),
+        0,
+    );
+    report.says(&["removed 1 member: /server/variables"]);
+    assert!(!report.err.contains("/server/variables/"));
+    j.finish();
+}
+
+#[test]
+fn a_wide_document_path_leaves_room_for_context_members() {
+    let j = Journey::new("list a record with a wide document path", 0);
+    let scheme = "regionalWeatherServiceCredential";
+    let mut spec = api(
+        "3.1.0",
+        "https://weather.example.test",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    spec["components"] =
+        json!({"securitySchemes":{(scheme):{"type":"apiKey","in":"header","name":"X-Example"}}});
+    add(&j, &spec);
+    let copy = format!("{}/regional/weather.obi", "wide-document-path-".repeat(10));
+    j.file(&copy, j.obi().to_string());
+    j.input(
+        &["context", "set", &copy, "kiln", "-"],
+        Some(
+            &json!({"credentials":{"https://weather.example.test":{(scheme):"weather-test-key"}}})
+                .to_string(),
+        ),
+        0,
+    );
+    let report = j.at_columns(&["context", "list", &copy], "100");
+    assert!(report.out.contains(scheme), "{}", report.out);
+    assert!(
+        report.out.lines().all(|line| line.chars().count() <= 100),
+        "{}",
+        report.out
+    );
+    j.finish();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a terminal and loopback for the metadata and token fallback"]
+fn sign_in_names_the_metadata_url_before_the_token_fallback() {
+    let mut j = Journey::new(
+        "identify the metadata reply before prompting for a token",
+        1,
+    );
+    j.protect(&["test-browser-token"]);
+    let host = &j.servers[0];
+    let metadata = format!("{}/issuer/metadata", host.url);
+    let mut spec = api("3.0.3", &host.url, json!({"/read":{"get":empty("read")}}));
+    spec["components"] = json!({"securitySchemes":{"identity":{"type":"openIdConnect","openIdConnectUrl":metadata}}});
+    spec["security"] = json!([{"identity":[]}]);
+    add(&j, &spec);
+    for (body, cause) in [
+        (String::new(), "holds no JSON value"),
+        ("?".to_owned(), "is not JSON"),
+        (
+            format!("{}{}", "[".repeat(10_001), "]".repeat(10_001)),
+            "nests deeper than the admission limit",
+        ),
+        ("[]".to_owned(), "expected a JSON object"),
+        (
+            "{}".to_owned(),
+            "authorization_endpoint: the challenge needs",
+        ),
+        (
+            r#"{"authorization_endpoint":"ftp://metadata.example.test/authorize"}"#.to_owned(),
+            "authorization_endpoint: the challenge needs",
+        ),
+    ] {
+        host.expect(
+            Wire::new("GET", "/issuer/metadata", "*/*"),
+            Reply::new(200, body).field("Content-Type", JSON),
+        );
+        host.expect(
+            Wire::new("GET", "/read", "*/*").field("authorization", "Bearer test-browser-token"),
+            Reply::new(204, ""),
+        );
+        let report = j.terminal(
+            &["invoke", DOC, "read"],
+            &[
+                ("for identity? [y/N] ", "y"),
+                ("(not echoed):", "test-browser-token"),
+                ("[Y/n] ", "n"),
+            ],
+            0,
+        );
+        report.says(&[
+            &format!("OAuth server metadata at {metadata}"),
+            cause,
+            "enter the token directly",
+        ]);
+    }
+    j.finish();
+}
+
+#[test]
+fn an_exact_source_omission_takes_priority_over_a_spelling_suggestion() {
+    let j = Journey::new(
+        "look up the omitted operation rather than a nearby spelling",
+        0,
+    );
+    add(
+        &j,
+        &api(
+            "3.1.0",
+            "https://art.example.test",
+            json!({
+                "/artworks":{"get":empty("read")},
+                "/artworks/{id}":{"get":empty("readDetails")}
+            }),
+        ),
+    );
+    let report = call(&j, "readDetails", &[], 2);
+    report.says(&[
+        "Source kiln omitted \"readDetails\"",
+        &format!("ob source pull {DOC} kiln --check"),
+    ]);
+    assert!(!report.err.contains("did you mean"));
+    j.finish();
+}
+
+#[test]
+fn all_uncallable_bindings_report_their_own_problem_and_step() {
+    let j = Journey::new("report why each binding cannot be called", 0);
+    let document = api(
+        "3.1.0",
+        "https://kiln.example.test",
+        json!({"/read":{"get":output("read", JSON, json!({}))}}),
+    );
+    let mut doc =
+        json!({"openbindings":"0.2.0","operations":{"read":{}},"sources":{},"bindings":{}});
+    let cases = [
+        (
+            "media",
+            json!({"path":"/read","method":"get","responseMedia":"text/csv"}),
+            "responseMedia",
+            "OA31-105",
+        ),
+        (
+            "missing",
+            json!({"path":"/missing","method":"get"}),
+            "path",
+            "OA31-026",
+        ),
+        (
+            "method",
+            json!({"path":"/read","method":"GET"}),
+            "method",
+            "OA31-024",
+        ),
+    ];
+    for (source, data, _, _) in &cases {
+        doc["sources"][source] = json!({"kind":KIND31,"data":{"document":document}});
+        doc["bindings"][format!("read.{source}")] =
+            json!({"operation":"read","source":source,"data":data});
+    }
+    doc["sources"]["other"] = json!({"kind":"fixture.unknown"});
+    doc["bindings"]["read.other"] = json!({"operation":"read","source":"other"});
+    j.file(DOC, doc.to_string());
+    let report = call(&j, "read", &["-Fjson"], 2);
+    let error = diagnostic(&report);
+    let problems = error["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 4, "{error}");
+    for (source, _, member, rule) in cases {
+        let binding = format!("read.{source}");
+        let problem = problems.iter().find(|p| p["binding"] == binding).unwrap();
+        assert_eq!(problem["source"], source);
+        assert_eq!(
+            problem["location"]["pointer"],
+            format!("/bindings/{binding}/data/{member}")
+        );
+        assert!(problem["message"].as_str().unwrap().contains(rule));
+        let command = format!("ob source pull {DOC} {source} --check");
+        assert!(problem["step"].as_str().unwrap().starts_with(&command));
+        report.says(&[&command]);
+    }
+    let named = call(&j, "read", &["--binding", "read.other", "-Fjson"], 2);
+    let error = diagnostic(&named);
+    let problems = error["problems"].as_array().unwrap();
+    let names = problems
+        .iter()
+        .map(|problem| problem["binding"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        ["read.media", "read.method", "read.missing", "read.other"]
+    );
+    named.says(&["ob kind shows the kinds this ob supports, and for what"]);
+    assert!(!named.err.contains("(at /responseMedia)"));
+    j.finish();
+}
+
+#[test]
+fn a_false_property_schema_has_one_keyword_in_both_formats() {
+    let j = Journey::new("refuse a property constrained by a false schema", 0);
+    add(
+        &j,
+        &api(
+            "3.1.0",
+            "https://kiln.example.test",
+            json!({"/read":{"get":empty("read")}}),
+        ),
+    );
+    let mut doc = j.obi();
+    doc["operations"]["read"]["input"] =
+        json!({"properties":{"range":{"properties":{"rejected":false}}}});
+    j.file(DOC, doc.to_string());
+    let flags = ["--input", r#"{"range":{"rejected":42}}"#];
+    let report = call(&j, "read", &flags, 3);
+    report.says(&[r#"at /range/rejected: properties: member "rejected" is not allowed"#]);
+    let report = call(&j, "read", &[&flags[..], &["-Fjson"]].concat(), 3);
+    assert_eq!(diagnostic(&report)["problems"][0]["code"], "properties");
+    assert_eq!(
+        diagnostic(&report)["problems"][0]["message"],
+        r#"member "rejected" is not allowed"#
+    );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to withhold a nested output value"]
+fn a_nullable_reference_repair_keeps_the_schema_at_its_use() {
+    let j = Journey::new("repair a null only at the satellite's planet reference", 1);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({
+            "/planet":{"get":output("read", JSON, json!({"$ref":"#/components/schemas/Planet"}))}
+        }),
+    );
+    spec["components"] = json!({"schemas":{
+        "Planet":{"type":"object","properties":{"satellites":{"type":"array","items":{"$ref":"#/components/schemas/Satellite"}}}},
+        "Satellite":{"type":"object","properties":{"diam":{"type":"number"},"orbit":{"type":"object","properties":{"planet":{"$ref":"#/components/schemas/Planet"}}}}}
+    }});
+    j.file("service.json", spec.to_string());
+    let location = format!("{}/description", host.url);
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--location",
+            &location,
+            "--pull",
+        ],
+        0,
+    );
+    let value = json!({"satellites":[{"diam":null,"orbit":{"planet":null}}]});
+    let wire = || Wire::new("GET", "/planet", JSON);
+    host.expect(wire(), json_reply(&value));
+    let report = call(&j, "read", &[], 1);
+    report.says(&[
+        "allow null at /properties/orbit/properties/planet in schema Satellite",
+        r#"add "null" to the type at /properties/diam in schema Satellite"#,
+        "--keep=schemas/Satellite",
+    ]);
+    let mut doc = j.obi();
+    doc["schemas"]["Satellite"]["properties"]["diam"]["type"] = json!(["number", "null"]);
+    doc["schemas"]["Satellite"]["properties"]["orbit"]["properties"]["planet"] = json!({
+        "anyOf":[{"$ref":"#/schemas/Planet"},{"type":"null"}]
+    });
+    j.file(DOC, doc.to_string());
+    j.run(
+        &["source", "pull", DOC, "kiln", "--keep=schemas/Satellite"],
+        0,
+    );
+    host.expect(wire(), json_reply(&value));
+    assert_eq!(call(&j, "read", &[], 0).json(), value);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to exceed the redirect ceiling"]
+fn the_redirect_ceiling_gives_one_concrete_step() {
+    let j = Journey::new("report the redirect ceiling once", 1);
+    let host = &j.servers[0];
+    add(
+        &j,
+        &api("3.1.0", &host.url, json!({"/loop":{"get":empty("read")}})),
+    );
+    for _ in 0..21 {
+        host.expect(
+            Wire::new("GET", "/loop", "*/*"),
+            Reply::new(302, "").field("Location", "/loop"),
+        );
+    }
+    let report = call(&j, "read", &[], 1);
+    report.says(&[
+        "the ceiling for following redirects (OA31-113)",
+        "hint: bind directly to the final URI or ask the service to shorten its redirect chain",
+    ]);
+    assert_eq!(
+        report
+            .err
+            .lines()
+            .filter(|line| line.starts_with("hint: "))
+            .count(),
+        1
+    );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to apply output repairs and replay the same responses"]
+fn a_reference_to_a_container_does_not_explain_its_members() {
+    let j = Journey::new("repair the member schemas inside referenced containers", 1);
+    let host = &j.servers[0];
+    let pet = json!({"$ref":"#/components/schemas/Pet"});
+    let list = json!({"type":"array","items":pet});
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({
+            "/pets":{"get":output("pets", JSON, list.clone())},
+            "/page":{"get":output("page", JSON, json!({"$ref":"#/components/schemas/Page"}))},
+            "/map":{"get":output("map", JSON, json!({"type":"object","additionalProperties":pet}))}
+        }),
+    );
+    spec["components"]["schemas"] = json!({
+        "Pet":{"type":"object","properties":{
+            "name":{"type":"string"},
+            "owner":{"$ref":"#/components/schemas/Owner"}
+        }},
+        "Owner":{"type":"object","properties":{"email":{"type":"string"}}},
+        "Page":{"type":"object","properties":{"items":list}}
+    });
+    add(&j, &spec);
+    let original = j.obi();
+    for (op, value, pointer, schema, member, wrong_type) in [
+        (
+            "pets",
+            json!([{"name":null}]),
+            "/0/name",
+            "Pet",
+            "name",
+            false,
+        ),
+        ("pets", json!([{"name":5}]), "/0/name", "Pet", "name", true),
+        (
+            "page",
+            json!({"items":[{"name":null}]}),
+            "/items/0/name",
+            "Pet",
+            "name",
+            false,
+        ),
+        (
+            "page",
+            json!({"items":[{"name":5}]}),
+            "/items/0/name",
+            "Pet",
+            "name",
+            true,
+        ),
+        (
+            "page",
+            json!({"items":[{"owner":{"email":null}}]}),
+            "/items/0/owner/email",
+            "Owner",
+            "email",
+            false,
+        ),
+        (
+            "map",
+            json!({"chosen":{"name":null}}),
+            "/chosen/name",
+            "Pet",
+            "name",
+            false,
+        ),
+    ] {
+        j.file(DOC, original.to_string());
+        let wire = || Wire::new("GET", format!("/{op}"), JSON);
+        host.expect(wire(), json_reply(&value));
+        let report = call(&j, op, &["-Fjson"], 1);
+        let edit = if wrong_type {
+            format!("edit schema {schema}")
+        } else {
+            format!(r#"add "null" to the type at /properties/{member} in schema {schema}"#)
+        };
+        let keep = format!("--keep=schemas/{schema}");
+        report.says(&[&edit, &keep]);
+        assert_eq!(
+            diagnostic(&report)["problems"][0]["location"]["pointer"],
+            pointer
+        );
+        let mut repaired = original.clone();
+        let admitted = if wrong_type { "integer" } else { "null" };
+        repaired["schemas"][schema]["properties"][member]["type"] = json!(["string", admitted]);
+        j.file(DOC, repaired.to_string());
+        j.run(&["source", "pull", DOC, "kiln", &keep], 0);
+        host.expect(wire(), json_reply(&value));
+        assert_eq!(call(&j, op, &[], 0).json(), value);
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to see the same-origin credential loss before crossing origins"]
+fn a_redirected_query_credential_reports_its_hop_and_a_short_repair_address() {
+    let mut j = Journey::new("drop the query credential before crossing origins", 2);
+    let key = "test-query-secret";
+    j.protect(&[key]);
+    let [first, last] = j.servers.as_slice() else {
+        unreachable!()
+    };
+    let mut spec = api("3.1.0", &first.url, json!({"/start":{"get":empty("read")}}));
+    spec["components"]["securitySchemes"]["key"] =
+        json!({"type":"apiKey","in":"query","name":"key"});
+    spec["security"] = json!([{"key":[]}]);
+    add(&j, &spec);
+    j.file(
+        "ctx.json",
+        json!({"credentials":{(&first.url):{"key":key}}}).to_string(),
+    );
+    let query = (0..400)
+        .map(|i| format!("p{i}=value{i:06}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let final_uri = format!("{}/final", last.url);
+    first.expect(
+        Wire::new("GET", format!("/start?key={key}"), "*/*"),
+        Reply::new(302, "").field("Location", "/middle"),
+    );
+    first.expect(
+        Wire::new("GET", "/middle", "*/*"),
+        Reply::new(302, "").field("Location", format!("{final_uri}?{query}")),
+    );
+    last.expect(
+        Wire::new("GET", format!("/final?{query}"), "*/*"),
+        Reply::new(401, ""),
+    );
+    let report = call(&j, "read", &["--context", "@ctx.json"], 1);
+    report.says(&[
+        &format!("The redirect from {0} to {0} dropped the query credential at request 2 (OA31-115)", first.url),
+        &format!("hint: bind directly to {final_uri} (query omitted) and supply credentials for its origin"),
+    ]);
+    assert!(!report.err.contains("p399"));
+    assert!(report.err.len() < 2400);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to report an anonymous request received by a different origin"]
+fn a_redirected_anonymous_election_offers_credentials_for_the_final_origin() {
+    let mut j = Journey::new("decline anonymous access after a redirect", 2);
+    let key = "final-test-credential";
+    j.protect(&[key, "initial-test-credential"]);
+    let [first, last] = j.servers.as_slice() else {
+        unreachable!()
+    };
+    let mut spec = api("3.1.0", &first.url, json!({"/read":{"get":empty("read")}}));
+    spec["components"]["securitySchemes"] = json!({
+        "initial":{"type":"apiKey","in":"header","name":"X-Initial"},
+        "final":{"type":"apiKey","in":"header","name":"X-Final"}
+    });
+    spec["security"] = json!([{},{"initial":[]},{"final":[]},{"initial":[],"final":[]}]);
+    add(&j, &spec);
+    j.file(
+        "ctx.json",
+        json!({"security":[],"credentials":{
+            (&first.url):{"initial":"initial-test-credential"},
+            (&last.url):{"final":key}
+        }})
+        .to_string(),
+    );
+    j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
+    for (answer, offered, unavailable) in [(first, "initial", "final"), (last, "final", "initial")]
+    {
+        first.expect(
+            Wire::new("GET", "/read", "*/*"),
+            Reply::new(302, "").field("Location", format!("{}/final", answer.url)),
+        );
+        answer.expect(Wire::new("GET", "/final", "*/*"), Reply::new(401, ""));
+        let report = call(&j, "read", &["-Fjson"], 1);
+        report.says(&[
+            &format!("the service at {} refused the anonymous request with status 401", answer.url),
+            &format!(r#"elect a credentialed alternative this context supplies: set security to ["{offered}"]"#),
+        ]);
+        assert!(!report.err.contains(&format!(r#"["{unavailable}"]"#)));
+        // Credentials do not follow the redirect to the other origin.
+        let direct = format!("bind directly to {}/final and elect", answer.url);
+        assert_eq!(report.err.contains(&direct), answer.url == last.url);
+        assert_eq!(
+            diagnostic(&report)["diagnostic"]["reason"],
+            "openbindings.openapi.anonymous-unauthorized"
+        );
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to exercise mixed-case redirect hosts"]
+fn redirect_reports_mask_case_folded_credentials_in_each_echoing_host() {
+    let mut j = Journey::new("mask a credential echoed in both redirect hosts", 3);
+    let key = "LoCaLhOsT";
+    j.protect(&[key]);
+    let [first, middle, last] = j.servers.as_slice() else {
+        unreachable!()
+    };
+    let mut spec = api("3.1.0", &first.url, json!({"/start":{"get":empty("read")}}));
+    spec["components"]["securitySchemes"]["key"] =
+        json!({"type":"apiKey","in":"header","name":"X-Key"});
+    spec["security"] = json!([{"key":[]}]);
+    add(&j, &spec);
+    j.file(
+        "ctx.json",
+        json!({"credentials":{(&first.url):{"key":key}}}).to_string(),
+    );
+    let origin = |url: &str| url.replace("127.0.0.1", "<masked>");
+    for flags in [
+        &["--context", "@ctx.json"][..],
+        &["--context", "@ctx.json", "-Fjson"][..],
+    ] {
+        first.expect(
+            Wire::new("GET", "/start", "*/*").field("x-key", key),
+            Reply::new(302, "").field(
+                "Location",
+                format!("{}/middle", middle.url.replace("127.0.0.1", "LOCALHost")),
+            ),
+        );
+        middle.expect(
+            Wire::new("GET", "/middle", "*/*"),
+            Reply::new(302, "").field(
+                "Location",
+                format!("{}/final", last.url.replace("127.0.0.1", "LoCALHost")),
+            ),
+        );
+        last.expect(Wire::new("GET", "/final", "*/*"), Reply::new(403, ""));
+        let report = call(&j, "read", flags, 1);
+        report.says(&[&origin(&middle.url), &origin(&last.url), &first.url]);
+        assert!(!report.err.to_ascii_lowercase().contains("localhost"));
+        if flags.contains(&"-Fjson") {
+            let error = diagnostic(&report);
+            let route = &error["diagnostic"];
+            assert_eq!(route["origin"], origin(&last.url));
+            assert_eq!(route["status"], 403);
+            assert_eq!(route["request"], "GET /final");
+            assert_eq!(
+                route["redirectedFrom"],
+                json!([
+                    {"origin":first.url,"request":"GET /start","status":302},
+                    {"origin":origin(&middle.url),"request":"GET /middle","status":302},
+                ])
+            );
+        }
+    }
+    j.finish();
+}

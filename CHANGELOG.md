@@ -537,6 +537,34 @@ and is not kept.
 
 - Source replacement advice keeps the recorded location and asks for a bundle with the files ob needs.
 
+- Redirect failures pair the last sent request with its own origin and status, report an unsent redirect destination separately, and list earlier requests in order. Credential echoes in redirect hosts are masked regardless of case.
+
+- A redirected 401 identifies the hop that dropped a credential and gives a direct address without its query. An explicitly anonymous request refused after a redirect names the credentialed alternatives available for the final origin.
+
+- Output repair hints use a reference site only when the failing value is the value it references. Failures within a referenced object identify the member's schema.
+
+- Binding selection keeps each failing candidate in order, gives each location once, and locates an absent method at the method member. Browser sign-in includes the metadata URL when discovered OAuth endpoints cannot be used.
+
+- An explicit anonymous election answered with 401 names the service refusal and any credentialed alternatives supplied in context.
+
+- A redirected 401 names the final request and the redirect that dropped its credential. Redirected setup failures retain the earlier requests. The redirect ceiling gives one repair hint.
+
+- Sign-in metadata errors identify the URL when ob cannot read the response as JSON.
+
+- A response media repair uses the recorded description location and preserves stored context when replacing the source.
+
+- When no binding can be called, invocation reports each candidate's cause and how to proceed.
+
+- Invoke repairs a rejected stored operation choice with an operation-scoped context command.
+
+- A response over the body byte limit names ob's fixed bound and suggests asking for a smaller response.
+
+- Withheld-output hints name the consuming schema site and use a schema keep only when the source reports that schema.
+
+- Context listing reserves more space for member names, and context replacement counts a removed subtree once.
+
+- A false property schema uses the same keyword in text and JSON. Invoke identifies an operation the embedded source omitted and points to the source check.
+
 - Binding selection, invoke, kind validation and source replacement report the adapter's cause and remedy for unavailable OpenAPI operations. Description findings name their declaration, and unread Path Items name their resource with its query. Source replacement tells the user how to correct or supply the description.
 
 - Invoke gives replay advice once the service has corrected an invalid gzip response and uses the adapter's omission advice for an optional form body. A kept failure map says what the keep records.

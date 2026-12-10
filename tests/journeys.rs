@@ -19,6 +19,8 @@ mod openapi;
 mod protocol;
 #[path = "journeys/pull.rs"]
 mod pull;
+#[path = "journeys/repairs.rs"]
+mod repairs;
 #[path = "journeys/runner.rs"]
 mod runner;
 #[path = "journeys/security.rs"]

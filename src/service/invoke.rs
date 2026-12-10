@@ -316,7 +316,7 @@ async fn call(
     let mut announced: Option<String> = None;
     let mut context = StartingContext::new(opts, deadline);
     loop {
-        let op = identify(opts, &proof)?;
+        let op = identify(opts, &proof, control)?;
         references::check(&op, opts.doc)?;
         let bindings = ordered_bindings(&op);
         let mut wanted: Vec<_> = bindings
@@ -416,7 +416,11 @@ async fn call(
     }
 }
 
-fn identify(opts: &Options<'_>, proof: &ConformantDocument) -> Result<Operation> {
+fn identify(
+    opts: &Options<'_>,
+    proof: &ConformantDocument,
+    control: &CancellationToken,
+) -> Result<Operation> {
     if opts.operation.is_empty() {
         let mut e = Error::usage("ob invoke needs <operation>");
         // What there is to call, then the command that calls one.
@@ -448,8 +452,17 @@ fn identify(opts: &Options<'_>, proof: &ConformantDocument) -> Result<Operation>
         Ok(operation) => operation,
         Err(problem) => {
             let mut e = Error::from(problem);
-            // With no close match, the error lists what there is to call.
-            if e.hints.is_empty() {
+            if let Some(source) = kinds::openapi_omitted_operation(proof, opts.operation, control) {
+                e.message.push_str(&format!(
+                    ". Source {} omitted {}",
+                    text::visible(&source),
+                    quoted(opts.operation)
+                ));
+                e.hints.clear();
+                e.report.suggestion = None;
+                return Err(e.hint(crate::sources::check_source_hint(opts.doc, &source)));
+            } else if e.hints.is_empty() {
+                // With no close match, the error lists what there is to call.
                 listing(&mut e, "it", opts.doc, proof);
             }
             if proof
@@ -659,19 +672,17 @@ impl Deadline {
         let (Some(kind), Some(flight)) = (kind.as_ref(), self.dispatches.in_flight()) else {
             return;
         };
-        let origin = flight.origin;
-        let request = flight.request;
         let dispatch = if flight.unsent { " was not sent" } else { "" };
+        error.details.push(format!(
+            "{} to {}{dispatch}",
+            flight.request.line(),
+            flight.origin
+        ));
         error
             .details
-            .push(format!("{} to {origin}{dispatch}", request.line()));
-        let mut diagnostic = serde_json::Map::from_iter([
-            ("kind".into(), kind.clone().into()),
-            ("origin".into(), origin.into()),
-        ]);
-        if !flight.unsent {
-            diagnostic.insert("request".into(), request.full.into());
-        }
+            .extend(flight.earlier.iter().map(|request| request.line()));
+        let mut diagnostic = flight.route_fields();
+        diagnostic.insert("kind".into(), kind.clone().into());
         error.report.diagnostic = Some(diagnostic);
         if let Some(opts) = timed_out {
             let hint = if flight.unsent {
@@ -882,10 +893,8 @@ async fn select<'a, 'ctx: 'a>(
                 text::visible(op.key())
             ),
         );
-        let hint = reason
-            .hint(opts.doc)
-            .unwrap_or_else(|| crate::sources::check_source_hint(opts.doc, binding.source_key()));
-        reason.explain(&mut error);
+        let hint = reason.repair(opts.doc);
+        reason.explain(&mut error, opts.doc);
         return Err(error.hint(hint).into());
     }
     let mut passed_over = String::new();
@@ -909,7 +918,9 @@ async fn select<'a, 'ctx: 'a>(
                     Some(reason) => candidates.unavailable.push(reason),
                     None => candidates.callable.push(binding),
                 },
-                None => candidates.unsupported.push(unsupported_binding(&binding)),
+                None => candidates
+                    .unavailable
+                    .push(Unavailable::Unsupported(binding)),
             }
         }
         if candidates.callable.len() != 1 {
@@ -918,14 +929,10 @@ async fn select<'a, 'ctx: 'a>(
         let hints: std::collections::BTreeSet<_> = candidates
             .unavailable
             .iter()
+            .filter(|reason| !matches!(reason, Unavailable::Unsupported(_)))
             .filter_map(|reason| reason.hint(opts.doc))
             .collect();
-        for reason in candidates
-            .unavailable
-            .into_iter()
-            .map(|r| r.describe(true))
-            .chain(candidates.unsupported)
-        {
+        for reason in candidates.unavailable.into_iter().map(|r| r.describe(true)) {
             passed_over.push_str("; ");
             passed_over.push_str(&reason);
         }
@@ -981,6 +988,7 @@ async fn select<'a, 'ctx: 'a>(
         lookup_key: None,
         other_entry: Default::default(),
         stored: Default::default(),
+        stored_answer: Cell::new(false),
         candidates: Default::default(),
         renewal_places: RefCell::default(),
         replaced: Default::default(),
@@ -1046,10 +1054,11 @@ async fn execute(
                         stored_for_other_document(call.lookup_key.clone()),
                     );
                 }
-                let advice = Advice {
+                let mut advice = Advice {
                     call,
                     context: context.as_ref(),
                     initial_context: initial_context.as_ref(),
+                    keep_context: false,
                 };
                 let result = crate::install::answer::run(
                     answer,
@@ -1075,6 +1084,9 @@ async fn execute(
                     }
                 }
                 let (outcome, outputs) = result?;
+                if outcome.is_some() && kinds::openapi_runtime_media_repair(&observed) {
+                    advice.keep_context = advice.stored_for_readd().await;
+                }
                 let end = kinds::CallEnd::Invocation {
                     completed_without_output: outcome.is_none() && outputs == 0,
                     error: outcome.as_ref(),
@@ -1307,23 +1319,24 @@ async fn select_named(
     let mut skipped = Vec::new();
     let mut check_sources = Vec::new();
     let mut problems = Vec::new();
+    let mut unsupported = false;
     for binding in bindings {
         if !seen.insert(binding.key().to_owned()) {
             continue;
         }
         let Some(provider) = invoke_provider(registry, &binding) else {
             skipped.push(unsupported_binding(&binding));
+            problems.push(unsupported_problem(&binding));
+            unsupported = true;
             continue;
         };
         if let Some(reason) = context
             .unavailable(&binding, provider, alternatives)
             .await?
         {
-            let hint = reason.hint(opts.doc).unwrap_or_else(|| {
-                crate::sources::check_source_hint(opts.doc, binding.source_key())
-            });
+            let hint = reason.repair(opts.doc);
             skipped.push(reason.describe(true));
-            problems.extend(reason.report());
+            problems.push(reason.report(&hint));
             if !check_sources.contains(&hint) {
                 check_sources.push(hint);
             }
@@ -1352,6 +1365,9 @@ async fn select_named(
     error.details = skipped;
     error.report.problems = problems;
     error.hints = check_sources;
+    if unsupported {
+        error.hints.push(KIND_HINT.into());
+    }
     Err(error.into())
 }
 
@@ -1489,10 +1505,10 @@ fn binding_count(count: usize) -> String {
 struct Candidates {
     callable: Vec<Binding>,
     unavailable: Vec<Unavailable>,
-    unsupported: Vec<String>,
 }
 
 enum Unavailable {
+    Unsupported(Binding),
     Uncallable {
         key: String,
         source: String,
@@ -1506,6 +1522,13 @@ enum Unavailable {
 }
 
 impl Unavailable {
+    fn key(&self) -> &str {
+        match self {
+            Self::Unsupported(binding) => binding.key(),
+            Self::Problem { key, .. } | Self::Uncallable { key, .. } => key,
+        }
+    }
+
     fn from_check(binding: &Binding, check: kinds::BindingCheck) -> Option<Self> {
         let key = binding.key().to_owned();
         let source = binding.source_key().to_owned();
@@ -1522,6 +1545,7 @@ impl Unavailable {
 
     fn hint(&self, doc: &str) -> Option<String> {
         match self {
+            Self::Unsupported(_) => Some(KIND_HINT.into()),
             Self::Problem {
                 source, problem, ..
             } => Some(problem.hint.clone().unwrap_or_else(|| {
@@ -1543,94 +1567,139 @@ impl Unavailable {
         }
     }
 
+    fn repair(&self, doc: &str) -> String {
+        self.hint(doc).unwrap_or_else(|| {
+            let source = match self {
+                Self::Problem { source, .. } | Self::Uncallable { source, .. } => source,
+                Self::Unsupported(binding) => binding.source_key(),
+            };
+            crate::sources::check_source_hint(doc, source)
+        })
+    }
+
     fn describe(&self, selecting: bool) -> String {
         match self {
-            Self::Uncallable { key, why, .. } if selecting => {
+            Self::Unsupported(binding) => unsupported_binding(binding),
+            Self::Uncallable { key, why, .. } => {
                 let key = text::visible(key);
                 match &why.problem {
-                    Some(problem)
-                        if problem.source_remedy().is_some() || problem.at().is_empty() =>
-                    {
-                        format!(
-                            "this ob cannot call {key}: {}",
-                            text::visible(problem.message())
-                        )
+                    Some(problem) if selecting && problem.source_remedy().is_none() => {
+                        let message = text::visible(problem.message());
+                        match problem_location(problem, &message) {
+                            Some(at) => format!("this ob cannot call {key} at {at}: {message}"),
+                            None => format!("this ob cannot call {key}: {message}"),
+                        }
                     }
-                    Some(problem) => format!(
-                        "this ob cannot call {key} at {}: {}",
-                        text::visible(text::pointer_text(problem.at())),
-                        text::visible(problem.message())
-                    ),
-                    None => format!("this ob cannot call {key} ({})", why.reason),
+                    Some(problem) if selecting || problem.source_remedy().is_some() => {
+                        let message = located_problem(problem, problem.message());
+                        format!("this ob cannot call {key}: {message}")
+                    }
+                    Some(problem) => {
+                        located_problem(problem, &why.sentence(&format!("binding {key}'s data")))
+                    }
+                    None if selecting => format!("this ob cannot call {key} ({})", why.reason),
+                    None => why.sentence(&format!("binding {key}'s data")),
                 }
             }
-            Self::Uncallable { key, why, .. } => match &why.problem {
-                Some(problem) if problem.source_remedy().is_some() => format!(
-                    "this ob cannot call {}: {}",
-                    text::visible(key),
-                    text::visible(problem.message())
-                ),
-                Some(problem) => {
-                    let sentence = why.sentence(&format!("binding {}'s data", text::visible(key)));
-                    let sentence = text::visible(&sentence);
-                    if problem.at().is_empty()
-                        || problem.remedy().is_some_and(|r| r.target == problem.at())
-                    {
-                        sentence.into_owned()
-                    } else {
-                        format!(
-                            "{sentence} (at {})",
-                            text::visible(text::pointer_text(problem.at()))
-                        )
-                    }
-                }
-                None => why.sentence(&format!("binding {}'s data", text::visible(key))),
-            },
             Self::Problem { key, problem, .. } => {
                 let key = text::visible(key);
-                let message = text::visible(problem.message());
-                if problem.remedy().is_some() && !problem.at().is_empty() {
-                    format!(
-                        "this ob cannot invoke {key} at {}: {message}",
-                        text::visible(text::pointer_text(problem.at()))
-                    )
-                } else {
-                    format!("this ob cannot invoke {key}: {message}")
+                let problem_message = kinds::openapi_invocation_problem_message(problem);
+                if problem.remedy().is_some() {
+                    let message = text::visible(&problem_message);
+                    if let Some(at) = problem_location(problem, &message) {
+                        return format!("this ob cannot invoke {key} at {at}: {message}");
+                    }
                 }
+                let message = located_problem(problem, &problem_message);
+                format!("this ob cannot invoke {key}: {message}")
             }
         }
     }
 
-    fn report(&self) -> Option<crate::json::Json> {
+    fn report(&self, step: &str) -> crate::json::Json {
         use crate::json::Json;
-        let (key, source, problem) = match self {
+        let (key, source, at, code, message, problem) = match self {
+            Self::Unsupported(binding) => return unsupported_problem(binding),
             Self::Problem {
                 key,
                 source,
                 problem,
-            } => (key, source, problem),
-            Self::Uncallable { key, source, why } => (key, source, why.problem.as_ref()?),
-        };
-        let remedy = problem.remedy()?;
-        let location = problem.source_remedy().map_or_else(
-            || {
-                let pointer = format!("/bindings/{}/data{}", challenge::token(key), problem.at());
-                Json::Line(vec![("pointer", Json::string(pointer))])
+            } => (
+                key,
+                source,
+                problem.at(),
+                problem.code.as_str(),
+                kinds::openapi_invocation_problem_message(problem).into_owned(),
+                Some(problem),
+            ),
+            Self::Uncallable { key, source, why } => match &why.problem {
+                Some(problem) => (
+                    key,
+                    source,
+                    problem.at(),
+                    problem.code.as_str(),
+                    problem.message().to_owned(),
+                    Some(problem),
+                ),
+                None => (
+                    key,
+                    source,
+                    why.at,
+                    why.reason.as_str(),
+                    why.sentence("the binding's data"),
+                    None,
+                ),
             },
-            |remedy| crate::findings::source_location(remedy, source),
-        );
-        Some(Json::Object(vec![
+        };
+        let location = problem
+            .and_then(kinds::BindingProblem::source_remedy)
+            .map_or_else(
+                || {
+                    let pointer = format!("/bindings/{}/data{at}", challenge::token(key));
+                    Json::Line(vec![("pointer", Json::string(pointer))])
+                },
+                |remedy| crate::findings::source_location(remedy, source),
+            );
+        let mut fields = vec![
             ("location", location),
-            ("code", Json::string(&problem.code)),
-            ("message", Json::string(problem.message())),
-            ("remedy", Json::from(remedy)),
-        ]))
+            ("code", Json::string(code)),
+            ("message", Json::string(message)),
+            ("source", Json::string(source)),
+            ("binding", Json::string(key)),
+            ("step", Json::string(step)),
+        ];
+        if let Some(remedy) = problem.and_then(kinds::BindingProblem::remedy) {
+            fields.push(("remedy", Json::from(remedy)));
+        }
+        Json::Object(fields)
     }
 
-    fn explain(&self, error: &mut Error) {
+    fn explain(&self, error: &mut Error, doc: &str) {
         error.details.push(self.describe(false));
-        error.report.problems.extend(self.report());
+        error.report.problems.push(self.report(&self.repair(doc)));
     }
+}
+
+/// A remedy can name a source member while the binding-relative pointer is
+/// empty. Show the applicable location once.
+fn located_problem(problem: &kinds::BindingProblem, message: &str) -> String {
+    let message = text::visible(message);
+    match problem_location(problem, &message) {
+        Some(at) => format!("{message} (at {at})"),
+        None => message.into_owned(),
+    }
+}
+
+fn problem_location(problem: &kinds::BindingProblem, message: &str) -> Option<String> {
+    let at = problem
+        .source_remedy()
+        .map_or_else(|| problem.at(), |remedy| &remedy.target);
+    let at = text::visible(at);
+    (!at.is_empty()
+        && !message.split_whitespace().any(|part| {
+            part == at || part.trim_matches(['"', '\'', '`', '(', ')', ',', '.']) == at
+        }))
+    .then(|| at.into_owned())
 }
 
 fn invoke_provider<'a>(registry: &'a Registry, binding: &Binding) -> Option<&'a Provider> {
@@ -1647,12 +1716,31 @@ fn unsupported_binding(binding: &Binding) -> String {
     )
 }
 
+const KIND_HINT: &str = "ob kind shows the kinds this ob supports, and for what";
+
+fn unsupported_problem(binding: &Binding) -> crate::json::Json {
+    use crate::json::Json;
+    let source = binding.source_key();
+    let pointer = format!("/sources/{}/kind", challenge::token(source));
+    Json::Object(vec![
+        (
+            "location",
+            Json::Line(vec![("pointer", Json::string(pointer))]),
+        ),
+        ("code", Json::string("ERR_BINDING_NOT_FOUND")),
+        ("message", Json::string(unsupported_binding(binding))),
+        ("binding", Json::string(binding.key())),
+        ("source", Json::string(source)),
+        ("step", Json::string(KIND_HINT)),
+    ])
+}
+
 impl Candidates {
     fn of(registry: &Registry, bindings: impl IntoIterator<Item = Binding>) -> Self {
         let mut result = Self::default();
         for binding in bindings {
             let Some(provider) = invoke_provider(registry, &binding) else {
-                result.unsupported.push(unsupported_binding(&binding));
+                result.unavailable.push(Unavailable::Unsupported(binding));
                 continue;
             };
             let check = provider.check_binding(binding.document(), binding.key());
@@ -1666,7 +1754,7 @@ impl Candidates {
     }
 
     fn selection(
-        self,
+        mut self,
         registry: &Registry,
         op: &Operation,
         opts: &Options<'_>,
@@ -1682,21 +1770,33 @@ impl Candidates {
                 "ERR_BINDING_NOT_FOUND",
                 format!("{key} has no binding this ob can invoke{through}"),
             );
+            let mut other_candidates = None;
+            if let Some(source) = source {
+                let ordered = ordered_bindings(op);
+                let others = ordered.iter().filter(|b| b.source_key() != source).cloned();
+                let mut others = Candidates::of(registry, others);
+                if others.callable.is_empty() {
+                    self.unavailable.append(&mut others.unavailable);
+                    let positions: std::collections::HashMap<_, _> = ordered
+                        .iter()
+                        .enumerate()
+                        .map(|(index, binding)| (binding.key(), index))
+                        .collect();
+                    self.unavailable
+                        .sort_by_key(|reason| positions[reason.key()]);
+                } else {
+                    other_candidates = Some(others);
+                }
+            }
             for reason in self.unavailable {
-                reason.explain(&mut err);
-                if reason.report().is_some()
-                    && let Some(hint) = reason.hint(opts.doc)
-                    && !err.hints.contains(&hint)
-                {
+                reason.explain(&mut err, opts.doc);
+                let hint = reason.repair(opts.doc);
+                if !err.hints.contains(&hint) {
                     err.hints.push(hint);
                 }
             }
-            err.details.extend(self.unsupported);
-            if let Some(source) = source {
-                let others = ordered_bindings(op)
-                    .into_iter()
-                    .filter(|b| b.source_key() != source);
-                Candidates::of(registry, others).offer(&mut err, opts, &[]);
+            if let Some(others) = other_candidates {
+                others.offer(&mut err, opts, &[]);
             }
             no_call_hint(&mut err, registry, op, opts);
             return err;
@@ -1727,7 +1827,11 @@ impl Candidates {
         }
         err.details = binding_rows(registry, &self.callable);
         for reason in self.unavailable {
-            reason.explain(&mut err);
+            if matches!(reason, Unavailable::Unsupported(_)) {
+                err.report.problems.push(reason.report(KIND_HINT));
+            } else {
+                reason.explain(&mut err, opts.doc);
+            }
         }
         err.hints = self.callable.iter().map(|b| opts.retry(b)).collect();
         err
@@ -1735,7 +1839,11 @@ impl Candidates {
 
     fn offer(self, err: &mut Error, opts: &Options<'_>, named: &[Binding]) {
         for reason in self.unavailable {
-            reason.explain(err);
+            if matches!(reason, Unavailable::Unsupported(_)) {
+                err.report.problems.push(reason.report(KIND_HINT));
+            } else {
+                reason.explain(err, opts.doc);
+            }
         }
         for b in self.callable {
             err.report.candidates.push(b.key().to_owned());
@@ -1770,7 +1878,7 @@ fn no_call_hint(err: &mut Error, registry: &Registry, op: &Operation, opts: &Opt
             .iter()
             .any(|b| !registry.can_act_on(b.source().kind()));
         err.hints.push(if unsupported {
-            "ob kind shows the kinds this ob supports, and for what".into()
+            KIND_HINT.into()
         } else {
             format!(
                 "ob validate {} --kinds checks the binding data",
@@ -1871,6 +1979,8 @@ struct Call<'a> {
     /// The context stored for the source when the call began, which ob
     /// context set would replace.
     stored: std::cell::OnceCell<Context>,
+    /// The call stored an answer for this entry.
+    stored_answer: Cell<bool>,
     /// The choices stored for the source's other operations, which ob
     /// offers where this operation offers the same ([prompt::held]).
     candidates: std::cell::OnceCell<store::Choices>,
@@ -1945,6 +2055,7 @@ impl SaveContext {
             &self.acquired_renewals,
         )? {
             context::stored_message(&stored, call.opts.doc, &self.key.source, false, None)?;
+            call.stored_answer.set(true);
         } else {
             let doc = copyable(call.opts.doc);
             let source = text::shell(&self.key.source);
@@ -2049,8 +2160,13 @@ fn other_bindings(err: &mut Error, opts: &Options<'_>, used: &Binding, registry:
     let candidates = Candidates::of(registry, others);
     // The report's problems describe the failed attempt. Other bindings
     // are advice, so keep their explanations among the detail lines.
-    err.details
-        .extend(candidates.unavailable.iter().map(|r| r.describe(false)));
+    err.details.extend(
+        candidates
+            .unavailable
+            .iter()
+            .filter(|r| !matches!(r, Unavailable::Unsupported(_)))
+            .map(|r| r.describe(false)),
+    );
     for b in candidates.callable {
         err.report.candidates.push(b.key().to_owned());
         err.hints.push(format!(
@@ -2076,9 +2192,7 @@ impl Call<'_> {
                 let pointer = problem.pointer.as_str()?;
                 let at = if let Some(name) = &problem.forbidden_member {
                     format!("{pointer}/{}", challenge::token(name))
-                } else if problem.code == "additionalProperties"
-                    || (problem.keyword == "properties" && problem.code == "falseSchema")
-                {
+                } else if matches!(problem.code.as_str(), "additionalProperties" | "properties") {
                     pointer.to_owned()
                 } else {
                     return None;
@@ -2422,6 +2536,7 @@ impl Call<'_> {
                                     call: self,
                                     context: context.as_ref(),
                                     initial_context: None,
+                                    keep_context: false,
                                 }),
                             ))
                         } else {
@@ -2551,6 +2666,7 @@ impl Call<'_> {
                 call: self,
                 context,
                 initial_context: None,
+                keep_context: false,
             }),
         )
     }
@@ -2658,6 +2774,12 @@ impl Call<'_> {
                     ),
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
+                    None if !rejection && self.has_stored_choice(ch) && self.choice_only(ch) => {
+                        format!(
+                            "{} replaces the stored choice for this operation",
+                            self.choice_set()
+                        )
+                    }
                     None if !refused && self.choice_only(ch) => self.choice_hint(),
                     None => self.set_stores(replaced, rejection),
                 };
@@ -2699,6 +2821,18 @@ impl Call<'_> {
         err = err.hint(hint);
         err.frame.data = Some(ch.value().value().clone());
         err
+    }
+    fn has_stored_choice(&self, challenge: &ContextChallenge) -> bool {
+        self.opts.context.is_none()
+            && self
+                .candidates
+                .get()
+                .and_then(|choices| choices.get(&self.operation))
+                .is_some_and(|choice| {
+                    prompt::described(challenge)
+                        .iter()
+                        .any(|name| choice.value().value().get(name).is_some())
+                })
     }
     fn unasked(&self, ch: &ContextChallenge, held: &Held) -> Unasked {
         let answer = held.unasked(
@@ -2929,11 +3063,15 @@ impl Call<'_> {
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {
+                if explanation.anonymous_rejected {
+                    return Err(missing(rejected, false, None));
+                }
                 let mut err = missing(rejected, true, None);
                 err.details.insert(0, changes(&place));
                 return Err(err);
             }
             Unasked::Given => (true, None),
+            Unasked::Choose(_) if explanation.anonymous_rejected => (false, None),
             Unasked::Choose(place) => (false, Some(changes(place))),
             Unasked::Lacking => (false, None),
         };
@@ -3169,12 +3307,19 @@ struct Advice<'a> {
     call: &'a Call<'a>,
     context: Option<&'a Context>,
     initial_context: Option<&'a Context>,
+    keep_context: bool,
 }
 
-/// The primary problems grouped by output schema. A missing pointer means
-/// at least one problem in that schema needs an edit other than admitting null.
+/// The primary problems grouped by the schema that consumes the output.
 type OutputSchemaEdits =
-    std::collections::BTreeMap<Option<String>, std::collections::BTreeSet<Option<String>>>;
+    std::collections::BTreeMap<Option<String>, std::collections::BTreeSet<OutputEdit>>;
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum OutputEdit {
+    Schema,
+    NullType(String),
+    Reference { at: String, admits_null: bool },
+}
 
 impl Advice<'_> {
     fn pull_command(&self) -> String {
@@ -3190,12 +3335,21 @@ impl Advice<'_> {
         )
     }
 
-    fn keep_option(&self, schema: Option<&str>) -> String {
+    fn keep_option(
+        &self,
+        schema: Option<&str>,
+        reported: &std::collections::BTreeSet<String>,
+    ) -> String {
+        let schema = schema.filter(|key| reported.contains(*key));
         let entry = match schema {
             Some(key) => format!("schemas/{key}"),
             None => format!("bindings/{}", self.call.binding.key()),
         };
         text::shell(&format!("--keep={entry}")).into_owned()
+    }
+
+    fn reported_schemas(&self) -> std::collections::BTreeSet<String> {
+        kinds::openapi_reported_schemas(&self.call.binding, self.call.stored.get().cloned())
     }
 
     fn readd_source(&self, options: &str, keep: bool) -> String {
@@ -3246,31 +3400,49 @@ impl Advice<'_> {
                 hint.push_str(&format!(
                     " and keep the change:\n    {} {}",
                     self.pull_command(),
-                    self.keep_option(schema.as_deref())
+                    self.keep_option(schema.as_deref(), &self.reported_schemas())
                 ));
             }
             why.hints.insert(0, hint);
         } else if let Some(compare) = why.compare_source.take() {
             let pull = self.pull_command();
-            let options: Vec<_> = schemas
+            let reported = if schemas.keys().any(Option::is_some) {
+                self.reported_schemas()
+            } else {
+                Default::default()
+            };
+            let options: std::collections::BTreeSet<_> = schemas
                 .keys()
-                .map(|s| self.keep_option(s.as_deref()))
+                .map(|s| self.keep_option(s.as_deref(), &reported))
                 .collect();
             let mut targets = Vec::new();
             let mut edits = Vec::new();
+            let mut sites = Vec::new();
             for (key, paths) in schemas {
                 let target = key.as_ref().map_or_else(
                     || "the operation's output".into(),
                     |k| format!("schema {}", text::visible(k)),
                 );
-                if paths.contains(&None) {
-                    targets.push(target);
-                } else {
-                    for path in paths.iter().flatten() {
-                        edits.push(format!(
-                            "add \"null\" to the type at {} in {target}",
-                            text::visible(path)
-                        ));
+                let generic = paths.contains(&OutputEdit::Schema);
+                if generic {
+                    targets.push(target.clone());
+                }
+                for path in paths {
+                    match path {
+                        OutputEdit::NullType(at) if !generic => edits.push(format!(
+                            "add \"null\" to the type at {} in {target}", text::visible(at)
+                        )),
+                        OutputEdit::Reference { at, admits_null: false } => {
+                            sites.push(format!("the reference at {} in {target}", text::visible(at)));
+                            if !targets.contains(&target) {
+                                targets.push(target.clone());
+                            }
+                        }
+                        OutputEdit::Reference { at, admits_null: true } => edits.push(format!(
+                            "allow null at {} in {target} by wrapping its reference in an anyOf with a null schema",
+                            text::visible(at)
+                        )),
+                        OutputEdit::Schema | OutputEdit::NullType(_) => {}
                     }
                 }
             }
@@ -3279,6 +3451,14 @@ impl Advice<'_> {
                 edits.push(format!("edit {}", text::series(&targets, "and")));
             }
             let edit = text::series(&edits, "and");
+            let sites = if sites.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " Check the response shape against {}.",
+                    text::series(&sites, "and")
+                )
+            };
             let (first, change) = if why.output_adapted {
                 (
                     "Check the binding's output mapping against the service's response shape. Compare the operation with the embedded description.",
@@ -3291,8 +3471,8 @@ impl Advice<'_> {
                 )
             };
             why.hints.push(format!(
-                "{first}\n    {pull} --check\n  {compare}\n  {change} {edit} and keep the change{end}\n    {pull} {}",
-                options.join(" ")
+                "{first}{sites}\n    {pull} --check\n  {compare}\n  {change} {edit} and keep the change{end}\n    {pull} {}",
+                options.into_iter().collect::<Vec<_>>().join(" ")
             ));
         }
         if why.hints.is_empty() {
@@ -3309,7 +3489,7 @@ impl Advice<'_> {
         if !self.call.provider.credentials_stay_bound() {
             return false;
         }
-        if self.call.stored.get().is_some() {
+        if self.call.stored.get().is_some() || self.call.stored_answer.get() {
             return true;
         }
         // With explicit context, the call did not look at the store. Check it
@@ -3392,6 +3572,14 @@ impl kinds::CallHints for Advice<'_> {
                 text::shell(self.call.binding.source_key())
             )
         })
+    }
+    fn readd_source(&self, options: &str) -> Option<String> {
+        let add = self.add_source()?;
+        Some(crate::sources::readd_command(
+            &add,
+            options,
+            self.keep_context,
+        ))
     }
     fn apply_binding(&self) -> String {
         let target = format!("bindings/{}", self.call.binding.key());
@@ -3864,11 +4052,11 @@ fn invalid_value(
     let mut outcome = match failure.evidence() {
         ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => {
             opts.output_problems.take().unwrap_or_else(|| {
-                crate::values::judged_with(
+                crate::values::judged_output(
                     outcome,
                     None,
                     op.document(),
-                    crate::values::ProblemView::InvokeOutput,
+                    op.output().map(|schema| schema.location().pointer).as_ref(),
                 )
             })
         }
@@ -3893,11 +4081,18 @@ fn invalid_value(
             schemas
                 .entry(problem.output_schema.clone())
                 .or_default()
-                .insert(problem.null_type_at.clone());
+                .insert(match (&problem.output_reference, &problem.null_type_at) {
+                    (Some(at), null_type) => OutputEdit::Reference {
+                        at: at.clone(),
+                        admits_null: null_type.is_some(),
+                    },
+                    (None, Some(at)) => OutputEdit::NullType(at.clone()),
+                    (None, None) => OutputEdit::Schema,
+                });
         }
     }
     if schemas.is_empty() {
-        schemas.entry(None).or_default().insert(None);
+        schemas.entry(None).or_default().insert(OutputEdit::Schema);
     }
     let mut details = input::details(
         outcome,
@@ -3991,7 +4186,7 @@ mod tests {
         runtime().ok().unwrap().block_on(INVOKE_DEADLINE.scope(
             deadline.clone(),
             deadline.dispatches.observe(async {
-                let request = kinds::MaskedRequest { full: "write value".into(), preview: None };
+                let request = kinds::MaskedRequest { full: "write value".into(), preview: None, without_query: None };
                 let sent = kinds::dispatch_started("fixture", &request, false, None, || true);
                 sent(true);
                 let error = lock_time_left().unwrap_err();

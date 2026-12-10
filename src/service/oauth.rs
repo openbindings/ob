@@ -114,42 +114,57 @@ impl Server {
                 "reading OAuth server metadata from {}",
                 url.origin().ascii_serialization()
             )?;
-            Some(
-                within(&url, client, async |client| {
-                    let response = client.get(url.clone()).send().await.map_err(|why| {
-                        refused(&format!(
-                            "cannot read OAuth server metadata at {}: {}",
-                            text::public_url(url.as_str()),
-                            crate::network::transport(why).message
-                        ))
-                    })?;
-                    if !response.status().is_success() {
-                        return Err(refused(&format!(
-                            "OAuth server metadata at {} answered HTTP {}",
-                            text::public_url(url.as_str()),
-                            response.status().as_u16()
-                        )));
-                    }
-                    response_json(response).await
-                })
-                .await?,
-            )
+            let label = format!(
+                "OAuth server metadata at {}",
+                text::public_url(url.as_str())
+            );
+            let value = within(&url, client, async |client| {
+                let response = client.get(url.clone()).send().await.map_err(|why| {
+                    refused(&format!(
+                        "cannot read OAuth server metadata at {}: {}",
+                        text::public_url(url.as_str()),
+                        crate::network::transport(why).message
+                    ))
+                })?;
+                if !response.status().is_success() {
+                    return Err(refused(&format!(
+                        "OAuth server metadata at {} answered HTTP {}",
+                        text::public_url(url.as_str()),
+                        response.status().as_u16()
+                    )));
+                }
+                let value = read_response_json(response).await.map_err(|mut error| {
+                    error.message = format!("{label}: {}", error.message);
+                    error
+                })?;
+                if value.view().members().is_none() {
+                    return Err(refused(&format!("{label}: expected a JSON object")));
+                }
+                Ok(value)
+            })
+            .await?;
+            Some((label, value))
         } else {
             None
         };
         let declared = |key: &str, discovered: &str| match annotation.get(key) {
             Some(value) => value.as_str(),
-            None => metadata.as_ref()?.get(discovered)?.as_str(),
+            None => metadata.as_ref()?.1.get(discovered)?.as_str(),
         };
         let auth = declared("authorizationUrl", "authorization_endpoint");
-        let required = |value, field| {
+        let required = |value, field: &str, discovered: &str| {
             endpoint(value).map_err(|mut e| {
-                e.message = format!("{field}: {}", e.message);
+                e.message = match metadata.as_ref() {
+                    Some((label, _)) if annotation.get(field).is_none() => {
+                        format!("{label}: {discovered}: {}", e.message)
+                    }
+                    _ => format!("{field}: {}", e.message),
+                };
                 e
             })
         };
         let token = declared("tokenUrl", "token_endpoint");
-        let authorization = required(auth, "authorizationUrl")?;
+        let authorization = required(auth, "authorizationUrl", "authorization_endpoint")?;
         if let Some((key, _)) = authorization.query_pairs().find(|(k, _)| {
             matches!(
                 k.as_ref(),
@@ -162,17 +177,23 @@ impl Server {
                     | "scope"
             )
         }) {
-            return Err(refused(&format!(
+            let issue = format!(
                 "OAuth authorization endpoint {} already supplies the reserved parameter {key}",
                 text::public_url(authorization.as_str())
-            )));
+            );
+            return Err(refused(&match metadata.as_ref() {
+                Some((label, _)) if annotation.get("authorizationUrl").is_none() => {
+                    format!("{label}: {issue}")
+                }
+                _ => issue,
+            }));
         }
         let scope = annotation
             .get("scopes")
             .and_then(Value::as_object)
             .map(|m| m.keys().cloned().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
-        let token = required(token, "tokenUrl")?;
+        let token = required(token, "tokenUrl", "token_endpoint")?;
         let registration = auth.and_then(|auth| registration_path(auth, &token));
         Ok(Self {
             authorization,
@@ -204,6 +225,7 @@ async fn within(
             )))
         })
 }
+#[cfg(test)]
 async fn response_json(response: Response) -> Result<JsonValue> {
     if !response.status().is_success() {
         return Err(refused(&format!(

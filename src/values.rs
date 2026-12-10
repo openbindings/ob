@@ -398,6 +398,8 @@ pub(crate) struct Problem {
     pub(crate) forbidden_member: Option<String>,
     /// The named schema containing the failed output keyword.
     pub(crate) output_schema: Option<String>,
+    /// The consuming reference's pointer within that schema.
+    pub(crate) output_reference: Option<String>,
     /// The schema-relative pointer to a type that rejected an actual null output.
     pub(crate) null_type_at: Option<String>,
     pub(crate) message: String,
@@ -530,6 +532,25 @@ pub(crate) fn judged_with(
     document: &ConformantDocument,
     view: ProblemView,
 ) -> Outcome {
+    judged_at(outcome, value, document, view, None)
+}
+
+pub(crate) fn judged_output(
+    outcome: &ValueOutcome,
+    value: Option<&JsonValue>,
+    document: &ConformantDocument,
+    output: Option<&Pointer>,
+) -> Outcome {
+    judged_at(outcome, value, document, ProblemView::InvokeOutput, output)
+}
+
+fn judged_at(
+    outcome: &ValueOutcome,
+    value: Option<&JsonValue>,
+    document: &ConformantDocument,
+    view: ProblemView,
+    output: Option<&Pointer>,
+) -> Outcome {
     match outcome {
         ValueOutcome::Satisfies => Outcome::Satisfies,
         ValueOutcome::Fails {
@@ -557,11 +578,16 @@ pub(crate) fn judged_with(
                 .iter()
                 .map(|(p, through)| {
                     let undecided = through.iter().find(|step| !step.decided);
+                    let target = undecided.map_or(*p, |step| step.applicator);
                     let schema = if view == ProblemView::InvokeOutput {
-                        output_location(undecided.map_or(*p, |step| step.applicator))
+                        output_location(target)
                     } else {
                         None
                     };
+                    let site = schema
+                        .and_then(|(name, _)| name)
+                        .and_then(|_| branches.consuming_reference(output?, target));
+                    let output_schema = site.or(schema);
                     let mut worded = match value.filter(|_| view != ProblemView::InvokeOutput) {
                         Some(value) => problem(p, value, document, view),
                         None => Problem {
@@ -570,9 +596,10 @@ pub(crate) fn judged_with(
                             code: p.code.clone(),
                             keyword: keyword(p).to_owned(),
                             forbidden_member: None,
-                            output_schema: schema
+                            output_schema: output_schema
                                 .and_then(|(name, _)| name)
                                 .map(|name| name.replace("~1", "/").replace("~0", "~")),
+                            output_reference: site.map(|(_, at)| at.to_owned()),
                             null_type_at: schema.and_then(|(_, at)| {
                                 if undecided.is_some()
                                     || p.code != "type"
@@ -599,7 +626,10 @@ pub(crate) fn judged_with(
                             alternatives: vec![],
                         },
                     };
-                    if worded.keyword == "additionalProperties" {
+                    if matches!(
+                        worded.keyword.as_str(),
+                        "additionalProperties" | "properties"
+                    ) {
                         worded.code.clone_from(&worded.keyword);
                     }
                     worded
@@ -641,7 +671,10 @@ fn output_location(problem: &ValueProblem) -> Option<(Option<&str>, &str)> {
     if problem.schema.retrieval_uri.is_some() {
         return None;
     }
-    let pointer = problem.schema.pointer.as_str()?;
+    output_site(problem.schema.pointer.as_str()?)
+}
+
+fn output_site(pointer: &str) -> Option<(Option<&str>, &str)> {
     if let Some(entry) = pointer.strip_prefix("/schemas/") {
         let end = entry.find('/').unwrap_or(entry.len());
         let (key, at) = entry.split_at(end);
@@ -672,6 +705,117 @@ struct Branches<'a> {
 }
 
 impl Branches<'_> {
+    /// Find the reference that consumed this part of the response. Walk
+    /// the instance path through the output schema to distinguish different
+    /// uses of the same named schema.
+    fn consuming_reference(
+        &self,
+        output: &Pointer,
+        problem: &ValueProblem,
+    ) -> Option<(Option<&str>, &str)> {
+        let instance = problem.instance.as_str()?;
+        // A false additionalProperties reports the extra member's pointer,
+        // but it is the containing object's shape that the rule rejects.
+        let instance =
+            if problem.code == "falseSchema" && keyword(problem) == "additionalProperties" {
+                instance
+                    .rsplit_once('/')
+                    .map_or(instance, |(parent, _)| parent)
+            } else {
+                instance
+            };
+        let path: Vec<_> = instance
+            .strip_prefix('/')
+            .into_iter()
+            .flat_map(|path| path.split('/'))
+            .map(|part| part.replace("~1", "/").replace("~0", "~"))
+            .collect();
+        let value = self.value?.view();
+        let failed = problem.schema.pointer.as_str()?;
+        let document = self.document.document().value();
+        let refs = self
+            .references
+            .get_or_init(|| contained_refs(self.document));
+        let mut pending = vec![(document.at_pointer(output)?, value, 0, None::<&str>)];
+        let mut seen = std::collections::HashSet::new();
+        let mut sites = std::collections::BTreeSet::new();
+        while let Some((schema, value, depth, reference)) = pending.pop() {
+            let Some(pointer) = schema
+                .location()
+                .pointer
+                .and_then(|p| p.as_str().map(str::to_owned))
+            else {
+                continue;
+            };
+            if !seen.insert((pointer.clone(), depth, reference)) {
+                continue;
+            }
+            if depth == path.len()
+                && (failed == pointer
+                    || failed
+                        .strip_prefix(&pointer)
+                        .and_then(|rest| rest.strip_prefix('/'))
+                        .is_some_and(|suffix| {
+                            !suffix.contains('/') && schema.get(suffix).is_some()
+                        }))
+            {
+                sites.insert(reference);
+            }
+            if let Some(site) = schema.get("$ref").and_then(|r| r.location().pointer)
+                && let Some((target, resolved)) = refs.get_key_value(&site)
+                && let Some(next) = document.at_pointer(resolved)
+            {
+                let site = target.as_str().and_then(|s| s.strip_suffix("/$ref"));
+                // A whole-output reference names the operation's contract.
+                // A nested use within it identifies the narrower edit site.
+                let reference = site.filter(|_| depth > 0).or(reference);
+                pending.push((next, value, depth, reference));
+            }
+            for keyword in ["allOf", "anyOf", "oneOf"] {
+                pending.extend(
+                    schema
+                        .get(keyword)
+                        .and_then(JsonRef::elements)
+                        .into_iter()
+                        .flatten()
+                        .map(|branch| (branch, value, depth, reference)),
+                );
+            }
+            let Some(part) = path.get(depth) else {
+                continue;
+            };
+            let child = if let Some(actual) = value.get(part) {
+                schema
+                    .get("properties")
+                    .and_then(|properties| properties.get(part))
+                    .or_else(|| schema.get("additionalProperties"))
+                    .map(|next| (next, actual))
+            } else if let Ok(index) = part.parse::<usize>() {
+                value.element(index).and_then(|actual| {
+                    schema
+                        .get("prefixItems")
+                        .and_then(|items| items.element(index))
+                        .or_else(|| {
+                            schema
+                                .get("items")
+                                .and_then(|items| items.element(index).or(Some(items)))
+                        })
+                        .map(|next| (next, actual))
+                })
+            } else {
+                None
+            };
+            if let Some((next, actual)) = child {
+                // The reference applies to the current value, not its child.
+                pending.push((next, actual, depth + 1, None));
+            }
+        }
+        if sites.len() != 1 {
+            return None;
+        }
+        sites.into_iter().next().flatten().and_then(output_site)
+    }
+
     fn matches_member(&self, problem: &ValueProblem, index: usize) -> bool {
         let Some(value) = self.value.and_then(|v| v.at_pointer(&problem.instance)) else {
             return false;
@@ -931,6 +1075,7 @@ fn problem(
             .map(|at| Place::new(value.original_source(), &at)),
         code: problem.code.clone(),
         output_schema: None,
+        output_reference: None,
         null_type_at: None,
         forbidden_member: (problem.code == "not")
             .then(|| {
@@ -1535,7 +1680,7 @@ mod tests {
                 .map(|p| (p.code.as_str(), p.keyword.as_str()))
                 .collect();
             let code = match label {
-                "additionalProperties" => "additionalProperties",
+                "additionalProperties" | "properties" => label,
                 _ => "falseSchema",
             };
             assert_eq!(labels, [(code, label)], "{schema}");

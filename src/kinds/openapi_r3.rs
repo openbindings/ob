@@ -8,6 +8,7 @@ mod response;
 pub(super) use response::ResponseFacts;
 pub use response::{repeat_hint, safe_method};
 mod validation;
+pub use validation::invocation_problem_message;
 
 use super::{Exchange, KindFailure, Provider, ProviderError, Registry, SourceNote, Takes};
 use openbindings::{JsonRef, JsonValue};
@@ -313,6 +314,100 @@ fn declared_schemes(data: JsonRef<'_>) -> Option<BTreeSet<String>> {
 /// (a unit test holds them to it).
 pub(crate) fn adapter() -> OpenApi {
     OpenApi::new(options()).expect("ob's OpenAPI options are within the adapter's own")
+}
+
+pub fn runtime_media_repair(control: &openbindings_invocation::InvocationControl) -> bool {
+    control.diagnostic().is_some_and(|diagnostic| {
+        diagnostic
+            .downcast_ref::<openbindings_openapi::OpenApiDiagnostic>()
+            .is_some_and(|diagnostic| {
+                diagnostic.response_reason()
+                    == Some(openbindings_openapi::ResponseReason::ResponseMediaUndeclared)
+            })
+    })
+}
+
+fn observe_pull(
+    api: &OpenApi,
+    document: &openbindings::ConformantDocument,
+    source: &openbindings::Source,
+    context: Option<openbindings_context::Context>,
+    control: &CancellationToken,
+) -> Option<openbindings_source_pull::PullReport> {
+    use openbindings_source_pull::{PullOutcome, PullRequest, SourcePuller};
+    if !matches!(source.kind(), KIND_30 | KIND_31) {
+        return None;
+    }
+    let mut request = PullRequest::new(document.clone(), source.key());
+    if let Some(prefix) = source.value().at("/x-ob-pull/prefix") {
+        request = request.with_key_prefix(prefix.as_str()?).ok()?;
+    }
+    if let Some(context) = context {
+        request = request.with_context(context);
+    }
+    match api
+        .handle_pull_source(request, control.clone())
+        .into_inner()
+        .ok()?
+    {
+        PullOutcome::Pulled(result) => Some(result.report()),
+        _ => None,
+    }
+}
+
+pub fn reported_schemas(
+    binding: &openbindings::Binding,
+    context: Option<openbindings_context::Context>,
+) -> BTreeSet<String> {
+    use openbindings_source_pull::ExistingTarget;
+    observe_pull(
+        &adapter(),
+        binding.document(),
+        &binding.source(),
+        context,
+        &CancellationToken::new(),
+    )
+    .and_then(|report| {
+        report.existing().map(|entries| {
+            entries
+                .filter_map(|entry| match entry.target() {
+                    ExistingTarget::Schema(key) => key.as_str().map(str::to_owned),
+                    _ => None,
+                })
+                .collect()
+        })
+    })
+    .unwrap_or_default()
+}
+
+pub fn omitted_operation(
+    document: &openbindings::ConformantDocument,
+    name: &str,
+    control: &CancellationToken,
+) -> Option<String> {
+    let label = format!("operations/{name}");
+    let api = adapter();
+    document
+        .document()
+        .value()
+        .get("sources")?
+        .members()?
+        .find_map(|member| {
+            let source = document.source(member.name.as_str()?)?;
+            let omitted = observe_pull(&api, document, &source, None, control)?
+                .omitted()?
+                .any(|entry| {
+                    entry
+                        .item()
+                        .is_some_and(|item| item.as_str() == Some(&label))
+                        || entry
+                            .also_identifies()
+                            .into_iter()
+                            .flatten()
+                            .any(|item| item.as_str() == Some(&label))
+                });
+            omitted.then(|| source.key().to_owned())
+        })
 }
 
 pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transport: T) {

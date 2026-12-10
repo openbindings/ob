@@ -29,6 +29,14 @@ pub(super) fn rule() -> super::super::provider::BindingRule {
     Rc::new(move |document, key| checks.borrow_mut().binding(document, key))
 }
 
+pub fn invocation_problem_message(problem: &BindingProblem) -> std::borrow::Cow<'_, str> {
+    if problem.code == "openbindings.openapi.target-absent" {
+        format!("{} (OA31-026)", problem.message()).into()
+    } else {
+        problem.message().into()
+    }
+}
+
 pub(super) fn invocation_rule<T: 'static>(
     api: Rc<OpenApi<T>>,
     check: super::super::provider::BindingRule,
@@ -44,6 +52,11 @@ pub(super) fn invocation_rule<T: 'static>(
         };
         if let Some(check) = binding_data_check(document, binding, &refusal) {
             return Checked(check);
+        }
+        if refusal.code() == "target-absent"
+            && let BindingCheck::Problem(problem) = check(document, binding)
+        {
+            return Checked(BindingCheck::Problem(problem));
         }
         if !matches!(
             refusal.code(),
@@ -274,7 +287,7 @@ impl Source {
         }
     }
 
-    fn absent(&self, source: Option<&JsonValue>, binding: JsonRef<'_>) -> String {
+    fn absent(&self, source: Option<&JsonValue>, binding: JsonRef<'_>) -> (&'static str, String) {
         let path = binding
             .get("path")
             .and_then(JsonRef::as_str)
@@ -306,12 +319,18 @@ impl Source {
             }
         });
         if has_path {
-            format!(
-                "the embedded OpenAPI document has no {} operation at {path}",
-                method.to_ascii_uppercase()
+            (
+                "/method",
+                format!(
+                    "the embedded OpenAPI document has no {} operation at {path}",
+                    method.to_ascii_uppercase()
+                ),
             )
         } else {
-            format!("the embedded OpenAPI document has no path {path}")
+            (
+                "/path",
+                format!("the embedded OpenAPI document has no path {path}"),
+            )
         }
     }
 }
@@ -368,16 +387,16 @@ impl Checks {
             })
         };
         match code {
-            "target-absent" => problem(
-                "/path",
-                prepared.absent(
+            "target-absent" => {
+                let (at, message) = prepared.absent(
                     source.data().as_ref(),
                     binding
                         .value()
                         .get("data")
                         .expect("preflight read the binding data"),
-                ),
-            ),
+                );
+                problem(at, message)
+            }
             "media-unmatched" => problem(
                 "/media",
                 "the target does not use the binding's request media".into(),

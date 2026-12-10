@@ -45,6 +45,8 @@ each unsupported kind or failed binding check it skips. ob chooses before
 dispatch. A dispatched call uses the chosen binding alone.
 A binding of another operation, a list with none callable, and an
 operation with no callable binding give ERR_BINDING_NOT_FOUND (exit 2).
+When ob checks several bindings and none can be called, the report gives
+each binding's reason and next step. In JSON, see problems.
 For an operation the document only uses as a dependency, the message names
 that dependency. An unknown key gets the close one or the list.
 Given --binding, ob uses only a binding you name.

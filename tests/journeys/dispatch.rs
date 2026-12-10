@@ -153,8 +153,19 @@ fn a_stalled_redirect_keeps_the_first_hops_evidence() {
         assert_eq!(error["mayHaveTakenEffect"], method == "POST");
         assert_eq!(
             error["details"],
-            json!([format!("{method} /next to {target} was not sent")])
+            json!([
+                format!("{method} /next to {target} was not sent"),
+                format!(
+                    "earlier request {method} /orders to http://127.0.0.1:{port} was sent and answered with status {status}"
+                )
+            ])
         );
+        let diagnostic = &error["diagnostic"];
+        assert_eq!(diagnostic["request"], format!("{method} /orders"));
+        assert_eq!(diagnostic["origin"], format!("http://127.0.0.1:{port}"));
+        assert_eq!(diagnostic["status"], status);
+        assert_eq!(diagnostic["redirectOrigin"], target);
+        assert!(diagnostic.get("redirectedFrom").is_none());
         j.finish();
     }
 }

@@ -88,10 +88,69 @@ class Server(http.server.BaseHTTPRequestHandler):
             headers["Content-Encoding"] = "br"
         elif route == "/body-redirect":
             status, headers = 307, {"Location": "http://127.0.0.1:19942/ok"}
+        elif route == "/resend-same-first":
+            status, headers = 307, {"Location": "/body-redirect"}
         elif route == "/other-origin":
             status, headers = 302, {"Location": "http://127.0.0.1:19942/401"}
         elif route == "/redirect":
             status, headers = 302, {"Location": "/401"}
+        elif route == "/redirect-out":
+            status, headers = 302, {"Location": "http://127.0.0.1:19986/redirect-back"}
+        elif route == "/redirect-back":
+            status, headers = 302, {"Location": "http://127.0.0.1:19985/401"}
+        elif route == "/redirect-tls":
+            status, headers = 302, {"Location": "https://127.0.0.1:19987/stall"}
+        elif route == "/redirect-refused":
+            status, headers = 302, {"Location": "http://127.0.0.1:19989/next"}
+        elif route == "/redirect-refused-first":
+            status, headers = 302, {"Location": "http://127.0.0.1:19986/redirect-refused"}
+        elif route == "/redirect-slow":
+            status, headers = 302, {"Location": "http://127.0.0.1:19986/slow"}
+        elif route == "/redirect-503":
+            status, headers = 302, {"Location": "http://127.0.0.1:19986/503"}
+        elif route == "/redirect-query-first":
+            status, headers = 302, {"Location": "/redirect-query-next"}
+        elif route == "/redirect-query-next":
+            query = "&".join(f"p{i}=value{i:06}" for i in range(400))
+            status, headers = 302, {"Location": f"http://127.0.0.1:19986/401?{query}"}
+        elif route == "/redirect-mask-first":
+            status, headers = 302, {"Location": "http://LOCALHost:19986/redirect-mask-next"}
+        elif route == "/redirect-mask-next":
+            status, headers = 302, {"Location": "http://LoCALHost:19985/503"}
+        elif route == "/redirect-anonymous":
+            status, headers = 302, {"Location": "http://127.0.0.1:19986/401"}
+        elif route == "/body-over-limit":
+            body = b"x" * (32 * 1024 * 1024 + 1)
+        elif route == "/metadata-empty":
+            body = b""
+        elif route == "/metadata-deep":
+            body = b"[" * 10_001 + b"]" * 10_001
+        elif route == "/metadata-invalid":
+            body = b'{"broken":}'
+        elif route == "/metadata-array":
+            body = b"[]"
+        elif route == "/metadata-no-auth":
+            body = b"{}"
+        elif route == "/metadata-bad-auth":
+            body = b'{"authorization_endpoint":"ftp://metadata.example.test/auth"}'
+        elif route == "/planet":
+            body = b'{"satellites":[{"orbit":{"planet":null}}]}'
+        elif route == "/planet-and-diameter":
+            body = b'{"satellites":[{"diam":null,"orbit":{"planet":null}}]}'
+        elif route == "/pet-null":
+            body = b'[{"name":null}]'
+        elif route == "/pet-wrong-type":
+            body = b'[{"name":5}]'
+        elif route == "/pet-page":
+            body = b'{"items":[{"owner":{"email":null}}]}'
+        elif route == "/pet-page-name-type":
+            body = b'{"items":[{"name":5}]}'
+        elif route == "/pet-map":
+            body = b'{"k":{"name":null}}'
+        elif route == "/provider":
+            body = b'{"apis":{"service.example":{"added":"today"}}}'
+        elif route == "/held-output":
+            body = b'{"count":"bad"}'
         elif route == "/description-hang":
             time.sleep(32)
         elif route == "/slow":
@@ -268,7 +327,10 @@ class Fixture(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1])
-    handler = {19940: Server, 19941: QuietTLS, 19942: Server, 19943: FixtureServer, 19944: Fixture}[port]
+    handler = {
+        19940: Server, 19941: QuietTLS, 19942: Server, 19943: FixtureServer,
+        19944: Fixture, 19985: Server, 19986: Server, 19987: QuietTLS,
+    }[port]
     with LoopbackServer(("127.0.0.1", port), handler) as server:
         print("ready", flush=True)
         server.serve_forever()

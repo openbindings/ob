@@ -217,6 +217,13 @@ fn changes(stored: &Stored, group: Option<(&str, usize, &str)>) -> Vec<String> {
         let prefix = format!("/{}/", super::challenge::token(name));
         removed.retain(|path| !path.starts_with(&prefix));
     }
+    let paths: std::collections::HashSet<_> = removed.iter().copied().collect();
+    removed.retain(|path| {
+        !path
+            .match_indices('/')
+            .skip(1)
+            .any(|(at, _)| paths.contains(&path[..at]))
+    });
     removed.extend(whole);
     if !removed.is_empty() {
         clauses.push(change("removed", "member", removed.into_iter()));
@@ -911,8 +918,8 @@ fn write_context_table(out: &mut impl Write, table: &[[String; 4]]) -> io::Resul
     }
     let gap = 3.min((columns - 8) / 3);
     let available = columns - 3 * gap;
-    // Keep short columns at their natural widths. When a document path or
-    // a stale choice is long, leave room for members and wrap both cells.
+    // A long document path can use the space left after reserving up to
+    // half the table for members. Short cells use only what they need.
     let mut widths = [0, 1, 2, 3].map(|i| {
         table
             .iter()
@@ -920,7 +927,7 @@ fn write_context_table(out: &mut impl Write, table: &[[String; 4]]) -> io::Resul
             .max()
             .unwrap_or(0)
     });
-    let mut remaining = available - (available / 4).clamp(2, 20).min(widths[3]);
+    let mut remaining = available - (available / 2).min(widths[3]);
     let mut leading = [0, 1, 2];
     leading.sort_by_key(|&i| widths[i]);
     for (index, i) in leading.into_iter().enumerate() {
