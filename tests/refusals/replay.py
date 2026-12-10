@@ -1,5 +1,6 @@
 """Replay isolated release CLI fixtures. Run on POSIX for PTYs, FIFOs and signals."""
 import contextlib
+from copy import deepcopy
 import errno
 import fcntl
 import json
@@ -40,12 +41,11 @@ def value(key):
             for part in path[:-1]:
                 parent = parent[part]
             if replacement:
-                parent[path[-1]] = replacement[0]
+                parent[path[-1]] = deepcopy(replacement[0])
             else:
                 del parent[path[-1]]
     else:
-        import copy
-        data = copy.deepcopy(recipe["value"])
+        data = deepcopy(recipe["value"])
     if "nest" in recipe:
         data = data.replace("@opens@", "[" * recipe["nest"]).replace("@closes@", "]" * recipe["nest"])
     if "bad_keys" in recipe:
