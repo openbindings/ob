@@ -104,12 +104,12 @@ keeps of current entries, pruned bindings and entries a check warns about:
 missing entries, moved bindings and schemas absent from a complete pull.
 
 --check writes nothing. Use -q for the exit status alone. Exit 1 means a stale
-entry without a matching keep record, an unmatched entry in an exhaustive
-pull (including a confirmed missing target), an unusable binding, or a
-conflict over what the source's bindings reach. A complete pull meets the
-prune requirements and has no unassessed entries. Changed proposals and
-observations fail their keeps. Review them before keeping again, including
-after an upgrade. Additions and stale schemas outside the bindings' reach pass.
+entry without a matching keep record, a confirmed missing target in an
+exhaustive pull, another unmatched entry in a complete pull, an unusable
+binding, or a conflict over what the source's bindings reach. A complete pull
+meets the prune requirements and has no unassessed entries. Review changed
+proposals and observations before keeping again, including after an upgrade.
+Additions and stale schemas outside the bindings' reach pass.
 
 A binding passes with a note if every assessed part is current
 (judgedPartsCurrent). OpenAPI can judge around an unread schema. Other
@@ -136,14 +136,14 @@ never writes a result that violates a rule. Like every command that changes
 a document, it changes <obi> in place, or filters - to standard output (see
 'ob help documents'). With -F json, the report holds the patch applied and,
 per source, the kind's report (added, existing, omitted, exhaustive and
-limitation), with credentials in resource URIs masked, and ob's members:
+limitation), and ob's members:
 provider, appliedProposals, appliedAdditions, prefixProposals, pruned, affected,
 contested, compatibility, differs, reportAfterApply (the pull after --apply),
 droppedAnnotations and skipped, with its code; --check has no change or patch.
+requiredResources and remedy.target keep the exact resource URIs.
 
 Pull and --check show notices with their rows and count repeated omissions.
-kept lists each entry and whether its proposal or observation matches its
-record. A matching observation adds note ("kept, not assessed").
+kept lists each match. A matching observation adds note ("kept, not assessed").
 passedUnassessed lists bindings that pass with a note. missingTargets names
 bindings confirmed missing a target and why.
 

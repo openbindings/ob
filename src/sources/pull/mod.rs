@@ -774,7 +774,7 @@ fn stage(
     } = observed;
     reserve(remaining, result.value().value().text().len())?;
     reserve(remaining, schemas.bytes())?;
-    let report = super::resource::report(&row.kind, row.provider, result.report())?;
+    let report = result.report();
     if flag(m, "prune") && !can_prune(&report) {
         let commands = SourceCommands {
             keep_context: keep_context.as_ref(),
@@ -1088,7 +1088,7 @@ fn repull(
         let mut additions =
             Additions::after_apply(&observed.result, observed.full.document(), command.m)?;
         additions.apply(plan)?;
-        let report = super::resource::report(&row.kind, row.provider, observed.result.report())?;
+        let report = observed.result.report();
         let proposals = proposal::offered(&report, observed.full.document());
         additions.find_unneeded(&report, observed.full.document(), &proposals);
         p.differs = differing(&report, observed.full.document());
@@ -1640,13 +1640,24 @@ fn prune_refusal(
     commands: &SourceCommands,
 ) -> Error {
     let check = commands.pull(" --check -F json");
+    let explained = row.explain(SourceFinding::Pull { report, can_add }, commands);
+    let resource_names = match &explained.warning {
+        Some(warning)
+            if warning
+                .details
+                .iter()
+                .any(|uri| text::resource_url(uri) != uri.as_str()) =>
+        {
+            "the exact resource URIs"
+        }
+        _ => "missing resource",
+    };
     let mut error = Error::refuse(format!(
         "cannot prune {}: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written",
         text::visible(&row.key)
     )).hint(format!(
-        "{check} lists every omission and missing resource before you remove bindings in your editor"
+        "{check} lists every omission and {resource_names} before you remove bindings in your editor"
     ));
-    let explained = row.explain(SourceFinding::Pull { report, can_add }, commands);
     if report.limitation().is_some() {
         error = error.detail(report::completeness(
             report,
@@ -1656,11 +1667,10 @@ fn prune_refusal(
     }
     let has_bundle = explained.warning.is_some();
     if let Some(warning) = explained.warning {
-        error
-            .details
-            .extend_from_slice(&crate::output::capped(&warning.details, |n| {
-                format!("and {n} more resources")
-            }));
+        error.details.extend(text::resource_lines(
+            &warning.details,
+            Some((crate::output::SHOWN, "")),
+        ));
         error.hints.extend(warning.hints);
     }
     error.hints.extend(explained.hints);

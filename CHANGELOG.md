@@ -521,17 +521,19 @@ and is not kept.
 
 ### Fixed
 
-- Missing OpenAPI resources keep their query selectors and mask credential values in source warnings, pull inventory and repair steps.
+- Source resource lists show query names and mask every nonempty value. They count distinct resource URIs and group equal labels. Pull reports and keep records use the adapter's exact data.
 
-- Merge recovery includes --theirs when source settings still differ after copying the source data.
+- Merge recovery preserves --ours and explains when --theirs applies to every remaining conflict after copying the source data.
 
 - Named source pull writes scope grouped loss warnings to what they select. JSON still contains every row's findings.
 
 - Source pull help explains which exit statuses depend on an exhaustive inventory, with an unmatched --keep example.
 
-- Source pull labels resource and omission overflow and points to notices on hidden current rows.
+- Source pull counts hidden resources and omission rows in overflow and points to notices on hidden current rows. An unmatched keep points to retargeting the binding first.
 
 - Source replacement uses consistent server URL spelling and preserves authored server templates.
+
+- A kept credential warning lists each offered canonical origin once and names the context member to review.
 
 - Source replacement advice keeps the recorded location and asks for a bundle with the files ob needs.
 

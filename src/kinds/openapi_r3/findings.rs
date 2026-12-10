@@ -1,5 +1,5 @@
 use super::{
-    description::{METHODS, bundle, curated_pull_note, embedded, resource, shell_variable},
+    description::{METHODS, References, bundle, curated_pull_note, embedded, shell_variable},
     explanation::embedding_hint,
 };
 use crate::kinds::{FindingExplanation, SourceFinding, SourceHints, SourceNote};
@@ -30,7 +30,7 @@ fn source_remedy(remedy: Option<JsonRef<'_>>, hints: &dyn SourceHints) -> Option
         "context" => format!("supply context member {shown} with {}", hints.set_context()),
         "resource" => format!(
             "ask the publisher to supply {} or provide a bundled description with --from",
-            resource::label(target)
+            text::resource_url(target)
         ),
         "implementationLimit" => {
             format!("reduce the description to stay within ob's fixed OpenAPI limit {shown}")
@@ -91,14 +91,7 @@ pub(super) fn explain(
                         }));
                 }
             }
-            _ => {
-                if remedy.and_then(|r| r.get("kind")?.as_str()) == Some("resource")
-                    && let std::borrow::Cow::Owned(message) = resource::message(message)
-                {
-                    explained.sentence = Some(message);
-                }
-                explained.hints.extend(source_remedy(remedy, hints));
-            }
+            _ => explained.hints.extend(source_remedy(remedy, hints)),
         },
         SourceFinding::Loss {
             code: "openbindings.openapi.operation-id-not-used",
@@ -143,8 +136,8 @@ pub(super) fn explain(
                 explained.omission_at = loss.details().and_then(|d| {
                     let pointer = d.get("declaration")?.as_str()?;
                     let resource = |raw: &str| {
-                        let file = resource::label(raw);
-                        (!file.is_empty()).then_some(file)
+                        let file = text::resource_url(raw);
+                        (!file.is_empty()).then(|| file.into_owned())
                     };
                     let file = data.and_then(|data| {
                         let doc = data.get("document")?;
@@ -236,9 +229,14 @@ pub(super) fn explain(
                 .collect();
             let prior = bundle(location, |opts| hints.add(opts), |opts| hints.pull(opts));
             let prior_files = hints.prior_details(&prior);
-            let mut files = unread(report, prior_files);
+            let mut files = unread(report);
             if let Some(data) = data {
                 files.extend(omitted_operation_resources(report, data));
+                if !prior_files.is_empty()
+                    && let Some(description) = embedded(data)
+                {
+                    files.extend(References::read(&description).files);
+                }
             }
             let n = files.len();
             if n == 0 {
@@ -269,7 +267,7 @@ pub(super) fn explain(
                 hints: vec![
                     hint,
                     format!(
-                        "ask the publisher for a bundled description with the files ob needs ({n} in all). See the resource list above"
+                        "ask the publisher for a bundled description with the files ob needs ({n} in all)"
                     ),
                 ],
             });
@@ -318,9 +316,9 @@ fn omitted_operation_resources(report: &PullReport, data: JsonRef<'_>) -> Vec<St
         }
         if let Some(base) = &base {
             let target = file.resolve_against(base).ok()?;
-            return (target != *base).then(|| resource::label(target.as_str()));
+            return (target != *base).then(|| target.as_str().to_owned());
         }
-        Some(resource::label(file.as_str()))
+        Some(file.as_str().to_owned())
     };
     report
         .omitted()
@@ -425,8 +423,8 @@ pub(super) fn readd(
     ))
 }
 
-fn unread(report: &PullReport, prior: &[String]) -> BTreeSet<String> {
-    let mut files: BTreeSet<_> = prior.iter().cloned().collect();
+fn unread(report: &PullReport) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
     let mut collect = |details: Option<JsonValue>| {
         let Some(details) = details else { return };
         let resources = details
@@ -434,7 +432,7 @@ fn unread(report: &PullReport, prior: &[String]) -> BTreeSet<String> {
             .and_then(|i| i.get("requiredResources"))
             .and_then(|r| r.elements());
         for uri in resources.into_iter().flatten().filter_map(|v| v.as_str()) {
-            files.insert(resource::label(uri));
+            files.insert(uri.split('#').next().unwrap_or(uri).into());
         }
     };
     collect(
@@ -479,15 +477,15 @@ fn a_pull_counts_required_resources_from_the_inventory_losses_and_omissions() {
     }});
     let files = |report: &serde_json::Value| {
         let report = PullReport::from_json(JsonValue::from_serializable(report).unwrap()).unwrap();
-        unread(&report, &[]).into_iter().collect::<Vec<_>>()
+        unread(&report).into_iter().collect::<Vec<_>>()
     };
     assert_eq!(
         files(&report),
         [
             "other.json",
             "paths.json",
-            "paths.json?secret=<masked>",
-            "schemas.json?secret=<masked>"
+            "paths.json?secret=2",
+            "schemas.json?secret=1"
         ]
     );
     // Message text remains prose even when it looks like the pinned adapter's link list.

@@ -7,9 +7,6 @@
 //! redirects (OA31-018), or the one `--location` names. The kind is the one
 //! the description's edition selects. The kind's check then takes the data
 //! as `--data` gives it.
-#[path = "description/resource.rs"]
-pub(super) mod resource;
-
 use crate::{
     kinds::{
         DescriptionError as Error, DescriptionHints, DescriptionInput, DescriptionReader,
@@ -1136,15 +1133,15 @@ fn default_server_url(mut expanded: String, variables: Option<&Value>) -> String
 /// hold, as the loader names them: operations that use them cannot be
 /// called until they can be resolved (OA31-021, OA31-023; Decision 5).
 #[derive(Default)]
-struct References {
-    files: BTreeSet<String>,
+pub(super) struct References {
+    pub(super) files: BTreeSet<String>,
     relative: bool,
     /// References other than Path Items, which the file list already covers.
     other_sites: BTreeSet<String>,
 }
 
 impl References {
-    fn read(description: &OpenApi) -> Self {
+    pub(super) fn read(description: &OpenApi) -> Self {
         let mut found = Self::default();
         let resource = description.entry_resource();
         for issue in description.graph_issues() {
@@ -1242,12 +1239,13 @@ impl References {
                 && fluent_uri::UriRef::parse(raw)
                     .is_ok_and(|uri| uri.scheme().is_none() && !uri.path().as_str().is_empty()) =>
             {
-                raw.split('#').next().unwrap_or(raw)
+                raw
             }
             None if issue.code() == Code::MissingResourceBase => raw,
             _ => return false,
         };
-        self.files.insert(resource::label(uri));
+        self.files
+            .insert(uri.split('#').next().unwrap_or(uri).into());
         true
     }
 
@@ -1281,7 +1279,12 @@ impl References {
             });
         }
         let mut warning = Warning::new(message);
-        warning.details.extend(self.files);
+        warning.details = self
+            .files
+            .iter()
+            .map(|uri| text::resource_url(uri).into_owned())
+            .collect();
+        warning.details.sort_unstable();
         let mut warnings = vec![warning.hints(vec![hint])];
         if !single_site && !self.other_sites.is_empty() {
             let mut sites = Warning::new(match self.other_sites.len() {

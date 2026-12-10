@@ -1986,12 +1986,17 @@ fn a_relative_server_warning_names_the_example_and_stored_members_once() {
 }
 
 #[test]
-fn split_resources_keep_their_query_in_warnings_reports_and_prune() {
+fn split_resources_keep_exact_uris_and_share_one_public_label() {
     let j = Journey::new("distinguish two query variants of one resource", 0);
-    let location = "http://127.0.0.1:19990/descriptions/openapi.yaml";
-    let document = r#"openapi: 3.1.0
-info: {title: Collection, version: "1"}
-servers: [{url: https://example.test}]
+    let base = "http://127.0.0.1:19990/descriptions";
+    let location = format!("{base}/openapi.yaml");
+    let model = "parts.yaml?section=model;token=fixture-model&bare-model";
+    let routes = "parts.yaml?section=routes;token=fixture-route&bare-route";
+    let label = "parts.yaml?section=<masked>;token=<masked>&<masked> (2 resources)";
+    let document = format!(
+        r#"openapi: 3.1.0
+info: {{title: Collection, version: "1"}}
+servers: [{{url: https://example.test}}]
 paths:
   /notes:
     get:
@@ -2001,13 +2006,11 @@ paths:
           description: OK
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  item: {$ref: "parts.yaml?section=model&api%5Fkey=fixture-model-secret#/Note"}
-  /series:
-    $ref: "parts.yaml?section=routes&token=fixture-route-secret#/Series"
-"#;
+              schema: {{type: object, properties: {{item: {{$ref: "{model}#/Note"}}}}}}
+  /session?token=refresh:
+    $ref: "{routes}#/Series"
+"#
+    );
     j.file("split.yaml", document);
     let add = [
         "source",
@@ -2017,42 +2020,111 @@ paths:
         "--from",
         "split.yaml",
         "--location",
-        location,
+        &location,
     ];
-    let model = "parts.yaml?section=model&api%5Fkey=<masked>";
-    let routes = "parts.yaml?section=routes&token=<masked>";
-    let added = j.run(&add, 0);
     let pull = ["source", "pull", DOC, "api"];
+    let assert_list = |output: &str| {
+        let list_lines: Vec<_> = output
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with(&format!("{base}/parts.yaml")))
+            .collect();
+        assert_eq!(list_lines, [format!("{base}/{label}")], "{output}");
+    };
+    assert_list(&j.run(&add, 0).err);
     let check = j.run(&[&pull[..], &["--check", "-Fjson"]].concat(), 0);
     let data = check.json();
     let report = &data["sources"][0]["report"];
+    assert_eq!(report["exhaustive"], false);
     assert_eq!(
         report["limitation"]["details"]["inventory"]["requiredResources"],
-        json!([
-            format!("http://127.0.0.1:19990/descriptions/{model}"),
-            format!("http://127.0.0.1:19990/descriptions/{routes}")
-        ])
+        json!([format!("{base}/{model}"), format!("{base}/{routes}")])
     );
     assert_eq!(
         report["omitted"][0]["details"]["remedy"]["target"],
-        format!("http://127.0.0.1:19990/descriptions/{routes}")
+        format!("{base}/{routes}")
     );
-    assert_eq!(report["exhaustive"], false);
-    let text = j.run(&[&pull[..], &["--check"]].concat(), 0);
-    let prune = j.run(&[&pull[..], &["--prune", "-Fjson"]].concat(), 3);
     for output in [
-        &added.err, &check.out, &check.err, &text.out, &text.err, &prune.err,
+        j.run(&pull, 0),
+        j.run(&[&pull[..], &["--check"]].concat(), 0),
+        j.run(&[&pull[..], &["--prune"]].concat(), 3),
     ] {
-        assert!(!output.contains("fixture-model-secret"), "{output}");
-        assert!(!output.contains("fixture-route-secret"), "{output}");
+        assert_list(&output.err);
     }
-    for result in [added, text, prune] {
-        result.says(&[
-            model,
-            routes,
-            "--location http://127.0.0.1:19990/descriptions/openapi.yaml",
-        ]);
+    assert!(check.out.contains("/session?token=refresh"));
+    assert!(check.out.contains("/paths/~1session?token=refresh/$ref"));
+    let prune = j.run(&[&pull[..], &["--prune", "-Fjson"]].concat(), 3);
+    let error: Value = serde_json::from_str(prune.err.lines().last().unwrap()).unwrap();
+    assert!(
+        error["details"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(format!("{base}/{label}")))
+    );
+    assert!(
+        error["hints"][0]
+            .as_str()
+            .unwrap()
+            .contains("--check -F json lists every omission and the exact resource URIs")
+    );
+    j.finish();
+}
+
+#[test]
+fn a_kept_observation_changes_when_its_resource_selector_changes() {
+    let j = Journey::new("keep an observation of an unread resource", 0);
+    let mut doc = json!({
+        "openbindings":"0.2.0",
+        "operations":{"read":{}},
+        "sources":{"api":{"kind":"local.openapi-3.1.r3","data":{
+            "document":api("3.1.0", "https://example.test",
+                json!({"/read":{"$ref":"parts.yaml?key=routes#/Item"}})),
+            "location":"http://127.0.0.1:19990/openapi.yaml"
+        }}},
+        "bindings":{"read.api":{"operation":"read","source":"api","data":{"path":"/read","method":"get"}}}
+    });
+    j.file(DOC, doc.to_string());
+    let pull = ["source", "pull", DOC, "api"];
+    let check = [&pull[..], &["--check"]].concat();
+    j.run(&[&pull[..], &["--keep=bindings/read.api"]].concat(), 0);
+    j.run(&check, 0).says(&["kept, not assessed"]);
+    doc = j.obi();
+    doc["sources"]["api"]["data"]["document"]["paths"]["/read"]["$ref"] =
+        json!("parts.yaml?key=models#/Item");
+    j.file(DOC, doc.to_string());
+    j.run(&check, 1).says(&["the pull's observation differs"]);
+    j.finish();
+}
+
+#[test]
+fn omission_overflow_counts_hidden_rows_instead_of_group_headings() {
+    let j = Journey::new(
+        "count omissions when the group headings fill the display",
+        0,
+    );
+    let mut paths = json!({});
+    for index in 0..12 {
+        paths[format!("/item{index:02}")] = json!({
+            "parameters": [{"$ref":format!("parameters-{index:02}.yaml#/Filter")}],
+            "get": empty(&format!("read{index:02}")),
+            "post": empty(&format!("write{index:02}"))
+        });
     }
+    j.file(
+        "api.json",
+        api("3.1.0", "https://example.test", paths).to_string(),
+    );
+    j.run(&["source", "add", DOC, "api", "--from", "api.json"], 0);
+    let check = j.run(&["source", "pull", DOC, "api", "--check"], 0);
+    check.says(&[
+        "implementation-unsupported 24 items",
+        "and 24 more omissions",
+    ]);
+    assert!(
+        !check.err.contains("and 26 more omissions"),
+        "{}",
+        check.err
+    );
     j.finish();
 }
 
@@ -2137,8 +2209,8 @@ fn pull_help_explains_the_unmatched_keep_in_a_partial_inventory() {
         let help = j.run(args, 0);
         let words = help.out.split_whitespace().collect::<Vec<_>>().join(" ");
         for phrase in [
-            "confirmed missing",
-            "exhaustive pull",
+            "confirmed missing target in an exhaustive pull",
+            "another unmatched entry in a complete pull",
             "unmatched target-absent row",
             "POST /notes",
             "--check gives exit 4 and --keep gives exit 2",
@@ -2155,11 +2227,22 @@ fn pull_help_explains_the_unmatched_keep_in_a_partial_inventory() {
         partial["sources"][0]["report"]["existing"][0]["reasonCode"],
         "openbindings.openapi.target-absent"
     );
-    j.run(&keep, 2).says(&[
+    let refused = j.run(&keep, 2);
+    refused.says(&[
         "binding is unmatched",
+        r#"no operation at path "/notes" and method post"#,
         "redocly bundle",
         "remove the binding in your editor",
     ]);
+    assert!(
+        refused
+            .err
+            .lines()
+            .find(|line| line.starts_with("hint: "))
+            .unwrap()
+            .contains("edit the path and method in the data of bindings/postNotes.notes")
+    );
+    assert!(!refused.err.contains("See the resource list above"));
     obi["sources"]["notes"]["data"]["document"] = make_spec(false);
     j.file(DOC, obi.to_string());
     j.run(&check, 1);

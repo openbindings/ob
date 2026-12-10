@@ -2667,8 +2667,8 @@ fn warnings(
                 }
             });
             match (labels.as_slice(), count - labels.len()) {
-                ([only], 0) => lines.push((format!("{only}: {sentence}"), repair_line)),
-                ([], 1) => lines.push((sentence.clone(), repair_line)),
+                ([only], 0) => lines.push((format!("{only}: {sentence}"), repair_line, 1)),
+                ([], 1) => lines.push((sentence.clone(), repair_line, 1)),
                 (labels, unlabelled) => {
                     let description = if unlabelled == 0 {
                         sentence.clone()
@@ -2678,20 +2678,22 @@ fn warnings(
                             crate::documents::count(unlabelled, "item")
                         )
                     };
-                    lines.push((description, repair_line));
+                    lines.push((description, repair_line, unlabelled));
                     let (shown, hidden) = labels.split_at(extra.min(labels.len()));
                     extra -= shown.len();
-                    lines.extend(shown.iter().map(|label| (format!("  {label}"), None)));
-                    overflow.extend(hidden.iter().map(|label| (format!("  {label}"), None)));
+                    lines.extend(shown.iter().map(|label| (format!("  {label}"), None, 1)));
+                    overflow.extend(hidden.iter().map(|label| (format!("  {label}"), None, 1)));
                 }
             }
         }
         lines.extend(overflow);
-        let (shown, more) = crate::output::shown_items(&lines);
+        let (shown, _) = crate::output::shown_items(&lines);
         let mut text = Vec::new();
-        for (line, repair) in shown {
+        let mut more = items.len();
+        for (line, repair, represented) in shown {
             text.push(line.clone());
             text.extend(repair.iter().cloned());
+            more -= represented;
         }
         if more > 0 {
             text.push(format!("and {more} more omissions; -F json lists them all"));
@@ -2702,11 +2704,12 @@ fn warnings(
         }
         notes.warn(warning);
     }
-    if let Some(warning) = warning {
-        let shown = crate::output::capped(&warning.details, |n| {
-            format!("and {n} more resources; -F json lists them all")
-        })
-        .into_owned();
+    if let Some(mut warning) = warning {
+        let shown = text::resource_lines(
+            &warning.details,
+            Some((crate::output::SHOWN, "; -F json lists them all")),
+        );
+        warning.details = text::resource_lines(&warning.details, None);
         notes.warn(Warning::from(warning).with_text_details(shown));
     }
     let mut losses: Vec<(String, Vec<(String, String)>)> = Vec::new();

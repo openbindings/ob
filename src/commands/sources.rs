@@ -279,10 +279,10 @@ Examples:
 Exit status:
   0    pulled or no change; with --check, the check passed
   1    with --check: a stale entry without a matching record (for a schema,
-       only if the source's bindings reach it), an unmatched entry in a
-       exhaustive pull (including a confirmed missing target), a binding
-       through which the kind refuses every call, or a conflict over what
-       the source's bindings reach
+       only if the source's bindings reach it), a confirmed missing target
+       in an exhaustive pull, another unmatched entry in a complete pull,
+       a binding through which the kind refuses every call, or a conflict
+       over what the source's bindings reach
   2    bad arguments, an unknown source or entry, unreadable input, or
        --keep names an unmatched entry in a partial pull
   3    refused, nothing written: the document cannot be changed, a named

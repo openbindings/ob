@@ -51,16 +51,36 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
                 continue;
             }
             let offers = |(description, base): &Servers| {
-                server_offers(description, targets, |url, vars| {
-                    matches_origin(url, vars, base.as_ref(), origin)
-                })
+                server_offers(
+                    description,
+                    targets,
+                    |url, vars| matches_origin(url, vars, base.as_ref(), origin),
+                    |url, vars| {
+                        let expanded = default_server_url(url.to_owned(), vars);
+                        reqwest::Url::options()
+                            .base_url(base.as_ref())
+                            .parse(&expanded)
+                            .ok()
+                            .map(|url| url.origin())
+                            .filter(url::Origin::is_tuple)
+                            .map(|origin| origin.ascii_serialization())
+                            .unwrap_or_default()
+                    },
+                )
             };
-            if let Some(Offer::Others(choices)) = offers(after)
+            if let Some(Offer::Others(mut choices)) = offers(after)
                 && !choices.is_empty()
                 && (before.as_ref().is_some_and(kept_matches)
                     || matches!(before.as_ref().and_then(offers), Some(Offer::Matches)))
             {
-                warnings.push(format!("the kept credentials name the origin {origin}, but the new description offers {}", choices.into_iter().collect::<Vec<_>>().join(" or ")));
+                choices.remove("");
+                let offered = if choices.is_empty() {
+                    "no matching origin".to_owned()
+                } else {
+                    choices.into_iter().collect::<Vec<_>>().join(" or ")
+                };
+                let member = super::super::explanation::pointer_key(origin);
+                warnings.push(format!("the kept credentials name the origin {origin}, but the new description offers {offered}. Review /credentials/{member}"));
             }
         }
         warnings
@@ -104,7 +124,7 @@ fn removed_server(
         .into_iter()
         .find_map(|field| Some((field, server.get(field)?.as_str()?)))?;
     let offers = |(description, base): &Servers| {
-        server_offers(description, targets, |url, vars| {
+        let matches = |url: &str, vars: Option<&Value>| {
             if field == "url" {
                 Some(
                     without_slash(url) == without_slash(held)
@@ -113,6 +133,9 @@ fn removed_server(
             } else {
                 matches_base(url, vars, base.as_ref(), held)
             }
+        };
+        server_offers(description, targets, matches, |url, _| {
+            text::public_url(url).into_owned()
         })
     };
     if !matches!(offers(before?)?, Offer::Matches) {
@@ -167,12 +190,13 @@ enum Offer {
     Others(BTreeSet<String>),
 }
 
-/// Return the authored alternatives when none matches. Unknown declarations
+/// Return the displayed alternatives when none matches. Unknown declarations
 /// cannot establish that the replacement removed a choice.
 fn server_offers(
     description: &OpenApi,
     targets: Option<&[JsonRef<'_>]>,
     matches: impl Fn(&str, Option<&Value>) -> Option<bool>,
+    display: impl Fn(&str, Option<&Value>) -> String,
 ) -> Option<Offer> {
     let root = description.root();
     let inherited = |op: dynamic_openapi_client::Operation| {
@@ -223,15 +247,16 @@ fn server_offers(
             if matches("/", None)? {
                 return Some(Offer::Matches);
             }
-            alternatives.insert("/".to_owned());
+            alternatives.insert(display("/", None));
         }
         for server in servers.into_iter().flatten() {
             let url = server.get("url")?;
             let url = url.as_str()?;
-            if matches(url, server.get("variables").as_ref())? {
+            let variables = server.get("variables");
+            if matches(url, variables.as_ref())? {
                 return Some(Offer::Matches);
             }
-            alternatives.insert(text::public_url(url).into_owned());
+            alternatives.insert(display(url, variables.as_ref()));
         }
     }
     Some(Offer::Others(alternatives))

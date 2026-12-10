@@ -1187,8 +1187,8 @@ impl Merge<'_> {
     /// The route that takes <from>'s source `key`, of `kind` in both
     /// documents, where a merge never swaps one (choice 79): replace <obi>'s
     /// with it through source add, which reports what it removes, then merge
-    /// again. Source add copies kind and data. Any other differences may
-    /// still need --theirs. The command, too
+    /// again. Source add copies kind and data. Without a side, other
+    /// differences still need --theirs. The command, too
     /// long for the hint's line, goes on the next (STYLE S6); each argument
     /// is quoted for the shell, and a document read from standard input,
     /// which cannot be read again, is its placeholder.
@@ -1199,10 +1199,12 @@ impl Merge<'_> {
             (self.from.argument.as_str(), "")
         };
         let selector = text::document_argument(&format!("{file}#/sources/{key}")).into_owned();
-        let retry = if other_differences {
-            "rerun the same merge with --theirs to take the remaining differences, replacing --ours if given"
-        } else {
-            "merge again"
+        let retry = match self.choice {
+            Choice::Ours => "merge again with --ours",
+            Choice::Neither if other_differences => {
+                "rerun the same merge with --theirs, which applies to every remaining conflict"
+            }
+            _ => "merge again",
         };
         format!(
             "to take {}'s source {}, {save}replace yours with it, then {retry}:\n    ob source add {} {} --from {selector} --replace",

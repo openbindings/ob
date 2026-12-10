@@ -68,10 +68,7 @@ pub(super) fn run(
             }
             (
                 from.data,
-                from.warnings
-                    .into_iter()
-                    .map(|note| Warning::from(note).capped())
-                    .collect(),
+                from.warnings.into_iter().map(description_warning).collect(),
             )
         }
         None => (proposed_data(provider, desc.source_data(), m)?, vec![]),
@@ -703,7 +700,7 @@ fn write_checked(
             reader
                 .missing_resources(data, &SourceCommands::new(one(m, "obi"), key))
                 .into_iter()
-                .map(|note| Warning::from(note).capped()),
+                .map(description_warning),
         );
     }
     // What will affect calls, which reading a description found, whatever
@@ -938,6 +935,20 @@ fn write_checked(
     hints.write(io)?;
     Ok(Status::Done)
 }
+fn description_warning(mut note: crate::kinds::SourceNote) -> Warning {
+    if !note.details.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Warning::from(note).capped();
+    }
+    // The reader supplies one label per resource. Equal labels can hide
+    // different values and must consume their full count in the text cap.
+    let shown = text::resource_lines(
+        &note.details,
+        Some((crate::output::SHOWN, "; -F json lists them all")),
+    );
+    note.details = text::resource_lines(&note.details, None);
+    Warning::from(note).with_text_details(shown)
+}
+
 /// The warning for the bindings of source `key` that fail its kind's check
 /// against the entry the add writes into `written`, such as one whose path
 /// the new description no longer has: the check ob validate --kinds runs,
@@ -977,18 +988,15 @@ fn unbound(
             _ => continue,
         };
         if let Some(remedy) = problem.source_remedy() {
-            let (message, place) = if remedy.kind == "resource" {
-                (
-                    super::resource::message(problem.message()),
-                    format!("resource {}", super::resource::label(&remedy.target)),
-                )
+            let place = if remedy.kind == "resource" {
+                format!("resource {}", text::resource_url(&remedy.target))
             } else {
-                (problem.message().into(), findings::source_place(remedy))
+                findings::source_place(remedy)
             };
             failing.push(format!(
                 "binding {}: {} (at {place})",
                 text::visible(binding),
-                text::visible(&message),
+                text::visible(problem.message()),
             ));
             let step = if remedy.kind == "resource" {
                 "obtain a bundled description with the files ob needs"

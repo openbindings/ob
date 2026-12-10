@@ -881,52 +881,82 @@ fn preview_then_select_prefixed_additions() {
 }
 
 #[test]
-fn merge_retry_takes_the_remaining_pull_settings_after_copying_source_data() {
-    let j = Journey::new("follow the merge source copy and retry", 0);
+fn merge_retry_uses_the_printed_copy_and_side() {
     let source = |title| {
         json!({"kind":"local.openapi-3.1.r3","data":{"document":{
             "openapi":"3.1.0","info":{"title":title,"version":"1"},"paths":{}
         }}})
     };
-    j.file(
-        DOC,
-        json!({"openbindings":"0.2.0","operations":{},"sources":{"rates":source("destination")}})
-            .to_string(),
-    );
     let mut incoming = source("incoming");
     incoming["x-ob-pull"] = json!({"prefix":"fx_"});
-    j.file(
-        "rates.obi",
-        json!({
-            "openbindings":"0.2.0",
-            "sources":{"rates":incoming},
-            "operations":{"pairRate":{}},
-            "bindings":{"pairRate.rates":{"operation":"pairRate","source":"rates"}}
-        })
-        .to_string(),
-    );
-    let args = ["merge", DOC, "rates.obi", "--operation", "pairRate"];
-    let refused = j.run(&args, 3);
-    refused.says(&[
-        "has a different kind or data",
-        "rerun the same merge with --theirs",
-    ]);
-    let copy = refused
-        .err
-        .lines()
-        .find(|line| line.trim_start().starts_with("ob source add"))
-        .unwrap();
-    let copy: Vec<_> = copy
-        .split_whitespace()
-        .skip(1)
-        .map(|arg| arg.trim_matches(['\'', '"']))
-        .collect();
-    j.run(&copy, 0);
-    j.run(&[&args[..], &["--theirs"]].concat(), 0);
-    assert_eq!(j.obi()["sources"]["rates"], incoming);
-    assert_eq!(
-        j.obi()["bindings"]["pairRate.rates"]["operation"],
-        "pairRate"
-    );
-    j.finish();
+    let ours = json!({"input":{"type":"object","properties":{"local":{"type":"string"}}}});
+    let theirs = json!({"input":{"type":"object","properties":{"incoming":{"type":"integer"}}}});
+    for side in [None, Some("--ours")] {
+        let j = Journey::new("follow the merge source copy and retry", 0);
+        j.file(
+            DOC,
+            json!({"openbindings":"0.2.0",
+                "operations":{"report":ours},"sources":{"rates":source("destination")}
+            })
+            .to_string(),
+        );
+        j.file(
+            "rates.obi",
+            json!({"openbindings":"0.2.0",
+                "sources":{"rates":incoming},
+                "operations":{"pairRate":{},"report":theirs},
+                "bindings":{"pairRate.rates":{"operation":"pairRate","source":"rates"}}
+            })
+            .to_string(),
+        );
+        let mut args = vec![
+            "merge",
+            DOC,
+            "rates.obi",
+            "--operation",
+            "pairRate",
+            "--operation",
+            "report",
+        ];
+        args.extend(side);
+        let refused = j.run(&args, 3);
+        let retry = match side {
+            Some(_) => {
+                refused.says(&["merge again with --ours"]);
+                assert!(!refused.err.contains("rerun the same merge with --theirs"));
+                "--ours"
+            }
+            None => {
+                refused.says(&[
+                    "rerun the same merge with --theirs, which applies to every remaining conflict",
+                ]);
+                "--theirs"
+            }
+        };
+        let copy = refused
+            .err
+            .lines()
+            .find(|line| line.trim_start().starts_with("ob source add"))
+            .unwrap();
+        let copy: Vec<_> = copy
+            .split_whitespace()
+            .skip(1)
+            .map(|arg| arg.trim_matches(['\'', '"']))
+            .collect();
+        j.run(&copy, 0);
+        if side.is_none() {
+            args.push(retry);
+        }
+        j.run(&args, 0);
+        let doc = j.obi();
+        assert_eq!(doc["bindings"]["pairRate.rates"]["operation"], "pairRate");
+        if side.is_some() {
+            assert_eq!(doc["operations"]["report"], ours);
+            assert!(doc["sources"]["rates"].get("x-ob-pull").is_none());
+        } else {
+            assert_eq!(doc["operations"]["report"], theirs);
+            assert_eq!(doc["sources"]["rates"], incoming);
+        }
+        j.finish();
+    }
 }
