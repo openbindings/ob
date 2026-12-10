@@ -1,4 +1,6 @@
 //! The private OpenAPI editions, over the adapter's shared SDK roles.
+mod coverage;
+pub use coverage::UNPLACED_INPUT;
 mod description;
 mod explanation;
 mod findings;
@@ -541,6 +543,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_context_summary_group("credentials", 3, "credential")
             .marked_local_preflight()
             .marked_own_errors()
+            .with_input_coverage(coverage::check)
             .with_binding_check(check.clone())
             .with_invocation_binding_check(invocation_check)
             .with_binding_notes(validation::notes)

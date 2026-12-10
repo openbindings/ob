@@ -1573,6 +1573,50 @@ fn written(work: &Work, name: &str) -> Value {
 }
 
 #[test]
+fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
+    let work = Work::new();
+    let mut doc = document(
+        KIND_31,
+        json!({"document":api("3.1.0", "http://127.0.0.1:19950", json!({"/read":{"get":get()}}))}),
+        json!({"path":"/read", "method":"get", "input":{}}),
+    );
+    doc["operations"]["read"]["input"] = json!({
+        "allOf":[{"$ref":"#/$defs/parts"}],
+        "$defs":{"parts":{"anyOf":[true,{"oneOf":[false,{"required":["filter"]}]}]}}
+    });
+    let before = doc.to_string();
+    let name = "call.obi.json";
+    work.file(name, &before);
+
+    assert!(notes(&work.run(&["validate", name], 1)).contains("1 binding"));
+    for (args, status) in [
+        (vec!["validate", name, "--kinds"], 1),
+        (vec!["source", "pull", name, "api", "--check"], 1),
+        (
+            vec!["source", "pull", name, "api", "--keep=bindings/read.http"],
+            3,
+        ),
+        (vec!["invoke", name, "read", "--no-input"], 2),
+    ] {
+        let result = work.run(&args, status);
+        let words = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            notes(&result)
+        );
+        for expected in [
+            "filter",
+            "OA31-044",
+            "input map",
+            "operation's input schema",
+        ] {
+            assert!(words.contains(expected), "{args:?}: {words}");
+        }
+    }
+    assert_eq!(work.read(name), before);
+}
+
+#[test]
 fn a_missing_target_refuses_keep_even_when_pull_cannot_repair_the_binding() {
     let work = Work::new();
     let mut read = get();

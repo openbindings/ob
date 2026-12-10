@@ -844,12 +844,9 @@ fn keep_problems(
             let ("bindings", key) = proposal::target(&entry) else {
                 return None;
             };
-            if entry.status() == ExistingStatus::Current
+            let check_only_coverage = entry.status() == ExistingStatus::Current
                 && !pending.contains(&key)
-                && !row.records.contains(&key)
-            {
-                return None;
-            }
+                && !row.records.contains(&key);
             let label = format!("bindings/{key}");
             let apply = || {
                 entry.proposal().map(|_| {
@@ -876,6 +873,13 @@ fn keep_problems(
                     )
                 }),
             };
+            if check_only_coverage {
+                let problem = provider.check_input_coverage(document, &key)?;
+                return Some((
+                    label.clone(),
+                    KeepProblem::new(problem.code, problem.message, unusable()),
+                ));
+            }
             let notice = entry.notices().into_iter().flatten().find_map(|notice| {
                 let message = row
                     .explain(SourceFinding::BindingNotice(&notice), &hints)

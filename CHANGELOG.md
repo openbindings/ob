@@ -16,6 +16,9 @@ and is not kept.
 
 ### Added
 
+- Validate, pull checks, explicit keeps and invocation flag OpenAPI bindings
+  whose input map has no place for a declared input member.
+
 - Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r3`.
 
 - Invoke reports the evaluator's reason and schema pointer when an invalid

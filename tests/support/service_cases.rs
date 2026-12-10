@@ -166,6 +166,22 @@ impl Dir {
         fs::write(self.path("echo"),format!(r#"{{"openbindings":"0.2.0","operations":{{"echo":{{{schemas}}}}},"sources":{{"s":{{"kind":"{kind}"}}}},"bindings":{{"b":{{"source":"s","operation":"echo","data":"{mode}"}}}}}}"#)).unwrap();
     }
 }
+
+#[test]
+fn a_kind_without_a_coverage_rule_can_discard_input() {
+    let s = Session::new();
+    s.echo(
+        "close",
+        "fixture.echo",
+        r#""input":{"type":"object","properties":{"unused":{"type":"string"}}}"#,
+    );
+    s.run(
+        &["invoke", "echo", "echo", "--input", r#"{"unused":"value"}"#],
+        "",
+    )
+    .exact(0, "1\n", "");
+}
+
 impl Run {
     fn from_output(o: Output) -> Self {
         let s = String::from_utf8(o.stdout).unwrap();

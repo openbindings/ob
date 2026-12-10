@@ -1,6 +1,6 @@
 use super::SourceNote;
 
-use openbindings::{ConformantDocument, JsonRef, JsonValue};
+use openbindings::{Binding, ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::{
@@ -363,6 +363,7 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
+    input_coverage: Option<fn(&Binding) -> Option<BindingProblem>>,
     invocation_binding_check: Option<InvocationBindingRule>,
     binding_notes: Option<BindingNotes>,
     binding_diagnostic: Option<BindingDiagnostic>,
@@ -498,6 +499,7 @@ impl Provider {
             invoke: None,
             preflight: None,
             binding_check: None,
+            input_coverage: None,
             invocation_binding_check: None,
             binding_notes: None,
             binding_diagnostic: None,
@@ -679,6 +681,24 @@ impl Provider {
         self
     }
 
+    /// Attach a kind's rule comparing declared input with the binding's input map.
+    #[must_use]
+    pub(super) fn with_input_coverage(
+        mut self,
+        check: fn(&Binding) -> Option<BindingProblem>,
+    ) -> Self {
+        self.input_coverage = Some(check);
+        self
+    }
+
+    pub fn check_input_coverage(
+        &self,
+        document: &ConformantDocument,
+        binding: &str,
+    ) -> Option<BindingProblem> {
+        self.input_coverage?(&document.binding(binding)?)
+    }
+
     /// The kind's rule for binding data beyond its descriptor's schema, for
     /// the binding `binding` of the conformant `document`, which a call
     /// would be given too, so a kind can prepare what a call of it would to
@@ -686,6 +706,9 @@ impl Provider {
     /// and why. A provider with no such rule, as a delegate's is, answers
     /// met: its interface carries no further check.
     pub fn check_binding(&self, document: &ConformantDocument, binding: &str) -> BindingCheck {
+        if let Some(problem) = self.check_input_coverage(document, binding) {
+            return BindingCheck::Problem(problem);
+        }
         self.binding_check
             .as_ref()
             .map_or(BindingCheck::Met, |check| check(document, binding))
@@ -705,7 +728,10 @@ impl Provider {
         context: Option<&Context>,
     ) -> InvocationBindingCheck {
         match &self.invocation_binding_check {
-            Some(check) => check(document, binding, context),
+            Some(check) => self.check_input_coverage(document, binding).map_or_else(
+                || check(document, binding, context),
+                |problem| InvocationBindingCheck::Checked(BindingCheck::Problem(problem)),
+            ),
             None => InvocationBindingCheck::Checked(self.check_binding(document, binding)),
         }
     }

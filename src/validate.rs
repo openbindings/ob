@@ -266,7 +266,18 @@ fn check_loaded(
             checks.notes(output)?;
             None
         }
-        None => warn_about_kind_data(argument, &document, loaded, output)?,
+        None => {
+            let checks = kind_checks::Checks::built_in(argument, &document, loaded)?;
+            if checks.unplaced_input {
+                status = status.and(Status::No);
+            }
+            if !output.quiet
+                && let Some(warning) = checks.failing(&command(argument, loaded))
+            {
+                output.warnings.warn(warning);
+            }
+            (!output.quiet).then_some(checks.failed())
+        }
     };
     let failing = match &listed {
         None => warn_about_examples(argument, loaded, &document, output)?,
@@ -495,29 +506,7 @@ fn warn_about_external_schemas(
     )
 }
 
-/// The number of sources and bindings whose data fails the check of a kind
-/// this ob supports built in, after one warning when there are any (choice
-/// 74): the check --kinds makes, asking no delegate and fetching nothing.
-/// Like the examples warning, it changes neither the result nor the exit
-/// status, and -q, which prints neither, checks nothing.
-fn warn_about_kind_data(
-    argument: &str,
-    doc: &ConformantDocument,
-    loaded: &Loaded,
-    output: &Output<'_>,
-) -> io::Result<Option<usize>> {
-    if output.quiet {
-        return Ok(None);
-    }
-    let checks = kind_checks::Checks::built_in(argument, doc, loaded)?;
-    if let Some(warning) = checks.failing(&command(argument, loaded)) {
-        output.warnings.warn(warning);
-    }
-    Ok(Some(checks.failed()))
-}
-
-/// [warn_about_kind_data]'s warning of a document another command reads,
-/// without its prefix, `validate` being the command that checks it.
+/// The built-in kind warning shown when another command reads an interface.
 pub(crate) fn kind_data_warning(
     argument: &str,
     doc: &ConformantDocument,
