@@ -3030,6 +3030,52 @@ fn plain_apply_counts_kept_bindings_and_schemas() {
 }
 
 #[test]
+fn a_kept_binding_has_no_verdict_when_its_proposed_schema_is_ambiguous() {
+    let s = Session::new();
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[
+            {"binding":"b","status":"stale","change":"breaking","proposal":{"output":{"$ref":"#/schemas/S"}}},
+            {"schema":"S","status":"current"}
+        ]}),
+        json!({}),
+    );
+    let mut doc = s.doc();
+    doc["schemas"]["S"] = json!({"type":"integer"});
+    s.put("doc", &doc.to_string());
+    s.cmd(&["pull", "doc", "s", "--keep=bindings/b"]).code(0);
+    s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+
+    let mut ambiguous = s.doc();
+    ambiguous["sources"]["s"]["data"]["result"]["report"]["existing"][1] = json!({
+        "schema":"S","status":"unassessed","reasonCode":"openbindings.openapi.schema-reference-ambiguous",
+        "message":"The source schema corresponds to multiple names in the document."
+    });
+    s.put("doc", &ambiguous.to_string());
+    let check = s
+        .cmd(&["pull", "doc", "s", "--check", "-Fjson"])
+        .code(4)
+        .json();
+    let kept = &check["sources"][0]["kept"][0];
+    assert_eq!(kept["entry"], "bindings/b");
+    assert!(kept.get("matches").is_none());
+    let reason = kept["reason"].as_str().unwrap();
+    assert!(reason.contains("schemas/S is unassessed"), "{reason}");
+    assert!(
+        reason.contains("openbindings.openapi.schema-reference-ambiguous"),
+        "{reason}"
+    );
+    let note = s.cmd(&["pull", "doc", "s", "--check"]).code(4);
+    assert!(
+        note.stdout.lines().any(|line| line.contains("bindings/b")
+            && line.contains("no verdict on the kept proposal: schemas/S is unassessed")),
+        "{}",
+        note.stdout
+    );
+    s.cmd(&["pull", "doc", "s", "--keep=bindings/b"]).code(4);
+    assert_eq!(s.doc(), ambiguous);
+}
+
+#[test]
 fn unmatched_schema_refusal_names_the_source_and_writes_no_keeps() {
     let s = Session::new();
     let source = |row| json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[row]}}}});

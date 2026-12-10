@@ -1253,7 +1253,7 @@ fn repair_a_shared_operation_by_repulling_under_a_prefix() {
 }
 
 #[test]
-fn apply_two_prefixed_schemas_through_one_page() {
+fn apply_the_proposal_for_a_shared_page_and_its_schemas() {
     let j = Journey::new("move both references in a shared page", 0);
     let mut doc = j.obi();
     for (key, prefix, shape) in [("catalog", "", "string"), ("desk", "desk.", "integer")] {
@@ -1271,127 +1271,101 @@ fn apply_two_prefixed_schemas_through_one_page() {
     }
     doc["sources"]["desk"]["x-ob-pull"] = json!({"prefix":"desk."});
     doc["schemas"] = json!({"Page":{"type":"object","properties":{"a":{"$ref":"#/schemas/A"},"b":{"$ref":"#/schemas/B"}}},"A":{"type":"string"},"B":{"type":"string"}});
-    j.file(DOC, doc.to_string());
-    let args = [
-        "source",
-        "pull",
-        DOC,
-        "desk",
-        "--apply=schemas/desk.A",
-        "--apply=schemas/desk.B",
-    ];
-    // The binding proposal comes before the split in report order. A proposal
-    // for the prefixed intermediate schema comes after it.
-    for (entry, path) in [
-        (
-            "bindings/desk.page.desk",
-            "/operations/desk.page/output/items/$ref",
-        ),
-        ("schemas/desk.Page", "/schemas/desk.Page/properties/a/$ref"),
-    ] {
-        let mut overlap = doc.clone();
-        if entry.starts_with("bindings/") {
-            overlap["sources"]["desk"]["data"]["document"]["paths"]["/other"] =
-                json!({"get":output("other", JSON, json!({"$ref":"#/components/schemas/Page"}))});
-            overlap["operations"]["desk.other"] = doc["operations"]["desk.page"].clone();
-            overlap["bindings"]["desk.other.desk"] = doc["bindings"]["desk.page.desk"].clone();
-            overlap["bindings"]["desk.other.desk"]["operation"] = json!("desk.other");
-            overlap["bindings"]["desk.other.desk"]["data"]["path"] = json!("/other");
-            overlap["operations"]["desk.page"]["output"] =
-                json!({"type":"array","items":{"$ref":"#/schemas/Page"}});
-        } else {
-            overlap["schemas"]["desk.Page"] = doc["schemas"]["Page"].clone();
-            overlap["schemas"]["desk.Page"]["required"] = json!(["a"]);
-            overlap["operations"]["desk.page"]["output"]["$ref"] = json!("#/schemas/desk.Page");
-        }
-        j.file(DOC, overlap.to_string());
-        j.run(
-            &[
-                "source",
-                "pull",
-                DOC,
-                "desk",
-                "--apply=schemas/desk.A",
-                &format!("--apply={entry}"),
-            ],
-            3,
-        )
-        .says(&[&format!(
-            "another selected change writes {path}; pull this proposal separately"
+    let page_output = json!({"$ref":"#/schemas/desk.Page"});
+    let page = json!({"type":"object","properties":{
+        "a":{"$ref":"#/schemas/desk.A"},"b":{"$ref":"#/schemas/desk.B"}
+    }});
+    let pull = ["source", "pull", DOC, "desk"];
+    for variant in ["shared", "two bindings", "prefixed page", "three readers"] {
+        let mut before = doc.clone();
+        let (bindings, schema): (&[&str], bool) = match variant {
+            "two bindings" => {
+                before["sources"]["desk"]["data"]["document"]["paths"]["/other"] = json!({"get":output("other", JSON, json!({"$ref":"#/components/schemas/Page"}))});
+                before["operations"]["desk.other"] = doc["operations"]["desk.page"].clone();
+                before["bindings"]["desk.other.desk"] = doc["bindings"]["desk.page.desk"].clone();
+                before["bindings"]["desk.other.desk"]["operation"] = json!("desk.other");
+                before["bindings"]["desk.other.desk"]["data"]["path"] = json!("/other");
+                before["operations"]["desk.page"]["output"] =
+                    json!({"type":"array","items":{"$ref":"#/schemas/Page"}});
+                (&["desk.other.desk", "desk.page.desk"], false)
+            }
+            "prefixed page" => {
+                before["schemas"]["desk.Page"] = doc["schemas"]["Page"].clone();
+                before["schemas"]["desk.Page"]["required"] = json!(["a"]);
+                before["operations"]["desk.page"]["output"] = page_output.clone();
+                (&[], true)
+            }
+            "three readers" => {
+                before["sources"]["shop"] = doc["sources"]["catalog"].clone();
+                before["bindings"]["page.shop"] = doc["bindings"]["page.catalog"].clone();
+                before["bindings"]["page.shop"]["source"] = json!("shop");
+                (&["desk.page.desk"], false)
+            }
+            _ => (&["desk.page.desk"], false),
+        };
+        j.file(DOC, before.to_string());
+        let check = j.run(&["source", "pull", DOC, "--check"], 1);
+        check.says(&[&format!(
+            "ob source pull {DOC} desk --apply applies every proposal"
         )]);
-        assert_eq!(j.obi(), overlap);
-    }
-    j.file(DOC, doc.to_string());
-    let check = j.run(&["source", "pull", DOC, "--check"], 1);
-    check.says(&[
-        "warning: schemas/A is contested by catalog, desk. Pull desk with --apply=schemas/desk.A to keep schemas/A for catalog's bindings. Pulling desk with --apply=schemas/A would change the schema those bindings use",
-        "to keep schemas/A for catalog's bindings and give desk.page a schema of its own",
-        "--apply=schemas/desk.B",
-    ]);
-    let mut several = doc.clone();
-    several["sources"]["shop"] = doc["sources"]["catalog"].clone();
-    several["bindings"]["page.shop"] = doc["bindings"]["page.catalog"].clone();
-    several["bindings"]["page.shop"]["source"] = json!("shop");
-    j.file(DOC, several.to_string());
-    j.run(&["source", "pull", DOC, "--check"], 1).says(&[
-        "to keep schemas/A for the bindings of catalog and shop and give desk.page a schema of its own",
-        "Pull desk with --apply=schemas/desk.A to keep schemas/A for the bindings of catalog and shop",
-    ]);
-    j.file(DOC, doc.to_string());
-    j.run(
-        &["source", "pull", DOC, "desk", "--apply=schemas/Unknown"],
-        2,
-    )
-    .says(&[
-        "the pull has 4 proposals",
-        "schemas/desk.A",
-        "schemas/desk.B",
-    ]);
-    j.run(
-        &[
-            "source",
-            "pull",
-            DOC,
-            "desk",
-            "--apply=schemas/A",
-            "--apply=schemas/desk.A",
-        ],
-        2,
-    )
-    .says(&["choose either --apply=schemas/A or --apply=schemas/desk.A"]);
-    assert_eq!(j.obi(), doc);
-    j.run(&args[..5], 0);
-    assert_eq!(
-        j.obi()["schemas"]["desk.Page"]["properties"]["b"]["$ref"],
-        "#/schemas/B"
-    );
-    assert!(j.obi()["schemas"].get("desk.B").is_none());
-    j.file(DOC, doc.to_string());
-    let report = j
-        .run(&[&args[..], &["--dry-run", "-Fjson"]].concat(), 0)
-        .json();
-    assert_eq!(
-        report["sources"][0]["appliedProposals"],
-        json!(["schemas/desk.A", "schemas/desk.B"])
-    );
-    assert_eq!(j.obi(), doc);
-    j.run(&args, 0);
-    j.run(&["source", "pull", DOC, "--check"], 0);
-    validate(&j);
-    let after = j.obi();
-    assert_eq!(after["schemas"]["Page"], doc["schemas"]["Page"]);
-    for (slot, name) in [("a", "A"), ("b", "B")] {
-        assert_eq!(
-            after["schemas"]["desk.Page"]["properties"][slot]["$ref"],
-            format!("#/schemas/desk.{name}")
-        );
+        assert!(!check.err.contains("contested"), "{}", check.err);
+        let report = j
+            .run(&[&pull[..], &["--check", "-Fjson"]].concat(), 1)
+            .json();
+        let proposals: Vec<_> = report["sources"][0]["report"]["existing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["status"] == "stale")
+            .collect();
+        let named = if schema {
+            assert_eq!(proposals.len(), 1);
+            assert_eq!(proposals[0]["schema"], "desk.Page");
+            assert_eq!(proposals[0]["proposal"]["schema"], page);
+            vec!["schemas/desk.Page".to_owned()]
+        } else {
+            assert_eq!(proposals.len(), bindings.len());
+            for (row, binding) in proposals.iter().zip(bindings) {
+                assert_eq!(row["binding"], *binding);
+                assert_eq!(row["proposal"]["output"], page_output);
+            }
+            bindings
+                .iter()
+                .map(|binding| format!("bindings/{binding}"))
+                .collect()
+        };
+        let named_flags: Vec<_> = named
+            .iter()
+            .map(|entry| format!("--apply={entry}"))
+            .collect();
+        let named_args: Vec<_> = pull
+            .into_iter()
+            .chain(named_flags.iter().map(String::as_str))
+            .collect();
+        let preview = j
+            .run(&[&named_args[..], &["--dry-run", "-Fjson"]].concat(), 0)
+            .json();
+        assert_eq!(preview["sources"][0]["appliedProposals"], json!(named));
+        assert_eq!(j.obi(), before);
+        j.run(&[&pull[..], &["--apply"]].concat(), 0);
+        j.run(&["source", "pull", DOC, "--check"], 0);
+        validate(&j);
+        let mut expected = before;
+        expected["schemas"]["desk.A"] = json!({"type":"integer"});
+        expected["schemas"]["desk.B"] = json!({"type":"integer"});
+        expected["schemas"]["desk.Page"] = page.clone();
+        expected["operations"]["desk.page"]["output"] = page_output.clone();
+        if variant == "two bindings" {
+            expected["operations"]["desk.other"]["output"] = page_output.clone();
+        }
+        assert_eq!(j.obi(), expected, "{variant}");
     }
     j.finish();
 }
 
 #[test]
-fn a_conflicting_intermediate_copy_keeps_the_unaffected_splits_together() {
-    let j = Journey::new("confirm changes that copy different versions of desk.A", 0);
+fn apply_schema_repairs_together_or_one_binding_at_a_time() {
+    let j = Journey::new("repair four bindings whose schemas overlap", 0);
     let mut doc = j.obi();
     for (source, prefix, shape) in [("catalog", "", "string"), ("desk", "desk.", "integer")] {
         let mut spec = api("3.1.1", "https://example.org", json!({}));
@@ -1420,36 +1394,71 @@ fn a_conflicting_intermediate_copy_keeps_the_unaffected_splits_together() {
     doc["sources"]["desk"]["x-ob-pull"] = json!({"prefix":"desk."});
     j.file(DOC, doc.to_string());
     let pull = ["source", "pull", DOC, "desk"];
-    let r = j
+    j.run(&["source", "pull", DOC, "--check"], 1).says(&[
+        &format!("ob source pull {DOC} desk --apply applies every proposal"),
+        "--apply=<entry> the named ones",
+    ]);
+    let report = j
         .run(&[&pull[..], &["--check", "-Fjson"]].concat(), 1)
         .json();
-    // C would copy the authored A, while the split for A copies desk's shape.
-    let names: Vec<_> = r["sources"][0]["prefixProposals"]
+    let proposals = report["sources"][0]["report"]["existing"]
         .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["entry"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        names,
-        ["schemas/desk.A", "schemas/desk.B", "schemas/desk.D"]
-    );
-    let bd = ["--apply=schemas/desk.B", "--apply=schemas/desk.D"];
-    j.run(&[&pull[..], &bd, &["--apply=schemas/desk.A"]].concat(), 3)
-        .says(&[
-            &format!("ob source pull {DOC} desk --apply=schemas/desk.B --apply=schemas/desk.D"),
-            &format!("ob source pull {DOC} desk --apply=schemas/desk.A"),
-        ]);
-    assert_eq!(j.obi(), doc);
-    j.run(&[&pull[..], &bd].concat(), 0);
-    let after = j.obi();
-    for name in ["B", "D"] {
+        .unwrap();
+    assert_eq!(proposals.len(), 4);
+    for (row, name) in proposals.iter().zip(["A", "B", "C", "D"]) {
+        assert_eq!(row["status"], "stale");
+        assert_eq!(row["binding"], format!("desk.read{name}.desk"));
         assert_eq!(
-            after["operations"][format!("desk.read{name}")]["output"]["$ref"],
-            format!("#/schemas/desk.{name}")
+            row["proposal"]["output"],
+            json!({"$ref":format!("#/schemas/desk.{name}")})
         );
     }
-    assert_eq!(after["schemas"]["A"], doc["schemas"]["A"]);
+    j.run(&[&pull[..], &["--apply=schemas/Unknown"]].concat(), 2)
+        .says(&[
+            "the pull has 4 proposals",
+            "bindings/desk.readA.desk",
+            "bindings/desk.readD.desk",
+        ]);
+    assert_eq!(j.obi(), doc);
+    j.run(&[&pull[..], &["--apply"]].concat(), 0);
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    let mut expected = doc.clone();
+    expected["schemas"]["desk.A"] = json!({"type":"object","properties":{
+        "child":{"$ref":"#/schemas/desk.C"},"value":{"type":"integer"}
+    }});
+    for name in ["B", "C", "D"] {
+        expected["schemas"][format!("desk.{name}")] = json!({"type":"integer"});
+    }
+    for name in ["A", "B", "C", "D"] {
+        expected["operations"][format!("desk.read{name}")]["output"] =
+            json!({"$ref":format!("#/schemas/desk.{name}")});
+    }
+    assert_eq!(j.obi(), expected);
+
+    j.file(DOC, doc.to_string());
+    for name in ["B", "D", "A", "C"] {
+        let flag = format!("--apply=bindings/desk.read{name}.desk");
+        j.run(&[&pull[..], &[&flag]].concat(), 0);
+        let after = j.obi();
+        let operation = format!("desk.read{name}");
+        assert_eq!(
+            after["operations"][&operation],
+            expected["operations"][&operation]
+        );
+        if matches!(name, "B" | "D") {
+            assert_eq!(
+                after["operations"]["desk.readA"],
+                doc["operations"]["desk.readA"]
+            );
+            assert_eq!(
+                after["operations"]["desk.readC"],
+                doc["operations"]["desk.readC"]
+            );
+        }
+    }
+    j.run(&["source", "pull", DOC, "--check"], 0);
+    validate(&j);
+    assert_eq!(j.obi(), expected);
     j.finish();
 }
 
