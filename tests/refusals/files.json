@@ -317,5 +317,6 @@
   "held-inherited-cookie-collision/doc.obi": {"base": "held-cookie-collision/doc.obi", "patch": [[["sources", "api", "data", "document", "paths", "/read", "get", "security"]], [["sources", "api", "data", "document", "security"], [{"trace": [], "first": [], "second": []}]]]},
   "select-two-source-refusals/doc.obi": {"base": "select-with-null-security/doc.obi", "patch": [[["sources", "working", "data", "document", "security"], {}]]},
   "server-scheme-refused/doc.obi": {"base": "preflight-null-security/doc.obi", "patch": [[["sources", "api", "data", "document", "security"]], [["sources", "api", "data", "document", "servers"], [{"url": "ftp://publisher.invalid/"}]]]},
-  "server-scheme-refused/context.json": {"value": {"server": {"baseUrl": "http://127.0.0.1:19940"}}}
+  "server-scheme-refused/context.json": {"value": {"server": {"baseUrl": "http://127.0.0.1:19940"}}},
+  "source-replace-relative-query-path-item/api.json": {"base": "source-replace-query-path-item/api.json", "patch": [[["paths", "/read", "$ref"], "common.yaml?edition=2#/Read"]]}
 }

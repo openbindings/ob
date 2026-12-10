@@ -1144,6 +1144,7 @@ struct References {
 impl References {
     fn read(description: &OpenApi) -> Self {
         let mut found = Self::default();
+        let resource = description.entry_resource();
         for issue in description.graph_issues() {
             let reference = issue
                 .resource_need()
@@ -1151,15 +1152,22 @@ impl References {
                 .or_else(|| description.root().pointer(&issue.location()?.pointer).ok());
             if let Some(reference) = reference
                 && let Some(raw) = reference.as_str()
-                && found.record(raw, &issue, false, false)
             {
-                found.relative |= relative_reference(raw);
+                // A missing base may leave no resource need with a reference kind.
+                let at = reference.location().pointer;
+                let path_item = at.strip_suffix("/$ref").is_some_and(|parent| {
+                    resource
+                        .protocol_at(parent, ReferenceKind::PathItem)
+                        .is_ok()
+                });
+                if found.record(raw, &issue, false, path_item) {
+                    found.relative |= relative_reference(raw);
+                }
             }
         }
         // The graph issues cover discovery of paths. Schema edges are resolved
         // on demand. Ask the loader only at its indexed schema positions: an
         // example or extension can hold an ordinary object named "$ref".
-        let resource = description.entry_resource();
         let mut pending = vec![description.root()];
         while let Some(value) = pending.pop() {
             if let Some(members) = value.members() {
