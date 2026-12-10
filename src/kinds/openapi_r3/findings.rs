@@ -209,9 +209,10 @@ pub(super) fn explain(
         }
         SourceFinding::Pull { report, can_add } => {
             explained.counted_binding_notice = Some("openbindings.openapi.wildcard-response-json");
-            explained.preserved_binding_notices = &[
-                "openbindings.openapi.deprecated-operation",
-                "openbindings.openapi.parameters-not-mapped",
+            explained.obsolete_binding_notices = &[
+                "openbindings.openapi.response-media-unmatched",
+                "openbindings.openapi.request-media-excluded",
+                "openbindings.openapi.output-header-unexposed",
             ];
             explained.ambiguous_schemas = report
                 .existing()

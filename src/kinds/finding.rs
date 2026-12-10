@@ -47,9 +47,8 @@ pub struct FindingExplanation {
     pub sentence: Option<String>,
     /// A binding notice to count once per source in the text check report.
     pub counted_binding_notice: Option<&'static str>,
-    /// The binding notices that stay true once a proposal is applied: they describe the
-    /// operation or the proposed map.
-    pub preserved_binding_notices: &'static [&'static str],
+    /// Notices about the previous binding that become obsolete on apply.
+    pub obsolete_binding_notices: &'static [&'static str],
     /// The part named by a grouped omission when it has no operation or schema key.
     pub omission_label: Option<String>,
     /// The location the kind identified for the cause of an omission.

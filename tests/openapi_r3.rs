@@ -1659,6 +1659,54 @@ fn refreshed_source_content_keywords_survive_every_pull_mode() {
 }
 
 #[test]
+fn applying_a_binding_reports_its_new_choices_and_retires_its_old_media_refusal() {
+    let work = Work::new();
+    let doc = "call.obi.json";
+    work.run(&["init", doc], 0);
+    let add = ["source", "add", doc, "api", "--from", "api.json"];
+    let pull = ["source", "pull", doc, "api"];
+    for media in ["application/json", "text/plain"] {
+        let mut read = get();
+        read["responses"] =
+            json!({"200":{"description":"OK","content":{(media):{"schema":{"type":"string"}}}}});
+        if media == "text/plain" {
+            read["security"] = json!([{"key":[]}]);
+            read["parameters"] = json!([{"name":"key","in":"query","schema":{"type":"string"}}]);
+        }
+        let mut source = api(
+            "3.1.0",
+            "http://127.0.0.1:19969",
+            json!({"/read":{"get":read}}),
+        );
+        source["components"]["securitySchemes"] =
+            json!({"key":{"type":"apiKey","name":"key","in":"query"}});
+        work.file("api.json", source.to_string());
+        if media == "application/json" {
+            work.run(&[&add[..], &["--pull"]].concat(), 0);
+            let mut obi: Value = serde_json::from_str(&work.read(doc)).unwrap();
+            obi["bindings"]["read.api"]["data"]["responseMedia"] = json!("application/json");
+            work.file(doc, obi.to_string());
+        } else {
+            work.run(&[&add[..], &["--replace"]].concat(), 0);
+        }
+    }
+    let check = work.run(&[&pull[..], &["--check"]].concat(), 1);
+    let check = String::from_utf8(check.stdout).unwrap();
+    assert!(
+        check.contains("openbindings.openapi.response-media-unmatched")
+            && check.contains("openbindings.openapi.parameter-credential"),
+        "{check}"
+    );
+    let apply = work.run(&[&pull[..], &["--apply=bindings/read.api"]].concat(), 0);
+    let apply = notes(&apply);
+    assert!(
+        apply.contains("openbindings.openapi.parameter-credential")
+            && !apply.contains("openbindings.openapi.response-media-unmatched"),
+        "{apply}"
+    );
+}
+
+#[test]
 fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
     let work = Work::new();
     let mut doc = document(
