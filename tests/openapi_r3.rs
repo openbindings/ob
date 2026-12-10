@@ -1617,6 +1617,50 @@ fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
 }
 
 #[test]
+fn a_member_map_refuses_extra_input_that_the_operation_accepts() {
+    let work = Work::new();
+    let mut doc = document(
+        KIND_31,
+        json!({"document":api("3.1.0", "http://127.0.0.1:19950", json!({"/read":{"get":get()}}))}),
+        json!({"path":"/read", "method":"get", "input":{}}),
+    );
+    doc["operations"]["read"]["input"] = json!({"type":"object"});
+    work.file("call.obi.json", doc.to_string());
+    let refused = work.run(&[INVOKE, &["--input", r#"{"extra":12}"#]].concat(), 3);
+    for fragment in ["extra", "input-member-unplaced", "nothing was sent"] {
+        assert!(notes(&refused).contains(fragment), "{}", notes(&refused));
+    }
+}
+
+#[test]
+fn forbidden_ordinary_headers_explain_the_openapi_rule() {
+    let work = Work::new();
+    let headers = ["Accept", "Content-Type", "Authorization"];
+    let mut read = get();
+    read["parameters"] =
+        json!(headers.map(|name| json!({"in":"header","name":name,"schema":{"type":"string"}})));
+    let mut doc = document(
+        KIND_31,
+        json!({"document":api("3.1.0", "http://127.0.0.1:19950", json!({"/read":{"get":read}}))}),
+        json!({"path":"/read", "method":"get", "input":{}}),
+    );
+    for schema in [
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"object"}),
+    ] {
+        doc["operations"]["read"]["input"] = schema;
+        work.file("call.obi.json", doc.to_string());
+        for name in headers {
+            let value = json!({(name):"caller-value"}).to_string();
+            let refused = work.run(&[INVOKE, &["--input", &value]].concat(), 3);
+            for fragment in [name, "OpenAPI ignores", "OA31-032"] {
+                assert!(notes(&refused).contains(fragment), "{}", notes(&refused));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_missing_target_refuses_keep_even_when_pull_cannot_repair_the_binding() {
     let work = Work::new();
     let mut read = get();
