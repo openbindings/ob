@@ -37,9 +37,7 @@ cannot be called. A pull can also report schemas it could not carry over
 because they refer to files the description does not hold. To supply the
 files in either case, bundle the OpenAPI description with its references
 and re-add it with --replace --pull. The description, checked source entry
-and resulting OBI each fit the same limit of 72 MiB and 3,000,000 JSON
-values, including member names. Other SDK tools may use the defaults of
-32 MiB and 1,000,000 values (ob help documents).
+and resulting OBI share the document limits (ob help documents).
 
 A kind's check may need context, such as a token to read a description
 behind sign-in. Stored context belongs to one exact source entry, its
