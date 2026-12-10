@@ -258,6 +258,9 @@
             },
             "status": {
               "$ref": "common.json#/$defs/unreadStatus"
+            },
+            "retryAfter": {
+              "$ref": "common.json#/$defs/unreadRetryAfter"
             }
           },
           "required": [
@@ -272,6 +275,9 @@
             ],
             "status": [
               "reason"
+            ],
+            "retryAfter": [
+              "status"
             ]
           }
         }

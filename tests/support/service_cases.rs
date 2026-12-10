@@ -234,7 +234,7 @@ fn j1_j30_discovery_and_direct_urls() {
     assert_eq!(gated.code, 2, "{}", gated.err);
     assert!(
         gated.err.contains(
-            "refused access (HTTP 401) (ERR_DOCUMENT_UNREADABLE)\nhint: check the service and retry the read"
+            "refused access (HTTP 401) (ERR_DOCUMENT_UNREADABLE)\nhint: check your access to the document"
         ),
         "{}",
         gated.err

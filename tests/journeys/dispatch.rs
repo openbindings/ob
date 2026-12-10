@@ -61,6 +61,7 @@ fn a_deadline_distinguishes_tls_setup_from_a_sent_post() {
             if flags.contains(&"json") {
                 let error: Value =
                     serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+                super::runner::check_report_schema(&error, "command-error.json");
                 assert_eq!(error["code"], "ERR_CANCELLED");
                 assert_eq!(error["mayHaveTakenEffect"], scheme == "http");
                 if scheme == "https" {

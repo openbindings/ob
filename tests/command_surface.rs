@@ -908,7 +908,8 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         "A failure report can give the capped text details. Progress and questions stay text.",
         // What a failure's JSON holds beside its code (choice 77).
         "for a document ob could not read, reason, such as not-found, sign-in, http-status, \
-         unreachable or deadline, and status, the HTTP status when a server answered",
+         unreachable or deadline, status when a server answered, and retryAfter when a failed \
+         URL read reports a Retry-After header",
         "ob merge, refused for its conflicts, prints them with -F json.",
         // The exit status is the run's answer, and an entry's conclusion is
         // conformance and nothing more (choice 75).

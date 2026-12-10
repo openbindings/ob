@@ -4501,7 +4501,7 @@ fn the_output_topic_names_where_the_report_schemas_are() {
         "{page}"
     );
     assert!(
-        page.contains("Source failures include hints even with\n-q"),
+        page.contains("details and hints when present, even with -q for source commands"),
         "{page}"
     );
     let reports = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schemas/reports");

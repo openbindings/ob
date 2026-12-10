@@ -485,14 +485,15 @@ fn identify(
                 ));
                 e.hints.clear();
                 e.report.suggestion = None;
-                for (key, method, path) in lookup.split {
-                    e.details.push(format!(
-                        "{}: {method} {}",
-                        quoted(&key),
-                        text::visible(&path)
-                    ));
-                    if !e.report.candidates.contains(&key) {
-                        e.report.candidates.push(key);
+                let lines = lookup.split.iter().map(|(key, method, path)| {
+                    format!("{}: {method} {}", quoted(key), text::visible(path))
+                });
+                operation_lookup_details(&mut e, opts, lines);
+                if opts.json {
+                    for (key, _, _) in lookup.split {
+                        if !e.report.candidates.contains(&key) {
+                            e.report.candidates.push(key);
+                        }
                     }
                 }
                 e.hints
@@ -512,17 +513,19 @@ fn identify(
                 listing(&mut e, "it", opts.doc, proof);
             }
             let has_unread = !lookup.unread.is_empty();
-            for (source, paths) in lookup.unread {
-                e.details.extend(paths.into_iter().map(|path| {
+            let unread = lookup.unread.iter().flat_map(|(source, paths)| {
+                paths.iter().map(move |path| {
                     format!(
                         "source {} has an unread Path Item at {path}",
-                        quoted(&source)
+                        quoted(source)
                     )
-                }));
-                let hint = crate::sources::check_source_hint(opts.doc, &source);
-                if !e.hints.contains(&hint) {
-                    e.hints.push(hint);
-                }
+                })
+            });
+            operation_lookup_details(&mut e, opts, unread);
+            for (source, _) in lookup.unread {
+                let command = crate::sources::source_check_command(opts.doc, &source);
+                e.hints
+                    .push(format!("{command} -F json shows what the source left out"));
             }
             if !split
                 && !has_unread
@@ -551,6 +554,25 @@ fn identify(
     };
     Ok(op)
 }
+fn operation_lookup_details(
+    error: &mut Error,
+    opts: &Options<'_>,
+    lines: impl Iterator<Item = String>,
+) {
+    if opts.json {
+        error.details.extend(lines);
+        return;
+    }
+    let mut lines = lines;
+    error.details.extend(lines.by_ref().take(output::SHOWN));
+    let remaining = lines.count();
+    if remaining > 0 {
+        error
+            .details
+            .push(format!("and {remaining} more; -F json lists them all"));
+    }
+}
+
 /// The keys of the dependencies that consume the operation, in document order.
 fn consumers(op: &Operation) -> Vec<String> {
     let root = op.document().document().value().view();

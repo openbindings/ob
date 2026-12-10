@@ -2816,7 +2816,7 @@ fn an_origin_is_read_through_http_discovery() {
     assert_eq!(
         run.stderr,
         format!(
-            "error: {gated}/.well-known/openbindings refused access (HTTP 401) (ERR_DOCUMENT_UNREADABLE)\nhint: check the service and retry the read, or give ob a readable local document\n"
+            "error: {gated}/.well-known/openbindings refused access (HTTP 401) (ERR_DOCUMENT_UNREADABLE)\nhint: check your access to the document, or give ob a readable local document\n"
         )
     );
     let failing = serve(500, "");

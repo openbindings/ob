@@ -3,11 +3,19 @@
   "title": "ob command error, format version 1",
   "type": "object",
   "required": ["formatVersion", "code", "message", "mayHaveTakenEffect"],
-  "dependentRequired": { "binding": ["source"] },
+  "dependentRequired": {
+    "binding": ["source"],
+    "status": ["reason"],
+    "retryAfter": ["status"]
+  },
+  "additionalProperties": false,
   "properties": {
     "formatVersion": { "const": 1 },
     "code": { "type": "string", "minLength": 1 },
     "message": { "type": "string" },
+    "reason": { "$ref": "common.json#/$defs/unreadReason" },
+    "status": { "$ref": "common.json#/$defs/unreadStatus" },
+    "retryAfter": { "$ref": "common.json#/$defs/unreadRetryAfter" },
     "binding": { "type": "string" },
     "source": { "type": "string", "description": "Source key named by the command or by its selected binding." },
     "value": {
@@ -79,10 +87,25 @@
     "candidates": { "type": "array", "items": { "type": "string" } },
     "suggestion": { "type": "string" },
     "diagnostic": {
-      "description": "Local facts from the provider. Its kind defines the other members.",
+      "description": "Local facts from ob or the provider. When kind is present, it defines the provider's members.",
       "type": "object",
-      "required": ["kind"],
-      "properties": { "kind": { "type": "string" } }
+      "properties": { "kind": { "type": "string" } },
+      "if": {
+        "required": ["limit"],
+        "properties": { "limit": { "const": "caller-deadline" } },
+        "not": { "required": ["kind"] }
+      },
+      "then": {
+        "required": ["reason", "phase", "limit", "limitSeconds"],
+        "properties": {
+          "reason": { "const": "deadline" },
+          "phase": { "enum": ["document-read", "context-lock", "preflight", "call-preparation", "after-dispatch"] },
+          "limit": { "const": "caller-deadline" },
+          "limitSeconds": { "type": "number", "exclusiveMinimum": 0 },
+          "status": { "$ref": "common.json#/$defs/unreadStatus" }
+        },
+        "additionalProperties": false
+      }
     }
   }
 }

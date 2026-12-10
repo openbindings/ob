@@ -357,6 +357,14 @@ impl From<Failure> for obi::Problem {
                 Reason::NotPublished
                 | Reason::Other(Unread::Redirect | Unread::NotFound | Unread::NotAUrl),
             ) => Some("give the document's final URL or a local document file".into()),
+            (Purpose::Document, Reason::Other(Unread::HttpStatus))
+                if matches!(failure.status, Some(401 | 403)) =>
+            {
+                Some(
+                    "check your access to the document, or give ob a readable local document"
+                        .into(),
+                )
+            }
             (Purpose::Document, Reason::TimedOut | Reason::Other(_) | Reason::Proxy(_)) => Some(
                 "check the service and retry the read, or give ob a readable local document".into(),
             ),

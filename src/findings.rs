@@ -304,12 +304,28 @@ pub(crate) fn first(loaded: &Loaded) -> Vec<String> {
         return Vec::new();
     }
     let shown = shown(loaded);
-    let mut runs = runs(&shown);
+    first_prefer(loaded, &shown, None)
+}
+
+/// The first finding, preferring the one that stopped this command.
+pub(crate) fn first_prefer(
+    loaded: &Loaded,
+    shown: &[Shown<'_>],
+    preferred: Option<&Shown<'_>>,
+) -> Vec<String> {
+    let mut runs = runs(shown);
     let Some(first) = runs.next() else {
         return Vec::new();
     };
-    let mut details = vec![run_line(first, &loaded.shown())];
-    let remaining = runs.count();
+    let mut shown = first;
+    let mut remaining = 0;
+    for run in runs {
+        remaining += 1;
+        if preferred.is_some_and(|item| run.iter().any(|s| std::ptr::eq(s, item))) {
+            shown = run;
+        }
+    }
+    let mut details = vec![run_line(shown, &loaded.shown())];
     let truncated = loaded.validation.report().findings_truncated;
     if remaining > 0 || truncated {
         let bound = if truncated { "at least " } else { "" };

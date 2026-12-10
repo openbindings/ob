@@ -17,7 +17,8 @@ each document it checked, and with -F json one for each document it
 could not check, carrying the error (its code, its message, the detail
 lines printed below it as details, and, for a document ob could not
 read, reason, such as not-found, sign-in, http-status, unreachable or
-deadline, and status, the HTTP status when a server answered); ob fmt
+deadline, status when a server answered, and retryAfter when a failed
+URL read reports a Retry-After header); ob fmt
 --check and --dry-run print their list or diffs
 for the files they judged, and with -F json an entry for each document,
 as validate does. ob merge, refused for its conflicts, prints them with
@@ -29,14 +30,17 @@ JSON value.
 With -F json, ob invoke, ob source add and ob source pull print a failure
 report as the last line of standard error in place of the error: line.
 The report gives formatVersion, code, message and mayHaveTakenEffect, plus
-any details from the text error. Source failures include hints even with
--q and the source key when one is named. Invoke includes the binding and
-source when selected.
+details and hints when present, even with -q for source commands that
+take it. Source failures name the source key when given. Invoke includes
+the binding and source when selected. Failed URL reads can include
+reason, status and retryAfter as in validate.
 
 When present, diagnostic.request identifies a request ob dispatched.
 contextRejected means the binding asked again after receiving context.
 Read the kind's diagnostic.reason to distinguish a service rejection from
-a refusal during request preparation.
+a refusal during request preparation. With --timeout, diagnostic can give
+reason deadline, the phase, limit caller-deadline, limitSeconds and any
+HTTP status received. A deadline before the call may have no kind.
 
 On success, invoke may end standard error with a note giving
 formatVersion, binding and diagnostic. The diagnostic holds the kind's

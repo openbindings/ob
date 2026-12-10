@@ -1886,7 +1886,7 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
     d.run(&["bundle", "draft.json"], "").expect(
         3,
         "",
-        &format!("error: draft.json declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n  draft.json:1:17: OBI-02: the document's field \"openbindings\" does not satisfy the derived JSON Schema's pattern (at /openbindings)\n  1 other finding\n{hint}hint: ob validate draft.json lists the findings\n"),
+        &format!("error: draft.json declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n  draft.json:1:17: OBI-03: openbindings must be a SemVer 2.0.0 string (at /openbindings)\n  1 other finding\n{hint}hint: ob validate draft.json lists the findings\n"),
     );
     // JSON that is not an object is input ob cannot read, as every command
     // reads it (R3).

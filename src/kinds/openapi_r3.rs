@@ -477,7 +477,7 @@ pub fn operation_lookup(
                     .map(|uri| text::resource_url(uri))
                     .collect();
                 if !resources.is_empty() {
-                    line.push_str(&format!(" needs {}", resources.join(", ")));
+                    line.push_str(&format!(", which needs {}", resources.join(", ")));
                 }
                 unread.push(line);
             }

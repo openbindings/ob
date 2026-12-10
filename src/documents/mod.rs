@@ -263,7 +263,7 @@ pub(crate) fn require_version(input: &Loaded, argument: &str, consequence: &str)
         "an OBI declares its version, such as \"openbindings\": \"{}\"; ob init '<file>' writes a new one",
         openbindings::AUTHORING_VERSION
     ));
-    problem.details = findings::first(input);
+    problem.details = findings::first_prefer(input, &shown, detail);
     problem.hints.push(format!(
         "ob validate {} lists the findings",
         text::hint_document(argument)

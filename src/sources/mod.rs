@@ -176,13 +176,20 @@ pub(crate) fn readd_note(keep_context: bool) -> &'static str {
 }
 
 pub(crate) fn check_source_hint(document: &str, source: &str) -> String {
+    format!(
+        "{} shows proposals and unmatched bindings",
+        source_check_command(document, source)
+    )
+}
+
+pub(crate) fn source_check_command(document: &str, source: &str) -> String {
     let (local, document) = if obi::is_url(document) {
         ("with a local copy, ", "-")
     } else {
         ("", document)
     };
     format!(
-        "{local}ob source pull {} {} --check shows proposals and unmatched bindings",
+        "{local}ob source pull {} {} --check",
         hint_document(document),
         text::shell(source)
     )

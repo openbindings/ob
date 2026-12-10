@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -224,6 +225,14 @@ def execute(binary, case, mode, work, stack):
     else:
         result = run(args, input=case.get("stdin", "").encode())
     observed = [run(args, input=b"") for args in case.get("after", [])]
+    if prefix := case.get("follow_hint"):
+        hint = next((line.removeprefix(prefix) for line in result.stderr.decode().splitlines()
+                     if line.startswith(prefix)), "")
+        words = shlex.split(hint)
+        if words and words[0] == "ob":
+            followed = run(words[1:], input=case.get("stdin", "").encode())
+            followed.stdout = f"exit {followed.returncode}\n".encode() + followed.stdout
+            observed.append(followed)
     def clean(data):
         return data.decode(errors="replace").replace("\r\n", "\n").replace(str(work.resolve()), "<work>").replace(str(work), "<work>")
     return {"exit": result.returncode, "stdout": clean(result.stdout), "stderr": clean(result.stderr),
