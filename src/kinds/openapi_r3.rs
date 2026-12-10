@@ -19,22 +19,10 @@ use openbindings_openapi::{DirectLoopback, Error, KIND_30, KIND_31, OpenApi, Opt
 use std::{borrow::Cow, collections::BTreeSet, io, rc::Rc};
 use std::{future::Future, pin::Pin};
 
-/// The limits ob gives the OpenAPI kinds, a host's choice (OA31-112): every
-/// byte budget as large as the OBIs ob reads, so a description an OBI can
-/// hold is one these kinds read, and a pull of it fits. GitHub's REST
-/// description takes about 15 MB in an OBI, past the adapter's own default
-/// of 8 MiB, which suits a host with tighter limits. A request or response
-/// body may be as large as a value ob reads, past the client's default of
-/// 4 MiB. ob's limits on time are its transport's.
-///
-/// The count of values matches an OBI's too. The client counts a YAML
-/// description's mapping keys as values and a JSON one's not; an OBI counts
-/// member names, so the most an OBI holds is the most a description in
-/// either form may hold. GitHub's REST description has about 279,000 values
-/// and 235,000 member names: its JSON form passed the client's default of
-/// 500,000, and its YAML form, about 514,000 by the client's count, did not.
+/// The limits ob gives the OpenAPI kinds for documents and pull results (OA31-112).
+/// The client uses the same node limit for descriptions and response JSON.
 pub fn options() -> Options {
-    let obi = openbindings::JsonLimits::default();
+    let obi = crate::document_limits::json();
     let mut options = Options::default();
     // OA31-102: the client disables ambient proxies and pins localhost to
     // loopback addresses. ob always selects Route::Direct for loopback, and
@@ -43,7 +31,7 @@ pub fn options() -> Options {
     options.limits.nodes = obi.max_nodes;
     let obi = obi.max_bytes;
     options.limits.document_bytes = obi;
-    options.limits.body_bytes = obi;
+    options.limits.body_bytes = openbindings::JsonLimits::default().max_bytes;
     options.diagnostic_content_bytes = options.limits.body_bytes;
     options.source_bytes = obi;
     options.result_bytes = obi;

@@ -61,7 +61,8 @@ impl Writes {
         }
         for (path, base) in &self.copies {
             let value = match inside.remove(path.as_str()) {
-                Some(edits) => Document::from_json(base.clone())
+                Some(edits) => crate::document_limits::document(base.text())
+                    .map_err(|_| path.clone())?
                     .edit(&edits)
                     .map_err(|_| path.clone())?
                     .value()

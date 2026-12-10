@@ -1239,7 +1239,7 @@ fn safe_deep_formatting_preserves_values_or_explains_expansion_beyond_admission(
     // command that changes a document declines it, and each error names its
     // document, in the words ob help documents gives the limit (STYLE S2,
     // S4; e2e6-ci F6).
-    let limit = "the result would exceed the admission limit of 32 MiB (33,554,432 bytes); nothing was written";
+    let limit = "the result would exceed the admission limit of 64 MiB (67,108,864 bytes); nothing was written";
     let hint = "reduce the size of the document before applying the edit";
     let r = d.run(&["fmt", "-"], &deep);
     r.expect(
@@ -2170,6 +2170,21 @@ fn fmt_check_and_dry_run_escape_a_file_name_holding_a_newline() {
         "{}",
         r.out()
     );
+}
+
+#[test]
+fn validate_and_fmt_read_a_document_past_the_sdk_byte_default() {
+    let d = Dir::new();
+    // Significant data at the far end catches a reader truncating at 32 MiB.
+    let mut bytes = MIN.as_bytes().to_vec();
+    bytes.pop();
+    bytes.resize(openbindings::JsonLimits::default().max_bytes, b' ');
+    bytes.extend_from_slice(br#","x-end":"kept"}"#);
+    d.put("large.obi", bytes);
+    d.run(&["validate", "large.obi"], "").code(0);
+    d.run(&["fmt", "large.obi"], "").code(0);
+    let written: Value = serde_json::from_str(&d.get("large.obi")).unwrap();
+    assert_eq!(written["x-end"], "kept");
 }
 
 // Round three (e2e2-ci): a limit the text exceeds is one fact the SDK

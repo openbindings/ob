@@ -92,7 +92,13 @@ pub(super) async fn prepare(
             }
             Input::Stream(Stream::new(Source::Open(Some(path.into())), label))
         } else {
-            let v = values::inline(arg, "--input", position, Takes::Value)?;
+            let v = values::inline(
+                arg,
+                "--input",
+                position,
+                Takes::Value,
+                JsonLimits::default(),
+            )?;
             let name = if streams.is_empty() {
                 format!("input {}", count + 1)
             } else {

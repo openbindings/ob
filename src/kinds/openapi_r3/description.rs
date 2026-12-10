@@ -770,7 +770,10 @@ fn server_choices_changed(
 }
 
 fn same_json(a: &str, b: &str) -> bool {
-    match (JsonValue::parse(a), JsonValue::parse(b)) {
+    match (
+        crate::document_limits::value(a),
+        crate::document_limits::value(b),
+    ) {
         (Ok(a), Ok(b)) => a.semantic_eq(&b) == Some(true),
         _ => false,
     }
@@ -1020,7 +1023,7 @@ fn data(description: &OpenApi, location: Option<&str>) -> Result<JsonValue> {
     source_data(
         description.root().raw(),
         location,
-        openbindings::JsonLimits::default(),
+        crate::document_limits::json(),
     )
 }
 fn source_data(

@@ -1,7 +1,7 @@
 //! The SDK's version decision applies to the single top-level declaration.
 //! When full document admission hits a structural limit, a fetch still needs
 //! to distinguish a versioned JSON text from a prefix followed by invalid JSON.
-use openbindings::{Conformance, DocumentValidation, JsonLimits, JsonValue};
+use openbindings::{Conformance, DocumentValidation};
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use std::fmt;
@@ -17,7 +17,7 @@ pub(super) fn from_document(validation: &DocumentValidation, bytes: &[u8]) -> Op
         return members.next().is_none().then(|| version.to_owned());
     }
     if validation.report().conclusion != Conformance::Undetermined
-        || bytes.len() > JsonLimits::default().max_bytes
+        || bytes.len() > crate::document_limits::BYTES
     {
         return None;
     }
@@ -40,7 +40,8 @@ impl<'de> Visitor<'de> for VersionMember {
             // member name contains an unpaired UTF-16 escape. The SDK decodes
             // the name and the one string we retain. Other values are skipped
             // with serde_json's iterative, grammar-checking IgnoredAny visitor.
-            let key = JsonValue::parse(name.get()).map_err(serde::de::Error::custom)?;
+            let key =
+                crate::document_limits::value(name.get()).map_err(serde::de::Error::custom)?;
             if key.view().as_str() != Some("openbindings") {
                 map.next_value::<IgnoredAny>()?;
                 continue;
@@ -52,7 +53,7 @@ impl<'de> Visitor<'de> for VersionMember {
             declared = value
                 .get()
                 .starts_with('"')
-                .then(|| JsonValue::parse(value.get()).ok())
+                .then(|| crate::document_limits::value(value.get()).ok())
                 .flatten()
                 .and_then(|v| v.view().as_str().map(str::to_owned));
             if declared.is_none() {

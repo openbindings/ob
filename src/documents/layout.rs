@@ -2,7 +2,7 @@
 //! computed once, bottom up. Neither pass recurses on user-controlled depth.
 use super::{Result, Style};
 use crate::text::offset;
-use openbindings::{Document, JsonKind, JsonLimits, JsonRef};
+use openbindings::{Document, JsonKind, JsonRef};
 use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -260,7 +260,7 @@ impl<'a> Writer<'a> {
             base: 0,
             expanded: Expanded::default(),
             one_line: false,
-            max_bytes: JsonLimits::default().max_bytes,
+            max_bytes: crate::document_limits::BYTES,
         }
     }
     /// A layout past the byte limit is a result ob declines (exit 3), as
@@ -332,7 +332,7 @@ pub(crate) fn fragment_in(
         column,
         comma,
         style,
-        JsonLimits::default().max_bytes,
+        crate::document_limits::BYTES,
     )
 }
 

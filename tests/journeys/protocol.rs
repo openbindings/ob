@@ -2633,7 +2633,7 @@ fn gzip_descriptions_are_bounded() {
         &host.url,
         json!({"/read":{"get":output("read",JSON,json!({"type":"object"}))}}),
     );
-    let limit = openbindings::JsonLimits::default().max_bytes;
+    let limit = openbindings_cli::document_limits::BYTES;
     let mut large = spec.to_string().into_bytes();
     large.resize(limit, b' ');
     let mut compressed = gzip(&large);
@@ -2809,7 +2809,7 @@ fn gzip_descriptions_are_bounded() {
     ]);
     assert!(!limit.err.contains("raise limits.body_bytes"));
     for (path, body, reason) in [
-        ("/bomb", gzip(&large), "over the 33,554,432 bytes"),
+        ("/bomb", gzip(&large), "over the 67,108,864 bytes"),
         ("/truncated", compressed, "invalid gzip response body"),
         ("/zero", Vec::new(), "empty"),
     ] {

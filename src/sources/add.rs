@@ -615,7 +615,8 @@ fn write_checked(
         .value()
         .get("sources")
         .and_then(|sources| sources.get(key));
-    let mut source = Document::from_json(checked.source.value().value().clone());
+    let mut source = crate::document_limits::document(checked.source.value().value().text())
+        .map_err(|e| Error::usage(e.to_string()))?;
     if source.value().get("x-ob-pull").is_some() {
         source = source
             .remove("/x-ob-pull")
@@ -1288,9 +1289,9 @@ fn checked(
     let call = |ctx: Option<Context>, prompted: bool| -> Result<_> {
         let request = check_request(kind, data.as_ref(), ctx.as_ref())?;
         let mut limits = DescriptionLimits::default();
-        limits.max_request_bytes = limits
-            .max_request_bytes
-            .max(request.value().value().text().len());
+        limits.max_response_bytes = crate::document_limits::BYTES;
+        limits.max_request_bytes =
+            crate::document_limits::BYTES.max(request.value().value().text().len());
         let answer = crate::install::answer::Answer::check(
             provider.origin(),
             &request,

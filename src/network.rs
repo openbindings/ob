@@ -15,7 +15,7 @@
 //!   a URL ob would not fetch;
 //! - the URI that served the body is returned, as the base of its relative
 //!   references (RFC 3986 §5.1.3);
-//! - a body is read to one byte past the SDK's default admission limit, as a
+//! - a body is read to one byte past ob's document admission limit, as a
 //!   file is: the SDK judges a document fetched as given, and finds a longer
 //!   one undetermined; a longer schema is refused, as is a longer document
 //!   at an origin, of which the SDK's discovery keeps nothing; a source
@@ -45,7 +45,7 @@ use crate::{
     text,
 };
 use fluent_uri::{Uri, UriRef};
-use openbindings::{DocumentValidation, JsonLimits, VersionRefusal, validate_document};
+use openbindings::{DocumentValidation, VersionRefusal};
 use openbindings_http_discovery::{
     self as discovery, CancellationToken, ClientOptions, DiscoveryOutcome, ErrorKind, Header,
     HttpResponse, RequestError, ResponseBody,
@@ -98,7 +98,7 @@ impl Purpose {
     /// and a schema is refused.
     fn limit(self) -> usize {
         match self {
-            Self::Document | Self::Schema => JsonLimits::default().max_bytes,
+            Self::Document | Self::Schema => crate::document_limits::BYTES,
             Self::Description(policy) => policy.limit,
         }
     }
@@ -669,7 +669,7 @@ where
     let moved = retrieval.moved_from(url);
     let bytes = retrieval.fetched.bytes;
     Ok(Served {
-        validation: validate_document(&bytes),
+        validation: crate::document_limits::validate(&bytes),
         moved,
         bytes: bytes.into(),
         endpoint: None,
@@ -1107,7 +1107,7 @@ async fn body(
     }
 }
 
-/// A body past the SDK's default admission limit, said in the limit's own
+/// A body past ob's document admission limit, said in the limit's own
 /// words (STYLE S4).
 fn too_large(place: &str, purpose: Purpose) -> Failure {
     let passed = crate::findings::admission_limit("byte-limit").expect("the byte limit's code");
@@ -1154,7 +1154,7 @@ where
     let purpose = Purpose::Document;
     let options = ClientOptions {
         allow_http: true,
-        max_document_bytes: JsonLimits::default().max_bytes,
+        max_document_bytes: crate::document_limits::BYTES,
         timeout: Some(limit),
     };
     let fail = |why: Unread, message: String| Failure::other(purpose, why, message);
@@ -1803,15 +1803,15 @@ mod tests {
     }
 
     #[test]
-    fn a_schema_past_the_sdk_default_size_is_refused_in_the_limits_words() {
-        let big = vec![b' '; JsonLimits::default().max_bytes + 1];
+    fn a_schema_past_the_document_size_limit_is_refused_in_the_limits_words() {
+        let big = vec![b' '; crate::document_limits::BYTES + 1];
         let error = fetch("https://test/schema", Purpose::Schema, |_, _| {
             answered(response(200, None, &big))
         })
         .unwrap_err();
         assert_eq!(
             error.message,
-            "cannot read https://test/schema: it exceeds the admission limit of 32 MiB (33,554,432 bytes)"
+            "cannot read https://test/schema: it exceeds the admission limit of 64 MiB (67,108,864 bytes)"
         );
         assert_eq!(obi::Problem::from(error).status.code(), 2);
     }
@@ -1820,8 +1820,8 @@ mod tests {
     // to one byte past the limit, and the SDK finds a longer one
     // undetermined (byte-limit), not unreadable.
     #[test]
-    fn a_document_past_the_sdk_default_size_is_judged_as_a_file_is() {
-        let limit = JsonLimits::default().max_bytes;
+    fn a_document_past_the_size_limit_is_judged_as_a_file_is() {
+        let limit = crate::document_limits::BYTES;
         let mut big = br#"{"openbindings":"0.2.0","description":""#.to_vec();
         big.resize(limit + 4096, b'x');
         big.extend_from_slice(br#"","operations":{}}"#);

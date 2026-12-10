@@ -11,7 +11,7 @@ mod install;
 mod install_fake;
 mod installed_kinds;
 mod json;
-use openbindings_cli::kinds;
+use openbindings_cli::{document_limits, kinds};
 #[path = "kinds/commands.rs"]
 mod kind_commands;
 mod kind_data;

@@ -227,10 +227,11 @@ fn unreferenced(doc: &Document, inventory: &Inventory, uri: &str, obi: &str) -> 
 /// (RFC 3986 §5.1, which JSON Schema 2020-12 §9.1.1 follows).
 fn identified(bytes: &[u8], uri: &str, served: &str) -> Result<(JsonValue, String)> {
     let shown = text::public_url(uri);
-    let value = JsonValue::parse(bytes).map_err(|e| {
+    let doc = crate::document_limits::document(bytes).map_err(|e| {
         Error::trouble(format!("cannot read schema {shown}: {e} ({})", e.code()))
             .hint("ask its publisher to correct the JSON")
     })?;
+    let value = doc.value();
     if value.has_duplicate_names() {
         return Err(Error::trouble(format!(
             "cannot read schema {shown}: a member name is repeated"
@@ -240,7 +241,7 @@ fn identified(bytes: &[u8], uri: &str, served: &str) -> Result<(JsonValue, Strin
     let result = match value.kind() {
         // Boolean resources cannot carry $id. Their identified equivalent has
         // no new reference and the same validation and annotation results.
-        JsonKind::Boolean => JsonValue::parse(format!(
+        JsonKind::Boolean => crate::document_limits::value(format!(
             r#"{{"$id":{},"allOf":[{}]}}"#,
             json::quoted(uri),
             value.text()
@@ -250,7 +251,7 @@ fn identified(bytes: &[u8], uri: &str, served: &str) -> Result<(JsonValue, Strin
             Error::refused(format!("cannot embed {shown}: {e} ({})", e.code()))
                 .hint("reduce the identifier or resource size and retry")
         })?,
-        JsonKind::Object => object_with_id(value, uri, served)?,
+        JsonKind::Object => object_with_id(&doc, uri, served)?,
         _ => {
             return Err(Error::trouble(format!(
                 "cannot read schema {shown}: a schema must be an object or a boolean"
@@ -271,10 +272,10 @@ fn record_fetch(fetched: &mut HashSet<String>, uri: &str) -> Result<()> {
     }
     Ok(())
 }
-fn object_with_id(value: JsonValue, uri: &str, served: &str) -> Result<(JsonValue, String)> {
+fn object_with_id(doc: &Document, uri: &str, served: &str) -> Result<(JsonValue, String)> {
+    let value = doc.value();
     let Some(id) = value.get("$id") else {
-        let doc = Document::from_json(value);
-        let identified = insert(&doc, doc.value().view(), "$id", &json::quoted(served))?;
+        let identified = insert(doc, value.view(), "$id", &json::quoted(served))?;
         return Ok((identified.value().clone(), served.to_owned()));
     };
     let Some(id) = id.as_str() else {
@@ -291,7 +292,7 @@ fn object_with_id(value: JsonValue, uri: &str, served: &str) -> Result<(JsonValu
     };
     if let Some(absolute) = resource::identity(id) {
         return if absolute == uri {
-            Ok((value, absolute))
+            Ok((value.clone(), absolute))
         } else {
             Err(invalid_id())
         };
@@ -302,18 +303,18 @@ fn object_with_id(value: JsonValue, uri: &str, served: &str) -> Result<(JsonValu
         .filter(|base| base == uri || base == served)
         .ok_or_else(invalid_id)?;
     let absolute = resolved_id(&base, uri)?;
-    let identified = Document::from_json(value)
+    let identified = doc
         .set("/$id", &absolute)
         .map_err(|e| Error::refused(e.to_string()))?;
     Ok((identified.value().clone(), base))
 }
 
 fn resolved_id(base: &str, uri: &str) -> Result<JsonValue> {
-    JsonValue::string(base).map_err(|e| {
+    crate::document_limits::value(json::quoted(base)).map_err(|e| {
         Error::refused(format!(
             "cannot embed the resolved $id for {}: {e}. Its JSON string must fit in {} bytes",
             text::public_url(uri),
-            openbindings::JsonLimits::default().max_bytes
+            crate::document_limits::BYTES
         ))
         .hint("ask the publisher to shorten $id")
     })
@@ -396,7 +397,7 @@ fn needed_at(
 /// A resource that identifies `uri` and evaluates as `served` does: `$ref`
 /// adds no validation or annotation result of its own, and no `$dynamicAnchor`.
 fn alias(uri: &str, served: &str) -> Result<JsonValue> {
-    JsonValue::parse(format!(
+    crate::document_limits::value(format!(
         r#"{{"$id":{},"$ref":{}}}"#,
         json::quoted(uri),
         json::quoted(served)
@@ -440,7 +441,7 @@ fn check_embeddable(result: &JsonValue, uri: &str) -> Result<()> {
     let shown = text::visible(uri);
     // Check the dialect at every actual schema position (and nowhere opaque),
     // even for a draft which already violates OBI-09.
-    let isolated = Document::new()
+    let isolated = crate::document_limits::empty_document()
         .edit(&[Edit::set(&["schemas"], empty_object())])
         .and_then(|doc| doc.edit(&[Edit::set(&["schemas", "resource"], result.clone())]))
         .map_err(|e| {
@@ -686,7 +687,7 @@ fn schema_wrappers_and_resolved_identifiers_name_the_failed_edit() {
     // The query is private and makes the URI itself cross the JSON byte bound.
     let uri = format!(
         "https://schema.test/a?{}",
-        "x".repeat(openbindings::JsonLimits::default().max_bytes)
+        "x".repeat(crate::document_limits::BYTES)
     );
     let error = identified(b"true", &uri, &uri).err().unwrap();
     assert!(
@@ -703,7 +704,7 @@ fn schema_wrappers_and_resolved_identifiers_name_the_failed_edit() {
     let error = resolved_id(&uri, &uri).unwrap_err();
     assert!(
         error.message.contains("resolved $id")
-            && error.message.contains("33554432 bytes")
+            && error.message.contains("67108864 bytes")
             && error.lines.iter().any(|hint| hint.contains("shorten $id")),
         "{}",
         &error.message[..error.message.len().min(512)]

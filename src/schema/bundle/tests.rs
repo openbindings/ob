@@ -1127,8 +1127,8 @@ fn an_embedded_schema_keeps_a_formatted_document_formatted() {
 /// change declines it, and nothing is written.
 #[test]
 fn an_embedding_past_the_byte_limit_is_declined_in_the_limits_words() {
-    let pad = "x".repeat(20 << 20);
-    let doc = Document::parse(format!(
+    let pad = "x".repeat(crate::document_limits::BYTES / 2);
+    let doc = crate::document_limits::document(format!(
         r#"{{"openbindings":"0.2.0","operations":{{"o":{{"input":{{"$ref":"https://test/big"}}}}}},"x-pad":"{pad}"}}"#
     ))
     .unwrap();
@@ -1139,6 +1139,6 @@ fn an_embedding_past_the_byte_limit_is_declined_in_the_limits_words() {
     assert_eq!(error.status.code(), 3);
     assert_eq!(
         error.text(),
-        "the result would exceed the admission limit of 32 MiB (33,554,432 bytes); nothing was written\nhint: reduce the size of the document before applying the edit"
+        "the result would exceed the admission limit of 64 MiB (67,108,864 bytes); nothing was written\nhint: reduce the size of the document before applying the edit"
     );
 }

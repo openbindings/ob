@@ -241,12 +241,13 @@ async fn overlapping_calls_through_one_provider_keep_separate_records() {
 #[test]
 fn the_adapter_accepts_obs_options_and_they_hold_an_obi_worth() {
     let options = options();
-    let limits = openbindings::JsonLimits::default();
+    let limits = crate::document_limits::json();
     assert_eq!(options.limits.nodes, limits.max_nodes);
     let obi = limits.max_bytes;
     assert!(OpenApi::new(options.clone()).is_ok());
     assert_eq!(options.limits.document_bytes, obi);
-    assert_eq!(options.limits.body_bytes, obi);
+    assert_eq!(options.limits.body_bytes, 32 << 20);
+    assert_eq!(options.limits.nodes, 1_000_000);
     assert_eq!((options.source_bytes, options.result_bytes), (obi, obi));
 }
 

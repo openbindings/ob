@@ -647,7 +647,7 @@ fn a_description_over_the_limit_as_the_obi_lays_it_out_writes_nothing() {
     let limit = openbindings_cli::kinds::openapi_options()
         .limits
         .document_bytes;
-    assert_eq!(limit, openbindings::JsonLimits::default().max_bytes);
+    assert_eq!(limit, openbindings_cli::document_limits::BYTES);
     let add = |extra: &[&str], code| {
         let mut args = vec![
             "source",

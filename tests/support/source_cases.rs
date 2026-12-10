@@ -2840,7 +2840,7 @@ fn a_non_openapi_check_gets_the_data_as_written_and_can_shrink_it() {
 
     let base = format!(
         "{{\"openbindings\":\"0.2.0\",\"operations\":{{}},\"x-padding\":\"{}\"}}",
-        "x".repeat(openbindings::JsonLimits::default().max_bytes - 120)
+        "x".repeat(openbindings_cli::document_limits::BYTES - 120)
     );
     s.put("doc", &base);
     s.put(
@@ -5588,7 +5588,7 @@ fn an_answer_an_add_cannot_use_is_asked_for_again() {
     );
     s.put("other.json", r#"{"x":1}"#);
     s.put("text", "openapi: 3.1.0\n");
-    let limit = openbindings::JsonLimits::default().max_bytes;
+    let limit = openbindings_cli::document_limits::BYTES;
     fs::File::create(s.path("big"))
         .unwrap()
         .set_len(limit as u64 + 1)

@@ -840,7 +840,8 @@ impl Delegate {
             })
             .collect::<Call<std::collections::BTreeMap<_, _>>>()?;
         fields.insert("context", answer.value().value().clone());
-        JsonValue::from_serializable(&fields).map_err(|_| InvocationError::frame_protocol())
+        JsonValue::from_serializable_with_limits(&fields, crate::document_limits::json())
+            .map_err(|_| InvocationError::frame_protocol())
     }
     /// Call the delegate's operation `key` with one value, or none, and
     /// take its one answer.
@@ -1050,7 +1051,7 @@ impl BindingInvoker for Delegate {
         Box::pin(async move {
             request.context = None;
             let payload = request
-                .to_json()
+                .to_json_with_limits(crate::document_limits::json())
                 .map_err(|_| InvocationError::frame_protocol())?;
             let payload = self.payload(PREFLIGHT_BINDING, payload)?;
             // The delegate's preflight is one value each way, so any failure
@@ -1081,7 +1082,7 @@ impl BindingInvoker for Delegate {
         Box::pin(async move {
             request.context = None;
             let opening = request
-                .to_json()
+                .to_json_with_limits(crate::document_limits::json())
                 .map_err(|_| InvocationError::frame_protocol())?;
             let opening = self.payload(INVOKE_BINDING, opening)?;
             let wire = self
@@ -1128,7 +1129,7 @@ impl Delegate {
             .binding(&request.binding)
             .ok_or_else(InvocationError::binding_not_found)?;
         let clean = BindingRequest::new(request.interface.clone(), request.binding.clone())
-            .to_json()
+            .to_json_with_limits(crate::document_limits::json())
             .map_err(|_| InvocationError::frame_protocol())?;
         Ok(self.prompted(
             INVOKE_BINDING,
@@ -1204,7 +1205,8 @@ pub(super) fn pull_payload(request: &PullRequest) -> Call<JsonValue> {
     if let Some(prefix) = request.key_prefix() {
         fields.insert("keyPrefix", prefix.json().to_owned());
     }
-    JsonValue::from_serializable(&fields).map_err(|_| InvocationError::frame_protocol())
+    JsonValue::from_serializable_with_limits(&fields, crate::document_limits::json())
+        .map_err(|_| InvocationError::frame_protocol())
 }
 pub(super) fn check_payload(request: &CheckSourceRequest) -> Call<JsonValue> {
     let kind = request

@@ -494,7 +494,7 @@ impl ProposalEdit {
                 None => Edit::remove_at(path.as_str()),
             })
             .collect();
-        let Ok(after) = Document::from_json(pulled.value().clone()).edit(&edits) else {
+        let Ok(after) = pulled.edit(&edits) else {
             return;
         };
         let contexts = (
@@ -620,8 +620,9 @@ impl ProposalEdit {
             }
             let value = match value {
                 Some(v) if !edits.is_empty() => Some(
-                    Document::from_json(v.clone())
-                        .edit(&edits)
+                    crate::document_limits::document(v.text())
+                        .map_err(openbindings::EditError::from)
+                        .and_then(|doc| doc.edit(&edits))
                         .map_err(|e| annotation_failure(path, &e))?
                         .value()
                         .clone(),

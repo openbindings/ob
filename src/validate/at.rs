@@ -14,7 +14,7 @@ use crate::{
     obi::{self, Loaded, Problem, Reader, Unread},
     text, values,
 };
-use openbindings::{JsonKind, JsonLimits, JsonRef, JsonValue, Pointer, validate_document};
+use openbindings::{JsonKind, JsonRef, JsonValue, Pointer};
 use std::{io, sync::Arc};
 
 /// Checks the OBI at each of `pointers` in the file `argument` names, in
@@ -72,8 +72,8 @@ impl Carrier {
     fn read(reader: &mut Reader<'_>, argument: &str) -> Result<Self, Problem> {
         let bytes = reader.bytes(argument)?;
         let name = obi::shown_name(argument).into_owned();
-        let value =
-            JsonValue::parse_owned_with_limits(bytes, JsonLimits::default()).map_err(|error| {
+        let value = JsonValue::parse_owned_with_limits(bytes, crate::document_limits::json())
+            .map_err(|error| {
                 let shown = text::name(&name);
                 if let Some(passed) = findings::admission_limit(error.code()) {
                     unread(
@@ -98,7 +98,7 @@ impl Carrier {
         let value = self.find(&pointer)?;
         let within = Within::new(pointer, self.value.original_source(), &value.location());
         let text: Arc<[u8]> = value.text().as_bytes().into();
-        let validation = validate_document(&text)
+        let validation = crate::document_limits::validate(&text)
             .map_err(|refusal| obi::unsupported(&within.shown(&self.name), &refusal))?;
         Ok(Loaded {
             name: self.name.clone(),

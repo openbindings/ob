@@ -49,7 +49,7 @@ pub(crate) fn write(doc: &Document, changes: &[Change]) -> Result<Document> {
 /// (e2e2-provider); `None` when it holds none. The value means the same, and
 /// every other token keeps its spelling.
 fn short_escapes(value: &JsonValue) -> Option<JsonValue> {
-    short_escapes_text(value.text()).and_then(|text| JsonValue::parse(text).ok())
+    short_escapes_text(value.text()).and_then(|text| crate::document_limits::value(text).ok())
 }
 
 fn short_escapes_text(text: &str) -> Option<String> {
@@ -254,7 +254,12 @@ pub(crate) fn source_data_layout(
         column,
         comma,
         &style,
-        usize::MAX,
+        // A kind may shrink this entry before the write. Allow up to one
+        // document of extra whitespace while preparing the checked spelling.
+        source
+            .bytes()
+            .len()
+            .saturating_add(crate::document_limits::BYTES),
     )?;
     parse_for_source_check(laid)?
         .get("data")
@@ -424,7 +429,7 @@ fn insert(doc: &Document, changes: &[Change], style: &Style) -> Result<Document>
                 raw.push_str(value.text());
             }
             raw.push('}');
-            let container = JsonValue::parse(raw).map_err(|e| {
+            let container = crate::document_limits::value(raw).map_err(|e| {
                 Error::refused(format!(
                     "cannot compose the edit at {}: {e}",
                     text::visible(at)
@@ -494,8 +499,8 @@ fn root_member(doc: &Document, key: &str, value: &JsonValue, style: &Style) -> R
     let mut splices = Splices::new(doc);
     let lay = |column, comma| lay(value.view(), &[key], column, comma, style);
     if root.is_empty() == Some(true) {
-        let whole =
-            JsonValue::parse(format!("{{{}:{}}}", quoted(key), value.text())).map_err(|e| {
+        let whole = crate::document_limits::value(format!("{{{}:{}}}", quoted(key), value.text()))
+            .map_err(|e| {
                 Error::refused(format!("cannot add {}: {e}", quoted(key)))
                     .hint("reduce the entry size and retry")
             })?;

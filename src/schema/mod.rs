@@ -93,10 +93,9 @@ type Result<T> = std::result::Result<T, Error>;
 
 /// What ran out when the document's schemas reach one of ob's limits, the
 /// resource as the SDK names it, in plain words with the bound: ob prepares
-/// and inspects schemas under the SDK's default limits, as it admits every
-/// document under the default admission limits (findings::unadmitted), and
-/// offers no way to raise them. `None` for a resource that the SDK leaves
-/// to the evaluator to name.
+/// and inspects schemas under the SDK's default preparation limits. These
+/// and ob's document admission limits are fixed. `None` for a resource the
+/// SDK leaves to the evaluator to name.
 pub(crate) fn limit_reached(resource: &str) -> Option<String> {
     let preparation = openbindings::PreparationLimits::default();
     let mib = |bytes: usize| bytes >> 20;

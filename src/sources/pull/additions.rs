@@ -263,12 +263,11 @@ impl Additions {
                     .iter()
                     .map(|(key, v)| format!("{}:{}", json::quoted(key), v.text()))
                     .collect();
-                let entries = JsonValue::parse(format!("{{{}}}", members.join(",")));
+                let entries = crate::document_limits::value(format!("{{{}}}", members.join(",")));
                 edits.extend(entries.map(|entries| Edit::set_at(&format!("/{map}"), entries)));
             }
         }
-        let doc = Document::from_json(doc.value().clone());
-        doc.edit(&edits).unwrap_or(doc)
+        doc.edit(&edits).unwrap_or_else(|_| doc.clone())
     }
     pub fn apply(&mut self, plan: &mut Plan) -> Result<()> {
         let mut changes = Vec::new();

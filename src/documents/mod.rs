@@ -159,7 +159,7 @@ pub(crate) fn report_value(
     let role: &[&str] = if document { &[] } else { &["x-value"] };
     layout::fragment_in(value, role, column, false, &Style::default())
         .ok()
-        .and_then(|laid| JsonValue::parse(laid).ok())
+        .and_then(|laid| crate::document_limits::value(laid).ok())
         .map_or_else(
             || crate::json::Json::Exact(value.to_owned()),
             crate::json::Json::Indented,
@@ -294,7 +294,7 @@ fn init(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         let value = JsonValue::string(name).map_err(|e| Error::usage(e.to_string()))?;
         edits.push(Edit::set(&["name"], value));
     }
-    let doc = Document::new()
+    let doc = crate::document_limits::empty_document()
         .edit(&edits)
         .map_err(|e| Error::usage(e.to_string()))?;
     let validation = doc

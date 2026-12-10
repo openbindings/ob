@@ -389,7 +389,7 @@ fn pointers(report: &ValidationReport, from: &str, to: &str) -> Vec<String> {
 /// An entry's OBI-02 finding pointers, from the same fixed schema asked about
 /// it alone, or `None` when even that leaves findings unretained.
 fn isolated_pointers(map: &str, entry: &str, value: JsonRef<'_>) -> Option<Vec<String>> {
-    let mut stub = Document::new();
+    let mut stub = crate::document_limits::empty_document();
     if map != "operations" {
         let map_value = openbindings::JsonValue::parse("{}").ok()?;
         stub = stub.set(format!("/{map}").as_str(), &map_value).ok()?;
