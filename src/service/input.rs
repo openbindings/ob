@@ -28,7 +28,7 @@ pub(super) async fn prepare(
     operation: &Operation,
     previous: Vec<Input>,
     json: bool,
-    diagnose: impl Fn(&mut Outcome),
+    diagnose: impl Fn(&mut Outcome, &JsonValue),
 ) -> Result<Vec<Input>> {
     let mut previous = previous.into_iter();
     let mut inputs = vec![];
@@ -192,7 +192,7 @@ fn check(
     position: ValuePosition,
     operation: &Operation,
     json: bool,
-    diagnose: &impl Fn(&mut Outcome),
+    diagnose: &impl Fn(&mut Outcome, &JsonValue),
 ) -> Result<()> {
     let op = text::visible(operation.key());
     let mut outcome = schema.evaluate(value).map_or_else(
@@ -217,12 +217,12 @@ fn check(
         format!("{name} {problem} the input schema of {op}; nothing was sent"),
     );
     err.report.value = Some(position);
+    diagnose(&mut outcome, value);
     err.hints
         .extend(values::scalar_hint(&outcome, "input", operation.key()));
     if err.hints.is_empty() && !matches!(outcome, Outcome::Fails { .. }) {
         err.hints.push(format!("correct the reported input schema of {op} and check the input with ob validate before invoking"));
     }
-    diagnose(&mut outcome);
     err.details = details(outcome, &mut err.report, json);
     Err(err)
 }
@@ -312,6 +312,7 @@ impl Sent {
         unchecked.get(n.checked_sub(first)?).cloned()
     }
     fn accepted(&self, value: JsonValue) {
+        crate::kinds::Exchange::accepted_key_input(&value);
         let mut unchecked = self.unchecked.borrow_mut();
         if unchecked.len() == InvocationLimits::default().input_capacity + 1 {
             unchecked.pop_front();

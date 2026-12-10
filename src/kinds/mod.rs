@@ -56,7 +56,6 @@ pub use exchange::{
 };
 pub use exchange::{dispatch_status, finish_dispatch_on_deadline};
 pub use input::{InputMismatch, Takes};
-#[cfg(test)]
 pub use openapi_r3::EDITIONS as OPENAPI_EDITIONS;
 pub use openapi_r3::UNPLACED_INPUT;
 pub use openapi_r3::invocation_problem_message as openapi_invocation_problem_message;

@@ -366,8 +366,8 @@ async fn call(
                     continue;
                 }
             };
-        inputs = input::prepare(&opts.inputs, &op, inputs, opts.json, |outcome| {
-            call.explain_input_omissions(outcome, control);
+        inputs = input::prepare(&opts.inputs, &op, inputs, opts.json, |outcome, value| {
+            call.explain_input_problems(outcome, Some(value), control);
         })
         .await
         .map_err(|mut e| {
@@ -1091,7 +1091,18 @@ async fn select<'a, 'ctx: 'a>(
             .map_err(|e| {
                 let mut error = selection_error(registry, op, opts, &[], e.code());
                 if opts.frames && e.code() != "ERR_BINDING_SELECTION_REQUIRED" {
-                    error.frame.data = e.data().cloned();
+                    error.frame.data =
+                        e.data().map(|data| {
+                            match kinds::Exchange::mask_api_key_json(data.view()) {
+                                std::borrow::Cow::Borrowed(_) => data.clone(),
+                                std::borrow::Cow::Owned(masked) => {
+                                    crate::document_limits::value(masked).unwrap_or_else(|_| {
+                                        JsonValue::parse(r#""<masked>""#)
+                                            .expect("the masking marker fits")
+                                    })
+                                }
+                            }
+                        });
                 }
                 error
             })?
@@ -2340,14 +2351,38 @@ fn other_bindings(err: &mut Error, opts: &Options<'_>, used: &Binding, registry:
 }
 
 impl Call<'_> {
-    fn explain_input_omissions(
+    fn explain_input_problems(
         &self,
         outcome: &mut crate::values::Outcome,
+        value: Option<&JsonValue>,
         control: &CancellationToken,
     ) {
         let crate::values::Outcome::Fails { problems, .. } = outcome else {
             return;
         };
+        let slots = kinds::Exchange::protect_invalid_keys(&self.binding, value);
+        for problem in &mut *problems {
+            let Some(pointer) = problem.pointer.as_str() else {
+                continue;
+            };
+            let member = problem
+                .forbidden_member
+                .as_ref()
+                .map(|name| format!("{pointer}/{}", challenge::token(name)));
+            let at = member.as_deref().unwrap_or(pointer);
+            let within = |child: &str, parent: &str| {
+                child == parent
+                    || child
+                        .strip_prefix(parent)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+            };
+            if let Some(slot) = slots.iter().find(|slot| within(at, slot)) {
+                problem.withhold_credential(slot);
+            } else if slots.iter().any(|slot| within(slot, at)) {
+                let at = at.to_owned();
+                problem.withhold_credential(&at);
+            }
+        }
         let extras: Vec<_> = problems
             .iter_mut()
             .filter_map(|problem| {
@@ -2362,16 +2397,21 @@ impl Call<'_> {
                 Some((at, &mut problem.message))
             })
             .collect();
-        if extras.is_empty() {
-            return;
-        }
         let names = extras.iter().map(|(name, _)| name.as_str()).collect();
-        let omitted = self
-            .provider
-            .input_omissions(&self.binding, &names, control);
+        let omitted = if extras.is_empty() {
+            Default::default()
+        } else {
+            self.provider
+                .input_omissions(&self.binding, &names, control)
+        };
         for (name, message) in extras {
             if let Some(explanation) = omitted.get(&name) {
                 message.clone_from(explanation);
+            }
+        }
+        if !slots.is_empty() {
+            for problem in problems {
+                problem.mask_api_keys();
             }
         }
     }
@@ -3931,9 +3971,11 @@ fn terminal(
     } else {
         sentence
     };
-    let relayed = (e.data().and_then(|d| d.view().as_str().map(str::to_owned)))
-        .or_else(|| explanation?.words.clone().filter(|_| e.data().is_none()))
-        .filter(|_| answered.is_none());
+    let relayed = (e
+        .data()
+        .and_then(|d| d.view().as_str().map(kinds::Exchange::mask_api_key_text)))
+    .or_else(|| explanation?.words.clone().filter(|_| e.data().is_none()))
+    .filter(|_| answered.is_none());
     let message = match relayed {
         Some(relayed) => format!("{sentence}: {}", text::visible(&relayed)),
         None => sentence,
@@ -4065,6 +4107,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     let frames = opts.frames;
     let control = invocation.control();
     let (input, mut output) = invocation.split();
+    kinds::Exchange::capture_key_input(&advice.call.binding);
     let mut sending = std::pin::pin!(input::feed(inputs, input, sent));
     let mut done = false;
     let mut outputs = 0;
@@ -4104,7 +4147,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             Some(OutputEvent::Output(v)) => {
                 outputs += 1;
                 advice.call.deadline.emitted.set(true);
-                let value = text::compact(v.text());
+                let value = text::compact(&kinds::Exchange::mask_api_key_json(v.view()));
                 let line = if frames {
                     format!("{{\"kind\":\"output\"{},\"value\":{value}}}\n", binding())
                 } else {
@@ -4135,6 +4178,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 }
             }
             Some(OutputEvent::Error(e)) => {
+                kinds::Exchange::protect_unsent_keys(&advice.call.binding);
                 if let Some(failure) = control.validation_failure() {
                     // The SDK withholds a failing value: an input was accepted
                     // but never delivered, an output never printed. ob wrote
@@ -4250,7 +4294,7 @@ fn invalid_value(
     if failure.direction() == Direction::Input {
         advice
             .call
-            .explain_input_omissions(&mut outcome, &CancellationToken::new());
+            .explain_input_problems(&mut outcome, value, &CancellationToken::new());
     }
     let mut schemas = OutputSchemaEdits::new();
     if failure.direction() == Direction::Output
@@ -4272,6 +4316,13 @@ fn invalid_value(
     }
     if schemas.is_empty() {
         schemas.entry(None).or_default().insert(OutputEdit::Schema);
+    }
+    if failure.direction() == Direction::Output
+        && let crate::values::Outcome::Fails { problems, .. } = &mut outcome
+    {
+        for problem in problems {
+            problem.mask_api_keys();
+        }
     }
     let mut details = input::details(
         outcome,

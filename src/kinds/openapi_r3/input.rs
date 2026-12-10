@@ -244,7 +244,7 @@ fn add(omitted: &mut BTreeMap<String, String>, name: &str, message: &str) {
         .or_insert_with(|| message.to_owned());
 }
 
-fn member_pointer(name: &str) -> String {
+pub(super) fn member_pointer(name: &str) -> String {
     format!("/{}", name.replace('~', "~0").replace('/', "~1"))
 }
 

@@ -7,9 +7,12 @@
 //! the OpenAPI provider interprets it in [super::Provider::explain].
 
 use super::diagnosed::{self, CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Form, Shown};
-use openbindings::{JsonRef, JsonValue, Pointer};
+use super::openapi_r3::keys;
+use dynamic_openapi_client::{inspect::Parameter, transport::PreparedRequest};
+use openbindings::{Binding, JsonKind, JsonRef, JsonValue, Pointer};
 use serde_json::{Map, Value};
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     future::Future,
     ops::Range,
@@ -274,6 +277,7 @@ pub fn observe_attempt<F: Future>(
     let mut record = Record::new(may_ask, context);
     let _ = CURRENT.try_with(|previous| {
         record.credentials = Rc::clone(&previous.credentials);
+        record.api_keys = Rc::clone(&previous.api_keys);
         record.sent = Rc::clone(&previous.sent);
     });
     CURRENT.scope(record, call)
@@ -287,7 +291,14 @@ pub fn field_display() -> impl Fn(&str) -> String {
     Exchange::field_display()
 }
 
+struct KeyInput {
+    map: Option<JsonValue>,
+    value: Option<JsonValue>,
+}
+
 struct Record {
+    key_input: RefCell<Option<KeyInput>>,
+    api_keys: Rc<RefCell<Vec<String>>>,
     exchange: RefCell<Exchange>,
     response: RefCell<super::openapi_r3::ResponseFacts>,
     may_ask: bool,
@@ -315,6 +326,8 @@ pub(super) struct UnconfiguredSource {
 impl Record {
     fn new(may_ask: bool, held: Option<JsonValue>) -> Self {
         Self {
+            key_input: RefCell::default(),
+            api_keys: Rc::default(),
             exchange: RefCell::default(),
             response: RefCell::default(),
             may_ask,
@@ -332,6 +345,7 @@ impl Record {
     /// carried whole.
     fn credentials(&self, held: Option<&str>) -> Vec<String> {
         let mut values = self.credentials.borrow().clone();
+        values.extend(self.api_keys.borrow().iter().cloned());
         if let Some(context) = self.held.borrow().as_ref() {
             let exchange = self.exchange.borrow();
             let carried = (exchange.hops.iter())
@@ -480,6 +494,53 @@ fn strings(value: Option<JsonRef<'_>>, out: &mut Vec<String>) {
     } else if let Some(elements) = value.elements() {
         for element in elements {
             strings(Some(element), out);
+        }
+    }
+}
+
+fn api_key_forms() -> Vec<Form> {
+    CURRENT
+        .try_with(|record| {
+            let values = record.api_keys.borrow();
+            let unique: std::collections::BTreeSet<_> = values.iter().collect();
+            unique
+                .into_iter()
+                .flat_map(|value| diagnosed::forms(value))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn collect_api_keys(
+    values: &mut Vec<String>,
+    input: &KeyInput,
+    parameters: &[Parameter],
+    unsent: bool,
+) {
+    let map = input.map.as_ref().map(JsonValue::view);
+    let value = input.value.as_ref().map(JsonValue::view);
+    if !unsent && map.is_some_and(|map| map.as_str().is_some()) {
+        // The transport can identify what an expression actually sent.
+        return;
+    }
+    for field in keys::fields(parameters) {
+        let Some(value) = keys::supplied_values(field, map, value) else {
+            continue;
+        };
+        let mut pending = vec![value];
+        while let Some(node) = pending.pop() {
+            if let Some(members) = node.members() {
+                for member in members {
+                    pending.extend([member.name, member.value]);
+                }
+            } else if let Some(items) = node.elements() {
+                pending.extend(items);
+            } else {
+                let text = node.as_str().unwrap_or_else(|| node.text());
+                if !text.is_empty() {
+                    values.push(text.to_owned());
+                }
+            }
         }
     }
 }
@@ -739,6 +800,136 @@ impl Exchange {
             *record.held.borrow_mut() = context;
             record.credential_location.set(Some(credential_location));
         });
+    }
+
+    pub fn capture_key_input(binding: &Binding) {
+        if super::openapi_r3::supports(binding.source().kind()) {
+            let _ = CURRENT.try_with(|record| {
+                record.key_input.replace(Some(KeyInput {
+                    map: binding.value().at("/data/input").map(JsonRef::to_owned),
+                    value: None,
+                }));
+            });
+        }
+    }
+
+    pub fn accepted_key_input(value: &JsonValue) {
+        let _ = CURRENT.try_with(|record| {
+            if let Some(input) = record.key_input.borrow_mut().as_mut()
+                && input.value.is_none()
+            {
+                input.value = Some(value.clone());
+            }
+        });
+    }
+
+    /// Find input locations and withhold their values before printing validation problems.
+    pub fn protect_invalid_keys(binding: &Binding, value: Option<&JsonValue>) -> Vec<String> {
+        if !super::openapi_r3::supports(binding.source().kind()) {
+            return Vec::new();
+        }
+        let Some(parameters) = keys::parameters(binding) else {
+            return Vec::new();
+        };
+        let map = binding.value().at("/data/input");
+        let _ = CURRENT.try_with(|record| {
+            collect_api_keys(
+                &mut record.api_keys.borrow_mut(),
+                &KeyInput {
+                    map: map.map(JsonRef::to_owned),
+                    value: value.cloned(),
+                },
+                &parameters,
+                true,
+            );
+        });
+        keys::input_paths(&parameters, map, value.map(JsonValue::view))
+    }
+
+    pub fn protect_prepared_keys(
+        request: &PreparedRequest,
+        parameters: &[Parameter],
+        url: &url::Url,
+    ) {
+        let _ = CURRENT.try_with(|record| {
+            let input = record.key_input.take();
+            let mut values = record.api_keys.borrow_mut();
+            if let Some(input) = input {
+                collect_api_keys(&mut values, &input, parameters, false);
+            }
+            values.extend(keys::wire_values(parameters, request, url));
+        });
+    }
+
+    /// A refusal before request preparation can still carry input details.
+    pub fn protect_unsent_keys(binding: &Binding) {
+        let _ = CURRENT.try_with(|record| {
+            if let Some(input) = record.key_input.take()
+                && (input.value.is_some() || input.map.is_some())
+                && let Some(parameters) = keys::parameters(binding)
+            {
+                collect_api_keys(&mut record.api_keys.borrow_mut(), &input, &parameters, true);
+            }
+        });
+    }
+
+    /// Redact the key wherever a service echoes it in a structured value.
+    pub fn mask_api_key_json(value: JsonRef<'_>) -> Cow<'_, str> {
+        let forms = api_key_forms();
+        if forms.is_empty() {
+            return Cow::Borrowed(value.text());
+        }
+        let mut replacements = Vec::new();
+        let start = value.location().byte_offset;
+        let mut pending = vec![value];
+        while let Some(node) = pending.pop() {
+            if let Some(members) = node.members() {
+                for member in members {
+                    pending.extend([member.name, member.value]);
+                }
+            } else if let Some(items) = node.elements() {
+                pending.extend(items);
+            } else {
+                let decoded = node.as_str().unwrap_or_else(|| node.text());
+                let masked = Shown::of(decoded.as_bytes(), &forms, decoded.len()).expect("UTF-8");
+                if masked.text != decoded {
+                    let offset = node.location().byte_offset - start;
+                    let text = if node.kind() == JsonKind::String {
+                        masked.text.as_str()
+                    } else {
+                        diagnosed::MASK
+                    };
+                    replacements.push((
+                        offset,
+                        node.text().len(),
+                        serde_json::Value::from(text).to_string(),
+                    ));
+                }
+            }
+        }
+        if replacements.is_empty() {
+            return Cow::Borrowed(value.text());
+        }
+        replacements.sort_unstable_by_key(|(start, _, _)| *start);
+        let mut output = String::with_capacity(value.text().len());
+        let mut end = 0;
+        for (start, length, value_text) in replacements {
+            output.push_str(&value.text()[end..start]);
+            output.push_str(&value_text);
+            end = start + length;
+        }
+        output.push_str(&value.text()[end..]);
+        Cow::Owned(output)
+    }
+
+    pub fn mask_api_key_text(text: &str) -> String {
+        let forms = api_key_forms();
+        if forms.is_empty() {
+            return text.to_owned();
+        }
+        Shown::of(text.as_bytes(), &forms, text.len())
+            .expect("UTF-8")
+            .text
     }
 
     /// Note values a request of the call carried as credentials beyond what

@@ -16,6 +16,11 @@ and is not kept.
 
 ### Added
 
+- API-key parameters take their value from input or saved context. Invoke
+  masks the keys in messages, request reports and response echoes.
+- Invoke names supplied members with no place in the binding and explains
+  when OpenAPI ignores a declared header parameter.
+
 - Validate, pull checks, explicit keeps and invocation flag OpenAPI bindings
   whose input map has no place for a declared input member.
 

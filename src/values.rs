@@ -442,6 +442,29 @@ pub(crate) struct Problem {
 }
 
 impl Problem {
+    pub(crate) fn withhold_credential(&mut self, slot: &str) {
+        self.pointer = slot.parse().expect("the input location is a JSON pointer");
+        self.place = None;
+        self.forbidden_member = None;
+        self.alternatives.clear();
+        self.scalar = None;
+        self.message = "The input containing an API key fails this schema rule. Correct the credential input at the reported location.".into();
+    }
+
+    pub(crate) fn mask_api_keys(&mut self) {
+        let mask = crate::kinds::Exchange::mask_api_key_text;
+        if let Some(pointer) = self.pointer.as_str() {
+            let masked = mask(pointer);
+            if masked != pointer {
+                self.pointer = masked
+                    .parse()
+                    .unwrap_or_else(|_| "".parse().expect("root pointer"));
+                self.place = None;
+            }
+        }
+        self.message = mask(&self.message);
+    }
+
     pub(crate) fn report(&self) -> crate::json::Json {
         use crate::json::Json;
         let location = match &self.place {

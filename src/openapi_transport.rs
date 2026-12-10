@@ -140,7 +140,7 @@ impl Native {
     ) -> Outcome {
         let url = Url::parse(request.target()).expect("the adapter prepared a canonical URL");
         let origin = url.origin().ascii_serialization();
-        noted(&request, route.as_ref().ok());
+        noted(&request, &url, route.as_ref().ok());
         let proxy = match &route {
             Ok(Route::Proxy(endpoint)) => Some(endpoint.authority().to_owned()),
             _ => None,
@@ -367,14 +367,16 @@ fn query_preview(masked: &str, target: &str, mask: impl Fn(usize) -> Shown) -> O
 /// Note what a request carries that no diagnostics ob shows may repeat:
 /// its credentials and the values it sends in a header, cookie or query
 /// parameter.
-fn noted(request: &PreparedRequest, route: Option<&Route>) {
+fn noted(request: &PreparedRequest, url: &Url, route: Option<&Route>) {
     use dynamic_openapi_client::ParameterLocation;
-    let declared: Vec<_> = request
-        .operation()
-        .parameters()
-        .into_iter()
-        .flatten()
-        .filter(|p| p.location() == ParameterLocation::Header)
+    let parameters = request.operation().parameters().unwrap_or_default();
+    Exchange::protect_prepared_keys(request, &parameters, url);
+    let declared: Vec<_> = parameters
+        .iter()
+        .filter(|p| {
+            p.location() == ParameterLocation::Header
+                && p.unsupported_reason() != Some(&dynamic_openapi_client::diagnostics::DiagnosticReason::IgnoredHeaderParameter)
+        })
         .map(|p| p.name().to_ascii_lowercase())
         .collect();
     Exchange::withhold(carried(request, route, &declared));
@@ -790,7 +792,7 @@ mod tests {
                 (self.check)(&request);
                 let url = Url::parse(request.target()).unwrap();
                 let origin = url.origin().ascii_serialization();
-                noted(&request, None);
+                noted(&request, &Url::parse(request.target()).unwrap(), None);
                 let (status, body) = (self.status, self.body);
                 let outcome = request
                     .invoke(

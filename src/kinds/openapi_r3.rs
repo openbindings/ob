@@ -5,6 +5,7 @@ mod description;
 mod explanation;
 mod findings;
 mod input;
+pub(super) mod keys;
 use crate::{kinds::exchange::MessageMask, negotiation, text};
 mod response;
 pub(super) use response::ResponseFacts;
@@ -30,7 +31,7 @@ pub const EDITIONS: [(Edition, &str); 3] = [
     (Edition::OpenApi30, KIND_30),
 ];
 
-fn supports(kind: &str) -> bool {
+pub(super) fn supports(kind: &str) -> bool {
     EDITIONS.iter().any(|(_, supported)| *supported == kind)
 }
 
@@ -506,7 +507,10 @@ pub fn operation_lookup(
                 let data = binding.data()?;
                 let target = (
                     data.get("path")?.as_str()?.to_owned(),
-                    data.get("method")?.as_str()?.to_ascii_uppercase(),
+                    description::binding_method(data.view())?
+                        .1
+                        .as_str()
+                        .to_owned(),
                 );
                 targets
                     .contains(&target)
