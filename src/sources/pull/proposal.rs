@@ -590,13 +590,19 @@ impl ProposalEdit {
                 continue;
             };
             let mut edits = Vec::new();
+            let old_value = old.json();
             for (at, keyword, annotation, kind) in annotations(&old) {
                 let place = value
                     .as_ref()
                     .and_then(|v| v.at(&at))
                     .filter(|_| kind == Place::Schema);
-                if place.is_some_and(|v| v.members().is_some()) {
-                    let keep = place.and_then(|v| v.get(&keyword));
+                if let Some(place) = place.filter(|v| v.members().is_some()) {
+                    if type_annotation(&keyword)
+                        && schema_types(old_value.at(&at)) != schema_types(Some(place))
+                    {
+                        continue;
+                    }
+                    let keep = place.get(&keyword);
                     if keep.is_none_or(|v| v.to_owned().semantic_eq(&annotation) != Some(true)) {
                         edits.push(Edit::set_at(
                             &format!("{at}/{}", segment(&keyword)),
@@ -735,8 +741,24 @@ fn old_schema(doc: &ConformantDocument, path: &str) -> Option<Schema> {
 fn decode(token: &str) -> String {
     token.replace("~1", "/").replace("~0", "~")
 }
+fn type_annotation(keyword: &str) -> bool {
+    matches!(keyword, "format" | "contentEncoding" | "contentMediaType")
+}
+
+fn schema_types(schema: Option<JsonRef<'_>>) -> BTreeSet<&str> {
+    let declared = schema.and_then(|schema| schema.get("type"));
+    declared
+        .and_then(JsonRef::elements)
+        .into_iter()
+        .flatten()
+        .chain(declared)
+        .filter_map(JsonRef::as_str)
+        .collect()
+}
+
 pub(super) fn is_annotation(keyword: &str) -> bool {
     keyword.starts_with("x-")
+        || type_annotation(keyword)
         || matches!(
             keyword,
             "title"
@@ -748,7 +770,6 @@ pub(super) fn is_annotation(keyword: &str) -> bool {
                 | "writeOnly"
                 | "$comment"
                 | "$schema"
-                | "format"
                 | "discriminator"
         )
 }
