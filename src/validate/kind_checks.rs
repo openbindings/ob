@@ -256,7 +256,11 @@ impl Checks {
                     format!("{part} entries of this kind carry no data"),
                 )),
                 (Ok(Some(_)), None) => issues.push(LocatedFinding::new(entry, missing(part))),
-                (Ok(Some(valid)), Some(data)) => match valid.explain(&data.to_owned()) {
+                (Ok(Some(valid)), Some(data)) => match if listing.is_some() {
+                    valid.explain(&data.to_owned())
+                } else {
+                    valid.evaluate(&data.to_owned())
+                } {
                     // The kind's rule beyond its schema, such as a target the
                     // source's embedded document must hold.
                     ValueOutcome::Satisfies => {
@@ -450,6 +454,11 @@ impl Checks {
                         }
                     }
                     ValueOutcome::Fails { problems, .. } => {
+                        if listing.is_none() {
+                            checks.failed += 1;
+                            checks.failed_sources += usize::from(part == "source");
+                            continue;
+                        }
                         issues.extend(
                             failures(data, &problems)
                                 .into_iter()
