@@ -73,6 +73,7 @@ pub(super) fn explain(
                 explained.target_absent = true;
                 explained.hints.push(hints.check());
             }
+            "openbindings.openapi.input-member-unplaced" => explained.hints.push(hints.check()),
             "openbindings.openapi.adaptation-unimplemented" => {
                 explained.unusable_binding = Some(message.to_owned());
             }

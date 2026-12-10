@@ -320,3 +320,15 @@ pub fn member_without_userinfo(name: &str) -> Option<String> {
             .any(|(at, separator)| authority_has_userinfo(&name[at + separator.len()..])))
     .then(|| "<URL>".into())
 }
+
+/// Names joined as prose with `conjunction`: `a`, `a and b`, `a, b and c`.
+pub fn series<S: AsRef<str>>(names: &[S], conjunction: &str) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.as_ref().to_owned(),
+        [rest @ .., last] => {
+            let rest: Vec<&str> = rest.iter().map(AsRef::as_ref).collect();
+            format!("{} {conjunction} {}", rest.join(", "), last.as_ref())
+        }
+    }
+}

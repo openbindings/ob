@@ -525,6 +525,7 @@ pub fn operation_lookup(
 pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transport: T) {
     let api = Rc::new(adapter().with_transport(transport));
     let check = validation::rule();
+    let coverage = coverage::rule();
     let reader = Rc::new(description::Reader);
     let base_url = options().caller_base_url;
     for (_, kind) in EDITIONS {
@@ -546,7 +547,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_context_summary_group("credentials", 3, "credential")
             .marked_local_preflight()
             .marked_own_errors()
-            .with_input_coverage(coverage::check)
+            .with_input_coverage(coverage.clone())
             .with_binding_check(check.clone())
             .with_invocation_binding_check(invocation_check)
             .with_binding_notes(validation::notes)

@@ -874,7 +874,7 @@ fn keep_problems(
                 }),
             };
             if check_only_coverage {
-                let problem = provider.check_input_coverage(document, &key)?;
+                let problem = provider.current_input_problem(document, &key)?;
                 return Some((
                     label.clone(),
                     KeepProblem::new(problem.code, problem.message, unusable()),

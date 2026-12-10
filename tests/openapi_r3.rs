@@ -1717,7 +1717,7 @@ fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
     doc["operations"]["read"]["input"] = json!({
         "$id":"urn:test:coverage",
         "allOf":[{"$ref":"#/$defs/parts"}],
-        "$defs":{"parts":{"anyOf":[true,{"oneOf":[false,{"required":["filter"]}]}]}}
+        "$defs":{"parts":{"anyOf":[{"$ref":"#"},{"oneOf":[false,{"required":["filter","limit","page","sort","token"]}]}]}}
     });
     let before = doc.to_string();
     let name = "call.obi.json";
@@ -1741,7 +1741,7 @@ fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
             notes(&result)
         );
         for expected in [
-            "filter",
+            r#""filter", "limit", "page" and 2 more"#,
             "OA31-044",
             "input map",
             "operation's input schema",

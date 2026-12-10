@@ -7,20 +7,8 @@ use std::borrow::Cow;
 
 pub(crate) use openbindings_cli::text::{
     escape, hint_url, member_without_userinfo, needs_escape, public_url, resource_lines,
-    resource_url, shell, uncredentialed, visible,
+    resource_url, series, shell, uncredentialed, visible,
 };
-
-/// Names joined as prose with `conjunction`: `a`, `a and b`, `a, b and c`.
-pub(crate) fn series<S: AsRef<str>>(names: &[S], conjunction: &str) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.as_ref().to_owned(),
-        [rest @ .., last] => {
-            let rest: Vec<&str> = rest.iter().map(AsRef::as_ref).collect();
-            format!("{} {conjunction} {}", rest.join(", "), last.as_ref())
-        }
-    }
-}
 
 /// Quote a document operand, spelling an option-like relative path explicitly.
 pub(crate) fn document_argument(argument: &str) -> Cow<'_, str> {

@@ -31,6 +31,8 @@ type Pull = std::result::Result<PullOutcome, PullFailure<io::Error>>;
 type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
+pub(super) type InputCoverage =
+    Rc<dyn Fn(&Binding, &dyn openbindings::WorkControl) -> Option<BindingCheck>>;
 pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
 pub(super) type InvocationBindingRule =
     Rc<dyn Fn(&ConformantDocument, &str, Option<&Context>) -> InvocationBindingCheck>;
@@ -363,7 +365,7 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
-    input_coverage: Option<fn(&Binding) -> Option<BindingProblem>>,
+    input_coverage: Option<InputCoverage>,
     invocation_binding_check: Option<InvocationBindingRule>,
     binding_notes: Option<BindingNotes>,
     binding_diagnostic: Option<BindingDiagnostic>,
@@ -683,20 +685,37 @@ impl Provider {
 
     /// Attach a kind's rule comparing declared input with the binding's input map.
     #[must_use]
-    pub(super) fn with_input_coverage(
-        mut self,
-        check: fn(&Binding) -> Option<BindingProblem>,
-    ) -> Self {
+    pub(super) fn with_input_coverage(mut self, check: InputCoverage) -> Self {
         self.input_coverage = Some(check);
         self
     }
 
-    pub fn check_input_coverage(
+    /// Pull has already judged this entry current. Only an independent input
+    /// coverage finding calls that judgment into question.
+    pub fn current_input_problem(
         &self,
         document: &ConformantDocument,
         binding: &str,
     ) -> Option<BindingProblem> {
-        self.input_coverage?(&document.binding(binding)?)
+        let BindingCheck::Problem(coverage) =
+            self.check_input_coverage(document, binding, &openbindings::NeverCancelled)?
+        else {
+            return None;
+        };
+        match self.kind_check(document, binding) {
+            BindingCheck::Met => Some(coverage),
+            BindingCheck::Problem(problem) => Some(problem),
+            _ => None,
+        }
+    }
+
+    fn check_input_coverage(
+        &self,
+        document: &ConformantDocument,
+        binding: &str,
+        control: &dyn openbindings::WorkControl,
+    ) -> Option<BindingCheck> {
+        self.input_coverage.as_ref()?(&document.binding(binding)?, control)
     }
 
     /// The kind's rule for binding data beyond its descriptor's schema, for
@@ -706,12 +725,33 @@ impl Provider {
     /// and why. A provider with no such rule, as a delegate's is, answers
     /// met: its interface carries no further check.
     pub fn check_binding(&self, document: &ConformantDocument, binding: &str) -> BindingCheck {
-        if let Some(problem) = self.check_input_coverage(document, binding) {
-            return BindingCheck::Problem(problem);
-        }
+        self.coverage_after(
+            self.kind_check(document, binding),
+            document,
+            binding,
+            &openbindings::NeverCancelled,
+        )
+    }
+
+    fn kind_check(&self, document: &ConformantDocument, binding: &str) -> BindingCheck {
         self.binding_check
             .as_ref()
             .map_or(BindingCheck::Met, |check| check(document, binding))
+    }
+
+    fn coverage_after(
+        &self,
+        check: BindingCheck,
+        document: &ConformantDocument,
+        binding: &str,
+        control: &dyn openbindings::WorkControl,
+    ) -> BindingCheck {
+        if matches!(check, BindingCheck::Met)
+            && let Some(problem) = self.check_input_coverage(document, binding, control)
+        {
+            return problem;
+        }
+        check
     }
 
     #[must_use]
@@ -726,14 +766,16 @@ impl Provider {
         document: &ConformantDocument,
         binding: &str,
         context: Option<&Context>,
+        control: &CancellationToken,
     ) -> InvocationBindingCheck {
-        match &self.invocation_binding_check {
-            Some(check) => self.check_input_coverage(document, binding).map_or_else(
-                || check(document, binding, context),
-                |problem| InvocationBindingCheck::Checked(BindingCheck::Problem(problem)),
-            ),
-            None => InvocationBindingCheck::Checked(self.check_binding(document, binding)),
-        }
+        let checked = match &self.invocation_binding_check {
+            Some(check) => match check(document, binding, context) {
+                InvocationBindingCheck::Checked(check) => check,
+                other => return other,
+            },
+            None => self.kind_check(document, binding),
+        };
+        InvocationBindingCheck::Checked(self.coverage_after(checked, document, binding, control))
     }
 
     #[must_use]
