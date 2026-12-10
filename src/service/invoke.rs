@@ -1091,18 +1091,7 @@ async fn select<'a, 'ctx: 'a>(
             .map_err(|e| {
                 let mut error = selection_error(registry, op, opts, &[], e.code());
                 if opts.frames && e.code() != "ERR_BINDING_SELECTION_REQUIRED" {
-                    error.frame.data =
-                        e.data().map(|data| {
-                            match kinds::Exchange::mask_api_key_json(data.view()) {
-                                std::borrow::Cow::Borrowed(_) => data.clone(),
-                                std::borrow::Cow::Owned(masked) => {
-                                    crate::document_limits::value(masked).unwrap_or_else(|_| {
-                                        JsonValue::parse(r#""<masked>""#)
-                                            .expect("the masking marker fits")
-                                    })
-                                }
-                            }
-                        });
+                    error.frame.data = e.data().cloned();
                 }
                 error
             })?
@@ -4015,7 +4004,15 @@ fn terminal(
         );
     }
     error.report.may_have_taken_effect = Some(may_have_taken_effect);
-    error.frame.data = e.data().cloned();
+    error.frame.data = e.data().map(
+        |data| match kinds::Exchange::mask_api_key_json(data.view()) {
+            std::borrow::Cow::Borrowed(_) => data.clone(),
+            std::borrow::Cow::Owned(masked) => crate::document_limits::value(masked)
+                .unwrap_or_else(|_| {
+                    JsonValue::parse(r#""<masked>""#).expect("the masking marker fits")
+                }),
+        },
+    );
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     if let Some(why) = explanation {
         let details = why.details.iter();
