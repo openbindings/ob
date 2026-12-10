@@ -640,6 +640,7 @@ impl Delegate {
             DefaultEvaluator::new(),
             ExternalSchemas::default(),
         )
+        .with_preparation_limits(crate::document_limits::preparation())
         .with_validation_detail(Detail::Explain);
         Self {
             id: id.into(),
@@ -1213,7 +1214,9 @@ pub(super) fn check_payload(request: &CheckSourceRequest) -> Call<JsonValue> {
         .kind()
         .as_str()
         .ok_or_else(InvocationError::frame_protocol)?;
-    let clean = CheckSourceRequest::new(kind, request.data(), None)
+    let mut limits = crate::document_limits::json();
+    limits.max_bytes = limits.max_bytes.max(request.value().value().text().len());
+    let clean = CheckSourceRequest::new_with_limits(kind, request.data(), None, limits)
         .map_err(|_| InvocationError::frame_protocol())?;
     Ok(clean.value().value().clone())
 }

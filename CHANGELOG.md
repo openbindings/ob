@@ -218,7 +218,7 @@ and is not kept.
 
 ### Changed
 
-- ob reads and writes documents up to 64 MiB, including schemas and source descriptions. The limit is 1,000,000 JSON values. A checked OpenAPI source entry still has to fit in 32 MiB.
+- ob admits documents, schemas and checked OpenAPI source entries up to 72 MiB and 3,000,000 JSON values. This fits the stable Microsoft Graph description and its pulled OBI. Schema inspection accepts up to 140,000 schemas and subschemas.
 
 - Pull and invoke use the round 12 OpenAPI adapter and client. Refusals identify usable media, malformed header names, undefined security requirements and the exact credential to correct. Source add points to the indentation tab in YAML.
 

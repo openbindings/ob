@@ -93,11 +93,11 @@ type Result<T> = std::result::Result<T, Error>;
 
 /// What ran out when the document's schemas reach one of ob's limits, the
 /// resource as the SDK names it, in plain words with the bound: ob prepares
-/// and inspects schemas under the SDK's default preparation limits. These
+/// and inspects schemas under its document preparation limits. These
 /// and ob's document admission limits are fixed. `None` for a resource the
 /// SDK leaves to the evaluator to name.
 pub(crate) fn limit_reached(resource: &str) -> Option<String> {
-    let preparation = openbindings::PreparationLimits::default();
+    let preparation = crate::document_limits::preparation();
     let mib = |bytes: usize| bytes >> 20;
     Some(match resource {
         "schema-nodes" => format!(
@@ -117,7 +117,7 @@ pub(crate) fn limit_reached(resource: &str) -> Option<String> {
         }
         "reference-report-bytes" => format!(
             "the document's schema references take more than {} MiB of text to report, ob's fixed limit",
-            mib(openbindings::ReferenceLimits::default().max_report_bytes)
+            mib(crate::document_limits::references().max_report_bytes)
         ),
         _ => return None,
     })
@@ -169,7 +169,7 @@ fn references_unread(limitation: &openbindings::ReferenceRefusal) -> (String, Op
 /// shows what it can of a document it can read (R3), and says what stops
 /// the rest in the words of a command that needs them all (STYLE S4).
 pub(crate) fn known_references(doc: &Document) -> (Vec<Reference>, Option<crate::output::Warning>) {
-    match doc.references() {
+    match doc.references_with_limits(crate::document_limits::references()) {
         ReferenceReport::Complete { references } => (references, None),
         ReferenceReport::Incomplete {
             retained,

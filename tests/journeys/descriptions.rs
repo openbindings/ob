@@ -238,7 +238,7 @@ fn replacement_check_and_text_dry_runs() {
 #[ignore = "replays document admission through the CLI"]
 fn admission_hints_distinguish_the_description_from_its_obi() {
     let j = Journey::new("reduce an over-limit description", 0);
-    let nodes = "0,".repeat(1_000_000);
+    let nodes = "0,".repeat(3_000_000);
     j.file(
         "large.json",
         format!(r#"{{"openapi":"3.1.0","x-nodes":[{nodes}0]}}"#),

@@ -1,7 +1,5 @@
 use super::*;
-use openbindings::{
-    Edit, ExternalSchemas, Pointer, PreparationLimits, ResolutionFailureKind, Schema,
-};
+use openbindings::{Edit, ExternalSchemas, Pointer, ResolutionFailureKind, Schema};
 use openbindings_schema_comparison as profile;
 use openbindings_source_pull::{ExistingTarget, Proposal};
 use std::{
@@ -771,7 +769,7 @@ fn annotations(schema: &Schema) -> Vec<(String, String, JsonValue, Place)> {
     let inventory = schema
         .environment(
             &ExternalSchemas::default(),
-            &PreparationLimits::default(),
+            &crate::document_limits::preparation(),
             &AtomicBool::new(false),
         )
         .map(|environment| environment.root());

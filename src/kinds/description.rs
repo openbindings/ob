@@ -40,7 +40,7 @@ pub struct Recognised {
 
 #[derive(Clone, Copy)]
 pub enum DescriptionText<'a> {
-    Json(&'a str),
+    Json(openbindings::JsonRef<'a>),
     Unparsed(&'a [u8]),
 }
 impl Recognised {

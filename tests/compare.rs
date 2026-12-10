@@ -3203,7 +3203,7 @@ fn merge_past_the_byte_limit_is_declined_in_the_limits_words() {
     let a = format!(r#"{{"openbindings":"0.2.0","operations":{{}},"x-pad":"{pad}"}}"#);
     f.write("a", &a);
     f.json("b", doc(json!({"get":{"description":"d".repeat(300)}})));
-    let refusal = "error: the result would exceed the admission limit of 64 MiB (67,108,864 bytes); nothing was written\nhint: reduce the size of the document before applying the edit\n";
+    let refusal = "error: the result would exceed the admission limit of 72 MiB (75,497,472 bytes); nothing was written\nhint: reduce the size of the document before applying the edit\n";
     for extra in [&[][..], &["--dry-run", "-F", "json"]] {
         let out = f.run(&[&["merge", "a", "b"][..], extra].concat(), 3);
         assert_eq!(stderr(&out), refusal, "{extra:?}");

@@ -704,7 +704,9 @@ fn schema_wrappers_and_resolved_identifiers_name_the_failed_edit() {
     let error = resolved_id(&uri, &uri).unwrap_err();
     assert!(
         error.message.contains("resolved $id")
-            && error.message.contains("67108864 bytes")
+            && error
+                .message
+                .contains(&format!("{} bytes", crate::document_limits::BYTES))
             && error.lines.iter().any(|hint| hint.contains("shorten $id")),
         "{}",
         &error.message[..error.message.len().min(512)]

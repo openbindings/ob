@@ -123,25 +123,38 @@ impl Style {
         let indent = root
             .members()
             .and_then(|mut m| m.next())
-            .map(|first| {
-                let line = source[..first.name.location().byte_offset]
-                    .rsplit('\n')
-                    .next()
-                    .unwrap_or("");
-                line[..line.len() - line.trim_start_matches([' ', '\t']).len()].to_owned()
+            .and_then(|first| {
+                let body = root.text();
+                let at = text::offset(body.as_bytes(), first.name.text());
+                let (_, line) = body[..at].rsplit_once('\n')?;
+                Some(&line[..line.len() - line.trim_start_matches([' ', '\t']).len()])
             })
             .filter(|indent| !indent.is_empty())
+            .map(str::to_owned)
             .unwrap_or_else(|| "  ".to_owned());
         // JSON holds a line break only as whitespace, never in a token.
         let bytes = doc.as_bytes();
-        let breaks = bytes.iter().filter(|&&b| b == b'\n').count();
-        let crlf = bytes.windows(2).filter(|w| *w == b"\r\n").count();
-        let newline = if 2 * crlf > breaks { "\r\n" } else { "\n" };
+        let newline = if source.contains('\r') {
+            let mut breaks = 0;
+            let mut crlf = 0;
+            for (at, _) in source.match_indices('\n') {
+                breaks += 1;
+                crlf += usize::from(at > 0 && bytes[at - 1] == b'\r');
+            }
+            if 2 * crlf > breaks { "\r\n" } else { "\n" }
+        } else {
+            "\n"
+        };
+        let one_line = !root.text().contains('\n') && !root.text().contains('\r');
         Self {
             indent,
             newline,
-            expanded: layout::expanded(root, bytes),
-            one_line: !root.text().contains(['\n', '\r']),
+            expanded: if one_line {
+                Expanded::default()
+            } else {
+                layout::expanded(root, bytes)
+            },
+            one_line,
         }
     }
 }
@@ -269,7 +282,7 @@ pub(crate) fn source_data_layout(
 
 /// Parse the JSON ob assembled for a source check. The checked entry is
 /// admitted under the document's limits when it is placed for writing.
-pub(crate) fn parse_for_source_check(text: String) -> Result<JsonValue> {
+fn parse_for_source_check(text: String) -> Result<JsonValue> {
     let mut limits = JsonLimits::default();
     limits.max_bytes = usize::MAX;
     limits.max_nodes = usize::MAX;

@@ -8,7 +8,11 @@ pub(super) fn check(op: &Operation, doc: &str) -> Result<()> {
     if op.input().is_none() && op.output().is_none() {
         return Ok(());
     }
-    let refs = match op.document().document().references() {
+    let refs = match op
+        .document()
+        .document()
+        .references_with_limits(crate::document_limits::references())
+    {
         ReferenceReport::Complete { references } => references,
         ReferenceReport::Incomplete { limitation, .. } => {
             return Err(Error::new(

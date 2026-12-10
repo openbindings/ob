@@ -645,7 +645,7 @@ fn invocation_selects_an_unusable_server_only_with_a_caller_base() {
 fn a_description_over_the_limit_as_the_obi_lays_it_out_writes_nothing() {
     let work = Work::new();
     let limit = openbindings_cli::kinds::openapi_options()
-        .limits
+        .description_limits()
         .document_bytes;
     assert_eq!(limit, openbindings_cli::document_limits::BYTES);
     let add = |extra: &[&str], code| {
@@ -680,17 +680,14 @@ fn a_description_over_the_limit_as_the_obi_lays_it_out_writes_nothing() {
         text.replacen(&kind, &format!("\"description\": \"Ours\", {kind}"), 1),
     );
     let before = work.read("doc.obi.json");
-    // Members of 200 characters, each laid out on its own indented line:
-    // under the limit compact, over it in the OBI.
+    // Only the whitespace added around the existing members crosses the
+    // boundary. One long value keeps the number of members small.
     let mut big = small.clone();
-    let members = (limit - 4096) / 216;
-    big["x-padding"] = Value::Object(
-        (0..members)
-            .map(|i| (format!("k{i:07}"), Value::String("x".repeat(200))))
-            .collect(),
-    );
-    let compact = json!({"document":big}).to_string();
-    assert!(compact.len() < limit);
+    big["x-padding"] = json!("");
+    let empty_bytes = json!({"document": &big}).to_string().len();
+    big["x-padding"] = Value::String("x".repeat(limit - empty_bytes - 1));
+    let compact = json!({"document": big}).to_string();
+    assert_eq!(compact.len(), limit - 1);
     work.file("source.json", compact);
     for extra in [&["--dry-run"][..], &[]] {
         let out = add(extra, 2);
@@ -2216,7 +2213,7 @@ fn from_refuses_editions_without_a_kind_composite_keys_and_other_kinds() {
     // Past the kinds' document limit, refused before it is parsed, with
     // both sizes when the file gives its own.
     let limit = openbindings_cli::kinds::openapi_options()
-        .limits
+        .description_limits()
         .document_bytes;
     let mut big = tasks_yaml("3.1.0", None);
     big.push('#');

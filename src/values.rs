@@ -130,6 +130,9 @@ fn parse_with_limits(text: Vec<u8>, label: &str, limits: JsonLimits) -> Result<J
     if text.iter().all(|byte| space(*byte)) {
         return Err(Unread::with_hint(empty(label), "supply a JSON value"));
     }
+    if text.len() > limits.max_bytes {
+        return Err(too_large_with_limits(label, limits));
+    }
     JsonValue::parse_owned_with_limits(text, limits)
         .map_err(|error| not_json_with_limits(label, &error, 0, limits))
 }
@@ -212,8 +215,11 @@ fn over(label: &str, limit: &Limit) -> String {
 
 /// A value past the size ob admits.
 pub(crate) fn too_large(label: &str) -> Unread {
-    let limit =
-        admission_limit_for("byte-limit", JsonLimits::default()).expect("the byte limit's code");
+    too_large_with_limits(label, JsonLimits::default())
+}
+
+fn too_large_with_limits(label: &str, limits: JsonLimits) -> Unread {
+    let limit = admission_limit_for("byte-limit", limits).expect("the byte limit's code");
     Unread::with_hint(
         over(label, &limit),
         openbindings_cli::text::DOCUMENT_LIMIT_HINT,
@@ -492,11 +498,14 @@ pub(crate) struct Side(Option<Result<PreparedSchema<DefaultValidator>, Preparati
 
 impl Side {
     fn new(schema: Option<Schema>) -> Self {
-        Self(
-            schema.map(|schema| {
-                schema.prepare(&DefaultEvaluator::new(), &ExternalSchemas::default())
-            }),
-        )
+        Self(schema.map(|schema| {
+            schema.prepare_with_control(
+                &DefaultEvaluator::new(),
+                &ExternalSchemas::default(),
+                &crate::document_limits::preparation(),
+                &openbindings::NeverCancelled,
+            )
+        }))
     }
 
     pub(crate) fn input(operation: &Operation) -> Self {
@@ -903,7 +912,10 @@ fn matches_fixed(schema: JsonRef<'_>, actual: JsonRef<'_>) -> bool {
 /// Follow the SDK's resolved references, including resource bases and anchors.
 fn contained_refs(document: &ConformantDocument) -> std::collections::HashMap<Pointer, Pointer> {
     use openbindings::{ReferenceReport, ReferenceResolution};
-    let refs = match document.document().references() {
+    let refs = match document
+        .document()
+        .references_with_limits(crate::document_limits::references())
+    {
         ReferenceReport::Complete { references } => references,
         ReferenceReport::Incomplete { retained, .. } => retained,
     };

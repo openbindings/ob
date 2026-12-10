@@ -33,7 +33,7 @@ elif mode == "again":
         ("  The document file none.json does not exist\r\nhint: give the path of an existing file\r\n" + document, "@."),
         ("  cannot read .: it is a directory\r\nhint: give the path of a readable file\r\n" + document, "@text"),
         ("  The document file text is not JSON: ", "@big"),
-        ("  The document file big exceeds the admission limit of 64 MiB (67,108,864 bytes)\r\nhint: ob help documents gives the limits\r\n" + document, "@other.json"),
+        ("  The document file big exceeds the admission limit of 72 MiB (75,497,472 bytes)\r\nhint: ob help documents gives the limits\r\n" + document, "@other.json"),
         ("enter it again\r\n" + document, "@api.json"),
         ("Supply note? [y/N]", "y"),
         (note, '"long"'),

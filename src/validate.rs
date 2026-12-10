@@ -431,7 +431,9 @@ pub(crate) fn external(reference: &openbindings::Reference) -> Option<External<'
 /// The external schemas a conformant document references, each once, in
 /// the order of its first reference.
 fn external_schemas(document: &ConformantDocument, loaded: &Loaded) -> Vec<ExternalSchema> {
-    let openbindings::ReferenceReport::Complete { references } = document.document().references()
+    let openbindings::ReferenceReport::Complete { references } = document
+        .document()
+        .references_with_limits(crate::document_limits::references())
     else {
         return vec![];
     };

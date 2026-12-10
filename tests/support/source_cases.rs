@@ -2839,8 +2839,8 @@ fn a_non_openapi_check_gets_the_data_as_written_and_can_shrink_it() {
     assert_ne!(seen, raw);
 
     let base = format!(
-        "{{\"openbindings\":\"0.2.0\",\"operations\":{{}},\"x-padding\":\"{}\"}}",
-        "x".repeat(openbindings_cli::document_limits::BYTES - 120)
+        "{{\"openbindings\":\"0.2.0\",\"operations\":{{}}}}{}",
+        " ".repeat(openbindings_cli::document_limits::BYTES - 120)
     );
     s.put("doc", &base);
     s.put(

@@ -733,7 +733,7 @@ pub(crate) struct Limit {
     /// How a result would pass it: `would exceed`.
     pub(crate) would: &'static str,
     /// The limit, in the words and figures ob help documents gives: `the
-    /// admission limit of 64 MiB (67,108,864 bytes)`.
+    /// admission limit of 72 MiB (75,497,472 bytes)`.
     pub(crate) limit: String,
 }
 

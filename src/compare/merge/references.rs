@@ -9,7 +9,7 @@ impl Inventory {
     /// The inventory of `doc`, which the merge calls `name`. A limit does not
     /// say which of the documents reached it, so its refusal names the one.
     fn new(doc: &Document, name: &str) -> Result<Self> {
-        match doc.references() {
+        match doc.references_with_limits(crate::document_limits::references()) {
             ReferenceReport::Incomplete { limitation, .. } => Err(refused(
                 crate::schema::reference_limit(
                     &limitation,

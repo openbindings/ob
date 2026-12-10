@@ -1155,6 +1155,7 @@ where
     let options = ClientOptions {
         allow_http: true,
         max_document_bytes: crate::document_limits::BYTES,
+        json_limits: Some(crate::document_limits::json()),
         timeout: Some(limit),
     };
     let fail = |why: Unread, message: String| Failure::other(purpose, why, message);
@@ -1811,7 +1812,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error.message,
-            "cannot read https://test/schema: it exceeds the admission limit of 64 MiB (67,108,864 bytes)"
+            "cannot read https://test/schema: it exceeds the admission limit of 72 MiB (75,497,472 bytes)"
         );
         assert_eq!(obi::Problem::from(error).status.code(), 2);
     }

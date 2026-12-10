@@ -708,7 +708,7 @@ fn every_result_word_for_values_with_its_exit_status() {
             "pattern",
             r#""x""#,
             4,
-            "  input 1    undefined (semantic-dependence): the value's validity depends on a known undefined schema result (schema at /operations/pattern/input/pattern)\n",
+            "  input 1    undefined (invalid-pattern): the regular expression is invalid: the Unicode property name or value is invalid (schema at /operations/pattern/input/pattern)\n",
         ),
         (
             "lookbehind",
@@ -997,7 +997,7 @@ fn one_cause_under_every_rule_is_one_line() {
     dir.write("deep.obi.json", too_deep());
     let wide = format!(
         r#"{{"openbindings":"0.2.0","operations":{{}},"x-wide":[{}0]}}"#,
-        "0,".repeat(1_000_000)
+        "0,".repeat(3_000_000)
     );
     dir.write("wide.obi.json", wide);
     let run = dir.run(&["validate", "deep.obi.json", "wide.obi.json"]);
@@ -1005,7 +1005,7 @@ fn one_cause_under_every_rule_is_one_line() {
         run.stdout,
         "deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests deeper than the admission limit of 10,000 levels
 deep.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, revision d5649f2)
-wide.obi.json:1:2000038: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values
+wide.obi.json:1:6000038: OBI-01 to OBI-14: the document exceeds the admission limit of 3,000,000 JSON values
 wide.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, revision d5649f2)
 "
     );

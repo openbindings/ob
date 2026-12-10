@@ -3,7 +3,7 @@ use crate::kinds::{
     BindingCheck, BindingExplanation, BindingProblem, BindingRemedy, InvocationBindingCheck,
     Uncallable, Unchecked,
 };
-use dynamic_openapi_client::{Document, exact::Value};
+use dynamic_openapi_client::exact::Value;
 use openbindings::{ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::Context;
 use openbindings_invocation::BindingRequest;
@@ -266,7 +266,12 @@ impl Source {
             ),
             None => ("holds a description this ob cannot read".to_owned(), None),
         };
-        let unreadable = match CheckSourceRequest::new(kind, data, None) {
+        let unreadable = match CheckSourceRequest::new_with_limits(
+            kind,
+            data,
+            None,
+            crate::document_limits::json(),
+        ) {
             Ok(request) => match api
                 .handle_check_source(request, CancellationToken::new())
                 .into_inner()
@@ -307,7 +312,8 @@ impl Source {
                         // The source check already applied the kind's YAML admission rules.
                         let location = data.get("location").and_then(JsonRef::as_str);
                         let document =
-                            Document::parse(text, location, super::options().limits).ok()?;
+                            super::description::parse(text.as_bytes(), location, &super::options())
+                                .ok()?;
                         document.root().get("paths")
                     })
                     .as_ref()

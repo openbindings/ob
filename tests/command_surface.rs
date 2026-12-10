@@ -869,7 +869,7 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         "b.obi.json",
         r#"{"openbindings":"0.2.0","operations":{"a":{"input":{"type":"string"}}}}"#,
     );
-    let zeros = vec!["0"; 1_000_001].join(",");
+    let zeros = vec!["0"; 3_000_001].join(",");
     write(
         "big.obi.json",
         &format!(r#"{{"openbindings":"0.2.0","operations":{{}},"x-big":[{zeros}]}}"#),
@@ -1095,7 +1095,7 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     // and with a file that changed while it ran (round nine, D5; choice 76).
     let prose = documents.replace('\n', " ");
     for said in [
-        "ob follows the references of a document of up to 100,000 schemas and subschemas; a \
+        "ob follows the references of a document of up to 140,000 schemas and subschemas; a \
          larger one is still validated and shown, and what needs its references says so and \
          stops.",
         "into a document on one line they insert on that line",

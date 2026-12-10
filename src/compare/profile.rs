@@ -54,7 +54,10 @@ impl Side {
     fn reference(&self, site: &str) -> Option<&str> {
         self.references
             .get_or_init(|| {
-                let ReferenceReport::Complete { references } = self.doc.document().references()
+                let ReferenceReport::Complete { references } = self
+                    .doc
+                    .document()
+                    .references_with_limits(crate::document_limits::references())
                 else {
                     return HashMap::new();
                 };
@@ -635,7 +638,11 @@ fn external(
     }
     let origin = error.origin().filter(|o| o.retrieval_uri.is_none())?;
     let side = failing(error, pair, role)?;
-    let ReferenceReport::Complete { references } = side.doc.document().references() else {
+    let ReferenceReport::Complete { references } = side
+        .doc
+        .document()
+        .references_with_limits(crate::document_limits::references())
+    else {
         return None;
     };
     let reference = references

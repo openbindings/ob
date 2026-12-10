@@ -527,7 +527,7 @@ fn part(pointer: &str) -> Option<String> {
     Some(format!("{}/{}", parts.next()?, parts.next()?))
 }
 pub(super) fn references(doc: &Document) -> Result<Vec<(String, String)>> {
-    let references = match doc.references() {
+    let references = match doc.references_with_limits(crate::document_limits::references()) {
         ReferenceReport::Complete { references } => references,
         ReferenceReport::Incomplete { limitation, .. } => {
             let mut error = Error::refuse(

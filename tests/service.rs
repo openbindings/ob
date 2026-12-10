@@ -556,7 +556,7 @@ fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
         (
             "@large-data",
             file("large-data"),
-            "exceeds the admission limit of 64 MiB (67,108,864 bytes)",
+            "exceeds the admission limit of 72 MiB (75,497,472 bytes)",
             &objects,
         ),
     ] {

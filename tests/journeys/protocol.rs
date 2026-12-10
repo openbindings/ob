@@ -2809,7 +2809,7 @@ fn gzip_descriptions_are_bounded() {
     ]);
     assert!(!limit.err.contains("raise limits.body_bytes"));
     for (path, body, reason) in [
-        ("/bomb", gzip(&large), "over the 67,108,864 bytes"),
+        ("/bomb", gzip(&large), "over the 75,497,472 bytes"),
         ("/truncated", compressed, "invalid gzip response body"),
         ("/zero", Vec::new(), "empty"),
     ] {

@@ -42,7 +42,7 @@ fn proposed_edit_error(e: &openbindings::EditError) -> Error {
 type Edges = BTreeMap<String, Vec<Evidence<String>>>;
 
 fn references(doc: &Document) -> Evidence<Edges> {
-    let observed = match doc.references() {
+    let observed = match doc.references_with_limits(crate::document_limits::references()) {
         ReferenceReport::Complete { references } => references,
         ReferenceReport::Incomplete { limitation, .. } => {
             let cause = crate::schema::reference_limit(

@@ -1239,7 +1239,7 @@ fn safe_deep_formatting_preserves_values_or_explains_expansion_beyond_admission(
     // command that changes a document declines it, and each error names its
     // document, in the words ob help documents gives the limit (STYLE S2,
     // S4; e2e6-ci F6).
-    let limit = "the result would exceed the admission limit of 64 MiB (67,108,864 bytes); nothing was written";
+    let limit = "the result would exceed the admission limit of 72 MiB (75,497,472 bytes); nothing was written";
     let hint = "reduce the size of the document before applying the edit";
     let r = d.run(&["fmt", "-"], &deep);
     r.expect(
@@ -2176,10 +2176,8 @@ fn fmt_check_and_dry_run_escape_a_file_name_holding_a_newline() {
 fn validate_and_fmt_read_a_document_past_the_sdk_byte_default() {
     let d = Dir::new();
     // Significant data at the far end catches a reader truncating at 32 MiB.
-    let mut bytes = MIN.as_bytes().to_vec();
-    bytes.pop();
-    bytes.resize(openbindings::JsonLimits::default().max_bytes, b' ');
-    bytes.extend_from_slice(br#","x-end":"kept"}"#);
+    let mut bytes = vec![b' '; openbindings::JsonLimits::default().max_bytes];
+    bytes.extend_from_slice(br#"{"openbindings":"0.2.0","operations":{},"x-end":"kept"}"#);
     d.put("large.obi", bytes);
     d.run(&["validate", "large.obi"], "").code(0);
     d.run(&["fmt", "large.obi"], "").code(0);
@@ -2193,7 +2191,7 @@ fn validate_and_fmt_read_a_document_past_the_sdk_byte_default() {
 #[test]
 fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
     let d = Dir::new();
-    let values = vec!["0"; 1_000_001].join(",");
+    let values = vec!["0"; 3_000_001].join(",");
     d.put(
         "big.obi.json",
         format!(r#"{{"openbindings":"0.2.0","operations":{{}},"x":[{values}]}}"#),
@@ -2204,7 +2202,7 @@ fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
         assert_eq!(
             r.err(),
             format!(
-                "error: cannot read big.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  big.obi.json:1:{}: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values\nhint: ob help documents gives the limits\n",
+                "error: cannot read big.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  big.obi.json:1:{}: OBI-01 to OBI-14: the document exceeds the admission limit of 3,000,000 JSON values\nhint: ob help documents gives the limits\n",
                 values.len() + 32
             ),
             "{args:?}"

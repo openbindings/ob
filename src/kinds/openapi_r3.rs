@@ -20,7 +20,6 @@ use std::{borrow::Cow, collections::BTreeSet, io, rc::Rc};
 use std::{future::Future, pin::Pin};
 
 /// The limits ob gives the OpenAPI kinds for documents and pull results (OA31-112).
-/// The client uses the same node limit for descriptions and response JSON.
 pub fn options() -> Options {
     let obi = crate::document_limits::json();
     let mut options = Options::default();
@@ -28,10 +27,13 @@ pub fn options() -> Options {
     // loopback addresses. ob always selects Route::Direct for loopback, and
     // every redirect hop re-enters the transport and uses that same rule.
     options.direct_loopback = DirectLoopback::Every;
-    options.limits.nodes = obi.max_nodes;
+    options.document_json_limits = Some(obi);
+    let service = openbindings::JsonLimits::default();
+    options.limits.nodes = service.max_nodes;
+    crate::document_limits::configure_graph(&mut options);
     let obi = obi.max_bytes;
-    options.limits.document_bytes = obi;
-    options.limits.body_bytes = openbindings::JsonLimits::default().max_bytes;
+    options.limits.document_bytes = service.max_bytes;
+    options.limits.body_bytes = service.max_bytes;
     options.diagnostic_content_bytes = options.limits.body_bytes;
     options.source_bytes = obi;
     options.result_bytes = obi;
@@ -273,7 +275,7 @@ fn declared_schemes(data: JsonRef<'_>) -> Option<BTreeSet<String>> {
     let document = data.get("document")?;
     if let Some(text) = document.as_str() {
         let location = data.get("location").and_then(JsonRef::as_str);
-        let schemes = dynamic_openapi_client::Document::parse(text, location, options().limits)
+        let schemes = description::parse(text.as_bytes(), location, &options())
             .ok()?
             .root()
             .get("components")

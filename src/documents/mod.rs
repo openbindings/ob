@@ -11,7 +11,7 @@ use crate::{
     error::{Error, Result},
     storage,
 };
-pub(crate) use write::{Splices, Style, parse_for_source_check, source_data_layout, write};
+pub(crate) use write::{Splices, Style, source_data_layout, write};
 
 use crate::{
     command_id::CommandId,
@@ -187,7 +187,7 @@ pub(crate) fn description_hint(input: &Loaded, argument: &str) -> Option<String>
     use crate::kinds::DescriptionText;
     let text = match input.validation.document() {
         Some(doc) if declares_version(doc) => return None,
-        Some(doc) => DescriptionText::Json(doc.value().text()),
+        Some(doc) => DescriptionText::Json(doc.value().view()),
         None => DescriptionText::Unparsed(&input.text),
     };
     let recognised = crate::installed_kinds::builtins().recognise(text)?;

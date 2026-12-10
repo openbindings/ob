@@ -355,6 +355,7 @@ async fn call(
             Evaluator::new(&op, opts.output_problems.clone()),
             ExternalSchemas::default(),
         )
+        .with_preparation_limits(crate::document_limits::preparation())
         .with_validation_detail(Detail::Explain);
         let mut call =
             match select(&op, bindings, &registry, &invoker, &mut context, warnings).await {
