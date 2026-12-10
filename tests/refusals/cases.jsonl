@@ -440,14 +440,11 @@
 {"name": "no-desc-route", "args": ["delegate", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "no-desc-route/job.obi"}}
 {"name": "no-kind-edited", "args": ["source", "add", "a.obi", "t", "--from", "spec.json", "--replace"], "files": {"a.obi": "no-kind-edited/a.obi", "spec.json": "delegate-check-answer/desc.json"}}
 {"name": "pointer-duplicate", "args": ["validate", "a.obi", "--at", "/part"], "files": {"a.obi": "pointer-duplicate/a.obi"}}
-{"name": "prefix-choice", "args": ["source", "pull", "a.obi", "desk", "--apply=schemas/A", "--apply=schemas/desk.A"], "files": {"a.obi": "prefix-choice/a.obi"}}
-{"name": "prefix-collision", "args": ["source", "pull", "a.obi", "desk", "--apply=schemas/desk.A", "--apply=schemas/desk.Page"], "files": {"a.obi": "prefix-collision/a.obi"}}
-{"name": "prefix-combined", "args": ["source", "pull", "a.obi", "--apply=schemas/desk.A", "--apply=schemas/lab.A"], "files": {"a.obi": "prefix-combined/a.obi"}}
 {"name": "prefix-name", "args": ["source", "pull", "a.obi", "api"], "files": {"a.obi": "prefix-name/a.obi"}}
 {"name": "prefix-shared", "args": ["source", "add", "a.obi", "subscriptions", "--from", "subscriptions.json", "--pull", "--prefix", "billing_"], "setup": [["source", "add", "a.obi", "invoices", "--from", "invoices.json", "--pull"], ["source", "add", "a.obi", "billing", "--from", "billing.json", "--pull"], ["source", "pull", "a.obi", "billing", "--prefix", "billing_"]], "files": {"a.obi": "compare-unknown-operation/empty.obi", "invoices.json": "prefix-shared/invoices.json", "billing.json": "prefix-shared/billing.json", "subscriptions.json": "prefix-shared/invoices.json"}}
 {"name": "prefixed-add", "args": ["source", "pull", "a.obi", "catalog", "--add=new.page.catalog"], "files": {"a.obi": "prefixed-add/a.obi"}}
 {"name": "proposal-annotation", "args": ["source", "pull", "a.obi", "t", "--apply"], "files": {"a.obi": "proposal-annotation/a.obi", "config/delegates/d_0001.obi": "proposal-annotation/config/delegates/d_0001.obi"}}
-{"name": "proposal-contest", "args": ["source", "pull", "a.obi", "--check"], "files": {"a.obi": "prefix-choice/a.obi"}}
+{"name": "proposal-contest", "args": ["source", "pull", "a.obi", "--check"], "files": {"a.obi": "shared-page/a.obi"}}
 {"name": "proposal-rename", "args": ["source", "pull", "a.obi", "t", "--check"], "files": {"a.obi": "proposal-annotation/a.obi", "config/delegates/d_0001.obi": "proposal-rename/config/delegates/d_0001.obi"}}
 {"name": "proposal-trace", "args": ["source", "pull", "a.obi", "t", "--keep=schemas/S"], "wide_proposal": true, "files": {"a.obi": "proposal-annotation/a.obi", "config/delegates/d_0001.obi": "proposal-trace/config/delegates/d_0001.obi"}}
 {"name": "proposal-unresolved", "args": ["source", "pull", "a.obi", "t", "--keep=schemas/S"], "files": {"a.obi": "proposal-annotation/a.obi", "config/delegates/d_0001.obi": "proposal-unresolved/config/delegates/d_0001.obi"}}

@@ -9,9 +9,6 @@ If a named source cannot be pulled, the run stops. Otherwise ob can skip a
 source, say why and continue, exiting 4 unless another exit takes precedence.
 
 Use --prefix with one source to store its prefix for later pulls and checks.
-For a schema another source also uses, --apply=schemas/<prefix><name> can
-copy this source's shape. It moves references only for operations whose keys
-carry the prefix and whose bindings all belong to this source.
 
 What pull writes, and what it leaves to you:
 
@@ -137,7 +134,7 @@ a document, it changes <obi> in place, or filters - to standard output (see
 'ob help documents'). With -F json, the report holds the patch applied and,
 per source, the kind's report (added, existing, omitted, exhaustive and
 limitation), and ob's members:
-provider, appliedProposals, appliedAdditions, prefixProposals, pruned, affected,
+provider, appliedProposals, appliedAdditions, pruned, affected,
 contested, compatibility, differs, reportAfterApply (the pull after --apply),
 droppedAnnotations and skipped, with its code; --check has no change or patch.
 requiredResources and remedy.target keep the exact resource URIs.

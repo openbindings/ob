@@ -357,33 +357,7 @@ impl SourcePuller for Roles {
                 data.as_ref().map(JsonValue::view),
             ))));
         }
-        let result = if let Some(reports) = data.as_ref().and_then(|d| d.get("reportsByCopy")) {
-            use std::io::Write;
-            let copies: String = ["A", "B", "C", "D"]
-                .into_iter()
-                .filter(|key| r.interface().schema(&format!("desk.{key}")).is_some())
-                .collect();
-            writeln!(
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open("pulls")
-                    .unwrap(),
-                "{copies}"
-            )
-            .unwrap();
-            let Some(report) = reports
-                .get(&copies)
-                .filter(|v| v.kind() == openbindings::JsonKind::Object)
-            else {
-                return ready(Err(PullFailure::Operational(std::io::Error::other(
-                    "no report for these copies",
-                ))));
-            };
-            exact(
-                &json!({"additions":{}, "report":serde_json::from_str::<Value>(report.text()).unwrap()}),
-            )
-        } else if let Some(result) = data.as_ref().and_then(|d| d.get("result")) {
+        let result = if let Some(result) = data.as_ref().and_then(|d| d.get("result")) {
             result.to_owned()
         } else if matches!(self.0, KIND | RECORDED_KIND) {
             exact(&tasks(&r, self.0))

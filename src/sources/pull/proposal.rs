@@ -27,7 +27,6 @@ pub(super) struct ProposalEdit {
     pub contested: BTreeSet<String>,
     /// An unreachable schema proposal must also yield to overlapping writes.
     pub outside_conflict: bool,
-    pub split: Option<prefix_split::Split>,
     /// What the proposal changes, in one line, for an entry the kind gives
     /// no message.
     pub carries: String,
@@ -238,7 +237,6 @@ impl ProposalEdit {
             change: entry.change(),
             contested: BTreeSet::new(),
             outside_conflict: false,
-            split: None,
             carries: String::new(),
             compatibility: vec![],
         };
@@ -845,7 +843,7 @@ impl Referrer {
     }
 }
 /// The entry a pointer lies in, `/<map>/<key>`, when it lies in one.
-pub(super) fn entry_of(pointer: &str) -> Option<&str> {
+fn entry_of(pointer: &str) -> Option<&str> {
     let mut slashes = pointer.match_indices('/').map(|(i, _)| i);
     if slashes.next() != Some(0) {
         return None;
@@ -1154,7 +1152,6 @@ mod tests {
             change: Some(Change::Breaking),
             contested: BTreeSet::new(),
             outside_conflict: false,
-            split: None,
             carries: String::new(),
             compatibility: vec![],
         };

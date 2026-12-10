@@ -31,7 +31,7 @@ and is not kept.
 
 - Pull offers a shared context choice when preflight finds it preserves working bindings of the source. It lists commands for up to ten bindings that still need context, counts the rest and points to the JSON report.
 
-- The late-prefix editor hint and pull help explain that a schema split requires prefixed operation keys bound exclusively through the source.
+- The built-in OpenAPI kinds propose binding changes and the schemas they need when separating contracts from different sources. Pull applies them through the ordinary proposal path.
 
 - A selective pull shows addition notices only for selected bindings. JSON retains the notices on every offer.
 
@@ -725,11 +725,9 @@ and is not kept.
 
 - For an unsupported OpenAPI operation declaration, pull and prune print its JSON Pointer when the adapter identifies it.
 
-- After a late prefix leaves a source's operations using a shared schema, pull offers a named proposal to copy the source's shape to the prefixed key and move its operations' references. JSON lists the choices in `prefixProposals`. A pull can apply proposals confirmed together.
-
 - A named pull addition that a source already binds under its old key identifies that binding and gives the command to pull the prefixed key after removal, with the other requested names and options.
 
-- Pull excludes schema proposals outside their source's bindings from contests and their prefix and split hints.
+- Pull excludes schema proposals outside their source's bindings from contests and their hints.
 
 - OpenAPI context challenges name undeclared credential schemes for the requested origin and the schemes the operation declares. `ob context set` warns about a credential scheme that no operation of the source declares.
 

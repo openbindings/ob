@@ -12,7 +12,6 @@ mod additions;
 mod data;
 mod describe;
 mod kept;
-mod prefix_split;
 mod proposal;
 mod report;
 mod unreferenced;
@@ -536,28 +535,6 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         for p in &mut pull.proposals {
             p.find_affected(&plan.doc, graph, &row.key, &mut remaining)?;
             p.judge(&plan.doc, &pulled);
-        }
-        if row.provider.is_some_and(|p| p.origin() == "built-in")
-            && let Some(prefix) = report::stored_prefix(&plan.doc, &row.key)
-        {
-            let used = pull.used.clone();
-            prefix_split::offer(
-                &plan.doc,
-                graph,
-                pull,
-                prefix,
-                &row.key,
-                &mut remaining,
-                |candidate| {
-                    Some(
-                        command
-                            .observe(&row.kind, &row.key, candidate, Run::Again(used.as_ref()))
-                            .ok()?
-                            .result
-                            .report(),
-                    )
-                },
-            )?;
         }
     }
     if let Some(graph) = reach.as_ref() {
@@ -2012,9 +1989,7 @@ fn apply(
         .iter()
         .filter_map(|r| r.pulled.as_ref())
         .flat_map(|p| &p.proposals)
-        .flat_map(|e| {
-            std::iter::once(e.label.as_str()).chain(e.split.as_ref().map(|s| s.label.as_str()))
-        })
+        .map(|e| e.label.as_str())
         .filter(|label| seen.insert(*label))
         .collect();
     // An entry a pulled source's report finds current is as the source offers
@@ -2083,16 +2058,9 @@ fn apply(
         }
         return Err(error);
     }
-    prefix_split::apply(rows, &flags, plan, m)?;
     for row in rows {
         let Some(p) = &mut row.pulled else { continue };
         for proposal in &p.proposals {
-            if let Some(split) = &proposal.split
-                && flags.contains(&split.label.as_str())
-            {
-                p.applied.push(split.label.clone());
-                continue;
-            }
             if !proposal.selected(&flags, &p.kept) {
                 continue;
             }

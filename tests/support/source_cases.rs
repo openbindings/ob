@@ -4,8 +4,6 @@ use crate::{command_id, commands, sources, syntax, task_fixture};
 mod kinds;
 #[path = "../journeys/omitted_rename.rs"]
 mod omitted_rename;
-#[path = "prefix_splits.rs"]
-mod prefix_splits;
 use serde_json::{Value, json};
 use std::{
     fs,
