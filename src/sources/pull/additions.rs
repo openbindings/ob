@@ -445,7 +445,6 @@ fn prefixed_add(
         .existing()
         .into_iter()
         .flatten()
-        .filter(|e| matches!(e.status(), ExistingStatus::Current | ExistingStatus::Stale))
         .filter_map(|e| {
             let (map, key) = proposal::target(&e);
             (map == "bindings").then_some(key)

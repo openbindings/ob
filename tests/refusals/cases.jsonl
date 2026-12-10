@@ -670,4 +670,5 @@
 {"name": "check-omitted-optional-body", "args": ["source", "pull", "doc.obi", "api", "--check"], "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "omitted-optional-body/api.json"}}
 {"name": "invoke-resend-terminal-closed", "args": ["invoke", "doc.obi", "read", "--input", "{\"payload\":8}"], "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]], "terminal": [[" [y/N] ", {"hex": "04"}]], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "invoke-resend-not-confirmed/api.json"}}
 {"name": "pull-shared-contract", "args": ["source", "pull", "doc.obi", "--check"], "files": {"doc.obi": "shared-pull-contract/doc.obi"}}
+{"name": "prefixed-add-shared", "args": ["source", "pull", "doc.obi", "api", "--prefix", "new.", "--add", "new.read.api"], "files": {"doc.obi": "shared-pull-contract/doc.obi"}}
 {"name": "keep-schema-from-another-source", "args": ["source", "pull", "doc.obi", "weather", "--keep=schemas/Zone"], "files": {"doc.obi": "source-does-not-own-schema/doc.obi"}}

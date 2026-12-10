@@ -157,6 +157,24 @@ pub(super) fn render(
         refresh: prior.is_none(),
         ..Steps::default()
     };
+    // Offer the operation repair before any source's keep hints.
+    for (row, rendered) in rows.iter().zip(&reports) {
+        if let (Some(p), Some((_, commands, _))) = (&row.pulled, rendered)
+            && shared_contract_hints(
+                latest(p),
+                stored_prefix(doc, &row.key),
+                commands,
+                &mut notes,
+            )
+            && mode == Mode::Check
+            && p.re_add
+        {
+            steps.repair_refresh.extend(
+                row.explain(SourceFinding::ReAdd { check: true }, commands)
+                    .hints,
+            );
+        }
+    }
     let mut prefix_reach = None;
     for (row, report_rows) in rows.iter().zip(reports) {
         for (entry, key) in &row.records.orphaned {
@@ -718,6 +736,40 @@ pub(super) fn stored_prefix<'a>(doc: &'a Document, key: &str) -> Option<&'a str>
         .get("prefix")?
         .as_str()
         .filter(|p| !p.is_empty())
+}
+
+/// A puller can report that changing the operation would affect other bindings.
+fn shared_contract_hints(
+    report: &PullReport,
+    prefix: Option<&str>,
+    commands: &SourceCommands<'_>,
+    notes: &mut Notes,
+) -> bool {
+    let mut found = false;
+    for entry in report.existing().into_iter().flatten() {
+        if entry.status() != ExistingStatus::Unassessed
+            || entry.reason_code().and_then(|code| code.as_str())
+                != Some("openbindings.openapi.operation-contract-shared")
+        {
+            continue;
+        }
+        let (map, key) = proposal::target(&entry);
+        if map != "bindings" {
+            continue;
+        }
+        let (options, choice) = if prefix.is_some() {
+            ("", "")
+        } else {
+            (" --prefix '<prefix>'", " with an unused prefix you choose")
+        };
+        found = true;
+        notes.hint(format!(
+            "to give bindings/{} its own operation, remove that binding in your editor and run {}{choice}",
+            text::visible(&key),
+            commands.pull(options),
+        ));
+    }
+    found
 }
 
 /// An old binding on an unprefixed operation can keep a schema shared
@@ -2155,12 +2207,7 @@ impl Steps {
         // --apply then speaks of the other proposals.
         let mut left = false;
         for item in &p.proposals {
-            if !item.contested.is_empty()
-                || item
-                    .split
-                    .as_ref()
-                    .is_some_and(|s| p.applied.contains(&s.label))
-            {
+            if !item.contested.is_empty() {
                 continue;
             }
             if p.outside(&item.label) {

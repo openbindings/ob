@@ -725,6 +725,8 @@ and is not kept.
 
 - For an unsupported OpenAPI operation declaration, pull and prune print its JSON Pointer when the adapter identifies it.
 
+- When a puller cannot assess a change to a shared operation, pull names the binding to remove and gives the pull command that recreates it under its own operation. The command uses the stored prefix or asks the caller to choose one.
+
 - A named pull addition that a source already binds under its old key identifies that binding and gives the command to pull the prefixed key after removal, with the other requested names and options.
 
 - Pull excludes schema proposals outside their source's bindings from contests and their hints.

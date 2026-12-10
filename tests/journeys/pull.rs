@@ -950,7 +950,7 @@ fn a_prefix_hint_counts_offers_even_when_one_reuses_an_operation() {
 }
 
 #[test]
-fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
+fn recover_a_binding_whose_operation_contract_is_shared() {
     for twin in [false, true] {
         let j = Journey::new("pull the binding the ambiguity hint identifies", 0);
         for (source, shape) in [("catalog", "string"), ("orders", "number")] {
@@ -1004,60 +1004,97 @@ fn recover_an_unprefixed_binding_after_a_source_was_prefixed() {
             &format!("ob source pull {DOC} orders --prefix orders. --add orders.getItem.orders"),
         ]);
         assert_eq!(j.obi(), before);
-        j.run(&["source", "pull", DOC, "orders", "--prefix", "orders."], 0);
         if twin {
-            let mut doc = j.obi();
-            // New operations inherit the existing binding's schema correspondence.
+            j.run(&["source", "pull", DOC, "orders", "--prefix", "orders."], 0)
+                .says(&[
+                    "added        operations/orders.listOrders, bindings/orders.listOrders.orders",
+                    "added        schemas/orders.Item",
+                ]);
+            let held = j.obi();
+            assert_eq!(held["schemas"]["orders.Item"], json!({"type":"number"}));
             assert_eq!(
-                doc["operations"]["orders.listOrders"]["output"]["$ref"],
-                "#/schemas/Item"
+                held["operations"]["orders.listOrders"]["output"]["$ref"],
+                "#/schemas/orders.Item"
             );
-            assert!(doc["schemas"].get("orders.Item").is_none());
-            j.run(&["source", "pull", DOC, "--check"], 1)
-                .says(&["schemas/Item is contested"]);
-
-            // Documents pulled before the re-pin can still have both names.
-            doc["operations"]["orders.listOrders"]["output"]["$ref"] =
-                json!("#/schemas/orders.Item");
-            doc["schemas"]["orders.Item"] = json!({"type":"number"});
-            j.file(DOC, doc.to_string());
+            assert_eq!(
+                held["bindings"]["getItem.orders"],
+                before["bindings"]["getItem.orders"]
+            );
         }
-        let report = j.run(
-            &["source", "pull", DOC, "--check"],
-            if twin { 4 } else { 1 },
-        );
+        let report = j.run(&["source", "pull", DOC, "--check"], 4);
         report.says(&[
-            "remove bindings/getItem.orders",
+            "current      bindings/getItem.catalog",
+            "unassessed   bindings/getItem.orders",
+            "openbindings.openapi.operation-contract-shared",
             &format!("ob source add {DOC} orders"),
         ]);
         assert!(!report.err.contains(&format!("ob source add {DOC} catalog")));
-        if twin {
-            report.says(&[
-                "schema-reference-ambiguous",
-                "current      schemas/orders.Item",
-            ]);
+        let help = "hint: to give bindings/getItem.orders its own operation, remove that binding in your editor and run ";
+        let command = report
+            .err
+            .lines()
+            .find_map(|line| line.strip_prefix(help))
+            .unwrap();
+        assert!(
+            report.err.find(help).unwrap()
+                < report.err.find("--keep=bindings/getItem.orders").unwrap()
+        );
+        let command = if twin {
+            assert_eq!(command, format!("ob source pull {DOC} orders"));
+            command.to_owned()
         } else {
-            report.says(&["schemas/Item is contested", "only for operations whose keys carry the source\x27s prefix and whose bindings all belong to that source"]);
-            assert!(
-                !report
-                    .err
-                    .to_lowercase()
-                    .contains("use --prefix when first pulling")
+            assert_eq!(
+                command,
+                format!(
+                    "ob source pull {DOC} orders --prefix '<prefix>' with an unused prefix you choose"
+                )
             );
-            assert!(j.obi()["schemas"].get("orders.Item").is_none());
-        }
+            command
+                .strip_suffix(" with an unused prefix you choose")
+                .unwrap()
+                .replace("'<prefix>'", "orders.")
+        };
         let mut doc = j.obi();
         doc["bindings"]
             .as_object_mut()
             .unwrap()
             .remove("getItem.orders");
         j.file(DOC, doc.to_string());
-        j.run(&["source", "pull", DOC, "orders"], 0);
+        let args: Vec<_> = command.split_whitespace().skip(1).collect();
+        j.run(&args, 0)
+            .says(&["operations/orders.getItem, bindings/orders.getItem.orders"]);
         j.run(&["source", "pull", DOC, "--check"], 0);
+        validate(&j);
+        let after = j.obi();
+        assert!(after["bindings"].get("getItem.orders").is_none());
         assert_eq!(
-            j.obi()["bindings"]["orders.getItem.orders"]["operation"],
+            after["bindings"]["orders.getItem.orders"]["operation"],
             "orders.getItem"
         );
+        assert_eq!(
+            after["operations"]["orders.getItem"]["output"]["$ref"],
+            "#/schemas/orders.Item"
+        );
+        assert_eq!(after["schemas"]["orders.Item"], json!({"type":"number"}));
+        assert_eq!(
+            after["operations"]["getItem"],
+            before["operations"]["getItem"]
+        );
+        assert_eq!(
+            after["bindings"]["getItem.catalog"],
+            before["bindings"]["getItem.catalog"]
+        );
+        assert_eq!(after["schemas"]["Item"], json!({"type":"string"}));
+        if twin {
+            assert_eq!(
+                after["operations"]["orders.listOrders"],
+                doc["operations"]["orders.listOrders"]
+            );
+            assert_eq!(
+                after["bindings"]["orders.listOrders.orders"],
+                doc["bindings"]["orders.listOrders.orders"]
+            );
+        }
         j.finish();
     }
 }
