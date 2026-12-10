@@ -1319,8 +1319,11 @@ fn a_body_changing_origins_requires_terminal_consent_even_with_yes() {
     let args = [INVOKE, &["--input", r#"{"body":{"hello":1}}"#]].concat();
     let refused = work.run(&[&args[..], &["--yes"]].concat(), 1);
     assert!(notes(&refused).contains("needs confirmation at a terminal"));
-    assert!(notes(&refused).contains("was already sent"));
-    assert!(notes(&refused).contains("Refresh the source if the publisher moved"));
+    assert!(notes(&refused).contains(&format!(
+        "the earlier request to {} received status 307. ob stopped the redirect to {}",
+        first.origin, other.origin
+    )));
+    assert!(notes(&refused).contains("refresh the source"));
     assert!(notes(&refused).contains("set server.baseUrl to the new base URL in context"));
     let sent = first.request();
     assert_eq!(sent.line, "POST /read HTTP/1.1");
@@ -1395,8 +1398,22 @@ fn only_a_first_connection_failure_says_nothing_was_sent() {
         });
         work.file("call.obi.json", doc.to_string());
         let result = work.run(&[INVOKE, &["--binding", "read.http"]].concat(), code);
-        assert!(notes(&result).contains("connection refused"));
-        assert_eq!(notes(&result).contains("nothing was sent"), code == 2);
+        let said = notes(&result);
+        if code == 2 {
+            assert!(said.contains("connection refused"), "{said}");
+        } else {
+            assert!(
+                said.contains("the destination refused the connection"),
+                "{said}"
+            );
+            assert!(
+                said.contains(&format!(
+                    "the earlier request to {origin} received status 307"
+                )),
+                "{said}"
+            );
+        }
+        assert_eq!(said.contains("nothing was sent"), code == 2);
         assert_eq!(notes(&result).contains("--binding read.other"), code == 2);
     }
     assert_eq!(first.request().line, "GET /read HTTP/1.1");
