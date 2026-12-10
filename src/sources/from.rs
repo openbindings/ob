@@ -29,7 +29,7 @@ struct Bytes {
 }
 
 impl Bytes {
-    fn parse_hint(&self, from: &str) -> String {
+    fn parse_hint(&self, from: &str, location: Option<&str>) -> String {
         if let Some(url) = self.served.as_deref() {
             let body = self
                 .bytes
@@ -43,7 +43,7 @@ impl Bytes {
             }
             return format!(
                 "correct a copy of the description and add it with --from FILE --location {}",
-                text::hint_url(url)
+                text::hint_url(location.unwrap_or(url))
             );
         }
         if from == "-" {
@@ -295,7 +295,7 @@ pub(super) fn ingest(
                         && error.hints.is_empty()
                         && error.message.starts_with(&format!("cannot read {shown}: "))
                     {
-                        error.hints.push(bytes.parse_hint(from));
+                        error.hints.push(bytes.parse_hint(from, arg(m, "location")));
                     }
                     error
                 });
@@ -326,6 +326,7 @@ impl From<crate::kinds::DescriptionError> for Error {
             message: e.message,
             hints: e.hints,
             details: vec![],
+            unread: None,
         }
     }
 }

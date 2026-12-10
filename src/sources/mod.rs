@@ -198,6 +198,7 @@ struct Error {
     /// Detail lines under the error line (STYLE S2).
     details: Vec<String>,
     hints: Vec<String>,
+    unread: Option<Box<obi::ReadFailure>>,
 }
 impl From<crate::values::Unread> for Error {
     fn from(unread: crate::values::Unread) -> Self {
@@ -215,6 +216,7 @@ impl Error {
             message: message.into(),
             details: vec![],
             hints: vec![],
+            unread: None,
         }
     }
     /// The failure's code, from the kind, the interface or ob's class.
@@ -312,6 +314,9 @@ impl Error {
             fields.push(("details", strings(details)));
         }
         fields.push(("hints", strings(&hints)));
+        if let Some(unread) = &self.unread {
+            fields.extend(unread.fields());
+        }
         if !quiet {
             for hint in hints {
                 crate::output::diagnostic(err, "hint", hint)?;
@@ -339,6 +344,7 @@ impl From<crate::service::Error> for Error {
             message: e.message,
             details: e.details,
             hints: e.hints,
+            unread: None,
         }
     }
 }
@@ -350,6 +356,7 @@ impl From<obi::Problem> for Error {
             message: p.message,
             details: p.details,
             hints: p.hints,
+            unread: p.unread,
         }
     }
 }
@@ -633,7 +640,10 @@ fn dispatch(
     }
     let loaded = document::read(arg).map_err(|mut problem| {
         if id == SourceAdd
-            && problem.unread == Some((obi::Unread::NotFound, None))
+            && problem
+                .unread
+                .as_ref()
+                .is_some_and(|read| read.reason == obi::Unread::NotFound && read.status.is_none())
             && let Some(parent) = std::path::Path::new(arg).parent()
         {
             problem.hints.clear();
@@ -708,6 +718,7 @@ fn unpulled(loaded: &Loaded, arg: &str) -> Option<Error> {
     let mut error = Error::refuse(format!("{reason}, so its sources cannot be pulled"))
         .coded(code)
         .hint(hint);
+    error.details = crate::findings::first(loaded);
     error.hints.extend(loaded.limit_hint());
     Some(error)
 }

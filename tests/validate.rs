@@ -1132,7 +1132,7 @@ fn values_and_examples_need_a_conformant_document() {
     assert_eq!(run.code, 3);
     assert_eq!(
         run.stderr,
-        "error: draft.obi.json is non-conformant (OBI-02, OBI-06, OBI-12), so values cannot be checked against it (ERR_DOCUMENT_NON_CONFORMANT)\nhint: ob validate draft.obi.json lists the findings\n"
+        "error: draft.obi.json is non-conformant (OBI-02, OBI-06, OBI-12), so values cannot be checked against it (ERR_DOCUMENT_NON_CONFORMANT)\n  draft.obi.json:6:7: OBI-02: \"summary\" is not a field OpenBindings defines for an operation (at /operations/createTask/summary)\n  3 other findings\nhint: ob validate draft.obi.json lists the findings\n"
     );
     let run = values("deep.obi.json");
     assert_eq!(run.code, 4);
@@ -2816,7 +2816,7 @@ fn an_origin_is_read_through_http_discovery() {
     assert_eq!(
         run.stderr,
         format!(
-            "error: {gated}/.well-known/openbindings asks for sign-in (401), which ob does not supply (ERR_DOCUMENT_UNREADABLE)\nhint: fetch it with a tool that holds the credential, then give ob the file or the document on standard input\n"
+            "error: {gated}/.well-known/openbindings refused access (HTTP 401) (ERR_DOCUMENT_UNREADABLE)\nhint: check the service and retry the read, or give ob a readable local document\n"
         )
     );
     let failing = serve(500, "");
@@ -2876,8 +2876,8 @@ fn an_unreadable_document_says_why_in_json() {
         ("missing.obi.json", Some("not-found"), None),
         (".", Some("not-readable"), None),
         (&absent_file, Some("not-found"), Some(404)),
-        (&gated_file, Some("sign-in"), Some(403)),
-        (&gated, Some("sign-in"), Some(403)),
+        (&gated_file, Some("http-status"), Some(403)),
+        (&gated, Some("http-status"), Some(403)),
         (&failing_file, Some("http-status"), Some(503)),
         (&failing, Some("http-status"), Some(503)),
         (&moved, Some("redirect"), Some(302)),

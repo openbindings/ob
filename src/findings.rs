@@ -288,13 +288,44 @@ pub(crate) fn run_message<'a>(run: &'a [Shown<'a>]) -> std::borrow::Cow<'a, str>
 /// consecutive rules.
 pub(crate) fn lines<'a>(shown: &'a [Shown<'a>], document: &str) -> Vec<(String, Option<&'a str>)> {
     runs(shown)
-        .map(|run| {
-            let mut rules: Vec<&str> = run.iter().map(|s| s.finding.rule).collect();
-            rules.dedup();
-            let line = run[0].line_for(document, &rule_list(&rules), &run_message(run));
-            (line, run[0].hint_message())
-        })
+        .map(|run| (run_line(run, document), run[0].hint_message()))
         .collect()
+}
+
+fn run_line(run: &[Shown<'_>], document: &str) -> String {
+    let mut rules: Vec<_> = run.iter().map(|s| s.finding.rule).collect();
+    rules.dedup();
+    run[0].line_for(document, &rule_list(&rules), &run_message(run))
+}
+
+/// The first finding and how many other findings validate can show.
+pub(crate) fn first(loaded: &Loaded) -> Vec<String> {
+    if loaded.validation.report().conclusion != openbindings::Conformance::NonConformant {
+        return Vec::new();
+    }
+    let shown = shown(loaded);
+    let mut runs = runs(&shown);
+    let Some(first) = runs.next() else {
+        return Vec::new();
+    };
+    let mut details = vec![run_line(first, &loaded.shown())];
+    let remaining = runs.count();
+    let truncated = loaded.validation.report().findings_truncated;
+    if remaining > 0 || truncated {
+        let bound = if truncated { "at least " } else { "" };
+        let noun = if remaining == 1 && !truncated {
+            "finding"
+        } else {
+            "findings"
+        };
+        let count = if remaining == 0 {
+            "more findings were omitted from the report".to_owned()
+        } else {
+            format!("{bound}{remaining} other {noun}")
+        };
+        details.push(count);
+    }
+    details
 }
 
 /// The failure of a text that is not a JSON object meeting OBI-01, a

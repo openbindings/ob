@@ -1,7 +1,7 @@
 use super::*;
-use crate::network::{self, Failure, Reason, Served};
+use crate::network::{self, Failure, Served};
 use reqwest::Url;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// One spelling for each document a URL reads: an origin as its serialization
 /// (lowercase scheme and host, no default port, no trailing slash), and any
@@ -50,15 +50,7 @@ pub(super) async fn load(
     timeout: Option<Duration>,
     warnings: &Warnings,
 ) -> Result<Loaded> {
-    let started = Instant::now();
-    let served = read(name, timeout)
-        .await
-        .map_err(|failure| match failure.reason {
-            Reason::TimedOut if timeout.is_some_and(|t| started.elapsed() >= t) => {
-                deadline_while_reading(name)
-            }
-            _ => Problem::from(failure).into(),
-        })?;
+    let served = read(name, timeout).await.map_err(Problem::from)?;
     for warning in served.warnings() {
         warnings.warn(warning);
     }

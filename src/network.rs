@@ -235,6 +235,7 @@ pub(crate) struct Failure {
     purpose: Purpose,
     /// The HTTP status of the response it came to, when there was one.
     status: Option<u16>,
+    retry_after: Option<Box<str>>,
 }
 #[derive(Debug)]
 pub(crate) enum Reason {
@@ -266,6 +267,7 @@ impl Failure {
             message,
             purpose,
             status: None,
+            retry_after: None,
             hint: None,
         }
     }
@@ -279,6 +281,18 @@ impl Failure {
             ..self
         }
     }
+    fn record_retry_after<'a>(&mut self, headers: &[Header], urls: impl Iterator<Item = &'a str>) {
+        if let Some(header) = headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case("retry-after"))
+            && let Some(value) = retry_after(&header.value, urls)
+        {
+            self.message
+                .push_str(&format!(", Retry-After: {}", text::visible(&value.line())));
+            self.retry_after = Some(value.text.into_boxed_str());
+        }
+    }
+
     fn description_hint(&self, url: &str) -> Option<String> {
         const FILE: &str = "give a file with --from FILE --location URL";
         let Purpose::Description(policy) = self.purpose else {
@@ -328,9 +342,8 @@ pub(crate) fn unanswered(place: &str, limit: Duration) -> String {
     format!("cannot read {place}: it did not answer within {n} {unit}{plural}")
 }
 /// A document ob could not read is ERR_DOCUMENT_UNREADABLE, or an origin
-/// ERR_NO_OBI_PUBLISHED (R7). A schema ob bundle fetches and a source
-/// description ob source add --from reads generally have no document code.
-/// A description fetch denied with 401 or 403 keeps its read error code.
+/// ERR_NO_OBI_PUBLISHED (R7). Description reads keep the document read
+/// code and evidence. A schema ob bundle fetches has its own error context.
 impl From<Failure> for obi::Problem {
     fn from(failure: Failure) -> Self {
         let read_step = match (&failure.purpose, &failure.reason) {
@@ -389,14 +402,13 @@ impl From<Failure> for obi::Problem {
                 Some(coding::ACCEPT),
             ));
         }
-        match failure.purpose {
-            Purpose::Document => problem,
-            Purpose::Description(_) if matches!(failure.status, Some(401 | 403)) => problem,
-            Purpose::Schema | Purpose::Description(_) => obi::Problem {
-                code: "",
-                ..problem
-            },
+        if let Some(unread) = &mut problem.unread {
+            unread.retry_after = failure.retry_after;
         }
+        if failure.purpose == Purpose::Schema {
+            problem.code = "";
+        }
+        problem
     }
 }
 impl From<Failure> for error::Error {
@@ -771,7 +783,7 @@ where
             hops.redirects += 1;
             hops.last.clone_from(&next);
             hops.status = None;
-            if matches!(purpose, Purpose::Description(_)) {
+            if purpose != Purpose::Schema {
                 prior.push(current);
             }
             current = next;
@@ -779,20 +791,11 @@ where
         }
         check_status(&hops.borrow(), purpose, status, &response.headers).map_err(
             |mut failure| {
-                if matches!(purpose, Purpose::Description(_))
-                    && matches!(status, 429 | 500..=599)
-                    && let Some(header) = response
-                        .headers
-                        .iter()
-                        .find(|h| h.name.eq_ignore_ascii_case("retry-after"))
-                    && let Some(value) = retry_after(
-                        &header.value,
+                if purpose != Purpose::Schema && matches!(status, 429 | 500..=599) {
+                    failure.record_retry_after(
+                        &response.headers,
                         prior.iter().map(String::as_str).chain([current.as_str()]),
-                    )
-                {
-                    failure
-                        .message
-                        .push_str(&format!(", Retry-After: {}", text::visible(&value.line())));
+                    );
                 }
                 failure.answered(status)
             },
@@ -961,6 +964,28 @@ pub(crate) fn sent_pair(values: &mut Vec<String>, pair: &str) {
     }
 }
 
+fn access_failure(hops: &Hops, purpose: Purpose, status: u16, headers: &[Header]) -> Failure {
+    let mut schemes = headers
+        .iter()
+        .filter(|header| header.name.eq_ignore_ascii_case("www-authenticate"))
+        .flat_map(|header| challenge_schemes(&header.value))
+        .peekable();
+    if purpose == Purpose::Schema || schemes.peek().is_some() {
+        hops.gated(
+            purpose,
+            status,
+            schemes.any(|scheme| scheme.eq_ignore_ascii_case(b"bearer")),
+        )
+    } else {
+        Failure::other(
+            purpose,
+            Unread::HttpStatus,
+            format!("{} refused access (HTTP {status})", hops.place()),
+        )
+    }
+    .answered(status)
+}
+
 fn check_status(
     hops: &Hops,
     purpose: Purpose,
@@ -968,27 +993,7 @@ fn check_status(
     headers: &[Header],
 ) -> Result<(), Failure> {
     if matches!(status, 401 | 403) {
-        let mut challenged = false;
-        let mut bearer = false;
-        if matches!(purpose, Purpose::Description(_)) {
-            for header in headers
-                .iter()
-                .filter(|h| h.name.eq_ignore_ascii_case("www-authenticate"))
-            {
-                for scheme in challenge_schemes(&header.value) {
-                    challenged = true;
-                    bearer |= scheme.eq_ignore_ascii_case(b"bearer");
-                }
-            }
-            if !challenged {
-                return Err(Failure::other(
-                    purpose,
-                    Unread::HttpStatus,
-                    format!("{} refused access (HTTP {status})", hops.place()),
-                ));
-            }
-        }
-        return Err(hops.gated(purpose, status, bearer));
+        return Err(access_failure(hops, purpose, status, headers));
     }
     // R1: a URL other than an origin that answers 404 is not found, like a
     // missing file. A description names the response for its author.
@@ -1149,6 +1154,8 @@ where
         .endpoint(url)
         .map_err(|_| unfetchable(url, purpose))?;
     let (mut requests, mut last) = (0usize, endpoint.clone());
+    let response_headers = RefCell::new(Vec::new());
+    let mut urls = Vec::new();
     let result = discovery::discover(
         url,
         &options,
@@ -1157,8 +1164,17 @@ where
         |r| {
             requests += 1;
             last.clone_from(&r.url);
+            urls.push(r.url.clone());
+            response_headers.borrow_mut().clear();
             let response = get(r.url, Some(r.accept));
-            async move { response.await.map_err(HopError::into_request_error) }
+            let headers = &response_headers;
+            async move {
+                let response = response.await.map_err(HopError::into_request_error)?;
+                if matches!(response.status, 401 | 403 | 429 | 500..=599) {
+                    headers.borrow_mut().clone_from(&response.headers);
+                }
+                Ok(response)
+            }
         },
     )
     .await
@@ -1205,14 +1221,21 @@ where
             ));
         }
         DiscoveryOutcome::Gated => {
-            return Err(hops.gated(purpose, answered.unwrap_or(401), false));
+            return Err(access_failure(
+                &hops,
+                purpose,
+                answered.unwrap_or(401),
+                &response_headers.borrow(),
+            ));
         }
         DiscoveryOutcome::HttpStatus => {
             let status = answered.unwrap_or(0);
-            return Err(after(fail(
+            let mut failure = after(fail(
                 Unread::HttpStatus,
                 format!("{place} answered HTTP {status}"),
-            )));
+            ));
+            failure.record_retry_after(&response_headers.borrow(), urls.iter().map(String::as_str));
+            return Err(failure);
         }
         // The SDK's discovery publishes no part of a body past the limit,
         // which it was given as `max_document_bytes`.
@@ -1308,6 +1331,7 @@ async fn request(
     accept: Option<&'static str>,
     description: bool,
 ) -> Result<HttpResponse<Body>, HopError> {
+    crate::service::document_read_status(None);
     let (client, route) = client
         .for_url(&url)
         .map_err(|cause| RequestError::new(ErrorKind::Other, cause))?;
@@ -1330,6 +1354,7 @@ async fn request(
         }
         transport(error).into()
     })?;
+    crate::service::document_read_status(Some(response.status().as_u16()));
     if description
         && response.status() == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED
         && let Route::Proxy(proxy) = &route
@@ -1810,23 +1835,33 @@ mod tests {
 
     #[test]
     fn direct_document_http_statuses_keep_gating_distinct_from_not_found() {
-        let status = |code| {
+        let status = |code, challenge| {
             fetch("https://test/doc", Purpose::Document, |_, _| {
-                answered(response(code, None, b""))
+                let mut response = response(code, None, b"");
+                if challenge {
+                    response
+                        .headers
+                        .push(Header::new("WWW-Authenticate", br#"Basic realm="test""#));
+                }
+                answered(response)
             })
             .map(|_| ())
             .map_err(obi::Problem::from)
         };
         for code in [401, 403] {
-            let problem = status(code).unwrap_err();
-            assert_eq!(problem.status.code(), 2);
-            assert!(problem.message.contains("asks for sign-in"));
-            assert!(problem.hints[0].contains("standard input"));
+            let denied = status(code, false).unwrap_err();
+            assert_eq!(denied.status.code(), 2);
+            assert!(denied.message.contains("refused access"));
+            assert_eq!(denied.unread.unwrap().reason, Unread::HttpStatus);
+            let challenged = status(code, true).unwrap_err();
+            assert_eq!(challenged.status.code(), 2);
+            assert!(challenged.message.contains("asks for sign-in"));
+            assert!(challenged.hints[0].contains("standard input"));
         }
-        let problem = status(404).unwrap_err();
+        let problem = status(404, false).unwrap_err();
         assert_eq!(problem.status.code(), 2);
         assert!(problem.message.contains("does not exist"));
-        assert!(status(200).is_ok());
+        assert!(status(200, false).is_ok());
     }
 
     fn description_policy() -> &'static DescriptionPolicy {

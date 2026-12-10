@@ -3,7 +3,7 @@ mod description;
 mod explanation;
 mod findings;
 mod input;
-use crate::{kinds::exchange::MessageMask, negotiation};
+use crate::{kinds::exchange::MessageMask, negotiation, text};
 mod response;
 pub(super) use response::ResponseFacts;
 pub use response::{repeat_hint, safe_method};
@@ -402,34 +402,116 @@ fn has_input_proposal(
     })
 }
 
-pub fn omitted_operation(
+#[derive(Default)]
+pub struct OperationLookup {
+    pub omitted: Option<String>,
+    pub unread: Vec<(String, Vec<String>)>,
+    pub split: Vec<(String, String, String)>,
+}
+
+pub fn operation_lookup(
     document: &openbindings::ConformantDocument,
     name: &str,
     control: &CancellationToken,
-) -> Option<String> {
+) -> OperationLookup {
     let label = format!("operations/{name}");
     let api = adapter();
-    document
+    let mut lookup = OperationLookup::default();
+    let mut by_source = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for binding in document
         .document()
         .value()
-        .get("sources")?
-        .members()?
-        .find_map(|member| {
-            let source = document.source(member.name.as_str()?)?;
-            let omitted = observe_pull(&api, document, &source, None, control)?
-                .omitted()?
-                .any(|entry| {
-                    entry
-                        .item()
-                        .is_some_and(|item| item.as_str() == Some(&label))
-                        || entry
-                            .also_identifies()
-                            .into_iter()
-                            .flatten()
-                            .any(|item| item.as_str() == Some(&label))
-                });
-            omitted.then(|| source.key().to_owned())
-        })
+        .get("bindings")
+        .and_then(|bindings| bindings.members())
+        .into_iter()
+        .flatten()
+        .filter_map(|member| document.binding(member.name.as_str()?))
+    {
+        by_source
+            .entry(binding.source_key().to_owned())
+            .or_default()
+            .push(binding);
+    }
+    for member in document
+        .document()
+        .value()
+        .get("sources")
+        .and_then(|sources| sources.members())
+        .into_iter()
+        .flatten()
+    {
+        let Some(source) = member.name.as_str().and_then(|key| document.source(key)) else {
+            continue;
+        };
+        let Some(report) = observe_pull(&api, document, &source, None, control) else {
+            continue;
+        };
+        let mut unread = Vec::new();
+        for entry in report.omitted().into_iter().flatten() {
+            if entry
+                .item()
+                .is_some_and(|item| item.as_str() == Some(&label))
+                || entry
+                    .also_identifies()
+                    .into_iter()
+                    .flatten()
+                    .any(|item| item.as_str() == Some(&label))
+            {
+                lookup
+                    .omitted
+                    .get_or_insert_with(|| source.key().to_owned());
+            }
+            if entry.reason_code().as_str()
+                == Some("openbindings.openapi.path-item-resource-missing")
+                && let Some(details) = entry.value().value().get("details")
+                && let Some(path) = details.get("path").and_then(|v| v.as_str())
+                && let Some(pointer) = details.get("declaration").and_then(|v| v.as_str())
+            {
+                let mut line = format!("{} (at {})", text::quoted(path), text::visible(pointer));
+                let resources: Vec<_> = details
+                    .at("/inventory/requiredResources")
+                    .and_then(|v| v.elements())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str())
+                    .map(|uri| text::resource_url(uri))
+                    .collect();
+                if !resources.is_empty() {
+                    line.push_str(&format!(" needs {}", resources.join(", ")));
+                }
+                unread.push(line);
+            }
+        }
+        if !unread.is_empty() {
+            lookup.unread.push((source.key().to_owned(), unread));
+        }
+
+        if let Some(bindings) = by_source.get(source.key())
+            && let Some(description) = source.value().get("data").and_then(description::embedded)
+        {
+            let targets: BTreeSet<_> = description
+                .operations()
+                .filter(|op| op.id().as_deref() == Some(name))
+                .map(|op| (op.path().to_owned(), op.method().as_str().to_owned()))
+                .collect();
+            if targets.len() < 2 {
+                continue;
+            }
+            lookup.split.extend(bindings.iter().filter_map(|binding| {
+                let data = binding.data()?;
+                let target = (
+                    data.get("path")?.as_str()?.to_owned(),
+                    data.get("method")?.as_str()?.to_ascii_uppercase(),
+                );
+                targets
+                    .contains(&target)
+                    .then(|| (binding.operation_key().to_owned(), target.1, target.0))
+            }));
+        }
+    }
+    lookup.split.sort();
+    lookup.split.dedup();
+    lookup
 }
 
 pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transport: T) {

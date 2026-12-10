@@ -15,7 +15,14 @@ use openbindings_openapi::{
     transport::{BodyState, DispatchEvidence, HeaderDelivery, PreparedRequest, Provenance},
 };
 use reqwest::Url;
-use std::{cell::RefCell, collections::HashMap, future::Future, pin::Pin, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    future::Future,
+    pin::Pin,
+    rc::Rc,
+    time::Duration,
+};
 
 /// The client's words for a request that passed its deadline before its
 /// response, and for a response body that did. A connection, TLS and any
@@ -181,7 +188,24 @@ impl Native {
                         }
                     },
                 );
+                let deadline_cancelled = service::has_deadline().then(|| {
+                    let flag = Rc::new(Cell::new(false));
+                    let cancellation = cancellation.clone();
+                    let observed = Rc::clone(&flag);
+                    crate::kinds::finish_dispatch_on_deadline(move || {
+                        observed.set(true);
+                        cancellation.cancel();
+                    });
+                    flag
+                });
                 let outcome = execute_tracked(&client, &request, cancellation, &progress).await;
+                if deadline_cancelled.is_some_and(|flag| flag.get()) {
+                    // The pinned client checks cancellation while waiting for
+                    // headers, reading the body and decoding it. Finish only
+                    // the local wait, then let invoke report the deadline.
+                    crate::kinds::dispatch_status(outcome.status());
+                    std::future::pending::<()>().await;
+                }
                 (outcome, Some((dispatched, progress)))
             }
             Err(failure) => (unsent(failure, &cancellation), None),

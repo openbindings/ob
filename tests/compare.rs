@@ -3373,7 +3373,7 @@ fn http_origin_discovery_and_direct_document_urls() {
         let arg = if path == "/revision" { url + path } else { url };
         let out = f.run(&["compat", "acme-tasks.obi.json", &arg, "-q"], expected);
         if code == 403 {
-            assert!(stderr(&out).contains("asks for sign-in (403)"));
+            assert!(stderr(&out).contains("refused access (HTTP 403)"));
         }
         server_thread.join().unwrap();
     }
@@ -3478,7 +3478,7 @@ fn refusals_name_the_consequence_and_quiet_keeps_errors() {
         assert_eq!(
             stderr(&out),
             format!(
-                "error: {line}, {consequence} (ERR_DOCUMENT_NON_CONFORMANT)\nhint: ob validate draft lists the findings\n"
+                "error: {line}, {consequence} (ERR_DOCUMENT_NON_CONFORMANT)\n  draft:1:44: OBI-02: \"summary\" is not a field OpenBindings defines for an operation (at /operations/a/summary)\nhint: ob validate draft lists the findings\n"
             ),
             "{argv:?}"
         );
