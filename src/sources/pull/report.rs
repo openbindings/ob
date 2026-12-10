@@ -2398,6 +2398,12 @@ impl Steps {
             }
             c
         };
+        // Until a previewed replacement is written, pull reads the old copy.
+        let first = if replacement_preview {
+            "write the replacement first. Then "
+        } else {
+            ""
+        };
         let apply = |step: &Named| {
             let keys = std::slice::from_ref(&step.source);
             let command = command(keys, &format!("--apply={}", step.entry));
@@ -2420,7 +2426,7 @@ impl Steps {
         }
         for (key, several) in &self.offered {
             notes.hint(format!(
-                "{} shows the {} the source offers, as offered",
+                "{first}{} shows the {} the source offers, as offered",
                 command(std::slice::from_ref(key), "--check -F json"),
                 if *several { "schemas" } else { "schema" }
             ));
@@ -2461,7 +2467,7 @@ impl Steps {
         }
         if !self.prune.is_empty() {
             notes.hint(format!(
-                "{} removes the unmatched bindings",
+                "{first}{} removes the unmatched bindings",
                 command(&self.prune, "--prune")
             ));
         }

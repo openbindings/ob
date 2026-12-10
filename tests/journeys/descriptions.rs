@@ -2386,6 +2386,21 @@ fn replacement_preview_apply_hint_requires_the_replacement_first() {
     let words = shlex::split(command).unwrap();
     j.run(&words.iter().map(String::as_str).collect::<Vec<_>>(), 0);
     assert_eq!(j.obi()["operations"]["read"]["output"]["maxLength"], 20);
+
+    original["paths"] = json!({"/other":{"get":empty("other")}});
+    j.file("replacement.json", original.to_string());
+    let preview = j.run(&[&add[..], &["--dry-run", "--pull"]].concat(), 0);
+    let command = preview
+        .err
+        .lines()
+        .find_map(|line| line.strip_prefix("hint: write the replacement first. Then ob "))
+        .and_then(|hint| hint.strip_suffix(" removes the unmatched bindings"))
+        .unwrap_or_else(|| panic!("{}", preview.err));
+    j.run(&[&add[..], &["--pull"]].concat(), 0);
+    let words = shlex::split(command).unwrap();
+    j.run(&words.iter().map(String::as_str).collect::<Vec<_>>(), 0);
+    let bindings = j.obi()["bindings"].as_object().unwrap().len();
+    assert_eq!(bindings, 1);
     j.finish();
 }
 
