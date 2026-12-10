@@ -153,7 +153,7 @@ def run_units(catalog, env):
         witnesses = row.get('unit', [])
         names.update([witnesses] if isinstance(witnesses, str) else witnesses)
     build = subprocess.run(
-        ['cargo', 'test', '--offline', '--locked', '--release', '--lib', '--bin', 'ob',
+        ['cargo', 'test', '--offline', '--locked', '--lib', '--bin', 'ob',
          '--no-run', '--message-format=json'], cwd=ROOT, env=env, text=True,
         stdout=subprocess.PIPE, check=True)
     found = {}
