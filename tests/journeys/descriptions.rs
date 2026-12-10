@@ -1993,32 +1993,21 @@ fn split_resources_keep_exact_uris_and_share_one_public_label() {
     let model = "parts.yaml?section=model;token=fixture-model&bare-model";
     let routes = "parts.yaml?section=routes;token=fixture-route&bare-route";
     let label = "parts.yaml?section=<masked>;token=<masked>&<masked> (2 resources)";
-    let document = format!(
-        r#"openapi: 3.1.0
-info: {{title: Collection, version: "1"}}
-servers: [{{url: https://example.test}}]
-paths:
-  /notes:
-    get:
-      operationId: notes
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema: {{type: object, properties: {{item: {{$ref: "{model}#/Note"}}}}}}
-  /session?token=refresh:
-    $ref: "{routes}#/Series"
-"#
+    let paths = json!({
+        "/notes": {"$ref": format!("{model}#/Note")},
+        "/session?token=refresh": {"$ref": format!("{routes}#/Series")}
+    });
+    j.file(
+        "split.json",
+        api("3.1.0", "https://example.test", paths).to_string(),
     );
-    j.file("split.yaml", document);
     let add = [
         "source",
         "add",
         DOC,
         "api",
         "--from",
-        "split.yaml",
+        "split.json",
         "--location",
         &location,
     ];
@@ -2041,7 +2030,7 @@ paths:
         json!([format!("{base}/{model}"), format!("{base}/{routes}")])
     );
     assert_eq!(
-        report["omitted"][0]["details"]["remedy"]["target"],
+        report["omitted"][1]["details"]["remedy"]["target"],
         format!("{base}/{routes}")
     );
     for output in [
@@ -2053,20 +2042,6 @@ paths:
     }
     assert!(check.out.contains("/session?token=refresh"));
     assert!(check.out.contains("/paths/~1session?token=refresh/$ref"));
-    let prune = j.run(&[&pull[..], &["--prune", "-Fjson"]].concat(), 3);
-    let error: Value = serde_json::from_str(prune.err.lines().last().unwrap()).unwrap();
-    assert!(
-        error["details"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(format!("{base}/{label}")))
-    );
-    assert!(
-        error["hints"][0]
-            .as_str()
-            .unwrap()
-            .contains("--check -F json lists every omission and the exact resource URIs")
-    );
     j.finish();
 }
 

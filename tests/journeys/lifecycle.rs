@@ -891,48 +891,40 @@ fn merge_retry_uses_the_printed_copy_and_side() {
     incoming["x-ob-pull"] = json!({"prefix":"fx_"});
     let ours = json!({"input":{"type":"object","properties":{"local":{"type":"string"}}}});
     let theirs = json!({"input":{"type":"object","properties":{"incoming":{"type":"integer"}}}});
-    for side in [None, Some("--ours")] {
-        let j = Journey::new("follow the merge source copy and retry", 0);
-        j.file(
-            DOC,
-            json!({"openbindings":"0.2.0",
-                "operations":{"report":ours},"sources":{"rates":source("destination")}
-            })
-            .to_string(),
-        );
-        j.file(
-            "rates.obi",
-            json!({"openbindings":"0.2.0",
-                "sources":{"rates":incoming},
-                "operations":{"pairRate":{},"report":theirs},
-                "bindings":{"pairRate.rates":{"operation":"pairRate","source":"rates"}}
-            })
-            .to_string(),
-        );
-        let mut args = vec![
-            "merge",
-            DOC,
-            "rates.obi",
-            "--operation",
-            "pairRate",
-            "--operation",
-            "report",
-        ];
-        args.extend(side);
-        let refused = j.run(&args, 3);
-        let retry = match side {
-            Some(_) => {
-                refused.says(&["merge again with --ours"]);
-                assert!(!refused.err.contains("rerun the same merge with --theirs"));
-                "--ours"
-            }
-            None => {
-                refused.says(&[
-                    "rerun the same merge with --theirs, which applies to every remaining conflict",
-                ]);
-                "--theirs"
-            }
-        };
+    let j = Journey::new("follow the merge source copy and retry", 0);
+    let original = json!({"openbindings":"0.2.0", "operations":{"report":ours},
+        "sources":{"rates":source("destination")}
+    });
+    j.file(
+        "rates.obi",
+        json!({"openbindings":"0.2.0",
+            "sources":{"rates":incoming},
+            "operations":{"pairRate":{},"report":theirs},
+            "bindings":{"pairRate.rates":{"operation":"pairRate","source":"rates"}}
+        })
+        .to_string(),
+    );
+    let args = [
+        "merge",
+        DOC,
+        "rates.obi",
+        "--operation",
+        "pairRate",
+        "--operation",
+        "report",
+    ];
+    for (before, retry, instruction, operation) in [
+        (
+            &[][..],
+            "--theirs",
+            "rerun the same merge with --theirs, which applies to every remaining conflict",
+            &theirs,
+        ),
+        (&["--ours"][..], "--ours", "merge again with --ours", &ours),
+    ] {
+        j.file(DOC, original.to_string());
+        let refused = j.run(&[&args[..], before].concat(), 3);
+        refused.says(&[instruction]);
         let copy = refused
             .err
             .lines()
@@ -944,19 +936,15 @@ fn merge_retry_uses_the_printed_copy_and_side() {
             .map(|arg| arg.trim_matches(['\'', '"']))
             .collect();
         j.run(&copy, 0);
-        if side.is_none() {
-            args.push(retry);
-        }
-        j.run(&args, 0);
+        j.run(&[&args[..], &[retry]].concat(), 0);
         let doc = j.obi();
         assert_eq!(doc["bindings"]["pairRate.rates"]["operation"], "pairRate");
-        if side.is_some() {
-            assert_eq!(doc["operations"]["report"], ours);
-            assert!(doc["sources"]["rates"].get("x-ob-pull").is_none());
-        } else {
-            assert_eq!(doc["operations"]["report"], theirs);
+        assert_eq!(&doc["operations"]["report"], operation);
+        if retry == "--theirs" {
             assert_eq!(doc["sources"]["rates"], incoming);
+        } else {
+            assert!(doc["sources"]["rates"].get("x-ob-pull").is_none());
         }
-        j.finish();
     }
+    j.finish();
 }
