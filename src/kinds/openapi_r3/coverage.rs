@@ -8,17 +8,21 @@ const COMPOSITIONS: [&str; 3] = ["allOf", "anyOf", "oneOf"];
 /// OA31-044 covers top-level property and required names, including those of
 /// local references and composed schemas. A kind must report the map first.
 pub(super) fn check(binding: &Binding) -> Option<BindingProblem> {
+    let operation = binding.operation();
+    let root = operation.value().get("input")?;
+    let composed = has_branches(root);
+    if !composed && root.get("properties").is_none() && root.get("required").is_none() {
+        return None;
+    }
     let takes = openbindings_openapi::input_members(binding.value().get("data")?)?;
     if takes.rest {
         return None;
     }
-    let operation = binding.operation();
-    let root = operation.value().get("input")?;
     let unplaced = |name: &str| !takes.names.contains(name);
     let member = first_member(root, unplaced)
         .map(str::to_owned)
         .or_else(|| {
-            if has_branches(root) {
+            if composed {
                 composed_member(&operation.input()?, unplaced)
             } else {
                 None

@@ -505,6 +505,13 @@ impl Checks {
                     checks.hints.push(hint);
                 }
             }
+            if listing.is_none() {
+                if reason.is_none() && !issues.is_empty() {
+                    checks.failed += 1;
+                    checks.failed_sources += usize::from(part == "source");
+                }
+                continue;
+            }
             let mut fields = vec![
                 ("part", Json::string(part)),
                 ("key", Json::string(key)),
