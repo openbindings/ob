@@ -5213,6 +5213,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     // one of a's, so it takes no side.
     doc["sources"]["b"]["data"]["result"]["report"]["existing"][1] =
         json!({"binding":"bb","references":["schemas/Item"],"status":"current"});
+    doc["sources"]["b"]["x-ob-pull"] = json!({"prefix":"b."});
     s.put("doc", &doc.to_string());
     let r = s.cmd(&["pull", "doc", "--check"]).code(1);
     assert_eq!(
