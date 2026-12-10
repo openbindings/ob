@@ -955,6 +955,12 @@ fn unbound(
 ) -> Option<Warning> {
     let doc = written.validate().ok()?.conformant()?;
     let dry = preview(m);
+    let location = written
+        .value()
+        .get("sources")?
+        .get(key)?
+        .at("/data/location")
+        .and_then(JsonRef::as_str);
     let mut failing = Vec::new();
     let mut hints = Vec::new();
     let mut binding_data = 0;
@@ -971,13 +977,33 @@ fn unbound(
             _ => continue,
         };
         if let Some(remedy) = problem.source_remedy() {
+            let (message, place) = if remedy.kind == "resource" {
+                (
+                    super::resource::message(problem.message()),
+                    format!("resource {}", super::resource::label(&remedy.target)),
+                )
+            } else {
+                (problem.message().into(), findings::source_place(remedy))
+            };
             failing.push(format!(
-                "binding {}: {} (at {})",
+                "binding {}: {} (at {place})",
                 text::visible(binding),
-                text::visible(problem.message()),
-                findings::source_place(remedy),
+                text::visible(&message),
             ));
-            let hint = super::source_repair_hint(remedy, one(m, "obi"), key);
+            let step = if remedy.kind == "resource" {
+                "obtain a bundled description with the files ob needs"
+            } else {
+                "correct the source description"
+            };
+            let location = location.map(|uri| format!(" --location {}", text::hint_url(uri)));
+            let replace = SourceCommands::new(one(m, "obi"), key).add_command(
+                &format!(
+                    " --from FILE{} --replace",
+                    location.as_deref().unwrap_or_default()
+                ),
+                "",
+            );
+            let hint = format!("{step}, then replace the source with {replace}");
             if !hints.contains(&hint) {
                 hints.push(hint);
             }

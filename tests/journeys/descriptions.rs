@@ -26,13 +26,13 @@ fn an_omitted_operation_ref_gives_the_publishers_bundle_hint_once() {
         "--replace",
         "--pull",
     ];
-    let hint = "hint: bundle the description and the files it refers to into one file";
+    let hint = "hint: bundle the description and the files ob needs into one file";
     j.file("service.json", spec.to_string());
     let added = j.run(&args, 0);
     assert_eq!(added.err.matches(hint).count(), 1, "{}", added.err);
     added.says(&[
         &format!("ob source add {DOC} kiln --from '<file>' --location {location} --replace --pull"),
-        "ask the publisher to supply the missing files (2 in all",
+        "ask the publisher for a bundled description with the files ob needs (2 in all",
     ]);
     spec["openapi"] = json!("3.0.3");
     j.file("service.json", spec.to_string());
@@ -649,7 +649,7 @@ fn replacement_compares_path_and_operation_servers() {
     assert_eq!(
         preview["replacementNotes"],
         json!([
-            "server would change from https://path.example to https://new-path.example for 1 operation (POST /stock)"
+            "server would change from https://path.example/ to https://new-path.example/ for 1 operation (POST /stock)"
         ])
     );
     j.run(&args, 0);
@@ -660,7 +660,7 @@ fn replacement_compares_path_and_operation_servers() {
     assert_eq!(
         written["replacementNotes"],
         json!([
-            "server changed from https://operation.example to https://new-operation.example for 1 operation (GET /stock)"
+            "server changed from https://operation.example/ to https://new-operation.example/ for 1 operation (GET /stock)"
         ])
     );
     spec["paths"]["/stock"]
@@ -828,11 +828,9 @@ fn prune_caps_its_missing_files_and_omissions_separately() {
     ]);
     assert_eq!(refused.err.matches("    ob source add ").count(), 1);
     assert!(!refused.err.contains("Supply the resource at"));
-    assert!(
-        refused
-            .err
-            .contains("hint: ask the publisher to supply the missing files (177 in all")
-    );
+    assert!(refused.err.contains(
+        "hint: ask the publisher for a bundled description with the files ob needs (177 in all"
+    ));
     assert!(
         !refused
             .err
@@ -874,7 +872,9 @@ fn prune_caps_its_missing_files_and_omissions_separately() {
             result.err
         );
         result.says(&[
-            "ask the publisher to supply the missing files (177 in all",
+            "ask the publisher for a bundled description with the files ob needs (177 in all",
+            "and 167 more resources; -F json lists them all",
+            "and 167 more omissions; -F json lists them all",
             "--pull adds every operation the pull offers. To choose, omit --pull",
             "--apply=<entry> or --add=<binding>",
         ]);
@@ -1982,5 +1982,190 @@ fn a_relative_server_warning_names_the_example_and_stored_members_once() {
         "{expected} replaces the stored object, which holds note and server (include the members you want to keep)"
     )]);
     assert!(!stored.err.contains("private-note"));
+    j.finish();
+}
+
+#[test]
+fn split_resources_keep_their_query_in_warnings_reports_and_prune() {
+    let j = Journey::new("distinguish two query variants of one resource", 0);
+    let location = "http://127.0.0.1:19990/descriptions/openapi.yaml";
+    let document = r#"openapi: 3.1.0
+info: {title: Collection, version: "1"}
+servers: [{url: https://example.test}]
+paths:
+  /notes:
+    get:
+      operationId: notes
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item: {$ref: "parts.yaml?section=model&api%5Fkey=fixture-model-secret#/Note"}
+  /series:
+    $ref: "parts.yaml?section=routes&token=fixture-route-secret#/Series"
+"#;
+    j.file("split.yaml", document);
+    let add = [
+        "source",
+        "add",
+        DOC,
+        "api",
+        "--from",
+        "split.yaml",
+        "--location",
+        location,
+    ];
+    let model = "parts.yaml?section=model&api%5Fkey=<masked>";
+    let routes = "parts.yaml?section=routes&token=<masked>";
+    let added = j.run(&add, 0);
+    let pull = ["source", "pull", DOC, "api"];
+    let check = j.run(&[&pull[..], &["--check", "-Fjson"]].concat(), 0);
+    let data = check.json();
+    let report = &data["sources"][0]["report"];
+    assert_eq!(
+        report["limitation"]["details"]["inventory"]["requiredResources"],
+        json!([
+            format!("http://127.0.0.1:19990/descriptions/{model}"),
+            format!("http://127.0.0.1:19990/descriptions/{routes}")
+        ])
+    );
+    assert_eq!(
+        report["omitted"][0]["details"]["remedy"]["target"],
+        format!("http://127.0.0.1:19990/descriptions/{routes}")
+    );
+    assert_eq!(report["exhaustive"], false);
+    let text = j.run(&[&pull[..], &["--check"]].concat(), 0);
+    let prune = j.run(&[&pull[..], &["--prune", "-Fjson"]].concat(), 3);
+    for output in [
+        &added.err, &check.out, &check.err, &text.out, &text.err, &prune.err,
+    ] {
+        assert!(!output.contains("fixture-model-secret"), "{output}");
+        assert!(!output.contains("fixture-route-secret"), "{output}");
+    }
+    for result in [added, text, prune] {
+        result.says(&[
+            model,
+            routes,
+            "--location http://127.0.0.1:19990/descriptions/openapi.yaml",
+        ]);
+    }
+    j.finish();
+}
+
+#[test]
+fn replacement_shows_absolute_servers_in_one_spelling() {
+    let j = Journey::new("compare absolute server URLs with and without a base", 0);
+    let old = api(
+        "3.1.0",
+        "https://old.example.test",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    let new = api(
+        "3.1.0",
+        "https://new.example.test",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    j.file("old.json", old.to_string());
+    j.file("new.json", new.to_string());
+    j.run(&["source", "add", DOC, "api", "--from", "old.json"], 0);
+    let report = j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "api",
+            "--from",
+            "new.json",
+            "--location",
+            "https://new.example.test/spec.json",
+            "--replace",
+            "--dry-run",
+            "-Fjson",
+        ],
+        0,
+    );
+    let notes = report.json();
+    assert!(
+        notes["replacementNotes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(
+                "server would change from https://old.example.test/ to https://new.example.test/"
+            )),
+        "{notes}"
+    );
+    j.finish();
+}
+
+#[test]
+fn pull_help_explains_the_unmatched_keep_in_a_partial_inventory() {
+    let j = Journey::new(
+        "check and keep an absent method with an unread Path Item",
+        0,
+    );
+    let make_spec = |partial: bool| {
+        let mut spec = api(
+            "3.1.0",
+            "https://example.test",
+            json!({"/notes":{"get":empty("notes")}}),
+        );
+        if partial {
+            spec["paths"]["/series"] = json!({"$ref":"unread.yaml"});
+        }
+        spec
+    };
+    let mut obi = json!({
+        "openbindings":"0.2.0",
+        "operations":{"postNotes":{}},
+        "sources":{"notes":{"kind":"local.openapi-3.1.r3","data":{
+            "document":make_spec(true),
+            "location":"https://example.test/openapi.json"
+        }}},
+        "bindings":{"postNotes.notes":{"operation":"postNotes","source":"notes","data":{
+            "path":"/notes","method":"post"
+        }}}
+    });
+    j.file(DOC, obi.to_string());
+    for args in [
+        &["source", "pull", "--help"][..],
+        &["help", "pulling-sources"],
+    ] {
+        let help = j.run(args, 0);
+        let words = help.out.split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in [
+            "confirmed missing",
+            "exhaustive pull",
+            "unmatched target-absent row",
+            "POST /notes",
+            "--check gives exit 4 and --keep gives exit 2",
+        ] {
+            assert!(words.contains(phrase), "{phrase}: {}", help.out);
+        }
+    }
+    let pull = ["source", "pull", DOC, "notes"];
+    let check = [&pull[..], &["--check", "-Fjson"]].concat();
+    let keep = [&pull[..], &["--keep=bindings/postNotes.notes"]].concat();
+    let partial = j.run(&check, 4).json();
+    assert_eq!(partial["sources"][0]["report"]["exhaustive"], false);
+    assert_eq!(
+        partial["sources"][0]["report"]["existing"][0]["reasonCode"],
+        "openbindings.openapi.target-absent"
+    );
+    j.run(&keep, 2).says(&[
+        "binding is unmatched",
+        "redocly bundle",
+        "remove the binding in your editor",
+    ]);
+    obi["sources"]["notes"]["data"]["document"] = make_spec(false);
+    j.file(DOC, obi.to_string());
+    j.run(&check, 1);
+    j.run(&keep, 3).says(&[
+        "the embedded OpenAPI document has no POST operation at /notes",
+        "ob source pull",
+    ]);
     j.finish();
 }

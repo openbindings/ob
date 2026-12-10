@@ -293,7 +293,15 @@ pub(super) fn render(
                 }
             }
             let has_bundle = explained.warning.is_some();
-            warnings(&mut notes, row, p, explained.warning, &mut contests, m);
+            warnings(
+                &mut notes,
+                row,
+                p,
+                explained.warning,
+                &mut contests,
+                m,
+                selective,
+            );
             for hint in rename_hints(doc, row, p, m, mode, None) {
                 notes.hint(hint);
             }
@@ -1316,6 +1324,7 @@ fn entries(
         }
     }
     let mut current = 0usize;
+    let mut hidden_with_notices = 0usize;
     for status in [
         ExistingStatus::Stale,
         ExistingStatus::Unmatched,
@@ -1361,14 +1370,29 @@ fn entries(
                         grouped.as_ref().map(|(code, _)| *code),
                     );
                 }
+            } else if !selective
+                && entry.notices().is_some_and(|mut notices| {
+                    notices.any(|notice| {
+                        grouped
+                            .as_ref()
+                            .is_none_or(|(code, _)| notice.code().as_str() != Some(code))
+                    })
+                })
+            {
+                hidden_with_notices += 1;
             }
         }
     }
     if current > crate::output::SHOWN {
         let more = current - crate::output::SHOWN;
+        let notices = if hidden_with_notices > 0 {
+            format!(", including {hidden_with_notices} with notices")
+        } else {
+            String::new()
+        };
         rows.push((
             "",
-            format!("and {more} more current entries; -F json lists them all"),
+            format!("and {more} more current entries{notices}; -F json lists them all"),
         ));
     }
     if let Some((_, notices)) = grouped {
@@ -2494,6 +2518,7 @@ fn warnings(
     warning: Option<crate::kinds::SourceNote>,
     contests: &mut BTreeMap<String, Contest>,
     m: &ArgMatches,
+    selective: bool,
 ) {
     let dry = flag(m, "dry-run");
     let key = text::visible(&row.key);
@@ -2570,7 +2595,7 @@ fn warnings(
                     .filter_map(|(_, label, _, _)| label.clone())
                     .collect();
                 let mut shown = crate::output::capped(&labels, |n| {
-                    format!("and {n} more; -F json lists them all")
+                    format!("and {n} more omissions; -F json lists them all")
                 })
                 .into_owned();
                 shown.insert(0, repair);
@@ -2585,13 +2610,19 @@ fn warnings(
                 notes.warn(warning);
                 continue;
             }
-            notes.warn(alike(
-                format!("{heading}: {message}"),
-                items
-                    .into_iter()
-                    .filter_map(|(_, label, _, _)| label)
-                    .collect(),
-            ));
+            let message = format!("{heading}: {message}");
+            let labels: Vec<_> = items
+                .into_iter()
+                .filter_map(|(_, label, _, _)| label)
+                .collect();
+            let shown = crate::output::capped(&labels, |n| {
+                format!("and {n} more omissions; -F json lists them all")
+            });
+            let mut warning = Warning::new(message).with_text_details(shown.into_owned());
+            for label in labels {
+                warning.detail(label);
+            }
+            notes.warn(warning);
             continue;
         }
         let details: Vec<_> = items
@@ -2663,7 +2694,7 @@ fn warnings(
             text.extend(repair.iter().cloned());
         }
         if more > 0 {
-            text.push(format!("and {more} more; -F json lists them all"));
+            text.push(format!("and {more} more omissions; -F json lists them all"));
         }
         let mut warning = Warning::new(heading).with_text_details(text);
         for detail in details {
@@ -2672,10 +2703,17 @@ fn warnings(
         notes.warn(warning);
     }
     if let Some(warning) = warning {
-        notes.warn(Warning::from(warning).capped());
+        let shown = crate::output::capped(&warning.details, |n| {
+            format!("and {n} more resources; -F json lists them all")
+        })
+        .into_owned();
+        notes.warn(Warning::from(warning).with_text_details(shown));
     }
     let mut losses: Vec<(String, Vec<(String, String)>)> = Vec::new();
-    for (a, _) in added(p) {
+    for (a, _) in added(p)
+        .into_iter()
+        .filter(|(_, chosen)| !selective || *chosen)
+    {
         for loss in a.lossy().into_iter().flatten() {
             let code = word(loss.reason_code());
             let message = text::visible(&word(loss.message())).into_owned();

@@ -252,11 +252,11 @@ fn keep_apply_prune_and_replace() {
     assert_eq!(
         preview.json()["replacementNotes"],
         json!([format!(
-            "server would change from {} to {}",
+            "server would change from {}/ to {}/",
             old.url, new.url
         )])
     );
-    replace(&j, &spec, &[]).says(&[&format!("server changed from {} to {}", old.url, new.url)]);
+    replace(&j, &spec, &[]).says(&[&format!("server changed from {}/ to {}/", old.url, new.url)]);
     let report = pull(&["--check", "-F", "json"], 1).json();
     assert_eq!(report["sources"][0]["kept"][0]["matches"], false);
     pull(&["--prune"], 0).says(&["retire.kiln"]);

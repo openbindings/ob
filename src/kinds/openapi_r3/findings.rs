@@ -1,5 +1,5 @@
 use super::{
-    description::{METHODS, bundle, curated_pull_note, embedded, shell_variable},
+    description::{METHODS, bundle, curated_pull_note, embedded, resource, shell_variable},
     explanation::embedding_hint,
 };
 use crate::kinds::{FindingExplanation, SourceFinding, SourceHints, SourceNote};
@@ -12,34 +12,31 @@ fn source_remedy(remedy: Option<JsonRef<'_>>, hints: &dyn SourceHints) -> Option
     let remedy = remedy?;
     let target = remedy.get("target")?.as_str()?;
     let show = hints.show_source();
-    let target = text::visible(target);
+    let shown = text::visible(target);
     Some(match remedy.get("kind")?.as_str()? {
-        "description" => super::explanation::description_remedy(&target, show.as_deref()),
+        "description" => super::explanation::description_remedy(&shown, show.as_deref()),
         "sourceData" => {
-            super::explanation::source_data_remedy(Some(hints.source()), &target, show.as_deref())
+            super::explanation::source_data_remedy(Some(hints.source()), &shown, show.as_deref())
         }
         "obiDocument" => format!(
             "correct {} in the OBI document",
-            super::explanation::target_path(&target)
+            super::explanation::target_path(&shown)
         ),
         "bindingData" => format!(
             "correct {} in the offered binding data. {}",
-            super::explanation::target_path(&target),
+            super::explanation::target_path(&shown),
             hints.check()
         ),
-        "context" => format!(
-            "supply context member {target} with {}",
-            hints.set_context()
-        ),
+        "context" => format!("supply context member {shown} with {}", hints.set_context()),
         "resource" => format!(
             "ask the publisher to supply {} or provide a bundled description with --from",
-            text::public_url(&target)
+            resource::label(target)
         ),
         "implementationLimit" => {
-            format!("reduce the description to stay within ob's fixed OpenAPI limit {target}")
+            format!("reduce the description to stay within ob's fixed OpenAPI limit {shown}")
         }
-        "implementation" => format!("use a source description ob can process without {target}"),
-        "ruledLimit" => format!("keep the source within OpenBindings rule {target}"),
+        "implementation" => format!("use a source description ob can process without {shown}"),
+        "ruledLimit" => format!("keep the source within OpenBindings rule {shown}"),
         _ => return None,
     })
 }
@@ -94,7 +91,14 @@ pub(super) fn explain(
                         }));
                 }
             }
-            _ => explained.hints.extend(source_remedy(remedy, hints)),
+            _ => {
+                if remedy.and_then(|r| r.get("kind")?.as_str()) == Some("resource")
+                    && let std::borrow::Cow::Owned(message) = resource::message(message)
+                {
+                    explained.sentence = Some(message);
+                }
+                explained.hints.extend(source_remedy(remedy, hints));
+            }
         },
         SourceFinding::Loss {
             code: "openbindings.openapi.operation-id-not-used",
@@ -139,8 +143,8 @@ pub(super) fn explain(
                 explained.omission_at = loss.details().and_then(|d| {
                     let pointer = d.get("declaration")?.as_str()?;
                     let resource = |raw: &str| {
-                        let file = raw.split(['?', '#']).next()?;
-                        (!file.is_empty()).then(|| text::public_url(file).into_owned())
+                        let file = resource::label(raw);
+                        (!file.is_empty()).then_some(file)
                     };
                     let file = data.and_then(|data| {
                         let doc = data.get("document")?;
@@ -245,7 +249,7 @@ pub(super) fn explain(
                 "the description refers to {count} ob was not given, so what {} is left out",
                 if n == 1 { "it holds" } else { "they hold" }
             ));
-            let bundle_location = url.filter(|_| can_add);
+            let bundle_location = location.filter(|_| can_add);
             let mut hint = bundle(
                 bundle_location,
                 |opts| hints.readd(opts),
@@ -265,7 +269,7 @@ pub(super) fn explain(
                 hints: vec![
                     hint,
                     format!(
-                        "ask the publisher to supply the missing files ({n} in all). See the resource list above"
+                        "ask the publisher for a bundled description with the files ob needs ({n} in all). See the resource list above"
                     ),
                 ],
             });
@@ -314,9 +318,9 @@ fn omitted_operation_resources(report: &PullReport, data: JsonRef<'_>) -> Vec<St
         }
         if let Some(base) = &base {
             let target = file.resolve_against(base).ok()?;
-            return (target != *base).then(|| text::public_url(target.as_str()).into_owned());
+            return (target != *base).then(|| resource::label(target.as_str()));
         }
-        Some(text::public_url(file.as_str()).into_owned())
+        Some(resource::label(file.as_str()))
     };
     report
         .omitted()
@@ -423,22 +427,6 @@ pub(super) fn readd(
 
 fn unread(report: &PullReport, prior: &[String]) -> BTreeSet<String> {
     let mut files: BTreeSet<_> = prior.iter().cloned().collect();
-    let path_items = std::cell::LazyCell::new(|| {
-        report
-            .omitted()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| {
-                if entry.reason_code().as_str()?
-                    != "openbindings.openapi.path-item-resource-missing"
-                {
-                    return None;
-                }
-                let details = entry.details()?;
-                Some(details.at("/remedy/target")?.as_str()?.to_owned())
-            })
-            .collect::<BTreeSet<_>>()
-    });
     let mut collect = |details: Option<JsonValue>| {
         let Some(details) = details else { return };
         let resources = details
@@ -446,13 +434,7 @@ fn unread(report: &PullReport, prior: &[String]) -> BTreeSet<String> {
             .and_then(|i| i.get("requiredResources"))
             .and_then(|r| r.elements());
         for uri in resources.into_iter().flatten().filter_map(|v| v.as_str()) {
-            let resource = uri.split('#').next().unwrap_or(uri);
-            let shown = if path_items.contains(resource) {
-                text::visible(resource)
-            } else {
-                text::public_url(uri)
-            };
-            files.insert(shown.into_owned());
+            files.insert(resource::label(uri));
         }
     };
     collect(
@@ -468,6 +450,13 @@ fn unread(report: &PullReport, prior: &[String]) -> BTreeSet<String> {
     }
     for entry in report.omitted().into_iter().flatten() {
         collect(entry.details());
+    }
+    if !report.exhaustive() {
+        for entry in report.existing().into_iter().flatten() {
+            for notice in entry.notices().into_iter().flatten() {
+                collect(notice.details());
+            }
+        }
     }
     files
 }
@@ -492,7 +481,15 @@ fn a_pull_counts_required_resources_from_the_inventory_losses_and_omissions() {
         let report = PullReport::from_json(JsonValue::from_serializable(report).unwrap()).unwrap();
         unread(&report, &[]).into_iter().collect::<Vec<_>>()
     };
-    assert_eq!(files(&report), ["other.json", "paths.json", "schemas.json"]);
+    assert_eq!(
+        files(&report),
+        [
+            "other.json",
+            "paths.json",
+            "paths.json?secret=<masked>",
+            "schemas.json?secret=<masked>"
+        ]
+    );
     // Message text remains prose even when it looks like the pinned adapter's link list.
     let loss = &mut report["added"][0]["lossy"][0];
     loss.as_object_mut().unwrap().remove("details");

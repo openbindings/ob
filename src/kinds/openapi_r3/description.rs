@@ -7,6 +7,9 @@
 //! redirects (OA31-018), or the one `--location` names. The kind is the one
 //! the description's edition selects. The kind's check then takes the data
 //! as `--data` gives it.
+#[path = "description/resource.rs"]
+pub(super) mod resource;
+
 use crate::{
     kinds::{
         DescriptionError as Error, DescriptionHints, DescriptionInput, DescriptionReader,
@@ -710,12 +713,12 @@ fn server_choices_changed(
             .unwrap_or_else(|| url.to_owned())
     };
     let shown = |authored: &str, resolved: &str, base: Option<&str>| {
-        let Some(base) = base else {
-            return text::public_url(authored).into_owned();
-        };
         if !authored.contains(['{', '}']) {
             return text::public_url(resolved).into_owned();
         }
+        let Some(base) = base.filter(|_| reqwest::Url::parse(authored).is_err()) else {
+            return text::public_url(authored).into_owned();
+        };
         // Resolve the template without the URL parser escaping its braces or
         // lowercasing a host variable. Substitute the whole variable so its
         // authored name never goes through URL normalization.
@@ -757,7 +760,6 @@ fn server_choices_changed(
             || matches!((a_variables, b_variables), (Some(a), Some(b)) if same_json(a, b));
         if a != b || !same_variables {
             if prior.len() == 1 && text::public_url(&a) != text::public_url(&b) {
-                // Without a base, show the absolute URL as the author wrote it.
                 return Some(format!(
                     "server {verb} from {} to {}",
                     shown(old, &a, old_base),
@@ -1152,17 +1154,9 @@ impl References {
                 .or_else(|| description.root().pointer(&issue.location()?.pointer).ok());
             if let Some(reference) = reference
                 && let Some(raw) = reference.as_str()
+                && found.record(raw, &issue, false)
             {
-                // A missing base may leave no resource need with a reference kind.
-                let at = reference.location().pointer;
-                let path_item = at.strip_suffix("/$ref").is_some_and(|parent| {
-                    resource
-                        .protocol_at(parent, ReferenceKind::PathItem)
-                        .is_ok()
-                });
-                if found.record(raw, &issue, false, path_item) {
-                    found.relative |= relative_reference(raw);
-                }
+                found.relative |= relative_reference(raw);
             }
         }
         // The graph issues cover discovery of paths. Schema edges are resolved
@@ -1198,7 +1192,7 @@ impl References {
                     self.relative |= schema.effective_base() == resource.description_base()
                         && relative_reference(raw);
                     if let Err(issue) = edge.resolve_static()
-                        && self.record(raw, &issue, schema.effective_base().is_none(), false)
+                        && self.record(raw, &issue, schema.effective_base().is_none())
                     {
                         self.other_sites.insert(authored.location().pointer);
                     }
@@ -1227,7 +1221,7 @@ impl References {
             {
                 self.relative |= relative_reference(raw);
                 if let Err(issue) = doc.resolve_protocol(&site)
-                    && self.record(raw, &issue, false, site.kind() == PathItem)
+                    && self.record(raw, &issue, false)
                     && site.kind() != PathItem
                 {
                     self.other_sites.insert(reference.location().pointer);
@@ -1236,18 +1230,9 @@ impl References {
         }
     }
 
-    fn record(
-        &mut self,
-        raw: &str,
-        issue: &Diagnostic,
-        private_base: bool,
-        path_item: bool,
-    ) -> bool {
+    fn record(&mut self, raw: &str, issue: &Diagnostic, private_base: bool) -> bool {
         use dynamic_openapi_client::graph::ResourceNeedKind;
         let need = issue.resource_need();
-        let path_item = path_item
-            || need.as_ref().and_then(|need| need.reference_kind())
-                == Some(ReferenceKind::PathItem);
         let uri = match need {
             Some(need) if need.kind() == ResourceNeedKind::Bytes => {
                 need.requested_uri().unwrap_or(raw)
@@ -1262,17 +1247,7 @@ impl References {
             None if issue.code() == Code::MissingResourceBase => raw,
             _ => return false,
         };
-        let label = if path_item
-            && let Ok(reference) = fluent_uri::UriRef::parse(uri)
-            && reference
-                .authority()
-                .is_none_or(|authority| authority.userinfo().is_none())
-        {
-            text::visible(reference.strip_fragment().as_str()).into_owned()
-        } else {
-            text::public_url(uri).into_owned()
-        };
-        self.files.insert(label);
+        self.files.insert(resource::label(uri));
         true
     }
 
@@ -1353,7 +1328,7 @@ pub(super) fn bundle(
     };
     let command = add(&format!(" --from '<file>'{location} --replace --pull"));
     format!(
-        "bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file{same}:\n    {command}{}",
+        "bundle the description and the files ob needs into one file, with a tool such as Redocly CLI (redocly bundle), then add that file{same}:\n    {command}{}",
         curated_pull_note(pull)
     )
 }

@@ -7,6 +7,7 @@ mod from;
 mod prompt;
 mod pull;
 mod refresh;
+mod resource;
 use crate::kinds::{FindingExplanation, SourceFinding, SourceHints};
 
 use crate::{

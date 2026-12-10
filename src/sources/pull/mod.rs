@@ -774,7 +774,7 @@ fn stage(
     } = observed;
     reserve(remaining, result.value().value().text().len())?;
     reserve(remaining, schemas.bytes())?;
-    let report = result.report();
+    let report = super::resource::report(&row.kind, row.provider, result.report())?;
     if flag(m, "prune") && !can_prune(&report) {
         let commands = SourceCommands {
             keep_context: keep_context.as_ref(),
@@ -1088,7 +1088,7 @@ fn repull(
         let mut additions =
             Additions::after_apply(&observed.result, observed.full.document(), command.m)?;
         additions.apply(plan)?;
-        let report = observed.result.report();
+        let report = super::resource::report(&row.kind, row.provider, observed.result.report())?;
         let proposals = proposal::offered(&report, observed.full.document());
         additions.find_unneeded(&report, observed.full.document(), &proposals);
         p.differs = differing(&report, observed.full.document());
