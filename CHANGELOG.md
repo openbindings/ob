@@ -16,6 +16,8 @@ and is not kept.
 
 ### Added
 
+- Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r3`.
+
 - Invoke reports the evaluator's reason and schema pointer when an invalid
   regular expression leaves a value undefined. Its JSON error includes the
   same evidence in `problems`.

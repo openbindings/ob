@@ -297,10 +297,7 @@ impl Source {
             .get("path")
             .and_then(JsonRef::as_str)
             .unwrap_or_default();
-        let method = binding
-            .get("method")
-            .and_then(JsonRef::as_str)
-            .unwrap_or_default();
+        let method = super::description::binding_method(binding);
         let has_path = source.is_some_and(|data| {
             let Some(document) = data.get("document") else {
                 return false;
@@ -324,12 +321,12 @@ impl Source {
                     .is_some(),
             }
         });
-        if has_path {
+        if has_path && let Some((at, method)) = method {
             (
-                "/method",
+                at,
                 format!(
                     "the embedded OpenAPI document has no {} operation at {path}",
-                    method.to_ascii_uppercase()
+                    method.as_str()
                 ),
             )
         } else {

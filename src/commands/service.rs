@@ -482,8 +482,9 @@ A source's kind names how to read its data and the data in its bindings.
 Names match exactly, including case. A kind may support checking,
 pulling or calling independently.
 
-The built-in previews are local.openapi-3.1.r3 for OpenAPI 3.1 and
-local.openapi-3.0.r3 for OpenAPI 3.0. Other kinds come through delegates.
+The built-in previews are local.openapi-3.0.r3, local.openapi-3.1.r3
+and local.openapi-3.2.r3 for their respective OpenAPI editions. Other kinds
+come through delegates.
 
 See 'ob help kind-support' for providers, kind descriptions and reports.
 

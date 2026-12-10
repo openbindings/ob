@@ -1389,7 +1389,7 @@ fn a_refresh_through_a_signed_redirect_keeps_the_explicit_location() {
 }
 
 #[test]
-#[ignore = "requires a loopback socket when the binary registers an OpenAPI 3.2 kind"]
+#[ignore = "requires a loopback socket"]
 fn edition_registry() {
     let j = Journey::new("check the installed OpenAPI editions", 1);
     let host = &j.servers[0];
@@ -1401,6 +1401,8 @@ fn edition_registry() {
         .map(|row| row["kind"].as_str().unwrap())
         .collect();
     assert!(installed.contains(&KIND31) && installed.contains(&"local.openapi-3.0.r3"));
+    let kind = "local.openapi-3.2.r3";
+    assert!(installed.contains(&kind));
     assert!(!installed.contains(&"example.openapi@1"));
     for version in ["3.2.0", "3.2.1"] {
         let spec = api(version, &host.url, json!({"/load":{"get":empty("load")}}));
@@ -1415,20 +1417,11 @@ fn edition_registry() {
             "--pull",
             "--replace",
         ];
-        if let Some(kind) = installed
-            .iter()
-            .find(|k| k.starts_with("local.openapi-3.2."))
-        {
-            j.run(&args, 0);
-            assert_eq!(j.obi()["sources"]["kiln"]["kind"], **kind);
-            validate(&j);
-            host.expect(Wire::new("GET", "/load", "*/*"), Reply::new(204, ""));
-            call(&j, "load", &[], 0);
-        } else {
-            let before = j.obi();
-            j.run(&args, 3).says(&["OpenAPI 3.2", "no kind", "ob kind"]);
-            assert_eq!(j.obi(), before);
-        }
+        j.run(&args, 0);
+        assert_eq!(j.obi()["sources"]["kiln"]["kind"], kind);
+        validate(&j);
+        host.expect(Wire::new("GET", "/load", "*/*"), Reply::new(204, ""));
+        call(&j, "load", &[], 0);
     }
     // Explicit embedded source data is another public entry point.
     let spec = api("3.1.1", &host.url, json!({"/wash":{"get":empty("wash")}}));

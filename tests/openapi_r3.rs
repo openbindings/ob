@@ -2192,11 +2192,6 @@ fn from_refuses_editions_without_a_kind_composite_keys_and_other_kinds() {
             && swagger.contains("hint: convert it to OpenAPI 3.0 first"),
         "{swagger}"
     );
-    let next = refused(&tasks_yaml("3.2.0", None), 3);
-    assert!(
-        next.contains("api.yaml is an OpenAPI 3.2 description, which this ob has no kind for"),
-        "{next}"
-    );
     // A key that is a sequence names no member, and is refused at its line.
     let composite = tasks_yaml("3.1.0", None).replace("'200':", "? [200, 201]\n        :");
     let said = refused(&composite, 2);

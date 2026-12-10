@@ -3258,6 +3258,7 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
     assert_eq!(
         text(&list.stdout),
         "KIND                   SUPPORTS               PROVIDER\n\
+         local.openapi-3.2.r3   check, pull, invoke    built in (preview)\n\
          local.openapi-3.1.r3   check, pull, invoke    built in (preview)\n\
          local.openapi-3.0.r3   check, pull, invoke    built in (preview)\n\
          mini.none@1            -                      delegate d_0001\n"

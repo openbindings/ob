@@ -157,6 +157,7 @@ fn may_have_omitted(binding: &Binding, pointers: &BTreeSet<&str>) -> Option<bool
         let location = match parameter.location() {
             ParameterLocation::Path => "path",
             ParameterLocation::Query => "query",
+            ParameterLocation::QueryString => "querystring",
             ParameterLocation::Header => "header",
             ParameterLocation::Cookie => "cookie",
         };

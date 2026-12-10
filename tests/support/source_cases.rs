@@ -3409,7 +3409,7 @@ fn add_errors_name_the_value_and_the_way_out() {
         // kept, what it still needs, and where ob shows the kind's data.
         (
             vec!["add", "doc", "x"],
-            "error: --from or --kind is required without a terminal\nhint: ob source add doc x --from '<file-or-url>' adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects\nhint: ob source add doc x --kind '<kind>' runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n",
+            "error: --from or --kind is required without a terminal\nhint: ob source add doc x --from '<file-or-url>' adds an OpenAPI 3.0, 3.1 or 3.2 description, under the kind its edition selects\nhint: ob source add doc x --kind '<kind>' runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n",
         ),
         (
             vec![
@@ -3491,7 +3491,7 @@ fn add_without_a_kind_hints_a_command_for_sources_that_take_no_data() {
     assert_eq!(
         report["hints"],
         json!([
-            "ob source add doc x --from '<file-or-url>' --dry-run -F json adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects",
+            "ob source add doc x --from '<file-or-url>' --dry-run -F json adds an OpenAPI 3.0, 3.1 or 3.2 description, under the kind its edition selects",
             "ob source add doc x --kind '<kind>' --dry-run -F json runs without a terminal for a kind whose sources carry no data",
             "ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'"
         ])

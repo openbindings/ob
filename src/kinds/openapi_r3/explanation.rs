@@ -16,13 +16,8 @@ use std::{collections::BTreeSet, error::Error, ops::Range};
 pub(super) fn binding_diagnostic(
     data: openbindings::JsonRef<'_>,
 ) -> Option<Map<String, serde_json::Value>> {
-    let method = data.get("method")?.as_str()?;
-    match method {
-        "get" | "put" | "post" | "delete" | "options" | "head" | "patch" | "trace" => Some(
-            Map::from_iter([("method".into(), method.to_ascii_uppercase().into())]),
-        ),
-        _ => None,
-    }
+    let (_, method) = super::description::binding_method(data)?;
+    Some(Map::from_iter([("method".into(), method.as_str().into())]))
 }
 
 pub(super) fn explain<T: Transport>(
