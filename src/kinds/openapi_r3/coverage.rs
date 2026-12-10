@@ -1,260 +1,157 @@
-//! Names an operation input declares through local references and composition (OA31-044).
+//! Finds declared input members that a binding's map gives no place (OA31-044).
 use crate::kinds::{BindingCheck, BindingProblem, Unchecked, provider::InputCoverage};
 use openbindings::{
-    ConformantDocument, ExternalSchemas, JsonRef, Schema, SchemaEnvironment, SchemaNode,
-    WorkControl,
+    Binding, ConformantDocument, ExternalSchemas, JsonRef, PreparationFailureKind, WorkControl,
 };
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashSet},
     rc::Rc,
 };
 
 const COMPOSITIONS: [&str; 3] = ["allOf", "anyOf", "oneOf"];
-type Names = Rc<BTreeSet<Rc<str>>>;
-// Original JSON tokens identify physical schema positions while the cache owns the document.
-type Id = *const u8;
-type Cache = HashMap<Id, Names>;
+/// Schemas and names read for one document. Inputs written by pull are plain
+/// objects and stay far below it, whatever the size of the API.
+const WORK: usize = 1_000_000;
 
-fn declared(value: JsonRef<'_>) -> impl Iterator<Item = &str> {
-    let props = value
-        .get("properties")
-        .and_then(JsonRef::members)
-        .into_iter()
-        .flatten()
-        .map(|m| m.name);
-    let required = value
-        .get("required")
-        .and_then(JsonRef::elements)
-        .into_iter()
-        .flatten();
-    props.chain(required).filter_map(JsonRef::as_str)
+// Why the input was not compared, said of the binding's source.
+const CANCELLED: &str = "was being checked when the command was cancelled";
+const LARGE: &str = "is bound to an operation whose input schema is too large to check";
+const UNREADABLE: &str = "is bound to an operation whose input schema ob could not read";
+
+struct Walk<'a> {
+    names: BTreeSet<String>,
+    work: &'a mut usize,
+    control: &'a dyn WorkControl,
 }
 
-fn composed(value: JsonRef<'_>) -> bool {
-    value.get("$ref").is_some() || COMPOSITIONS.iter().any(|k| value.get(k).is_some())
+impl Walk<'_> {
+    fn spend(&mut self) -> Result<(), &'static str> {
+        self.control.check().map_err(|_| CANCELLED)?;
+        *self.work = self.work.checked_sub(1).ok_or(LARGE)?;
+        Ok(())
+    }
+
+    fn declared(&mut self, value: JsonRef<'_>) -> Result<(), &'static str> {
+        self.spend()?;
+        let properties = value.get("properties").and_then(JsonRef::members);
+        let required = value.get("required").and_then(JsonRef::elements);
+        for name in (properties.into_iter().flatten().map(|member| member.name))
+            .chain(required.into_iter().flatten())
+            .filter_map(JsonRef::as_str)
+        {
+            self.spend()?;
+            self.names.insert(name.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Read the input schema, its composed branches and its local references.
+    fn input(&mut self, binding: &Binding, root: JsonRef<'_>) -> Result<(), &'static str> {
+        self.declared(root)?;
+        let composed = |value: JsonRef<'_>| {
+            value.get("$ref").is_some() || COMPOSITIONS.iter().any(|key| value.get(key).is_some())
+        };
+        if !composed(root) {
+            return Ok(());
+        }
+        let limits = crate::document_limits::preparation();
+        let schema = binding.operation().input().ok_or(UNREADABLE)?;
+        let environment = schema
+            .environment(&ExternalSchemas::default(), &limits, self.control)
+            .map_err(|failure| match failure.kind {
+                PreparationFailureKind::Cancelled => CANCELLED,
+                PreparationFailureKind::LimitExceeded { .. } => LARGE,
+                _ => UNREADABLE,
+            })?;
+        let mut visited = HashSet::new();
+        let mut pending = vec![environment.root()];
+        while let Some(node) = pending.pop() {
+            if !visited.insert(node.pointer().to_string()) {
+                continue;
+            }
+            let value = node.value();
+            self.declared(value.view())?;
+            for key in COMPOSITIONS {
+                for index in 0..value
+                    .get(key)
+                    .and_then(JsonRef::elements)
+                    .map_or(0, |b| b.len())
+                {
+                    self.spend()?;
+                    pending.extend(node.subschema(&[key, &index.to_string()]));
+                }
+            }
+            if let Some(reference) = value.get("$ref").and_then(JsonRef::as_str)
+                && let Ok(target) = environment.resolve_with_control(&node, reference, self.control)
+                && target.schema.origin().retrieval_uri.is_none()
+            {
+                pending.push(target.schema);
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn rule() -> InputCoverage {
-    let external = ExternalSchemas::default();
-    let state = RefCell::new((None::<ConformantDocument>, Cache::new(), 0usize));
+    let state = RefCell::new((None::<ConformantDocument>, 0));
     Rc::new(move |binding, control| {
         let operation = binding.operation();
         let root = operation.value().get("input")?;
-        if !composed(root) && root.get("properties").is_none() && root.get("required").is_none() {
-            return None;
-        }
         let takes = openbindings_openapi::input_members(binding.value().get("data")?)?;
         if takes.rest {
             return None;
         }
-        let (owner, cache, remaining) = &mut *state.borrow_mut();
-        let doc = binding.document();
-        if !owner
-            .as_ref()
-            .is_some_and(|old| std::ptr::eq(old.document().as_bytes(), doc.document().as_bytes()))
-        {
-            *owner = Some(doc.clone());
-            cache.clear();
-            // Bound expanded unions by the admitted document, including shared sets cloned
-            // by copy-on-write. The graph itself is admitted under the SDK's schema limits.
-            *remaining = doc
-                .document()
-                .as_bytes()
-                .len()
-                .min(crate::document_limits::json().max_nodes);
+        let (read, work) = &mut *state.borrow_mut();
+        let document = binding.document();
+        if !read.as_ref().is_some_and(|read| {
+            std::ptr::eq(read.document().as_bytes(), document.document().as_bytes())
+        }) {
+            (*read, *work) = (Some(document.clone()), WORK);
         }
-        let key = root.text().as_ptr();
-        if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(key) {
-            if composed(root) {
-                if *remaining == 0
-                    || inventory(&operation.input()?, cache, &external, remaining, control)
-                        .is_none()
-                {
-                    if !control.is_cancelled() {
-                        *remaining = 0;
-                    }
-                    return Some(BindingCheck::NotChecked(Unchecked {
-                        at: "/input",
-                        what: "input map",
-                        why: if control.is_cancelled() {
-                            "input schema check was cancelled"
-                        } else {
-                            "exceeds the document limits for indexing its input schemas"
-                        }
-                        .into(),
-                        pull_checks: false,
-                        code: None,
-                    }));
-                }
-            } else {
-                let mut names = BTreeSet::new();
-                for name in declared(root) {
-                    control.check().ok()?;
-                    names.insert(Rc::from(name));
-                }
-                slot.insert(Rc::new(names));
-            }
-        }
-        let names = cache.get(&key)?;
-        let missing = names.len() - takes.names.iter().filter(|n| names.contains(**n)).count();
-        if missing == 0 {
-            return None;
-        }
-        let mut shown: Vec<_> = names
-            .iter()
-            .filter(|n| !takes.names.contains(n.as_ref()))
-            .take(3)
-            .map(|n| {
-                let end = n.char_indices().nth(64);
-                match end {
-                    Some((i, _)) => crate::text::quoted(&format!("{}...", &n[..i])),
-                    None => crate::text::quoted(n),
-                }
-            })
-            .collect();
-        if missing > shown.len() {
-            shown.push(format!("{} more", missing - shown.len()));
-        }
-        let (member, it) = if missing == 1 {
-            ("member", "it")
-        } else {
-            ("members", "them")
+        let mut walk = Walk {
+            names: BTreeSet::new(),
+            work,
+            control,
         };
-        Some(BindingCheck::Problem(BindingProblem {
-            at: "/input",
-            code: "openbindings.openapi.input-member-unplaced".into(),
-            message: format!(
-                "The binding has no place for input {member} {} (OA31-044). Give {it} a place in the binding's input map or remove {it} from the operation's input schema.",
-                crate::text::series(&shown, "and")
-            ),
-            hint: None,
-            explanation: None,
-        }))
+        if let Err(why) = walk.input(binding, root) {
+            return Some(BindingCheck::NotChecked(Unchecked {
+                at: "/input",
+                what: "input map",
+                why: why.into(),
+                pull_checks: false,
+                code: None,
+            }));
+        }
+        let mut missing = walk.names;
+        missing.retain(|name| !takes.names.contains(name.as_str()));
+        problem(&missing).map(BindingCheck::Problem)
     })
 }
 
-fn children(
-    env: &SchemaEnvironment,
-    node: &SchemaNode,
-    control: &dyn WorkControl,
-) -> Option<Vec<SchemaNode>> {
-    let value = node.value();
-    let mut children = Vec::new();
-    for key in COMPOSITIONS {
-        if let Some(branches) = value.get(key).and_then(JsonRef::elements) {
-            for i in 0..branches.len() {
-                control.check().ok()?;
-                if let Ok(child) = node.subschema(&[key, &i.to_string()]) {
-                    children.push(child);
-                }
-            }
-        }
+fn problem(missing: &BTreeSet<String>) -> Option<BindingProblem> {
+    let (member, it) = match missing.len() {
+        0 => return None,
+        1 => ("member", "it"),
+        _ => ("members", "them"),
+    };
+    let mut shown: Vec<_> = (missing.iter().take(3))
+        .map(|name| match name.char_indices().nth(64) {
+            Some((end, _)) => crate::text::quoted(&format!("{}...", &name[..end])),
+            None => crate::text::quoted(name),
+        })
+        .collect();
+    if missing.len() > shown.len() {
+        shown.push(format!("{} more", missing.len() - shown.len()));
     }
-    if let Some(r) = value.get("$ref").and_then(JsonRef::as_str)
-        && let Ok(target) = env.resolve_with_control(node, r, control)
-        && target.schema.origin().retrieval_uri.is_none()
-    {
-        children.push(target.schema);
-    }
-    Some(children)
-}
-
-/// Postorder the new nodes, then walk their reverse edges to group reference
-/// cycles. Every node in a cycle has the same reachable names. Already indexed
-/// subgraphs contribute their set directly, including when a new root has siblings.
-fn inventory(
-    schema: &Schema,
-    cache: &mut Cache,
-    external: &ExternalSchemas,
-    remaining: &mut usize,
-    control: &dyn WorkControl,
-) -> Option<()> {
-    let env = schema
-        .environment(external, &crate::document_limits::preparation(), control)
-        .ok()?;
-    let mut edges = HashMap::new();
-    let mut parents: HashMap<Id, Vec<Id>> = HashMap::new();
-    let mut order = Vec::new();
-    let mut pending = vec![(env.root(), false)];
-    while let Some((node, leaving)) = pending.pop() {
-        control.check().ok()?;
-        let value = node.value();
-        let id = value.text().as_ptr();
-        if leaving {
-            order.push(id);
-            continue;
-        }
-        if edges.contains_key(&id) || cache.contains_key(&id) {
-            continue;
-        }
-        let children = children(&env, &node, control)?;
-        let mut targets = Vec::with_capacity(children.len());
-        pending.push((node, true));
-        for child in children {
-            let target = child.value().text().as_ptr();
-            parents.entry(target).or_default().push(id);
-            targets.push(target);
-            pending.push((child, false));
-        }
-        edges.insert(id, (value, targets));
-    }
-    let mut assigned = HashSet::new();
-    let mut components = Vec::new();
-    while let Some(id) = order.pop() {
-        let mut stack = vec![id];
-        let mut component = Vec::new();
-        while let Some(id) = stack.pop() {
-            control.check().ok()?;
-            if assigned.insert(id) {
-                component.push(id);
-                stack.extend(parents.remove(&id).unwrap_or_default());
-            }
-        }
-        if !component.is_empty() {
-            components.push(component);
-        }
-    }
-    for component in components.into_iter().rev() {
-        let mut names = Names::default();
-        let mut local = BTreeSet::new();
-        for id in &component {
-            let (value, targets) = edges.remove(id)?;
-            for name in declared(value.view()) {
-                control.check().ok()?;
-                local.insert(Rc::<str>::from(name));
-            }
-            for target in targets {
-                control.check().ok()?;
-                if let Some(child) = cache.get(&target) {
-                    if names.is_empty() {
-                        names = child.clone();
-                    } else if !child.is_empty() && !Rc::ptr_eq(child, &names) {
-                        *remaining = remaining.checked_sub(child.len())?;
-                        for name in child.iter() {
-                            control.check().ok()?;
-                            insert(&mut names, name.clone(), remaining)?;
-                        }
-                    }
-                }
-            }
-        }
-        for name in local {
-            insert(&mut names, name, remaining)?;
-        }
-        for id in component {
-            cache.insert(id, names.clone());
-        }
-    }
-    Some(())
-}
-
-fn insert(names: &mut Names, name: Rc<str>, remaining: &mut usize) -> Option<()> {
-    if !names.contains(&name) {
-        if Rc::strong_count(names) > 1 {
-            *remaining = remaining.checked_sub(names.len())?;
-        }
-        Rc::make_mut(names).insert(name);
-    }
-    Some(())
+    Some(BindingProblem {
+        at: "/input",
+        code: "openbindings.openapi.input-member-unplaced".into(),
+        message: format!(
+            "The binding has no place for input {member} {} (OA31-044). Give {it} a place in the binding's input map or remove {it} from the operation's input schema.",
+            crate::text::series(&shown, "and")
+        ),
+        hint: None,
+        explanation: None,
+    })
 }

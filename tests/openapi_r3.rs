@@ -1753,6 +1753,27 @@ fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
 }
 
 #[test]
+fn an_input_schema_too_large_to_compare_is_reported_as_unchecked() {
+    let work = Work::new();
+    let mut doc = document(
+        KIND_31,
+        json!({"document":api("3.1.0", "http://127.0.0.1:19950", json!({"/read":{"get":get()}}))}),
+        json!({"path":"/read", "method":"get", "input":{}}),
+    );
+    let names: Vec<_> = (0..1_000_001).map(|index| format!("m{index}")).collect();
+    doc["operations"]["read"]["input"] = json!({"allOf":[{"required":names}]});
+    work.file("call.obi.json", doc.to_string());
+    let result = work.run(&["validate", "call.obi.json", "--kinds"], 0);
+    let words = notes(&result);
+    assert!(
+        words.contains(
+            "was not checked: source api is bound to an operation whose input schema is too large"
+        ),
+        "{words}"
+    );
+}
+
+#[test]
 fn a_member_map_refuses_extra_input_that_the_operation_accepts() {
     let work = Work::new();
     let mut doc = document(
