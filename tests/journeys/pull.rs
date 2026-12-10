@@ -11,7 +11,11 @@ fn current_rows_are_capped_in_text_and_complete_in_json() {
     let mut paths = json!({});
     for i in 0..12 {
         let op = format!("op{i:02}");
-        paths[format!("/{op}")] = json!({"get":empty(&op)});
+        let mut operation = empty(&op);
+        if i == 11 {
+            operation["deprecated"] = json!(true);
+        }
+        paths[format!("/{op}")] = json!({"get":operation});
     }
     add(&j, &api("3.0.3", "https://example.org", paths));
     j.run(&["help", "pulling-sources"], 0).says(&[
@@ -31,7 +35,8 @@ fn current_rows_are_capped_in_text_and_complete_in_json() {
             .count(),
         10
     );
-    text.says(&["and 2 more current entries; -F json lists them all"]);
+    text.says(&["and 2 more current entries, including 1 with notices; -F json lists them all"]);
+    assert!(!text.out.contains("op11.kiln"));
     let json = j.run(&[&args[..], &["-Fjson"]].concat(), 0).json();
     assert_eq!(
         json["sources"][0]["report"]["existing"]
@@ -40,6 +45,98 @@ fn current_rows_are_capped_in_text_and_complete_in_json() {
             .len(),
         12
     );
+    let notices = &json["sources"][0]["report"]["existing"][11]["notices"];
+    assert_eq!(
+        notices[0]["code"],
+        "openbindings.openapi.deprecated-operation"
+    );
+    j.finish();
+}
+
+#[test]
+fn named_writes_group_losses_for_selected_additions_only() {
+    let j = Journey::new("scope grouped media and form losses to selected rows", 0);
+    let mut spec = api(
+        "3.1.0",
+        "https://example.test",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    add(&j, &spec);
+    let with_media = |name| {
+        json!({
+            "operationId": name,
+            "responses": {"200": {"description":"OK", "content": {
+                "application/json":{"schema":{"type":"integer"}},
+                "text/plain":{"schema":{"type":"string"}}
+            }}}
+        })
+    };
+    for name in ["first", "second"] {
+        let mut operation = with_media(name);
+        body(
+            &mut operation,
+            "multipart/form-data",
+            json!({"type":"object","properties":{"file":{"type":"string","format":"binary"}}}),
+        );
+        spec["paths"][format!("/{name}")] = json!({"post":operation});
+    }
+    spec["paths"]["/read"]["get"] = with_media("read");
+    j.file("accounts.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "accounts.json",
+            "--replace",
+        ],
+        0,
+    );
+    let pull = ["source", "pull", DOC, "kiln"];
+    let draft = j.run(
+        &[&pull[..], &["--add", "first.kiln", "--dry-run"]].concat(),
+        0,
+    );
+    for code in ["response-media-chosen", "form-member-octets"] {
+        let matching: Vec<_> = draft
+            .err
+            .lines()
+            .filter(|line| line.contains(code))
+            .collect();
+        assert_eq!(matching.len(), 1, "{}", draft.err);
+        assert!(matching[0].contains("bindings/first.kiln"), "{}", draft.err);
+    }
+    let applied = j.run(&[&pull[..], &["--apply=bindings/read.kiln"]].concat(), 0);
+    assert!(
+        !applied.err.contains("form-member-octets"),
+        "{}",
+        applied.err
+    );
+    assert!(
+        !applied
+            .err
+            .lines()
+            .any(|line| line.starts_with("warning:") && line.contains("response-media-chosen")),
+        "{}",
+        applied.err
+    );
+    let report = j.run(&[&pull[..], &["--add", "first.kiln", "-Fjson"]].concat(), 0);
+    let data = report.json();
+    let added = data["sources"][0]["report"]["added"].as_array().unwrap();
+    assert_eq!(added.len(), 2);
+    for row in added {
+        let losses = row["lossy"].as_array().unwrap();
+        for code in ["response-media-chosen", "form-member-octets"] {
+            assert!(
+                losses
+                    .iter()
+                    .any(|loss| loss["reasonCode"].as_str().unwrap().ends_with(code)),
+                "{row}"
+            );
+        }
+    }
     j.finish();
 }
 
@@ -2027,7 +2124,7 @@ fn deprecations_follow_visible_rows_and_named_apply_reports_its_selection() {
     assert!(!offered.out.contains("read11.kiln"));
     j.run(&pull, 0);
     let current = j.run(&check, 0);
-    current.says(&["and 2 more current entries; -F json lists them all"]);
+    current.says(&["and 2 more current entries, including 2 with notices; -F json lists them all"]);
     assert_eq!(current.out.matches("deprecated-operation").count(), 10);
     let full = j.run(&[&check[..], &["-Fjson"]].concat(), 0).json();
     let entries = full["sources"][0]["report"]["existing"].as_array().unwrap();

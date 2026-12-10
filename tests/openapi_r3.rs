@@ -1838,7 +1838,7 @@ fn pull_groups_webhook_omissions_and_shows_each_deprecation_notice() {
         .collect();
     let mut expected = vec![format!("warning: {message}")];
     expected.extend(names[..10].iter().map(|name| format!("  {name}")));
-    expected.push("  and 2 more; -F json lists them all".into());
+    expected.push("  and 2 more omissions; -F json lists them all".into());
     assert_eq!(warnings, expected);
     let text = String::from_utf8(check.stdout).unwrap();
     let lines: Vec<_> = text.lines().map(str::trim).collect();
@@ -2610,7 +2610,7 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
         "{said}"
     );
     assert!(
-        said.contains("\n  and 2 more; -F json lists them all\n"),
+        said.contains("\n  and 2 more omissions; -F json lists them all\n"),
         "{said}"
     );
 }
@@ -2631,7 +2631,7 @@ fn files_a_description_refers_to_are_named_with_a_way_to_bundle_them() {
         "--location".into(),
         "https://api.example.test/v1/openapi.yaml".into(),
     ]);
-    let bundle = "hint: bundle the description and the files it refers to into one file, with a tool such as Redocly CLI (redocly bundle), then add that file with the same location:\n    ob source add doc.obi.json api --from '<file>' --location https://api.example.test/v1/openapi.yaml --replace --pull\n";
+    let bundle = "hint: bundle the description and the files ob needs into one file, with a tool such as Redocly CLI (redocly bundle), then add that file with the same location:\n    ob source add doc.obi.json api --from '<file>' --location https://api.example.test/v1/openapi.yaml --replace --pull\n";
     let said = notes(&run_owned(&work, &args, 0)).to_owned();
     assert!(
         said.contains(&format!(

@@ -2242,7 +2242,12 @@ fn replacement_names_kept_credential_origins_and_only_stored_member_names() {
             2
         );
         assert_eq!(report.err.matches("which holds credentials (").count(), 1);
-        report.says(&[old, second, next, "include the members you want to keep"]);
+        report.says(&[
+            "the new description offers https://new.example",
+            "/credentials/https:~1~1old.example",
+            "/credentials/https:~1~1second.example",
+            "include the members you want to keep",
+        ]);
         assert!(!report.err.contains(stage));
     }
     j.finish();

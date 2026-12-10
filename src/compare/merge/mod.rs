@@ -382,6 +382,20 @@ impl Conflict {
         Json::Object(fields)
     }
 }
+fn differing_members(old: JsonRef<'_>, new: JsonRef<'_>) -> Vec<String> {
+    let keys: BTreeSet<_> = [old, new]
+        .into_iter()
+        .flat_map(|v| v.members().into_iter().flatten())
+        .filter_map(|m| m.name.as_str())
+        .collect();
+    keys.into_iter()
+        .filter(|k| match (old.get(k), new.get(k)) {
+            (Some(a), Some(b)) => a.to_owned().semantic_eq(&b.to_owned()) != Some(true),
+            _ => true,
+        })
+        .map(str::to_owned)
+        .collect()
+}
 /// What an entry of `map` is called.
 fn noun(map: &str) -> &'static str {
     match map {
@@ -1173,19 +1187,27 @@ impl Merge<'_> {
     /// The route that takes <from>'s source `key`, of `kind` in both
     /// documents, where a merge never swaps one (choice 79): replace <obi>'s
     /// with it through source add, which reports what it removes, then merge
-    /// again, which then finds the two sources identical. The command, too
+    /// again. Source add copies kind and data. Without a side, other
+    /// differences still need --theirs. The command, too
     /// long for the hint's line, goes on the next (STYLE S6); each argument
     /// is quoted for the shell, and a document read from standard input,
     /// which cannot be read again, is its placeholder.
-    fn take_source(&self, key: &str) -> String {
+    fn take_source(&self, key: &str, other_differences: bool) -> String {
         let (file, save) = if self.from.argument == "-" || obi::is_url(&self.from.argument) {
             ("<file>", "save the donor to a file, ")
         } else {
             (self.from.argument.as_str(), "")
         };
         let selector = text::document_argument(&format!("{file}#/sources/{key}")).into_owned();
+        let retry = match self.choice {
+            Choice::Ours => "merge again with --ours",
+            Choice::Neither if other_differences => {
+                "rerun the same merge with --theirs, which applies to every remaining conflict"
+            }
+            _ => "merge again",
+        };
         format!(
-            "to take {}'s source {}, {save}replace yours with it, then merge again:\n    ob source add {} {} --from {selector} --replace",
+            "to take {}'s source {}, {save}replace yours with it, then {retry}:\n    ob source add {} {} --from {selector} --replace",
             text::visible(&self.from.name),
             text::visible(key),
             validate::operand(&self.ours.argument, self.ours.placeholder),
@@ -1200,19 +1222,7 @@ impl Merge<'_> {
         old: JsonRef<'_>,
         new: JsonRef<'_>,
     ) -> Conflict {
-        let keys: BTreeSet<_> = [old, new]
-            .into_iter()
-            .flat_map(|v| v.members().into_iter().flatten())
-            .filter_map(|m| m.name.as_str())
-            .collect();
-        let members: Vec<_> = keys
-            .into_iter()
-            .filter(|k| match (old.get(k), new.get(k)) {
-                (Some(a), Some(b)) => a.to_owned().semantic_eq(&b.to_owned()) != Some(true),
-                _ => true,
-            })
-            .map(str::to_owned)
-            .collect();
+        let members = differing_members(old, new);
         let names = members
             .iter()
             .map(|k| text::visible(k))
@@ -1335,7 +1345,11 @@ impl Merge<'_> {
                             .into(),
                     ));
                 if old.kind() == source.kind() && source.data().is_some() {
-                    conflict = conflict.hint(Hint::Fixed(self.take_source(key)));
+                    let differences = differing_members(old.value(), new.view());
+                    let other_differences = differences
+                        .iter()
+                        .any(|name| name != "kind" && name != "data");
+                    conflict = conflict.hint(Hint::Fixed(self.take_source(key, other_differences)));
                 }
                 e.conflict(conflict);
                 return Ok(());

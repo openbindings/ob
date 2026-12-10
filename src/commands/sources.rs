@@ -220,8 +220,8 @@ named proposal.
 Use --keep=bindings/<key> or --keep=schemas/<key> to keep an adapted entry.
 For an entry the source cannot assess, ob records the pull's observation.
 The check passes with "kept, not assessed" while that observation matches.
-If a binding's target is confirmed missing or the kind reports that
-every call through it is refused, --check fails and --keep refuses it.
+A missing target fails --check and --keep in an exhaustive pull. Both
+also fail if the kind reports that every call through a binding is refused.
 
 --check shows what a pull would do without writing. A check can pass when
 you bind only part of a source. See 'ob help pulling-sources' for its verdicts.
@@ -279,17 +279,22 @@ Examples:
 Exit status:
   0    pulled or no change; with --check, the check passed
   1    with --check: a stale entry without a matching record (for a schema,
-       only if the source's bindings reach it), an unmatched entry in a
-       complete pull, a confirmed missing target, a binding through which the
-       kind refuses every call, or a conflict over what the
-       source's bindings reach
-  2    bad arguments, an unknown source or entry, or unreadable input
+       only if the source's bindings reach it), a confirmed missing target
+       in an exhaustive pull, another unmatched entry in a complete pull,
+       a binding through which the kind refuses every call, or a conflict
+       over what the source's bindings reach
+  2    bad arguments, an unknown source or entry, unreadable input, or
+       --keep names an unmatched entry in a partial pull
   3    refused, nothing written: the document cannot be changed, a named
        source cannot be pulled, --keep names a binding whose target is
-       confirmed missing or through which the kind refuses every call,
-       or pruning needs an exhaustive pull with no implementation-unsupported
-       omissions
+       confirmed missing in an exhaustive pull or through which the kind
+       refuses every call, or pruning needs an exhaustive pull with no
+       implementation-unsupported omissions
   4    no failure, but a source was skipped, --keep could not establish
        the proposal, or --check found an unassessed entry without a
        passing note or an unmatched entry in an incomplete pull
+
+  For example, OpenAPI can report an unmatched target-absent row for
+  POST /notes while another Path Item is unread. For that row --check
+  gives exit 4 and --keep gives exit 2.
   See 'ob help exit-codes'."####;

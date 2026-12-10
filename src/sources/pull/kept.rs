@@ -227,6 +227,9 @@ impl Row<'_> {
                             keep_context: pull.keep_context.as_ref(),
                             ..SourceCommands::new(one(m, "obi"), &self.key)
                         };
+                        if let Some(message) = e.message() {
+                            error = error.detail(text::visible(&word(message)).into_owned());
+                        }
                         error
                             .hints
                             .extend(report::retarget_hints(self, &name, &commands));

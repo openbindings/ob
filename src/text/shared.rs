@@ -13,7 +13,9 @@ pub fn uncredentialed(url: &str) -> Cow<'_, str> {
     let authority_start = if url.starts_with("//") {
         Some(2)
     } else {
-        url.find("://").map(|index| index + 3)
+        url.find("://")
+            .filter(|&index| !url[..index].contains('/'))
+            .map(|index| index + 3)
     };
     if let Some(start) = authority_start {
         let (prefix, rest) = url.split_at(start);
@@ -69,6 +71,75 @@ pub fn public_url(url: &str) -> Cow<'_, str> {
         Cow::Borrowed(url) => visible(url),
         Cow::Owned(url) => Cow::Owned(visible(&url).into_owned()),
     }
+}
+
+/// A resource URI for display, with query names and separators preserved.
+pub fn resource_url(uri: &str) -> Cow<'_, str> {
+    let resource = uri.split('#').next().unwrap_or(uri);
+    let Some((base, query)) = resource.split_once('?') else {
+        return public_url(resource);
+    };
+    let mut shown = uncredentialed(base).into_owned();
+    shown.push('?');
+    for part in query.split_inclusive(['&', ';']) {
+        let pair = part.strip_suffix(['&', ';']).unwrap_or(part);
+        if let Some((name, value)) = pair.split_once('=') {
+            shown.push_str(name);
+            shown.push('=');
+            if !value.is_empty() {
+                shown.push_str("<masked>");
+            }
+        } else if !pair.is_empty() {
+            shown.push_str("<masked>");
+        }
+        shown.push_str(&part[pair.len()..]);
+    }
+    Cow::Owned(visible(&shown).into_owned())
+}
+
+#[test]
+fn resource_urls_hide_values_and_keep_query_names() {
+    assert_eq!(
+        resource_url(
+            "https://user:pass@files.test/{name}/a@b?section=one;token=two&bare&empty=#item"
+        ),
+        "https://files.test/{name}/a@b?section=<masked>;token=<masked>&<masked>&empty="
+    );
+    assert_eq!(resource_url("//u:p@files.test/a#item"), "//files.test/a");
+    assert_eq!(
+        resource_url("path/{name}/https://a@b%3Fkey=value"),
+        "path/{name}/https://a@b%3Fkey=value"
+    );
+    assert_eq!(resource_url("parts.yaml?"), "parts.yaml?");
+}
+
+/// Group public resource names and cap the list by the number of resources shown.
+pub fn resource_lines(resources: &[String], cap: Option<(usize, &str)>) -> Vec<String> {
+    let mut groups = std::collections::BTreeMap::<_, usize>::new();
+    for uri in resources {
+        *groups.entry(resource_url(uri)).or_default() += 1;
+    }
+    let mut shown = 0;
+    let mut lines = Vec::new();
+    for (label, count) in groups {
+        if let Some((limit, suffix)) = cap
+            && resources.len() > limit + 1
+            && shown >= limit
+        {
+            lines.push(format!(
+                "and {} more resources{suffix}",
+                resources.len() - shown
+            ));
+            break;
+        }
+        lines.push(if count == 1 {
+            label.into_owned()
+        } else {
+            format!("{label} ({count} resources)")
+        });
+        shown += count;
+    }
+    lines
 }
 
 /// A URL in a command a hint gives: quoted for the shell, or the
