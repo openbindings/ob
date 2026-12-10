@@ -355,3 +355,27 @@ impl Report {
         serde_json::from_str(&self.out).unwrap()
     }
 }
+
+pub fn check_report_schema(report: &Value, file: &str) {
+    use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
+    use openbindings_json_schema_evaluator::DefaultEvaluator;
+    let uri = |name| format!("https://reports.test/1/{name}");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/reports/1");
+    let set = ExternalSchemas::new(
+        [file, "common.json", "source-edit.json", "source-pull.json"]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|name| ExternalSchema {
+                uri: uri(name),
+                document: JsonValue::parse(fs::read_to_string(root.join(name)).unwrap()).unwrap(),
+            }),
+    )
+    .unwrap();
+    let value = JsonValue::from_serializable(report).unwrap();
+    let validator = set.prepare(&uri(file), &DefaultEvaluator::new()).unwrap();
+    assert!(
+        matches!(validator.evaluate(&value), ValueOutcome::Satisfies),
+        "{file} rejects {report}"
+    );
+}

@@ -77,6 +77,7 @@ pub(super) fn render(
     prior: Option<&[Warning]>,
 ) -> Result<(Json, Notes, String)> {
     let mode = Mode::of(m);
+    let replacement_preview = prior.is_some() && mode == Mode::Dry && flag(m, "replace");
     let bare_apply = many(m, "apply").contains(&"");
     let selected_adds = !many(m, "add").is_empty();
     let selected_applies = many(m, "apply").iter().any(|entry| !entry.is_empty());
@@ -283,8 +284,13 @@ pub(super) fn render(
                     } else {
                         "a schema of their own"
                     };
+                    let action = if replacement_preview {
+                        "write the replacement first. To keep"
+                    } else {
+                        "to keep"
+                    };
                     notes.hint(format!(
-                        "to keep {} for {} and give {} {schema}, run {}",
+                        "{action} {} for {} and give {} {schema}, run {}",
                         proposal.label,
                         other_bindings(proposal),
                         few(&split.operations),
@@ -478,7 +484,7 @@ pub(super) fn render(
             hint_document(one(m, "obi"))
         ));
     }
-    steps.write(&mut notes, m);
+    steps.write(&mut notes, m, replacement_preview);
     // With nothing to check, a check says no more than that.
     let mut summary = if rows.is_empty() && mode == Mode::Check {
         String::new()
@@ -2378,7 +2384,7 @@ impl Steps {
             .cloned()
             .collect()
     }
-    fn write(self, notes: &mut Notes, m: &ArgMatches) {
+    fn write(self, notes: &mut Notes, m: &ArgMatches, replacement_preview: bool) {
         let doc = hint_document(one(m, "obi"));
         let command = |keys: &[String], option: &str| {
             let mut c = format!("ob source pull {doc}");
@@ -2395,7 +2401,14 @@ impl Steps {
         let apply = |step: &Named| {
             let keys = std::slice::from_ref(&step.source);
             let command = command(keys, &format!("--apply={}", step.entry));
-            format!("{command} {}", step.does())
+            if replacement_preview {
+                format!(
+                    "write the replacement first, then run {command}. It {}",
+                    step.does()
+                )
+            } else {
+                format!("{command} {}", step.does())
+            }
         };
         let (waited, held): (Vec<_>, Vec<_>) =
             self.named.iter().partition(|step| !step.waiting.is_empty());
@@ -2431,15 +2444,20 @@ impl Steps {
             || self.named.iter().any(|step| step.held.is_some())
             || self.read.iter().any(|(_, sources)| !sources.is_empty());
         if !self.proposals.is_empty() {
-            notes.hint(format!(
-                "{} applies {}, --apply=<entry> the named ones",
-                command(&self.apply_to(), "--apply"),
-                if leaves {
-                    "the other proposals"
-                } else {
-                    "every proposal"
-                }
-            ));
+            let command = command(&self.apply_to(), "--apply");
+            let proposals = if leaves {
+                "the other proposals"
+            } else {
+                "every proposal"
+            };
+            let step = if replacement_preview {
+                format!(
+                    "write the replacement first, then run {command} to apply {proposals}, or use --apply=<entry> for the named ones"
+                )
+            } else {
+                format!("{command} applies {proposals}, --apply=<entry> the named ones")
+            };
+            notes.hint(step);
         }
         if !self.prune.is_empty() {
             notes.hint(format!(

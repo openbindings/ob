@@ -1140,10 +1140,15 @@ fn warn_pruned_fields(
             .collect();
         if !fields.is_empty() {
             let verb = if dry { "would discard" } else { "discarded" };
+            let (field, those) = if fields.len() == 1 {
+                ("field", "that field")
+            } else {
+                ("fields", "those fields")
+            };
             let fields = text::series(&fields, "and");
             let replacements = text::series(replacements, "and");
             notes.warn(format!(
-                "pruning binding {} {verb} its authored fields {fields}. Pull adds {replacements} for operation {} without carrying those fields over",
+                "pruning binding {} {verb} its authored {field} {fields}. Pull adds {replacements} for operation {} without carrying {those} over",
                 text::visible(key), text::visible(operation)
             ));
         }
