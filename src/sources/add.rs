@@ -988,11 +988,7 @@ fn unbound(
             _ => continue,
         };
         if let Some(remedy) = problem.source_remedy() {
-            let place = if remedy.kind == "resource" {
-                format!("resource {}", text::resource_url(&remedy.target))
-            } else {
-                findings::source_place(remedy)
-            };
+            let place = findings::source_place(remedy);
             failing.push(format!(
                 "binding {}: {} (at {place})",
                 text::visible(binding),
@@ -1003,14 +999,7 @@ fn unbound(
             } else {
                 "correct the source description"
             };
-            let location = location.map(|uri| format!(" --location {}", text::hint_url(uri)));
-            let replace = SourceCommands::new(one(m, "obi"), key).add_command(
-                &format!(
-                    " --from FILE{} --replace",
-                    location.as_deref().unwrap_or_default()
-                ),
-                "",
-            );
+            let replace = SourceCommands::new(one(m, "obi"), key).replace_from_file(location);
             let hint = format!("{step}, then replace the source with {replace}");
             if !hints.contains(&hint) {
                 hints.push(hint);

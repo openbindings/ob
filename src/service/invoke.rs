@@ -1512,11 +1512,13 @@ enum Unavailable {
     Uncallable {
         key: String,
         source: String,
+        location: Option<String>,
         why: kinds::Uncallable,
     },
     Problem {
         key: String,
         source: String,
+        location: Option<String>,
         problem: kinds::BindingProblem,
     },
 }
@@ -1532,11 +1534,27 @@ impl Unavailable {
     fn from_check(binding: &Binding, check: kinds::BindingCheck) -> Option<Self> {
         let key = binding.key().to_owned();
         let source = binding.source_key().to_owned();
+        let location = || {
+            Some(
+                binding
+                    .source()
+                    .data()?
+                    .get("location")?
+                    .as_str()?
+                    .to_owned(),
+            )
+        };
         match check {
-            kinds::BindingCheck::Uncallable(why) => Some(Self::Uncallable { key, source, why }),
+            kinds::BindingCheck::Uncallable(why) => Some(Self::Uncallable {
+                key,
+                source,
+                location: location(),
+                why,
+            }),
             kinds::BindingCheck::Problem(problem) => Some(Self::Problem {
                 key,
                 source,
+                location: location(),
                 problem,
             }),
             _ => None,
@@ -1544,27 +1562,29 @@ impl Unavailable {
     }
 
     fn hint(&self, doc: &str) -> Option<String> {
-        match self {
-            Self::Unsupported(_) => Some(KIND_HINT.into()),
+        let (source, location, problem) = match self {
+            Self::Unsupported(_) => return Some(KIND_HINT.into()),
             Self::Problem {
-                source, problem, ..
-            } => Some(problem.hint.clone().unwrap_or_else(|| {
-                problem.source_remedy().map_or_else(
-                    || crate::sources::check_source_hint(doc, source),
-                    |remedy| crate::sources::source_repair_hint(remedy, doc, source),
-                )
-            })),
-            Self::Uncallable { source, why, .. } if why.problem.is_some() => {
-                let problem = why.problem.as_ref()?;
-                problem.hint.clone().or_else(|| {
-                    Some(problem.source_remedy().map_or_else(
-                        || crate::sources::check_source_hint(doc, source),
-                        |remedy| crate::sources::source_repair_hint(remedy, doc, source),
-                    ))
-                })
-            }
-            _ => None,
-        }
+                source,
+                location,
+                problem,
+                ..
+            } => (source, location, problem),
+            Self::Uncallable {
+                source,
+                location,
+                why,
+                ..
+            } => (source, location, why.problem.as_ref()?),
+        };
+        Some(problem.hint.clone().unwrap_or_else(|| {
+            problem.source_remedy().map_or_else(
+                || crate::sources::check_source_hint(doc, source),
+                |remedy| {
+                    crate::sources::source_repair_hint(remedy, doc, source, location.as_deref())
+                },
+            )
+        }))
     }
 
     fn repair(&self, doc: &str) -> String {
@@ -1624,6 +1644,7 @@ impl Unavailable {
                 key,
                 source,
                 problem,
+                ..
             } => (
                 key,
                 source,
@@ -1632,7 +1653,9 @@ impl Unavailable {
                 kinds::openapi_invocation_problem_message(problem).into_owned(),
                 Some(problem),
             ),
-            Self::Uncallable { key, source, why } => match &why.problem {
+            Self::Uncallable {
+                key, source, why, ..
+            } => match &why.problem {
                 Some(problem) => (
                     key,
                     source,
@@ -1691,10 +1714,11 @@ fn located_problem(problem: &kinds::BindingProblem, message: &str) -> String {
 }
 
 fn problem_location(problem: &kinds::BindingProblem, message: &str) -> Option<String> {
-    let at = problem
-        .source_remedy()
-        .map_or_else(|| problem.at(), |remedy| &remedy.target);
-    let at = text::visible(at);
+    let at = match problem.source_remedy() {
+        Some(remedy) if remedy.kind == "resource" => text::resource_url(&remedy.target),
+        Some(remedy) => text::visible(&remedy.target),
+        None => text::visible(problem.at()),
+    };
     (!at.is_empty()
         && !message.split_whitespace().any(|part| {
             part == at || part.trim_matches(['"', '\'', '`', '(', ')', ',', '.']) == at
@@ -3510,6 +3534,9 @@ impl kinds::CallHints for Advice<'_> {
     fn context(&self) -> Option<&JsonValue> {
         self.context.map(|ctx| ctx.value().value())
     }
+    fn stored_context(&self) -> Option<&Context> {
+        self.call.stored.get()
+    }
     fn destination(&self) -> Option<String> {
         self.call.elsewhere(self.context)
     }
@@ -3536,16 +3563,16 @@ impl kinds::CallHints for Advice<'_> {
             "the refused destination came from context member {at} in {from}. Correct that member if the service has moved"
         ))
     }
-    fn stored_context_repair(&self, member: &str) -> Option<String> {
+    fn stored_credential_repair(&self, pointer: &str) -> Option<String> {
         let stored = self
             .call
             .stored
             .get()?
             .value()
             .value()
-            .get(member)?
+            .at(pointer)?
             .to_owned();
-        let given = self.context()?.get(member)?.to_owned();
+        let given = self.context()?.at(pointer)?.to_owned();
         if given.semantic_eq(&stored) != Some(true) {
             return None;
         }
@@ -3553,7 +3580,8 @@ impl kinds::CallHints for Advice<'_> {
         let source = text::shell(self.call.binding.source_key());
         let repair = self.call.set_stores(None, true);
         Some(format!(
-            "{repair}. Or ob context remove {doc} {source} removes it"
+            "correct {} in the replacement. {repair}. Or ob context remove {doc} {source} removes the stored object",
+            text::visible(pointer),
         ))
     }
     fn show(&self, part: &str) -> Option<String> {

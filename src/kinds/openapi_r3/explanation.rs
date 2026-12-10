@@ -1161,7 +1161,7 @@ fn describe(
     }
     let remedy = diagnostic.remedy();
     let code = diagnostic.refusal().map_or("", |refusal| refusal.code());
-    let target = remedy_target(code, remedy.kind(), remedy.target(), mask);
+    let target = mask.words(remedy.target());
     fields.insert(
         "remedy".into(),
         json!({
@@ -1172,8 +1172,26 @@ fn describe(
     let omit_optional_body = code == "body-unsendable"
         && remedy.kind() == "input"
         && raw_message.ends_with("Omit the optional body if the operation allows it.");
+    let says = |phrase| {
+        diagnostic
+            .refusal()
+            .and_then(|refusal| refusal.message_spans())
+            .is_some_and(|spans| {
+                spans.iter().any(|span| {
+                    matches!(span, openbindings_openapi::MessageSpan::Fixed(words)
+                        if words.contains(phrase))
+                })
+            })
+    };
+    let body_media_named = code == "body-unsendable"
+        && remedy.kind() == "bindingData"
+        && remedy.target() == "/media"
+        && says("Set the binding's media to ")
+        && (says("The selected request media ")
+            || says("The operation's input schema excludes a string for this body."));
     if explanation.hints.is_empty()
         && !omit_optional_body
+        && !body_media_named
         && (diagnostic.response().is_none()
             || diagnostic.limit().is_some()
             || diagnostic.response_reason().is_some_and(|reason| {
@@ -1192,6 +1210,17 @@ fn describe(
             hints,
             mask,
             diagnostic.response().is_some() || status.is_some(),
+        ));
+    }
+    if code == "body-unsendable"
+        && let Some(hints) = hints
+        && let Some(binding) = hints.binding()
+        && says("A pull of the source proposes string input for binding ")
+        && super::has_input_proposal(binding, hints.stored_context().cloned())
+    {
+        explanation.hints.push(format!(
+            "take the proposed input with {}",
+            hints.apply_binding()
         ));
     }
     if let Some(limit) = diagnostic.limit() {
@@ -1317,7 +1346,11 @@ fn call_remedy(
     response: bool,
 ) -> Option<String> {
     let kind = remedy.kind();
-    let target = remedy_target(code, kind, remedy.target(), mask);
+    let target = if kind == "resource" {
+        mask.words(&crate::text::resource_url(remedy.target()))
+    } else {
+        mask.words(remedy.target())
+    };
     let binding = hints.and_then(CallHints::binding);
     let show = |part: &str| hints.and_then(|hints| hints.show(part));
     let show_source = || binding.and_then(|b| show(&format!("sources/{}", b.source_key())));
@@ -1340,8 +1373,8 @@ fn call_remedy(
     {
         return Some("if the operation needs a bearer token, set server.baseUrl in context to the service's HTTPS base URL".into());
     }
-    if code == "credential-unsendable"
-        && let Some(repair) = hints.and_then(|h| h.stored_context_repair("credentials"))
+    if matches!(code, "credential-unsendable" | "credential-form-invalid")
+        && let Some(repair) = hints.and_then(|h| h.stored_credential_repair(remedy.target()))
     {
         return Some(repair);
     }
@@ -1426,19 +1459,6 @@ fn call_remedy(
         "service" => return None,
         _ => return None,
     })
-}
-
-fn remedy_target(code: &str, kind: &str, target: &str, mask: &MessageMask) -> String {
-    // The adapter's referenced resources are publisher content and already omit userinfo.
-    if kind == "resource"
-        && matches!(
-            code,
-            "" | "document-retrieval-unimplemented" | "location-document-unusable"
-        )
-    {
-        return mask.words(&crate::text::public_url(target));
-    }
-    mask.words(target)
 }
 
 pub(super) fn target_path(target: &str) -> &str {

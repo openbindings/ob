@@ -10,6 +10,145 @@ fn diagnostic(report: &Report) -> Value {
 }
 
 #[test]
+fn the_source_repair_command_keeps_the_recorded_location() {
+    let j = Journey::new(
+        "replace the description after a missing parameter reference",
+        0,
+    );
+    let base = "http://127.0.0.1:19985";
+    let location = format!("{base}/spec/openapi.json");
+    let mut spec = api("3.1.0", base, json!({"/read":{"get":empty("read")}}));
+    add(&j, &spec);
+    j.file("corrected.json", spec.to_string());
+    spec["paths"]["/read"]["get"]["parameters"] = json!([{"$ref":"parts.json#/Parameter"}]);
+    let mut held = j.obi();
+    held["sources"]["kiln"]["data"]["document"] = spec;
+    held["sources"]["kiln"]["data"]["location"] = json!(location);
+    j.file(DOC, held.to_string());
+
+    let report = j.run(&["validate", DOC, "--kinds"], 0);
+    report.says(&["needs a resource the source did not supply"]);
+    let (_, command) = report
+        .err
+        .split_once("then replace the source with ob ")
+        .unwrap();
+    let command = command.lines().next().unwrap();
+    assert!(
+        command.contains(&format!("--location {location} ")),
+        "{command}"
+    );
+    let operands: Vec<_> = command
+        .split_whitespace()
+        .map(|word| match word {
+            "FILE" => "corrected.json",
+            word => word.trim_matches('\''),
+        })
+        .collect();
+    j.run(&operands, 0);
+    assert_eq!(j.obi()["sources"]["kiln"]["data"]["location"], location);
+
+    // A query can hold a token, so the command asks for the location instead.
+    held["sources"]["kiln"]["data"]["location"] = json!(format!("{location}?token=in-query"));
+    j.file(DOC, held.to_string());
+    let report = j.run(&["validate", DOC, "--kinds"], 0);
+    report.says(&["--location '<url>' --replace"]);
+    assert!(!report.err.contains("in-query"), "{}", report.err);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to send the corrected credential"]
+fn the_credential_repair_uses_the_printed_context_pointer() {
+    let j = Journey::new("correct a stored credential of the wrong form", 1);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.0", &host.url, json!({"/read":{"get":empty("read")}}));
+    let scheme = "Key/~";
+    spec["components"] =
+        json!({"securitySchemes":{(scheme):{"type":"apiKey","in":"header","name":"X-Key"}}});
+    spec["security"] = json!([{(scheme):[]}]);
+    add(&j, &spec);
+    let mut context = json!({"credentials":{(&host.url):{(scheme):5,"other":"preserved"}}});
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&context.to_string()),
+        0,
+    );
+
+    let report = call(&j, "read", &["-Fjson"], 3);
+    let error = diagnostic(&report);
+    let pointer = error["diagnostic"]["remedy"]["target"].as_str().unwrap();
+    assert_eq!(
+        pointer,
+        format!("/credentials/{}/Key~1~0", host.url.replace('/', "~1"))
+    );
+    let (_, hint) = report
+        .err
+        .split_once(&format!("hint: correct {pointer} in the replacement. ob "))
+        .unwrap();
+    let command = hint.split_once(" replaces the stored object").unwrap().0;
+    let args: Vec<_> = command.split_whitespace().collect();
+    let credential = "corrected-fixture-credential";
+    *context.pointer_mut(pointer).unwrap() = json!(credential);
+    j.input(&args, Some(&context.to_string()), 0);
+    host.expect(
+        Wire::new("GET", "/read", "*/*").field("x-key", credential),
+        Reply::new(204, ""),
+    );
+    call(&j, "read", &[], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to send the string after applying the proposed input"]
+fn the_printed_text_input_proposal_accepts_a_string_after_apply() {
+    let j = Journey::new("apply the proposed string input and send it", 1);
+    let host = &j.servers[0];
+    let object = json!({"type":"object","properties":{"name":{"type":"string"}}});
+    let mut post = empty("write");
+    body(&mut post, "text/plain", object.clone());
+    add(
+        &j,
+        &api("3.1.0", &host.url, json!({"/write":{"post":post}})),
+    );
+    let mut held = j.obi();
+    let input = held["operations"]["write"]["input"].clone();
+    held["operations"]["write"]["input"] = json!({"$ref":"#/schemas/HeldInput"});
+    let mut held_input = input.clone();
+    held_input["properties"]["payload"] = object.clone();
+    held["schemas"]["HeldInput"] = held_input;
+    j.file(DOC, held.to_string());
+
+    let report = call(&j, "write", &["--input", r#"{"payload":{"name":"x"}}"#], 3);
+    report.says(&["The operation's input schema excludes a string for this body."]);
+    let (_, command) = report
+        .err
+        .split_once("hint: take the proposed input with ob ")
+        .unwrap();
+    let args: Vec<_> = command.lines().next().unwrap().split_whitespace().collect();
+    assert_eq!(args.last(), Some(&"--apply=bindings/write.kiln"));
+    j.run(&args, 0);
+    host.expect(
+        Wire::new("POST", "/write", "*/*").body("text/plain", "hello"),
+        Reply::new(204, ""),
+    );
+    call(&j, "write", &["--input", r#"{"payload":"hello"}"#], 0);
+
+    let mut native = j.obi();
+    native["operations"]["write"]["input"] = json!({"type":"object","properties":{"body":object}});
+    native["bindings"]["write.kiln"]["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("input");
+    j.file(DOC, native.to_string());
+    let report = call(&j, "write", &["--input", r#"{"body":{"name":"x"}}"#], 3);
+    report.says(&[
+        "change the operation's input schema to admit a string in body and supply a string",
+    ]);
+    assert!(!report.err.contains("--apply"));
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires loopback to check which requests carry the credential"]
 fn a_return_to_origin_reports_the_hop_that_dropped_the_credential() {
     let mut j = Journey::new("send a credential before redirecting away and back", 2);

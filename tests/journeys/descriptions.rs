@@ -505,7 +505,7 @@ fn description_url_serves_html() {
             .field("Content-Type", "text/html"),
     );
     let invalid = j.run(&args, 2);
-    invalid.says(&["line 3, column 2", "indented with a tab"]);
+    invalid.says(&["line 3, column 1", "indented with a tab"]);
     assert!(!invalid.err.contains("HTML page"));
     assert_eq!(before, j.obi());
     // A readable description still imports when its publisher mislabels it.

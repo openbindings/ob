@@ -306,7 +306,7 @@ impl Checks {
                             let mut warning = format!("{}: ", loaded.shown());
                             if let Some(problem) = &uncallable.problem
                                 && let Some(remedy) = problem.source_remedy()
-                                && let Some((source, _)) = &source_data
+                                && let Some((source, data)) = &source_data
                             {
                                 let message = format!(
                                     "this ob cannot call binding {key}: {} (at {})",
@@ -319,8 +319,11 @@ impl Checks {
                                     Some(crate::findings::source_location(remedy, source));
                                 warnings.push(finding);
                                 if loaded.within.is_none() {
+                                    let location = data
+                                        .as_ref()
+                                        .and_then(|data| data.get("location")?.as_str());
                                     let hint = crate::sources::source_repair_hint(
-                                        remedy, argument, source,
+                                        remedy, argument, source, location,
                                     );
                                     if !checks.hints.contains(&hint) {
                                         checks.hints.push(hint);

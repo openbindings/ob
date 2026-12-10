@@ -218,6 +218,8 @@ and is not kept.
 
 ### Changed
 
+- Pull and invoke use the round 12 OpenAPI adapter and client. Refusals identify usable media, malformed header names, undefined security requirements and the exact credential to correct. Source add points to the indentation tab in YAML.
+
 - Pull and invoke use the round 10 OpenAPI adapter and client. Pull reports
   proved server and form schema defects as exclusions, offers multipart bodies
   that can omit an optional range-only part, and matches more existing schemas
@@ -520,6 +522,10 @@ and is not kept.
   what it needs, including referenced schemas.
 
 ### Fixed
+
+- Kind validation and invoke mask query values in resource remedies shown in text. JSON resource identifiers keep the exact URI. Source repair commands carry the source's recorded location.
+
+- Invoke gives a named source pull command when the refusal offers a string input proposal that the source can supply.
 
 - Source resource lists show query names and mask every nonempty value. They count distinct resource URIs and group equal labels. Pull reports and keep records use the adapter's exact data.
 

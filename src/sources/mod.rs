@@ -48,13 +48,14 @@ pub(crate) fn source_repair_hint(
     remedy: &crate::kinds::BindingRemedy,
     doc: &str,
     key: &str,
+    location: Option<&str>,
 ) -> String {
     let step = if remedy.kind == "resource" {
         "supply the missing resource or obtain a bundled description"
     } else {
         "correct the source description"
     };
-    let replace = SourceCommands::new(doc, key).add(" --from FILE --replace");
+    let replace = SourceCommands::new(doc, key).replace_from_file(location);
     format!("{step}, then replace the source with {replace}")
 }
 impl<'a> SourceCommands<'a> {
@@ -74,6 +75,13 @@ impl<'a> SourceCommands<'a> {
             hint_document(self.document),
             text::shell(self.key)
         )
+    }
+    /// A location whose query messages hide prints as the placeholder `'<url>'`.
+    fn replace_from_file(&self, location: Option<&str>) -> String {
+        let location = location
+            .map(|url| format!(" --location {}", text::hint_url(url)))
+            .unwrap_or_default();
+        self.add_command(&format!(" --from FILE{location} --replace"), "")
     }
 }
 impl SourceHints for SourceCommands<'_> {

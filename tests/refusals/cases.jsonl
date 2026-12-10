@@ -618,3 +618,18 @@
 {"name": "resend-same-first", "args": ["invoke", "doc.obi", "read", "--no-input", "--yes", "--input", "{\"payload\":8}"], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "round12/resend-same-first.json"}, "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]]}
 {"name": "redirect-slow", "args": ["invoke", "doc.obi", "read", "--no-input", "--timeout", "500ms"], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "round12/redirect-slow.json"}, "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]]}
 {"name": "pet-page-name-type", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "round12/pet-page-name-type.json"}, "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull", "--location", "http://127.0.0.1:19985/description"]]}
+{"name": "repin-required-header", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "repin-required-header/doc.obi"}}
+{"name": "repin-optional-header", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"note\":\"ok\"}"], "files": {"doc.obi": "repin-optional-header/doc.obi"}}
+{"name": "repin-malformed-api-key", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "repin-malformed-api-key/doc.obi"}}
+{"name": "repin-undefined-scheme", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "repin-undefined-scheme/doc.obi"}}
+{"name": "repin-credential-form", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "repin-credential-form/doc.obi", "context.json": "repin-credential-form/context.json"}, "setup": [["context", "set", "doc.obi", "api", "@context.json"]]}
+{"name": "repin-required-cookie", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"prefs\":\"short\"}"], "files": {"doc.obi": "repin-required-cookie/doc.obi"}}
+{"name": "repin-unread-parameter", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "repin-unread-parameter/doc.obi"}}
+{"name": "repin-pull-unread-parameter", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "repin-unread-parameter/doc.obi"}}
+{"name": "repin-validate-unread-parameter", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "repin-unread-parameter/doc.obi"}}
+{"name": "repin-located-selection", "args": ["invoke", "doc.obi", "read", "--no-input", "--preflight"], "files": {"doc.obi": "repin-located-path-item/doc.obi"}}
+{"name": "repin-located-validation", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "repin-located-path-item/doc.obi"}}
+{"name": "repin-tab", "args": ["source", "add", "doc.obi", "api", "--kind", "local.openapi-3.1.r3", "--from", "api.yaml"], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.yaml": "repin-tab/api.yaml"}}
+{"name": "repin-text-body", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"payload\":{\"name\":\"x\"}}"], "files": {"doc.obi": "repin-text-body/doc.obi"}}
+{"name": "repin-text-json", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"payload\":{\"name\":\"x\"}}"], "files": {"doc.obi": "repin-text-json/doc.obi"}}
+{"name": "repin-excluded-request-media", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"payload\":{\"name\":\"x\"}}"], "files": {"doc.obi": "repin-excluded-request-media/doc.obi"}}
