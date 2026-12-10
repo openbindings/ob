@@ -182,6 +182,7 @@ async fn conformant(
         ),
     )
     .hint(format!("ob validate {} lists the findings", copyable(name)));
+    error.details = crate::findings::first(&loaded);
     error.hints.extend(loaded.limit_hint());
     Err(error)
 }
@@ -213,11 +214,18 @@ pub(super) fn run(
     let deadline = Rc::new(Deadline::new(duration));
     runtime()?
         .block_on(async {
+            let mut work = Box::pin(INVOKE_DEADLINE.scope(
+                deadline.clone(),
+                kinds::observe_call(
+                    opts.may_ask(), None, call(&opts, &deadline, kinds, &control, warnings),
+                ),
+            ));
             // The losing call future is dropped before an interruption reads its dispatch evidence.
             tokio::select! { biased;
                 signal = cancellation_signal() => {
                     let status = signal?;
                     control.cancel();
+                    drop(work);
                     deadline.dispatches.interrupted();
                     // The signal's own status (129, 130, 143), as shells expect, whether or not
                     // a request left; the message says which.
@@ -238,20 +246,24 @@ pub(super) fn run(
                     Err(error)
                 }
                 _ = deadline.passed() => {
+                    if deadline.dispatches.finish_on_deadline() {
+                        // Let the native transport recover the headers it
+                        // had already received. It stops at the transport.
+                        std::future::poll_fn(|cx| {
+                            let _ = std::future::Future::poll(work.as_mut(), cx);
+                            std::task::Poll::Ready(())
+                        }).await;
+                    }
                     control.cancel();
+                    drop(work);
                     deadline.dispatches.interrupted();
                     Err(if deadline.reading.get() {
-                        fetch::deadline_while_reading(opts.doc)
+                        deadline.read_error(opts.doc)
                     } else {
                         deadline_error(&opts, &deadline)
                     })
                 }
-                result = INVOKE_DEADLINE.scope(
-                    deadline.clone(),
-                    kinds::observe_call(
-                        opts.may_ask(), None, call(&opts, &deadline, kinds, &control, warnings),
-                    ),
-                ) => result,
+                result = &mut work => result,
             }
         })
         .map_err(|mut error| {
@@ -307,8 +319,20 @@ async fn call(
     // A deadline that passes now is a document ob could not read in time.
     deadline.reading.set(true);
     let proof = conformant(opts.doc, deadline, warnings).await;
+    let mut proof = match proof {
+        Err(error)
+            if error
+                .report
+                .unread
+                .as_ref()
+                .is_some_and(|read| read.reason == obi::Unread::Deadline)
+                && deadline.remaining() == Some(Duration::ZERO) =>
+        {
+            return Err(deadline.read_error(opts.doc));
+        }
+        other => other?,
+    };
     deadline.reading.set(false);
-    let mut proof = proof?;
     // A source replacement can win between reading the document and
     // looking up its context. Reselect and check the inputs against the
     // document read with the kept record before opening the call.
@@ -452,25 +476,66 @@ fn identify(
         Ok(operation) => operation,
         Err(problem) => {
             let mut e = Error::from(problem);
-            if let Some(source) = kinds::openapi_omitted_operation(proof, opts.operation, control) {
+            let lookup = kinds::openapi_operation_lookup(proof, opts.operation, control);
+            let split = !lookup.split.is_empty();
+            if split {
                 e.message.push_str(&format!(
-                    ". Source {} omitted {}",
-                    text::visible(&source),
+                    ". The upstream operationId {} is shared by several operations",
                     quoted(opts.operation)
                 ));
                 e.hints.clear();
                 e.report.suggestion = None;
-                return Err(e.hint(crate::sources::check_source_hint(opts.doc, &source)));
+                let lines = lookup.split.iter().map(|(key, method, path)| {
+                    format!("{}: {method} {}", quoted(key), text::visible(path))
+                });
+                operation_lookup_details(&mut e, opts, lines);
+                if opts.json {
+                    for (key, _, _) in lookup.split {
+                        if !e.report.candidates.contains(&key) {
+                            e.report.candidates.push(key);
+                        }
+                    }
+                }
+                e.hints
+                    .push("choose an operation key for the intended method and path".into());
+            } else if let Some(source) = &lookup.omitted {
+                e.message.push_str(&format!(
+                    ". Source {} omitted {}",
+                    text::visible(source),
+                    quoted(opts.operation)
+                ));
+                e.hints.clear();
+                e.report.suggestion = None;
+                e.hints
+                    .push(crate::sources::check_source_hint(opts.doc, source));
             } else if e.hints.is_empty() {
                 // With no close match, the error lists what there is to call.
                 listing(&mut e, "it", opts.doc, proof);
             }
-            if proof
-                .document()
-                .value()
-                .get("sources")
-                .and_then(|s| s.members())
-                .is_some_and(|mut sources| sources.next().is_some())
+            let has_unread = !lookup.unread.is_empty();
+            let unread = lookup.unread.iter().flat_map(|(source, paths)| {
+                paths.iter().map(move |path| {
+                    format!(
+                        "source {} has an unread Path Item at {path}",
+                        quoted(source)
+                    )
+                })
+            });
+            operation_lookup_details(&mut e, opts, unread);
+            for (source, _) in lookup.unread {
+                let command = crate::sources::source_check_command(opts.doc, &source);
+                e.hints
+                    .push(format!("{command} -F json shows what the source left out"));
+            }
+            if !split
+                && !has_unread
+                && lookup.omitted.is_none()
+                && proof
+                    .document()
+                    .value()
+                    .get("sources")
+                    .and_then(|s| s.members())
+                    .is_some_and(|mut sources| sources.next().is_some())
             {
                 e.hints.push(format!(
                     "ob source pull {} --check lists anything the sources leave out",
@@ -489,6 +554,25 @@ fn identify(
     };
     Ok(op)
 }
+fn operation_lookup_details(
+    error: &mut Error,
+    opts: &Options<'_>,
+    lines: impl Iterator<Item = String>,
+) {
+    if opts.json {
+        error.details.extend(lines);
+        return;
+    }
+    let mut lines = lines;
+    error.details.extend(lines.by_ref().take(output::SHOWN));
+    let remaining = lines.count();
+    if remaining > 0 {
+        error
+            .details
+            .push(format!("and {remaining} more; -F json lists them all"));
+    }
+}
+
 /// The keys of the dependencies that consume the operation, in document order.
 fn consumers(op: &Operation) -> Vec<String> {
     let root = op.document().document().value().view();
@@ -575,6 +659,15 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
         format!("the {given}deadline for the call passed{effect}"),
     );
     deadline.describe_in_flight(&mut error, Some(opts));
+    let phase = match deadline.dispatches.in_flight() {
+        Some(flight) if flight.unsent => "connection-setup",
+        Some(flight) if flight.status.is_some() => "response-body",
+        Some(_) => "response-headers",
+        None if opts.preflight => "preflight",
+        None if deadline.dispatches.any() => "after-dispatch",
+        None => "call-preparation",
+    };
+    deadline.describe_timeout(&mut error, phase);
     error
 }
 fn context_locked(deadline: &Deadline, given: &str) -> Error {
@@ -591,12 +684,14 @@ fn context_locked(deadline: &Deadline, given: &str) -> Error {
     } else {
         "the context store is busy. A longer --timeout gives ob more time to get the lock"
     };
-    Error::new(
+    let mut error = Error::new(
         status,
         "ERR_CONTEXT_LOCKED",
         format!("the {given}deadline passed while waiting for the context store lock{effect}"),
     )
-    .hint(hint)
+    .hint(hint);
+    deadline.describe_timeout(&mut error, "context-lock");
+    error
 }
 /// What ob's own sentence about a call that had opened and did not complete
 /// ends with, before any words it relays (choice 79): only ERR_REFUSED
@@ -634,10 +729,19 @@ pub(crate) fn has_deadline() -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn document_read_status(status: Option<u16>) {
+    let _ = INVOKE_DEADLINE.try_with(|deadline| {
+        if deadline.reading.get() {
+            deadline.read_status.set(status);
+        }
+    });
+}
+
 /// When the call must have finished, if --timeout gave one. The clock
 /// stops while ob waits for a person at the terminal: the deadline is for
 /// the call, not for typing an answer.
 struct Deadline {
+    duration: Option<Duration>,
     end: Cell<Option<Instant>>,
     holds: Cell<usize>,
     held_since: Cell<Option<Instant>>,
@@ -645,6 +749,7 @@ struct Deadline {
     /// ob is reading the document: no call has opened, so a deadline that
     /// passes now is a read failure, not a call that may have taken effect.
     reading: Cell<bool>,
+    read_status: Cell<Option<u16>>,
     waiting_for_lock: Cell<bool>,
     kind: RefCell<Option<String>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
@@ -655,6 +760,36 @@ struct Deadline {
     dispatches: kinds::Dispatches,
 }
 impl Deadline {
+    fn read_error(&self, name: &str) -> Error {
+        let mut error = fetch::deadline_while_reading(name);
+        let status = self.read_status.get();
+        error.report.unread = Some(Box::new(obi::ReadFailure {
+            reason: obi::Unread::Deadline,
+            status,
+            retry_after: None,
+        }));
+        self.describe_timeout(&mut error, "document-read");
+        if let Some(status) = status {
+            error
+                .report
+                .diagnostic
+                .as_mut()
+                .expect("caller deadline")
+                .insert("status".into(), status.into());
+        }
+        error
+    }
+
+    fn describe_timeout(&self, error: &mut Error, phase: &str) {
+        if let Some(duration) = self.duration {
+            let diagnostic = error.report.diagnostic.get_or_insert_with(Default::default);
+            diagnostic.insert("reason".into(), "deadline".into());
+            diagnostic.insert("phase".into(), phase.into());
+            diagnostic.insert("limit".into(), "caller-deadline".into());
+            diagnostic.insert("limitSeconds".into(), duration.as_secs_f64().into());
+        }
+    }
+
     fn nothing_sent(&self) -> &'static str {
         if self
             .dispatches
@@ -703,11 +838,13 @@ impl Deadline {
 
     fn new(duration: Option<Duration>) -> Self {
         Self {
+            duration,
             end: Cell::new(duration.map(|d| Instant::now() + d)),
             holds: Cell::new(0),
             held_since: Cell::new(None),
             changed: tokio::sync::Notify::new(),
             reading: Cell::new(false),
+            read_status: Cell::new(None),
             waiting_for_lock: Cell::new(false),
             kind: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
@@ -3820,6 +3957,19 @@ fn terminal(
         error.report.diagnostic.clone_from(&why.diagnostic);
         error.report.text_details.clone_from(&why.text_details);
         error.hints.extend(why.hints.iter().cloned());
+    }
+    if may_have_taken_effect
+        && let Some(diagnostic) = &error.report.diagnostic
+        && matches!(
+            diagnostic.get("status").and_then(serde_json::Value::as_u64),
+            Some(429 | 503)
+        )
+        && diagnostic.contains_key("retryAfter")
+    {
+        error.hints.insert(
+            0,
+            "check whether the call took effect before sending it again".into(),
+        );
     }
     error.report.may_have_taken_effect = Some(may_have_taken_effect);
     error.frame.data = e.data().cloned();

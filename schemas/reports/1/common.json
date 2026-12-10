@@ -256,6 +256,10 @@
     "unreadStatus": {
       "description": "The HTTP status, when a server answered.",
       "type": "integer"
+    },
+    "unreadRetryAfter": {
+      "description": "The Retry-After header from a failed URL read, when reported. The text can be masked or shortened.",
+      "type": "string"
     }
   }
 }

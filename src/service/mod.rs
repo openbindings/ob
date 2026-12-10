@@ -1,4 +1,5 @@
 mod challenge;
+pub(crate) use invoke::document_read_status;
 pub(crate) mod context;
 mod credentials;
 mod declaration;
@@ -125,6 +126,7 @@ struct ReportFacts {
     problems_complete: Option<bool>,
     candidates: Vec<String>,
     suggestion: Option<String>,
+    pub(crate) unread: Option<Box<obi::ReadFailure>>,
 }
 
 #[derive(serde::Serialize)]
@@ -151,6 +153,8 @@ struct InvokeErrorReport<'a> {
     value: Option<&'a ValuePosition>,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     details: &'a [String],
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    hints: &'a [String],
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     context_rejected: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,6 +170,8 @@ struct InvokeErrorReport<'a> {
     may_have_taken_effect: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     diagnostic: Option<&'a serde_json::Map<String, serde_json::Value>>,
+    #[serde(flatten)]
+    unread: Option<&'a obi::ReadFailure>,
 }
 
 pub(crate) fn invoke_usage(
@@ -252,7 +258,7 @@ impl Error {
             details.push(obi::reason(error));
         }
         if json && self.status != 0 {
-            for hint in self.hints {
+            for hint in &self.hints {
                 output::diagnostic(&mut err, "hint", hint)?;
             }
             let raw =
@@ -279,6 +285,7 @@ impl Error {
                 suggestion: self.report.suggestion.as_deref(),
                 format_version: 1,
                 details: &details,
+                hints: &self.hints,
                 code,
                 message: if self.message.is_empty() {
                     "The call's output could not be delivered."
@@ -290,6 +297,7 @@ impl Error {
                 value: self.report.value.as_ref(),
                 may_have_taken_effect: self.report.may_have_taken_effect.unwrap_or(false),
                 diagnostic: self.report.diagnostic.as_ref(),
+                unread: self.report.unread.as_deref(),
             };
             let line = serde_json::to_string(&report)?;
             writeln!(err, "{}", text::displayed(&line).0)?;
@@ -328,7 +336,8 @@ impl From<Problem> for Error {
             hints: p.hints,
             ..Self::new(p.status.code(), p.code, p.message)
         };
-        error.report.suggestion = p.suggestion;
+        error.report.suggestion = p.suggestion.map(String::from);
+        error.report.unread = p.unread;
         error
     }
 }

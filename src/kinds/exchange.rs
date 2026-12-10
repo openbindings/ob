@@ -32,6 +32,7 @@ pub struct InFlight {
     pub request: MaskedRequest,
     pub repeat_hint: Option<&'static str>,
     pub unsent: bool,
+    pub status: Option<u16>,
     pub earlier: Vec<SentRequest>,
 }
 
@@ -102,7 +103,7 @@ impl InFlight {
             let last = SentRequest {
                 origin: self.origin.clone(),
                 request: self.request.clone(),
-                status: None,
+                status: self.status,
             };
             route_fields(Some(&last), &self.earlier, None, None)
         }
@@ -127,6 +128,7 @@ struct PendingDispatch {
     report: InFlight,
     safe: bool,
     may_have_sent: Option<Box<dyn FnOnce() -> bool>>,
+    finish_on_deadline: Option<Box<dyn FnOnce()>>,
 }
 
 impl DispatchState {
@@ -161,11 +163,27 @@ impl Dispatches {
             .map(|flight| flight.report.clone())
     }
 
+    pub fn finish_on_deadline(&self) -> bool {
+        let finish = self
+            .0
+            .in_flight
+            .borrow_mut()
+            .as_mut()
+            .and_then(|flight| flight.finish_on_deadline.take());
+        if let Some(finish) = finish {
+            finish();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Settle dispatch evidence after the caller dropped the send future.
     /// Keep the masked request for the interruption report.
     pub fn interrupted(&self) {
         if let Some(flight) = self.0.in_flight.borrow_mut().as_mut()
             && let Some(may_have_sent) = flight.may_have_sent.take()
+            && flight.report.status.is_none()
             && !may_have_sent()
         {
             self.0.unsent();
@@ -201,11 +219,13 @@ pub fn dispatch_started<F: FnOnce() -> bool + 'static>(
                 request: request.clone(),
                 repeat_hint,
                 unsent: false,
+                status: None,
                 earlier: Exchange::current()
                     .map_or_else(Vec::new, |exchange| exchange.sent_requests.clone()),
             },
             safe,
             may_have_sent: Some(Box::new(may_have_sent)),
+            finish_on_deadline: None,
         }));
     }
     move |sent| {
@@ -216,6 +236,23 @@ pub fn dispatch_started<F: FnOnce() -> bool + 'static>(
             }
         }
     }
+}
+
+/// Register the native client's cancellation step for the active dispatch.
+pub fn finish_dispatch_on_deadline(finish: impl FnOnce() + 'static) {
+    let _ = DISPATCHES.try_with(|state| {
+        if let Some(flight) = state.in_flight.borrow_mut().as_mut() {
+            flight.finish_on_deadline = Some(Box::new(finish));
+        }
+    });
+}
+
+pub fn dispatch_status(status: Option<u16>) {
+    let _ = DISPATCHES.try_with(|state| {
+        if let Some(flight) = state.in_flight.borrow_mut().as_mut() {
+            flight.report.status = status;
+        }
+    });
 }
 
 /// Isolate a call's observations and masking, including nested delegate
@@ -1155,6 +1192,7 @@ mod tests {
                         request: request.clone(),
                         repeat_hint: None,
                         unsent: false,
+                        status: None,
                         earlier: Vec::new(),
                     })
                 );

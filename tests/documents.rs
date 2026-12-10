@@ -153,7 +153,8 @@ fn the_overview_shows_only_the_first_line_of_an_operation_description() {
         d.put("limit.json", doc.to_string());
         let shown = d.run(&["show", "limit.json"], "");
         shown.code(0);
-        assert_eq!(shown.out().contains("Describe the"), room == 20);
+        assert!(shown.out().contains("Describe the"));
+        assert_eq!(shown.out().contains("operation in detail."), room < 20);
         let part = d.run(&["show", "limit.json", &key], "");
         part.code(0);
         assert!(part.out().contains("Describe the operation in detail."));
@@ -523,7 +524,7 @@ fn fmt_reports_each_document_in_json_with_its_exact_name() {
             entry(escaped, "changed", false),
             entry("tasks.obi.json", "no-change", false),
             {"document": "missing.json", "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.json does not exist", "details": [], "reason": "not-found"}},
-            {"document": "package.json", "error": {"code": "ERR_DOCUMENT_NON_CONFORMANT", "message": "package.json declares no OpenBindings version (OBI-03), so ob does not format it", "details": []}},
+            {"document": "package.json", "error": {"code": "ERR_DOCUMENT_NON_CONFORMANT", "message": "package.json declares no OpenBindings version (OBI-03), so ob does not format it", "details": ["package.json:1:1: OBI-02: the document needs the fields \"openbindings\" and \"operations\" (at /)", "1 other finding"]}},
         ], "warnings": []})
     );
     // Standard error is unchanged by -F (STYLE S1): the errors, no list.
@@ -1837,8 +1838,10 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
     let package = "{\n    \"name\": \"x\",\n  \"version\":\"1.0.0\"}\n";
     d.put("package.json", package);
     let hint = "hint: an OBI declares its version, such as \"openbindings\": \"0.2.0\"; ob init '<file>' writes a new one\n";
+    let finding = "  package.json:1:1: OBI-02: the document needs the fields \"openbindings\" and \"operations\" (at /)\n  1 other finding\n";
+    let validate = "hint: ob validate package.json lists the findings\n";
     let refused = format!(
-        "error: package.json declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n{hint}"
+        "error: package.json declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n{finding}{hint}{validate}"
     );
     let api = r#"{"document":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{}}}"#;
     for args in [
@@ -1860,7 +1863,7 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
         assert_eq!(d.get("package.json"), package, "{args:?}");
     }
     let unformatted = format!(
-        "error: package.json declares no OpenBindings version (OBI-03), so ob does not format it (ERR_DOCUMENT_NON_CONFORMANT)\n{hint}"
+        "error: package.json declares no OpenBindings version (OBI-03), so ob does not format it (ERR_DOCUMENT_NON_CONFORMANT)\n{finding}{hint}{validate}"
     );
     for flag in [
         None,
@@ -1877,13 +1880,13 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
     d.run(&["bundle", "-"], package).expect(
         3,
         "",
-        &format!("error: <stdin> declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n{hint}"),
+        &format!("error: <stdin> declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n{}{hint}hint: ob validate '<obi>' lists the findings\n", finding.replace("package.json", "<stdin>")),
     );
     d.put("draft.json", r#"{"openbindings":"0.2","operations":{}}"#);
     d.run(&["bundle", "draft.json"], "").expect(
         3,
         "",
-        &format!("error: draft.json declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n  draft.json:1:17: OBI-03: openbindings must be a SemVer 2.0.0 string (at /openbindings)\n{hint}"),
+        &format!("error: draft.json declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n  draft.json:1:17: OBI-03: openbindings must be a SemVer 2.0.0 string (at /openbindings)\n  1 other finding\n{hint}hint: ob validate draft.json lists the findings\n"),
     );
     // JSON that is not an object is input ob cannot read, as every command
     // reads it (R3).
@@ -1975,6 +1978,8 @@ fn fmt_check_quiet_prints_nothing_and_answers_through_the_exit_status() {
     d.put("list.json", "[]");
     let files = ["package.json", "list.json", "packed.obi.json"];
     let errors = "error: package.json declares no OpenBindings version (OBI-03), so ob does not format it (ERR_DOCUMENT_NON_CONFORMANT)
+  package.json:1:1: OBI-02: the document needs the fields \"openbindings\" and \"operations\" (at /)
+  1 other finding
 error: cannot read list.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)
   list.json:1:1: OBI-02: the document must be an object (at /)
   list.json:1:1: OBI-03: the document has no field \"openbindings\", which declares its version (at /)
@@ -1994,7 +1999,7 @@ error: cannot read list.json as an OpenBindings document (ERR_DOCUMENT_UNREADABL
         without_hints,
         format!("{errors}formatting would change the listed documents\n")
     );
-    assert_eq!(loud.err().matches("\nhint: ").count(), 3, "{}", loud.err());
+    assert_eq!(loud.err().matches("\nhint: ").count(), 4, "{}", loud.err());
 
     for more in [&[][..], &["--dry-run"], &["-F", "json"], &["--canonical"]] {
         d.run(&[&["fmt", "-q"], more, &["packed.obi.json"]].concat(), "")

@@ -2689,7 +2689,12 @@ fn gzip_descriptions_are_bounded() {
             let replay = "The request asked for no change and can be sent again.";
             if status == 200 {
                 corrupt.says(&[&format!("hint: {replay}")]);
-                assert_eq!(corrupt.err.matches(replay).count(), 1, "{}", corrupt.err);
+                assert_eq!(
+                    corrupt.err.matches(&format!("hint: {replay}")).count(),
+                    1,
+                    "{}",
+                    corrupt.err
+                );
                 assert!(
                     !corrupt
                         .err

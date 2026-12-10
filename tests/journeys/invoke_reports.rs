@@ -387,3 +387,348 @@ fn operation_lookup_suggests_a_unique_delimited_suffix() {
     assert!(report.get("suggestion").is_none(), "{report}");
     j.finish();
 }
+
+#[test]
+#[ignore = "serves failed OBI and description reads on loopback"]
+fn url_read_errors_match_the_published_reports() {
+    let j = Journey::new(
+        "check HTTP read evidence and access advice against report schemas",
+        1,
+    );
+    let server = &j.servers[0];
+    for status in [401, 403, 429, 503] {
+        let path = format!("/status/{status}");
+        let url = format!("{}{path}", server.url);
+        let wait = status >= 429;
+        let reply = || {
+            let reply = Reply::new(status, "");
+            if wait {
+                reply.field("Retry-After", "5")
+            } else {
+                reply
+            }
+        };
+        for (args, accept) in [
+            (
+                vec!["validate", &url],
+                "application/vnd.openbindings+json, application/json",
+            ),
+            (
+                vec!["invoke", &url, "read"],
+                "application/vnd.openbindings+json, application/json",
+            ),
+            (vec!["source", "add", DOC, "kiln", "--from", &url], "*/*"),
+        ] {
+            server.expect(
+                Wire::new("GET", &path, accept).field(
+                    "accept-encoding",
+                    if args[0] == "source" {
+                        "gzip, identity"
+                    } else {
+                        "identity"
+                    },
+                ),
+                reply(),
+            );
+            let result = j.run(&[&args[..], &["-F", "json"]].concat(), 2);
+            let report = if args[0] == "validate" {
+                let report = result.json();
+                super::runner::check_report_schema(&report, "validate.json");
+                report["documents"][0]["error"].clone()
+            } else {
+                let report: Value =
+                    serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+                super::runner::check_report_schema(&report, "command-error.json");
+                report
+            };
+            assert_eq!(report["reason"], "http-status");
+            assert_eq!(report["status"], status);
+            if wait {
+                assert_eq!(report["retryAfter"], "5");
+            } else {
+                assert!(report.get("retryAfter").is_none());
+                result.says(&[
+                    &format!("refused access (HTTP {status})"),
+                    "check your access to the",
+                ]);
+                assert!(!result.err.contains("retry the read"));
+                assert!(!result.err.contains("asks for sign-in"));
+            }
+        }
+    }
+    j.finish();
+}
+
+#[test]
+fn early_invocation_deadlines_match_the_published_report() {
+    let j = Journey::new("check invocation deadlines before sending a request", 0);
+    add(
+        &j,
+        &api(
+            "3.1.0",
+            "https://kiln.example",
+            json!({"/read":{"get":empty("read")}}),
+        ),
+    );
+    let check = |args: &[&str], code, phase, seconds, kind: Option<&str>| {
+        let result = call(&j, "read", &[&["-Fjson"], args].concat(), code);
+        let report: Value = serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        super::runner::check_report_schema(&report, "command-error.json");
+        let diagnostic = &report["diagnostic"];
+        assert_eq!(diagnostic["reason"], "deadline");
+        assert_eq!(diagnostic["phase"], phase);
+        assert_eq!(diagnostic["limit"], "caller-deadline");
+        assert_eq!(diagnostic["limitSeconds"], seconds);
+        assert_eq!(diagnostic["kind"].as_str(), kind);
+        assert!(diagnostic.get("status").is_none());
+        assert_eq!(report["mayHaveTakenEffect"], false);
+    };
+    check(
+        &["--timeout", "1ns", "--preflight"],
+        4,
+        "preflight",
+        1e-9,
+        None,
+    );
+    check(&["--timeout", "1ns"], 2, "call-preparation", 1e-9, None);
+
+    // Let ob create its own private lock file with the native permissions.
+    j.input(&["context", "set", DOC, "kiln", "-"], Some("{}"), 0);
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(j.path("config/contexts/.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    check(
+        &["--timeout", "300ms"],
+        2,
+        "context-lock",
+        0.3,
+        Some(KIND31),
+    );
+    j.finish();
+}
+
+#[test]
+fn invoke_caps_lookup_lists_in_text_and_keeps_every_item_in_json() {
+    let j = Journey::new("list unread Path Items and keys sharing an upstream ID", 0);
+    let location = "https://kiln.example/service.json";
+    let mut paths = serde_json::Map::new();
+    for n in 0..11 {
+        paths.insert(
+            format!("/m{n:02}"),
+            json!({"$ref":format!("./other{n:02}.json")}),
+        );
+        paths.insert(format!("/split{n:02}"), json!({"get":empty("same")}));
+    }
+    let mut spec = api("3.1.0", "https://kiln.example", Value::Object(paths));
+    spec["paths"]["/m00"]["$ref"] = json!("./other00.json#/path");
+    j.file("service.json", spec.to_string());
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "service.json",
+            "--location",
+            location,
+            "--pull",
+        ],
+        0,
+    );
+
+    for (op, detail, count) in [
+        ("absent", "has an unread Path Item", 11),
+        ("same", ": GET /split", 11),
+    ] {
+        let text = call(&j, op, &[], 2);
+        assert_eq!(text.err.matches(detail).count(), 10, "{}", text.err);
+        assert!(text.err.contains("and 1 more; -F json lists them all"));
+        let result = call(&j, op, &["-Fjson"], 2);
+        let report: Value = serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        super::runner::check_report_schema(&report, "command-error.json");
+        assert_eq!(
+            report["details"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|line| line.as_str().unwrap().contains(detail))
+                .count(),
+            count
+        );
+        if op == "same" {
+            assert_eq!(report["candidates"].as_array().unwrap().len(), count);
+        } else {
+            text.says(&[r#"has an unread Path Item at "/m00" (at /paths/~1m00/$ref), which needs https://kiln.example/other00.json"#]);
+            let hint = text
+                .err
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("hint: ob ")
+                        .and_then(|line| line.strip_suffix(" shows what the source left out"))
+                })
+                .unwrap();
+            let words = shlex::split(hint).unwrap();
+            let report = j
+                .run(&words.iter().map(String::as_str).collect::<Vec<_>>(), 0)
+                .json();
+            assert_eq!(
+                report["sources"][0]["report"]["omitted"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                count
+            );
+        }
+    }
+    j.finish();
+}
+
+#[test]
+fn a_version_refusal_shows_the_version_finding_first() {
+    let j = Journey::new("explain the invalid version before unrelated findings", 0);
+    j.file(DOC, r#"{"openbindings":"0.2"}"#);
+    let result = j.run(&["fmt", DOC], 3);
+    let detail = result.err.lines().nth(1).unwrap();
+    assert!(
+        detail.contains("OBI-03: openbindings must be a SemVer 2.0.0 string (at /openbindings)"),
+        "{detail}"
+    );
+    result.says(&[
+        "2 other findings",
+        &format!("ob validate {DOC} lists the findings"),
+    ]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "stalls loopback response bodies after sending headers"]
+fn body_deadlines_match_the_published_report_and_keep_received_status() {
+    use std::time::Duration;
+    let j = Journey::new(
+        "check deadlines after an OBI or service sends HTTP headers",
+        2,
+    );
+    let server = &j.servers[0];
+    add(
+        &j,
+        &api(
+            "3.1.0",
+            &server.url,
+            json!({"/read":{"get":output("read", JSON, json!({}))}}),
+        ),
+    );
+    let obi_host = &j.servers[1];
+    let url = format!("{}/obi.json", obi_host.url);
+    for (host, document, path, accept, encoding, status, code, phase) in [
+        (
+            obi_host,
+            &url[..],
+            "/obi.json",
+            "application/vnd.openbindings+json, application/json",
+            "identity",
+            2,
+            "ERR_DOCUMENT_UNREADABLE",
+            "document-read",
+        ),
+        (
+            server,
+            DOC,
+            "/read",
+            JSON,
+            "gzip, identity",
+            1,
+            "ERR_CANCELLED",
+            "response-body",
+        ),
+    ] {
+        host.expect(
+            Wire::new("GET", path, accept).field("accept-encoding", encoding),
+            json_reply(&json!({})).body_delayed(Duration::from_millis(900)),
+        );
+        let result = j.run(
+            &[
+                "invoke",
+                document,
+                "read",
+                "--no-input",
+                "--timeout",
+                "400ms",
+                "-Fjson",
+            ],
+            status,
+        );
+        let report: Value = serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        super::runner::check_report_schema(&report, "command-error.json");
+        assert_eq!(report["code"], code);
+        let diagnostic = &report["diagnostic"];
+        assert_eq!(diagnostic["reason"], "deadline");
+        assert_eq!(diagnostic["phase"], phase);
+        assert_eq!(diagnostic["limit"], "caller-deadline");
+        assert_eq!(diagnostic["limitSeconds"], 0.4);
+        assert_eq!(diagnostic["status"], 200);
+        if document == DOC {
+            assert_eq!(diagnostic["kind"], KIND31);
+            assert!(report.get("status").is_none());
+        } else {
+            assert_eq!(report["reason"], "deadline");
+            assert_eq!(report["status"], 200);
+            assert!(diagnostic.get("kind").is_none());
+        }
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "records the JSON request after the media-selector refusal"]
+fn media_and_unsafe_retry_reports_match_the_published_schema() {
+    let j = Journey::new("check the media-selector and Retry-After hints", 1);
+    let server = &j.servers[0];
+    let schema = json!({"type":"object","properties":{"name":{"type":"string"}}});
+    let mut operation = empty("read");
+    body(&mut operation, JSON, schema.clone());
+    operation["requestBody"]["content"]["text/plain"] = json!({"schema":schema});
+    let spec = api("3.1.0", &server.url, json!({"/read":{"post":operation}}));
+    let mut document = json!({
+        "openbindings":"0.2.0",
+        "operations":{"read":{"input":{
+            "type":"object","properties":{"payload":schema},"required":["payload"]
+        }}},
+        "sources":{"kiln":{"kind":KIND31,"data":{"document":spec}}},
+        "bindings":{"read.kiln":{"operation":"read","source":"kiln","data":{
+            "path":"/read","method":"post","media":"text/plain","input":{"body":"payload"}
+        }}}
+    });
+    let args = ["--input", r#"{"payload":{"name":"x"}}"#, "-Fjson"];
+    j.file(DOC, document.to_string());
+    let result = call(&j, "read", &args, 3);
+    let report: Value = serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+    super::runner::check_report_schema(&report, "command-error.json");
+    assert_eq!(
+        report["hints"][0],
+        r#"to keep the operation's input and send it as JSON, set /bindings/read.kiln/data/media to "application/json""#
+    );
+
+    document["bindings"]["read.kiln"]["data"]["media"] = json!(JSON);
+    j.file(DOC, document.to_string());
+    for status in [429, 503] {
+        server.expect(
+            Wire::new("POST", "/read", "*/*").body(JSON, r#"{"name":"x"}"#),
+            Reply::new(status, "").field("Retry-After", "5"),
+        );
+        let result = call(&j, "read", &args, 1);
+        let report: Value = serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        super::runner::check_report_schema(&report, "command-error.json");
+        assert_eq!(report["mayHaveTakenEffect"], true);
+        assert_eq!(report["diagnostic"]["status"], status);
+        assert_eq!(report["diagnostic"]["retryAfter"], "5");
+        assert_eq!(
+            report["hints"][0],
+            "check whether the call took effect before sending it again"
+        );
+    }
+    j.finish();
+}

@@ -160,6 +160,7 @@ pub struct Reply {
     headers: Vec<(&'static str, String)>,
     bytes: Vec<u8>,
     delay: Duration,
+    body_delay: Duration,
     advertised_length: Option<usize>,
     #[cfg(unix)]
     before_send: Option<Box<dyn FnOnce() + Send>>,
@@ -172,6 +173,7 @@ impl Reply {
             headers: vec![],
             bytes: bytes.into(),
             delay: Duration::ZERO,
+            body_delay: Duration::ZERO,
             advertised_length: None,
             #[cfg(unix)]
             before_send: None,
@@ -189,6 +191,11 @@ impl Reply {
     }
     pub fn delayed(mut self, delay: Duration) -> Self {
         self.delay = delay;
+        self
+    }
+
+    pub fn body_delayed(mut self, delay: Duration) -> Self {
+        self.body_delay = delay;
         self
     }
 
@@ -221,6 +228,7 @@ impl Reply {
             "{head}Content-Length: {}\r\nConnection: close\r\n\r\n",
             self.advertised_length.unwrap_or(self.bytes.len())
         )?;
+        thread::sleep(self.body_delay);
         stream.write_all(&self.bytes)
     }
 }

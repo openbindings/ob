@@ -523,6 +523,14 @@ and is not kept.
 
 ### Fixed
 
+- Commands that require conformance report the first validation finding and count the other findings. An invalid version shows its finding first. URL read refusals distinguish an access denial from a sign-in challenge, tell callers to check their access after a denial and retain the read evidence in JSON. Source repair hints carry an explicit `--location`.
+
+- Stored choices outside the current challenge leave sibling server choices available. A conflicting or incomplete choice prevents lending. Replacement checks and previews point to a dry-run pull of the proposed source. Hints for applying proposals tell callers to write that source first. Pull warns when pruning a binding discards authored fields while adding a binding for the same operation.
+
+- The piped document overview includes operation descriptions. An invoke lookup gives the keys and HTTP targets for a split OpenAPI operation ID, and names unread Path Items. Text shows ten split keys and ten unread Path Items at most, with the respective counts left. JSON lists all of them.
+
+- Retry-After advice asks callers to check a possibly effective call before resending it. Media mismatch advice leads with a usable JSON selector for the held input. Caller deadline reports include the phase, time allowance and any observed HTTP status. The report schemas describe that evidence and Retry-After on URL reads.
+
 - Kind validation and invoke mask query values in resource remedies shown in text. JSON resource identifiers keep the exact URI. Source repair commands carry the source's recorded location.
 
 - Invoke gives a named source pull command when the refusal offers a string input proposal that the source can supply.

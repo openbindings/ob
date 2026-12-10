@@ -234,7 +234,7 @@ fn j1_j30_discovery_and_direct_urls() {
     assert_eq!(gated.code, 2, "{}", gated.err);
     assert!(
         gated.err.contains(
-            "asks for sign-in (401), which ob does not supply (ERR_DOCUMENT_UNREADABLE)\nhint: fetch it with a tool that holds the credential"
+            "refused access (HTTP 401) (ERR_DOCUMENT_UNREADABLE)\nhint: check your access to the document"
         ),
         "{}",
         gated.err
@@ -2542,7 +2542,7 @@ fn copyable_commands_name_standard_input_by_its_placeholder() {
     .exact(
         3,
         "",
-        "error: <stdin> is non-conformant (OBI-02), so nothing was sent (ERR_DOCUMENT_NON_CONFORMANT)\nhint: ob validate '<obi>' lists the findings\n",
+        "error: <stdin> is non-conformant (OBI-02), so nothing was sent (ERR_DOCUMENT_NON_CONFORMANT)\n  <stdin>:1:38: OBI-02: the document's field \"operations\" must be an object (at /operations)\nhint: ob validate '<obi>' lists the findings\n",
     );
 }
 /// AL-047: a value's problems are capped as warnings are, ten in text

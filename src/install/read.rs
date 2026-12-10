@@ -49,6 +49,7 @@ pub(super) fn document(
         } else {
             format!("{} lists the findings", validate(argument, placeholder))
         });
+        problem.details = crate::findings::first(&loaded);
         problem.hints.extend(loaded.limit_hint());
         problem
     })?;

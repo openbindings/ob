@@ -4092,7 +4092,7 @@ fn registration_refusals_and_usage_errors_read_as_every_command_does() {
     let refused = s.call(&["delegate", "add", "draft.obi.json", "--job", "invoke"], 3);
     assert_eq!(
         text(&refused.stderr),
-        "error: draft.obi.json is non-conformant (OBI-06, OBI-07), so it cannot be registered (ERR_DOCUMENT_NON_CONFORMANT)\n\
+        "error: draft.obi.json is non-conformant (OBI-06, OBI-07), so it cannot be registered (ERR_DOCUMENT_NON_CONFORMANT)\n  draft.obi.json:1:70: OBI-06: \"nope\" is not a key in operations (at /bindings/b/operation)\n  1 other finding\n\
          hint: ob validate draft.obi.json lists the findings\n"
     );
     let piped = s.input(
@@ -4102,7 +4102,7 @@ fn registration_refusals_and_usage_errors_read_as_every_command_does() {
     );
     assert_eq!(
         text(&piped.stderr),
-        "error: <stdin> is non-conformant (OBI-06, OBI-07), so it cannot be registered (ERR_DOCUMENT_NON_CONFORMANT)\n\
+        "error: <stdin> is non-conformant (OBI-06, OBI-07), so it cannot be registered (ERR_DOCUMENT_NON_CONFORMANT)\n  <stdin>:1:70: OBI-06: \"nope\" is not a key in operations (at /bindings/b/operation)\n  1 other finding\n\
          hint: ob validate '<delegate-obi>' lists the findings\n"
     );
     let deep = format!(
@@ -4501,7 +4501,7 @@ fn the_output_topic_names_where_the_report_schemas_are() {
         "{page}"
     );
     assert!(
-        page.contains("Source failures include hints even with\n-q"),
+        page.contains("details and hints when present, even with -q for source commands"),
         "{page}"
     );
     let reports = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schemas/reports");

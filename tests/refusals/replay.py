@@ -1,5 +1,6 @@
 """Replay isolated release CLI fixtures. Run on POSIX for PTYs, FIFOs and signals."""
 import contextlib
+from copy import deepcopy
 import errno
 import fcntl
 import json
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -39,12 +41,11 @@ def value(key):
             for part in path[:-1]:
                 parent = parent[part]
             if replacement:
-                parent[path[-1]] = replacement[0]
+                parent[path[-1]] = deepcopy(replacement[0])
             else:
                 del parent[path[-1]]
     else:
-        import copy
-        data = copy.deepcopy(recipe["value"])
+        data = deepcopy(recipe["value"])
     if "nest" in recipe:
         data = data.replace("@opens@", "[" * recipe["nest"]).replace("@closes@", "]" * recipe["nest"])
     if "bad_keys" in recipe:
@@ -224,6 +225,14 @@ def execute(binary, case, mode, work, stack):
     else:
         result = run(args, input=case.get("stdin", "").encode())
     observed = [run(args, input=b"") for args in case.get("after", [])]
+    if prefix := case.get("follow_hint"):
+        hint = next((line.removeprefix(prefix) for line in result.stderr.decode().splitlines()
+                     if line.startswith(prefix)), "")
+        words = shlex.split(hint)
+        if words and words[0] == "ob":
+            followed = run(words[1:], input=case.get("stdin", "").encode())
+            followed.stdout = f"exit {followed.returncode}\n".encode() + followed.stdout
+            observed.append(followed)
     def clean(data):
         return data.decode(errors="replace").replace("\r\n", "\n").replace(str(work.resolve()), "<work>").replace(str(work), "<work>")
     return {"exit": result.returncode, "stdout": clean(result.stdout), "stderr": clean(result.stderr),

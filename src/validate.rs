@@ -778,6 +778,7 @@ fn require_conformant(
         "ob validate {} lists the findings",
         operand(argument, "<obi>")
     ));
+    problem.details = crate::findings::first(loaded);
     problem.hints.extend(loaded.limit_hint());
     Err(problem)
 }
@@ -807,7 +808,7 @@ pub(crate) fn identified(
     let mut problem = not_found(name, &obi::shown_name(argument));
     Err(match suggestion(document, name) {
         Some((words, name)) => {
-            problem.suggestion = name;
+            problem.suggestion = name.map(String::into_boxed_str);
             problem.hint(format!("did you mean {words}?"))
         }
         None => problem,

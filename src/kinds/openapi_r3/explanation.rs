@@ -1212,16 +1212,51 @@ fn describe(
             diagnostic.response().is_some() || status.is_some(),
         ));
     }
+    let json_selector = (body_media_named && says("to send the value as JSON."))
+        .then(|| {
+            use openbindings_openapi::MessageSpan::{Fixed, Value};
+            let refusal = diagnostic.refusal()?;
+            let spans = refusal.message_spans()?;
+            spans.windows(2).find_map(|pair| match pair {
+                [Fixed(words), Value { start, end }]
+                    if words.contains("Set the binding's media to ") =>
+                {
+                    refusal.message()?.get(*start..*end)
+                }
+                _ => None,
+            })
+        })
+        .flatten();
+    if let Some(media) = json_selector
+        && let Some(binding) = hints.and_then(CallHints::binding)
+    {
+        let pointer = format!(
+            "/bindings/{}/data/media",
+            binding.key().replace('~', "~0").replace('/', "~1")
+        );
+        explanation.hints.insert(
+            0,
+            format!(
+                "to keep the operation's input and send it as JSON, set {} to {}",
+                crate::text::visible(&pointer),
+                mask.words(media)
+            ),
+        );
+    }
     if code == "body-unsendable"
         && let Some(hints) = hints
         && let Some(binding) = hints.binding()
         && says("A pull of the source proposes string input for binding ")
         && super::has_input_proposal(binding, hints.stored_context().cloned())
     {
-        explanation.hints.push(format!(
-            "take the proposed input with {}",
-            hints.apply_binding()
-        ));
+        let step = if json_selector.is_some() {
+            "if the service accepts text, take the proposed string input with"
+        } else {
+            "take the proposed input with"
+        };
+        explanation
+            .hints
+            .push(format!("{step} {}", hints.apply_binding()));
     }
     if let Some(limit) = diagnostic.limit() {
         fields.insert("limit".into(), limit.into());

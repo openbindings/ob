@@ -252,11 +252,19 @@ fn structured_reports_satisfy_their_published_schema() {
 #[test]
 fn invoke_and_source_errors_satisfy_the_same_published_schema() {
     let uri = "https://reports.test/1/command-error.json";
-    let schemas = ExternalSchemas::new([ExternalSchema {
-        uri: uri.into(),
-        document: JsonValue::parse(include_str!("../schemas/reports/1/command-error.json"))
-            .unwrap(),
-    }])
+    let schemas = ExternalSchemas::new(
+        [
+            (uri, include_str!("../schemas/reports/1/command-error.json")),
+            (
+                "https://reports.test/1/common.json",
+                include_str!("../schemas/reports/1/common.json"),
+            ),
+        ]
+        .map(|(uri, schema)| ExternalSchema {
+            uri: uri.into(),
+            document: JsonValue::parse(schema).unwrap(),
+        }),
+    )
     .unwrap();
     let validator = schemas.prepare(uri, &DefaultEvaluator::new()).unwrap();
     let (_, stderr) = run(&["invoke", "--unknown", "-Fjson"], "", 2);
@@ -299,6 +307,41 @@ fn invoke_and_source_errors_satisfy_the_same_published_schema() {
         assert_eq!(source["mayHaveTakenEffect"], false);
         assert!(!source["hints"].as_array().unwrap().is_empty());
     }
+    let document = r#"{"openbindings":"0.2.0","operations":{"read":{}},"bindings":{"read.api":{"source":"gone","operation":"read"}}}"#;
+    for args in [
+        &["invoke", "-", "read", "-Fjson"][..],
+        &["source", "pull", "-", "api", "--check", "-Fjson"],
+    ] {
+        let (_, stderr) = run(args, document, 3);
+        let report = JsonValue::parse(stderr.lines().last().unwrap()).unwrap();
+        assert!(
+            matches!(validator.evaluate(&report), ValueOutcome::Satisfies),
+            "{report:?}"
+        );
+        let report = parse(report.text());
+        assert_eq!(report["code"], "ERR_DOCUMENT_NON_CONFORMANT");
+        assert!(
+            report["details"][0]
+                .as_str()
+                .unwrap()
+                .contains("/bindings/read.api/source")
+        );
+        assert!(
+            report["hints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|hint| { hint.as_str().unwrap().contains("lists the findings") })
+        );
+    }
+
+    let mut unknown = parse(report.text());
+    unknown["undocumented"] = json!(true);
+    assert!(matches!(
+        validator.evaluate(&JsonValue::from_serializable(&unknown).unwrap()),
+        ValueOutcome::Fails { .. }
+    ));
+
     let mut error = parse(report.text());
     for (location, valid) in [
         (json!({"pointer":"/title"}), true),

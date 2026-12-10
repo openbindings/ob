@@ -3,7 +3,7 @@ use super::{
     openapi::*,
     runner::{DOC, Journey},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 const TOKEN: &str = "journey-test-bearer";
 const HEADER: &str = "journey-test-label";
@@ -2431,4 +2431,75 @@ fn replacement_groups_bindings_that_share_a_context_command() {
         assert!(changes.iter().all(|entry| entry["command"] == command));
     }
     j.finish();
+}
+
+#[test]
+#[ignore = "records requests and credentials at each server offered by sibling operations"]
+fn sibling_server_choices_must_agree_before_any_request_is_sent() {
+    for (lender, sibling) in [("a", "b"), ("b", "a")] {
+        let mut j = Journey::new("require sibling agreement on the operation server", 3);
+        let credential = "sibling-server-pin";
+        j.protect(&[credential]);
+        let [first, second, other] = &j.servers[..] else {
+            unreachable!()
+        };
+        let selected = format!("{}/{{site}}/{{bay}}", second.url);
+        let mut spec = api(
+            "3.1.0",
+            &first.url,
+            json!({"/a":{"get":empty("a")},"/b":{"get":empty("b")},"/read":{"get":empty("read")}}),
+        );
+        spec["servers"] = json!([
+            {"url": first.url},
+            {"url": selected, "variables": {
+                "site": {"default":"west"},
+                "bay": {"default":"one","enum":["one","two"]}
+            }}
+        ]);
+        spec["components"] =
+            json!({"securitySchemes":{"pin":{"type":"apiKey","in":"header","name":"X-Pin"}}});
+        spec["security"] = json!([{"pin":[]}]);
+        add(&j, &spec);
+
+        j.file(
+            "credential.json",
+            json!({"credentials":{(&second.url):{"pin":credential}}}).to_string(),
+        );
+        j.run(&["context", "set", DOC, "kiln", "@credential.json"], 0);
+        let choice = json!({"server":{"url":selected,"variables":{"site":"west","bay":"two"}}});
+        let set = |name, value: &Value| {
+            j.file("choice.json", value.to_string());
+            j.run(
+                &[
+                    "context",
+                    "set",
+                    DOC,
+                    "kiln",
+                    "--operation",
+                    name,
+                    "@choice.json",
+                ],
+                0,
+            );
+        };
+        set(lender, &choice);
+        for competing in [
+            json!({"server":{"baseUrl":format!("{}/three", other.url)}}),
+            json!({"server":{"url":selected,"variables":{"bay":"two"}}}),
+            json!({"server":{"url":first.url}}),
+        ] {
+            set(sibling, &competing);
+            // With no expected requests, the recorder checks that all three
+            // servers received nothing, including the one holding the PIN.
+            call(&j, "read", &[], 3).says(&["Choose the operation server"]);
+        }
+
+        set(sibling, &choice);
+        second.expect(
+            Wire::new("GET", "/west/two/read", "*/*").field("x-pin", credential),
+            Reply::new(204, ""),
+        );
+        call(&j, "read", &[], 0).says(&["using server", "stored for operation a"]);
+        j.finish();
+    }
 }

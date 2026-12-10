@@ -2227,3 +2227,222 @@ fn pull_help_explains_the_unmatched_keep_in_a_partial_inventory() {
     ]);
     j.finish();
 }
+
+#[test]
+fn replacement_preview_commands_compare_the_proposed_source() {
+    let j = Journey::new("follow the replacement comparison command", 0);
+    let mut original = api(
+        "3.1.0",
+        "https://kiln.example",
+        json!({"/old":{"get":empty("read")}}),
+    );
+    add(&j, &original);
+    let before = j.obi().to_string();
+    original["paths"] = json!({});
+    let replacement = original.to_string();
+    let data = json!({"document": original}).to_string();
+    j.file("new source.json", &replacement);
+    let location = "https://kiln.example/descriptions/new";
+    let context = r#"{"server":{"url":"https://kiln.example"}}"#;
+    j.file("explicit context.json", context);
+    for (mode, status) in [("--check", 1), ("--dry-run", 0)] {
+        for (document, input, extra, stdin) in [
+            (DOC, &["--from", "new source.json"][..], &[][..], None),
+            (
+                DOC,
+                &["--from", "new source.json"],
+                &[
+                    "--location",
+                    location,
+                    "--context",
+                    "@explicit context.json",
+                ],
+                None,
+            ),
+            (
+                "-",
+                &["--from", "new source.json"],
+                &[],
+                Some(before.as_str()),
+            ),
+            (
+                DOC,
+                &["--from", "-"],
+                &["--location", location],
+                Some(replacement.as_str()),
+            ),
+            (
+                DOC,
+                &["--from", "new source.json"],
+                &["--context", "-"],
+                Some(context),
+            ),
+            (
+                DOC,
+                &["--kind", KIND31, "--data", "-"],
+                &[],
+                Some(data.as_str()),
+            ),
+        ] {
+            let args = [
+                &["source", "add", document, "kiln", "--replace", mode][..],
+                input,
+                extra,
+            ]
+            .concat();
+            let preview = j.input(&args, stdin, status);
+            let hint = preview
+                .err
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("hint: compare the proposed replacement with ob ")
+                })
+                .unwrap_or_else(|| panic!("{}", preview.err));
+            // This fixture contains no shell metacharacters needing different
+            // quoting on POSIX and PowerShell.
+            let words = shlex::split(hint).unwrap();
+            let words: Vec<_> = words.iter().map(String::as_str).collect();
+            for flag in extra {
+                assert!(words.contains(flag), "{hint}");
+            }
+            let followed = j.input(&words, stdin, 0);
+            followed.says(&[
+                "bindings/read.kiln: The source has no operation",
+                "1 unmatched binding left",
+            ]);
+            assert!(!followed.err.contains("compare the proposed replacement"));
+            assert_eq!(j.obi().to_string(), before);
+        }
+    }
+    let compared = j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "new source.json",
+            "--replace",
+            "--dry-run",
+            "--pull",
+        ],
+        0,
+    );
+    compared.says(&[
+        "bindings/read.kiln: The source has no operation",
+        "1 unmatched binding left",
+    ]);
+    assert!(!compared.err.contains("compare the proposed replacement"));
+    j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "kiln",
+            "--from",
+            "new source.json",
+            "--replace",
+            "--check",
+            "--pull",
+        ],
+        2,
+    )
+    .says(&["--check does not combine with --dry-run or --pull"]);
+    j.finish();
+}
+
+#[test]
+fn replacement_preview_apply_hint_requires_the_replacement_first() {
+    let j = Journey::new("apply a proposal after writing its source replacement", 0);
+    let mut original = api(
+        "3.1.0",
+        "https://kiln.example",
+        json!({"/read":{"get":output("read", JSON, json!({"type":"string"}))}}),
+    );
+    add(&j, &original);
+    let before = j.obi();
+    original["paths"]["/read"]["get"]["responses"]["200"]["content"][JSON]["schema"] =
+        json!({"type":"string","maxLength":20});
+    j.file("replacement.json", original.to_string());
+    let add = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "replacement.json",
+        "--replace",
+    ];
+    let preview = j.run(&[&add[..], &["--dry-run", "--pull", "-Fjson"]].concat(), 0);
+    super::runner::check_report_schema(&preview.json(), "source-add.json");
+    let hint = preview
+        .err
+        .lines()
+        .find_map(|line| line.strip_prefix("hint: write the replacement first, then run ob "))
+        .unwrap_or_else(|| panic!("{}", preview.err));
+    let (command, _) = hint.split_once(" to apply ").unwrap();
+    assert_eq!(j.obi(), before);
+    j.run(&add, 0);
+    let words = shlex::split(command).unwrap();
+    j.run(&words.iter().map(String::as_str).collect::<Vec<_>>(), 0);
+    assert_eq!(j.obi()["operations"]["read"]["output"]["maxLength"], 20);
+
+    original["paths"] = json!({"/other":{"get":empty("other")}});
+    j.file("replacement.json", original.to_string());
+    let preview = j.run(&[&add[..], &["--dry-run", "--pull"]].concat(), 0);
+    let command = preview
+        .err
+        .lines()
+        .find_map(|line| line.strip_prefix("hint: write the replacement first. Then ob "))
+        .and_then(|hint| hint.strip_suffix(" removes the unmatched bindings"))
+        .unwrap_or_else(|| panic!("{}", preview.err));
+    j.run(&[&add[..], &["--pull"]].concat(), 0);
+    let words = shlex::split(command).unwrap();
+    j.run(&words.iter().map(String::as_str).collect::<Vec<_>>(), 0);
+    let bindings = j.obi()["bindings"].as_object().unwrap().len();
+    assert_eq!(bindings, 1);
+    j.finish();
+}
+
+#[test]
+fn pruning_names_one_authored_field_in_the_singular() {
+    let j = Journey::new("name the one authored field the pruned binding loses", 0);
+    add(
+        &j,
+        &api(
+            "3.1.0",
+            "https://kiln.example",
+            json!({"/ok":{"get":empty("read")}}),
+        ),
+    );
+    let mut document = j.obi();
+    let bindings = document["bindings"].as_object_mut().unwrap();
+    let mut stale = bindings.remove("read.kiln").unwrap();
+    stale["data"]["path"] = json!("/gone");
+    stale["description"] = json!("Authored detail");
+    bindings.insert("old.kiln".into(), stale);
+    j.file(DOC, document.to_string());
+    let args = [
+        "source",
+        "pull",
+        DOC,
+        "kiln",
+        "--add=read.kiln",
+        "--prune",
+        "-Fjson",
+    ];
+    for (args, verb) in [
+        ([&args[..], &["--dry-run"]].concat(), "would discard"),
+        (args.to_vec(), "discarded"),
+    ] {
+        let result = j.run(&args, 0);
+        let report = result.json();
+        super::runner::check_report_schema(&report, "source-pull.json");
+        assert!(report["warnings"].as_array().unwrap().iter().any(|warning| {
+            warning["message"] == format!(
+                "pruning binding old.kiln {verb} its authored field description. Pull adds read.kiln for operation read without carrying that field over"
+            )
+        }), "{report}");
+    }
+    j.finish();
+}

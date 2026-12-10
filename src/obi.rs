@@ -73,7 +73,7 @@ pub(crate) enum Unread {
     NotReadable,
 }
 impl Unread {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::NotFound => "not-found",
             Self::SignIn => "sign-in",
@@ -101,17 +101,51 @@ pub(crate) struct Problem {
     /// text only.
     pub(crate) details: Vec<String>,
     pub(crate) hints: Vec<String>,
-    pub(crate) suggestion: Option<String>,
+    pub(crate) suggestion: Option<Box<str>>,
     /// For a document ob could not read, why, and the HTTP status when a
     /// server answered: a JSON report's alone.
-    pub(crate) unread: Option<(Unread, Option<u16>)>,
+    pub(crate) unread: Option<Box<ReadFailure>>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReadFailure {
+    #[serde(serialize_with = "serialize_unread")]
+    pub(crate) reason: Unread,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) retry_after: Option<Box<str>>,
+}
+
+fn serialize_unread<S: serde::Serializer>(why: &Unread, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(why.as_str())
+}
+
+impl ReadFailure {
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (&'static str, Json)> {
+        std::iter::once(("reason", Json::string(self.reason.as_str())))
+            .chain(
+                self.status
+                    .map(|status| ("status", Json::Number(status.into()))),
+            )
+            .chain(
+                self.retry_after
+                    .as_ref()
+                    .map(|value| ("retryAfter", Json::string(value.as_ref()))),
+            )
+    }
 }
 
 /// A document ob could not read (STYLE S4): `message` as the text says it,
 /// and why, with the HTTP status when a server answered, as its JSON does.
 pub(crate) fn unread(why: Unread, status: Option<u16>, message: String) -> Problem {
     Problem {
-        unread: Some((why, status)),
+        unread: Some(Box::new(ReadFailure {
+            reason: why,
+            status,
+            retry_after: None,
+        })),
         ..Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message)
     }
 }
@@ -140,9 +174,8 @@ impl Problem {
         members.push(("message", Json::string(&self.message)));
         let details = self.details.iter().map(Json::string).collect();
         members.push(("details", Json::Array(details)));
-        if let Some((why, status)) = self.unread {
-            members.push(("reason", Json::string(why.as_str())));
-            members.extend(status.map(|status| ("status", Json::Number(status.into()))));
+        if let Some(unread) = &self.unread {
+            members.extend(unread.fields());
         }
         Json::Line(members)
     }

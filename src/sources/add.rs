@@ -399,12 +399,13 @@ fn unrouted(delegate: &Provider, cause: &crate::kinds::Cause) -> Error {
 /// standard input, which cannot be read twice, or `data` in its place; or
 /// the description --from read, `'<file>'` for standard input, with its
 /// --location, a URL whose query messages hide being `'<url>'`; and each
-/// option that decides what the attempt writes.
-fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>) -> String {
+/// option that decides what the attempt writes. A comparison instead uses
+/// --dry-run --pull and repeats any standard input operand.
+fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>, compare: bool) -> String {
     let given = match (arg(m, "from"), data) {
         (Some(from), None) => {
             let from = match from {
-                "-" => "'<file>'".into(),
+                "-" if !compare => "'<file>'".into(),
                 from if obi::is_url(from) && text::public_url(from) != from => "'<url>'".into(),
                 from => text::document_argument(from),
             };
@@ -422,7 +423,7 @@ fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>) -> String {
         }
         _ => {
             let given = arg(m, "data").map(|given| match given {
-                "-" => "'<data>'".into(),
+                "-" if !compare => "'<data>'".into(),
                 given => text::shell(given),
             });
             data.map(text::shell)
@@ -431,7 +432,7 @@ fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>) -> String {
                 .unwrap_or_default()
         }
     };
-    command(m, Some(kind), &given)
+    command(m, Some(kind), &given, compare)
 }
 /// The attempt again with the description on standard input and `location`
 /// as its location: the end of the pipeline that fetches a description
@@ -442,16 +443,21 @@ pub(super) fn piped(m: &ArgMatches, location: &str) -> String {
             m,
             arg(m, "kind"),
             &format!(" --from - --location {location}"),
+            false,
         ),
         m,
     )
 }
 /// ob source add with `given`, the source's data or where it is read from,
 /// and each option that decides what the attempt writes.
-fn command(m: &ArgMatches, kind: Option<&str>, given: &str) -> String {
+fn command(m: &ArgMatches, kind: Option<&str>, given: &str, compare: bool) -> String {
     let mut command = format!(
         "ob source add {} {}",
-        hint_document(one(m, "obi")),
+        if compare {
+            text::document_argument(one(m, "obi"))
+        } else {
+            hint_document(one(m, "obi"))
+        },
         text::shell(one(m, "key")),
     );
     if let Some(kind) = kind {
@@ -459,9 +465,15 @@ fn command(m: &ArgMatches, kind: Option<&str>, given: &str) -> String {
     }
     command.push_str(given);
     for option in ["replace", "keep-context", "pull", "yes", "dry-run", "check"] {
-        if flag(m, option) {
+        if flag(m, option) && !(compare && matches!(option, "pull" | "dry-run" | "check")) {
             command.push_str(&format!(" --{option}"));
         }
+    }
+    if compare {
+        if !flag(m, "replace") {
+            command.push_str(" --replace");
+        }
+        command.push_str(" --dry-run --pull");
     }
     if arg(m, "format").is_some_and(|format| format == "json") {
         command.push_str(" -F json");
@@ -489,10 +501,10 @@ fn unprompted(option: &str, m: &ArgMatches, kind: Option<&str>) -> Error {
             "ob kind shows the kinds this ob supports and for what, and ob kind '<kind>' the data its sources take".to_owned(),
         ),
     };
-    let add = with_context(attempt(m, kind.unwrap_or("<kind>"), data), m);
+    let add = with_context(attempt(m, kind.unwrap_or("<kind>"), data, false), m);
     // Name the descriptions that built-in readers accept before the explicit kind.
     if option == "--kind" && arg(m, "data").is_none() {
-        let from = with_context(command(m, None, " --from '<file-or-url>'"), m);
+        let from = with_context(command(m, None, " --from '<file-or-url>'", false), m);
         let mut error = Error::usage("--from or --kind is required without a terminal");
         for reader in crate::installed_kinds::builtins().description_readers(None) {
             error.hints.push(reader.add_hint(&from));
@@ -546,13 +558,13 @@ fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<St
         (Some("-"), None) => "-".into(),
         _ => "'<file>'".into(),
     };
-    let add = with_context(command(m, None, &format!(" --from {from}")), m);
+    let add = with_context(command(m, None, &format!(" --from {from}"), false), m);
     Some(recognised.hint(&add))
 }
 /// The attempt with the --context it was given, a file for standard input,
 /// which the attempt's data or document may need.
 pub(super) fn retry(m: &ArgMatches, options: &str) -> String {
-    with_context(command(m, None, options), m)
+    with_context(command(m, None, options, false), m)
 }
 fn with_context(mut add: String, m: &ArgMatches) -> String {
     match arg(m, "context") {
@@ -1042,7 +1054,13 @@ fn unbound(
     if failing.is_empty() {
         return None;
     }
-    if binding_data > 0 || hints.is_empty() {
+    if dry && !flag(m, "pull") {
+        let mut command = attempt(m, provider.kind(), None, true);
+        if let Some(context) = arg(m, "context") {
+            command.push_str(&format!(" --context {}", text::shell(context)));
+        }
+        hints.push(format!("compare the proposed replacement with {command}"));
+    } else if !dry && (binding_data > 0 || hints.is_empty()) {
         let command = format!(
             "ob source pull {} {} --check",
             hint_document(one(m, "obi")),
@@ -1304,7 +1322,7 @@ fn checked(
                 let hint = if provider.origin() == "built-in" {
                     format!(
                         "to supply context for this attempt:\n    {} --context {}",
-                        attempt(m, kind, None),
+                        attempt(m, kind, None, false),
                         text::shell("@FILE")
                     )
                 } else {

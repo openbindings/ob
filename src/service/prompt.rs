@@ -280,30 +280,38 @@ pub(crate) fn held<'a>(
     if let [_] = &selected[..] {
         return Some((answer(&selected)?, None));
     }
+    let asked_choices: Vec<_> = choices
+        .iter()
+        .copied()
+        .filter(|choice| asks_for(schema.value().view(), choice))
+        .collect();
     let mut offered: Vec<Asked> = Vec::new();
     let mut lender = None;
     for (operation, candidate) in candidates {
+        let stored = candidate.value().value().view();
+        let contributed = asked_choices
+            .iter()
+            .filter(|name| stored.get(name).is_some())
+            .count();
+        if contributed == 0 {
+            continue;
+        }
         let with = context::merged(held, candidate, &[]).ok()?;
         let walk = Walk::new(&schema, Some(&with), document, "").selecting(choices);
-        for asked in walk.found() {
-            lender.get_or_insert((operation, candidate));
-            distinct(&mut offered, asked);
+        let [asked] = walk.found().try_into().ok()?;
+        let supplied = context::parse(asked.text.as_bytes()).ok()?;
+        if lent_choices(candidate, &supplied, &asked_choices).count() != contributed {
+            return None;
         }
+        lender.get_or_insert((operation, candidate));
+        distinct(&mut offered, asked);
         if offered.len() >= FOUND {
             return None;
         }
     }
     let answer = answer(&offered)?;
     let (operation, candidate) = lender?;
-    let supplied = answer.value.value().value();
-    let chosen: Vec<_> = context::members(candidate)
-        .into_iter()
-        .filter(|(name, value)| {
-            choices.contains(&name.as_str())
-                && supplied
-                    .get(name)
-                    .is_some_and(|v| v.to_owned().semantic_eq(&(*value).to_owned()) == Some(true))
-        })
+    let chosen: Vec<_> = lent_choices(candidate, &answer.value, choices)
         .map(|(name, value)| {
             format!(
                 "{} {}",
@@ -321,6 +329,36 @@ pub(crate) fn held<'a>(
     });
     Some((answer, note))
 }
+/// Whether the challenge names this choice on its context object or an alternative.
+fn asks_for(schema: JsonRef<'_>, choice: &str) -> bool {
+    schema
+        .get("properties")
+        .is_some_and(|properties| properties.get(choice).is_some())
+        || challenge::alternatives(schema).is_some_and(|(_, branches)| {
+            branches
+                .elements()
+                .into_iter()
+                .flatten()
+                .any(|branch| asks_for(branch, choice))
+        })
+}
+
+fn lent_choices<'a>(
+    candidate: &'a Context,
+    answer: &'a Context,
+    choices: &'a [&str],
+) -> impl Iterator<Item = (String, JsonRef<'a>)> {
+    let supplied = answer.value().value();
+    context::members(candidate)
+        .into_iter()
+        .filter(move |(name, value)| {
+            choices.contains(&name.as_str())
+                && supplied
+                    .get(name)
+                    .is_some_and(|v| v.to_owned().semantic_eq(&(*value).to_owned()) == Some(true))
+        })
+}
+
 /// The code of the error [acquire] ends with when a person gives no value
 /// for one the challenge requires: the challenge's own, since it is still
 /// unmet.

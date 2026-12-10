@@ -614,9 +614,10 @@ fn a_message_on_standard_error_is_written_at_once() {
     let of = ["validate", "one.obi.json", "--operation", "onw"];
     starts(&[&of[..], &["--input", "1"]].concat(), hinted);
     starts(&["bundle", "http://a.invalid/b"], hinted);
-    starts(&["merge", "one.obi.json", "no.obi.json"], hinted);
+    let finding = &[&["error: ", "  no.obi.json:", "  1 other finding", "hint: "][..]];
+    starts(&["merge", "one.obi.json", "no.obi.json"], finding);
     starts(&["source", "pull", "one.obi.json", "--wat"], hinted);
-    starts(&["source", "pull", "no.obi.json"], hinted);
+    starts(&["source", "pull", "no.obi.json"], finding);
     starts(&["delegate", "add", "one.obi.json"], hinted);
     starts(
         &["kind", "local.openapi-3.1.r4"],

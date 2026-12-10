@@ -1,7 +1,7 @@
 use super::*;
 use crate::output;
 use openbindings::{Conformance, ConformantDocument, JsonRef};
-use std::collections::HashMap;
+use std::{collections::HashMap, io::IsTerminal};
 
 pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let path = arg(m, "obi");
@@ -40,7 +40,9 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             warnings.warn(warning.clone());
         }
         let mut hints = Vec::new();
-        overview(&input, doc, &links, &mut output::stdout(), &mut hints)?;
+        let mut stdout = output::stdout();
+        let piped = !std::io::stdout().is_terminal();
+        overview(&input, doc, &links, &mut stdout, &mut hints, piped)?;
         let mut stderr = output::stderr();
         warnings.print(&mut stderr)?;
         for hint in hints {
@@ -215,6 +217,7 @@ fn overview(
     links: &Links<'_>,
     out: &mut impl Write,
     hints: &mut Vec<String>,
+    piped: bool,
 ) -> Result<()> {
     let root = doc.value().view();
     let mut title =
@@ -295,7 +298,7 @@ fn overview(
                 }
             })
             .collect::<Vec<_>>();
-        table(out, &rows)?;
+        table(out, &rows, piped)?;
     }
     Ok(())
 }
@@ -426,7 +429,11 @@ fn row<'a>(map: &str, key: &str, v: JsonRef<'a>, links: &Links<'_>) -> Field<'a,
     }
     Ok(cells)
 }
-fn table(out: &mut impl Write, rows: &[(Vec<String>, Option<&str>)]) -> io::Result<()> {
+fn table(
+    out: &mut impl Write,
+    rows: &[(Vec<String>, Option<&str>)],
+    piped: bool,
+) -> io::Result<()> {
     if rows.is_empty() {
         // An empty list in a show view is none (STYLE S9).
         return writeln!(out, "  none");
@@ -450,7 +457,7 @@ fn table(out: &mut impl Write, rows: &[(Vec<String>, Option<&str>)]) -> io::Resu
     let room = output::columns().saturating_sub(5 + column);
     for (row, description) in rendered {
         write!(out, "  {row}")?;
-        if let Some(description) = description.filter(|_| room >= 20) {
+        if let Some(description) = description.filter(|_| piped || room >= 20) {
             write!(
                 out,
                 "{:padding$}",
@@ -458,7 +465,7 @@ fn table(out: &mut impl Write, rows: &[(Vec<String>, Option<&str>)]) -> io::Resu
                 padding = column - row.chars().count()
             )?;
             let visible = text::visible(description);
-            if visible.chars().count() <= room {
+            if room < 20 || visible.chars().count() <= room {
                 write!(out, "   {visible}")?;
             } else {
                 let first: String = visible.chars().take(room - 3).collect();

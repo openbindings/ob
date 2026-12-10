@@ -46,6 +46,20 @@ class Server(http.server.BaseHTTPRequestHandler):
         elif route == "/description-multiple-challenges":
             status = 401
             headers["WWW-Authenticate"] = 'Basic realm="description, private", Bearer realm="api"'
+        elif route == "/round13-tab.yaml":
+            body = b"openapi: 3.1.0\ninfo:\n\ttitle: Bad\n"
+        elif route == "/round13-slow-body":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.flush()
+            time.sleep(2)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         elif route == "/bad-description":
             body = b'{"openapi":"3.1.0","bad":"\\q"}'
         elif route == "/bad-json":

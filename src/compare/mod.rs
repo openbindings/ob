@@ -147,6 +147,7 @@ fn proof(
         "ob validate {} lists the findings",
         validate::operand(argument, operand.placeholder)
     ));
+    problem.details = crate::findings::first(loaded);
     problem.hints.extend(loaded.limit_hint());
     Err(problem.into())
 }
