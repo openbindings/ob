@@ -2334,13 +2334,9 @@ fn applying_a_proposal_keeps_or_names_the_authors_annotations() {
         d["schemas"]["S"],
         json!({"type":"object","properties":{},"title":"S title"})
     );
-    // Applied once, the annotations are part of the document: the same
-    // proposals would now change nothing, which is no stale entry's.
-    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(2);
-    assert_eq!(
-        r.stderr,
-        "error: test@1 could not read source s: its pull result proposes for bindings/b what the document already holds (at /report/existing/0)\nhint: check the source with ob validate --kinds and report the result to the kind provider\n"
-    );
+    // Carrying the author's annotations settles both entries on the next pull.
+    s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+    s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert_eq!(s.doc(), d);
 }
 
@@ -2353,7 +2349,9 @@ fn applying_a_type_change_keeps_author_notes_and_the_proposed_format() {
             "type":"object","properties":{
                 "id":{"type":"string","format":"uuid"},
                 "data":{"type":"object"},
-                "same":{"type":["null","string"]}
+                "same":{"type":["null","string"]},
+                "nullable":{"type":["null","string"]}, "numeric":{"type":"number"},
+                "implicit":{"anyOf":[{"type":"integer"}]}
             }
         }}}
     ]});
@@ -2362,16 +2360,28 @@ fn applying_a_type_change_keeps_author_notes_and_the_proposed_format() {
     document["schemas"] = json!({"S":{"type":"object","properties":{
         "id":{"type":"integer","format":"int64","title":"Record ID"},
         "data":{"type":"string","contentEncoding":"base64","contentMediaType":"image/png","description":"Record payload"},
-        "same":{"type":["string","null"],"contentEncoding":"base64"}
+        "same":{"type":["string","null"],"contentEncoding":"base64"},
+        "nullable":{"type":"string","format":"uuid"},"numeric":{"type":"integer","format":"double"},
+        "implicit":{"const":"a","format":"uuid"}
     }}});
     s.put("doc", &document.to_string());
-    s.cmd(&["pull", "doc", "s", "--apply=schemas/S"]).code(0);
+    let result = s
+        .cmd(&["pull", "doc", "s", "--apply=schemas/S", "-Fjson"])
+        .code(0);
+    assert_eq!(
+        result.json()["sources"][0]["droppedAnnotations"],
+        json!([
+            {"entry":"schemas/S","pointer":"/schemas/S/properties/id","keyword":"format"}
+        ])
+    );
     assert_eq!(
         s.doc()["schemas"]["S"]["properties"],
         json!({
             "id":{"type":"string","format":"uuid","title":"Record ID"},
             "data":{"type":"object","description":"Record payload"},
-            "same":{"type":["null","string"],"contentEncoding":"base64"}
+            "same":{"type":["null","string"]},
+            "nullable":{"type":["null","string"],"format":"uuid"},"numeric":{"type":"number","format":"double"},
+            "implicit":{"anyOf":[{"type":"integer"}],"format":"uuid"}
         })
     );
 }
@@ -5425,8 +5435,6 @@ fn a_proposal_of_what_the_document_holds_contradicts_the_source_puller() {
         json!({"binding":"c","status":"stale","change":"breaking","proposal":{"data":{"n":1}}}),
         json!({"binding":"b","status":"stale","change":"breaking","proposal":{"remove":["output"]}}),
         json!({"schema":"S","status":"stale","change":"breaking","proposal":{"schema":{"type":"integer"}}}),
-        // The author's annotations stay the author's.
-        json!({"binding":"b","status":"stale","change":"breaking","proposal":{"input":{"type":"string","description":"the kind's"}}}),
     ];
     for stale in same {
         let entry = match stale.get("schema") {

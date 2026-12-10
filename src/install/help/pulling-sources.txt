@@ -46,14 +46,14 @@ What pull writes, and what it leaves to you:
     carry its calls, a dependency or alias names it, or no binding through
     this source carries its calls. Only --apply=<entry> applies these, alone
     or beside --apply, and warns of a shared operation's. An applied schema
-    keeps your annotations (title, description, examples and the rest ob compat
-    ignores) wherever it has a place for them, and warns of each it has no
-    place for unless it carries the same itself, and of each schema left with no
-    references. A proposal another source of the same run disputes is contested
-    and not applied; a pull of one source with --apply=<entry> chooses, leaving
-    the other stale. For OpenAPI sources, pull follows a renamed schema when the
-    document's references identify it. It follows renamed path parameters and
-    moves identified by operationId. An <entry> that is current is no change.
+    keeps your annotations wherever they fit and warns of losses and
+    unreferenced schemas. It drops format when the old and new explicit types
+    share no non-null type, counting integer as a number. A proposal another
+    source of the same run disputes is contested and not applied; a pull of one
+    source with --apply=<entry> chooses, leaving the other stale. For OpenAPI
+    sources, pull follows a renamed schema when the document's references
+    identify it. It follows renamed path parameters and moves identified by
+    operationId. An <entry> that is current is no change.
   - Removals: a binding that nothing the source offers corresponds to any
     more (unmatched) is listed and left; --prune removes it. ob never removes
     an operation. The report names each operation left without a binding

@@ -1590,6 +1590,75 @@ fn written(work: &Work, name: &str) -> Value {
 }
 
 #[test]
+fn refreshed_source_content_keywords_survive_every_pull_mode() {
+    for (version, entry, pointer) in [
+        (
+            "3.1.0",
+            "schemas/Image",
+            "/schemas/Image/properties/data/contentMediaType",
+        ),
+        (
+            "3.0.3",
+            "bindings/upload.api",
+            "/operations/upload/input/properties/payload/properties/data/contentEncoding",
+        ),
+    ] {
+        let work = Work::new();
+        let description = |new| {
+            let mut source = api(version, "http://127.0.0.1:19969", json!({}));
+            let mut upload =
+                json!({"operationId":"upload","responses":{"204":{"description":"Stored"}}});
+            let field = if version == "3.1.0" {
+                json!({"type":"string","contentMediaType":if new {"image/jpeg"} else {"image/png"}})
+            } else if new {
+                json!({"type":"string"})
+            } else {
+                json!({"type":"string","format":"binary"})
+            };
+            let schema = json!({"type":"object","properties":{"data":field}});
+            let (media, schema) = if version == "3.1.0" {
+                source["components"]["schemas"]["Image"] = schema;
+                (
+                    "application/json",
+                    json!({"$ref":"#/components/schemas/Image"}),
+                )
+            } else {
+                ("multipart/form-data", schema)
+            };
+            upload["requestBody"] = json!({"required":true,"content":{(media):{"schema":schema}}});
+            source["paths"]["/up"]["post"] = upload;
+            source
+        };
+        let doc = "call.obi.json";
+        work.run(&["init", doc, "--name", "Images"], 0);
+        let add = ["source", "add", doc, "api", "--from", "api.json"];
+        work.file("api.json", description(false).to_string());
+        work.run(&[&add[..], &["--pull"]].concat(), 0);
+        let original = work.read(doc);
+        let old: Value = serde_json::from_str(&original).unwrap();
+        assert!(old.pointer(pointer).is_some(), "{old}");
+        work.file("api.json", description(true).to_string());
+        work.run(&[&add[..], &["--replace", "--pull"]].concat(), 0);
+        work.file(doc, &original);
+        work.run(&[&add[..], &["--replace"]].concat(), 0);
+        let replaced = work.read(doc);
+        let pull = ["source", "pull", doc, "api"];
+        work.run(&[&pull[..], &["--check"]].concat(), 1);
+        work.run(&pull, 0);
+        work.run(&[&pull[..], &[&format!("--keep={entry}")]].concat(), 0);
+        work.run(&[&pull[..], &["--check"]].concat(), 0);
+        work.file(doc, &replaced);
+        work.run(&[&pull[..], &["--apply"]].concat(), 0);
+        work.run(&[&pull[..], &["--check"]].concat(), 0);
+        let applied: Value = serde_json::from_str(&work.read(doc)).unwrap();
+        assert_eq!(
+            applied.pointer(pointer).and_then(Value::as_str),
+            (version == "3.1.0").then_some("image/jpeg")
+        );
+    }
+}
+
+#[test]
 fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
     let work = Work::new();
     let mut doc = document(

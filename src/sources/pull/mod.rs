@@ -1322,13 +1322,8 @@ impl Command<'_> {
                 puller.pull_source_with_limits(request, CancellationToken::new(), limits),
             )) {
                 Ok(PullOutcome::Pulled((result, full))) => {
-                    if let Some((i, entry)) = proposal::unchanged(&result.report(), &full) {
-                        let why = format!(
-                            "proposes for {} what the document already holds (at /report/existing/{i})",
-                            text::visible(&entry)
-                        );
-                        return Err(unusable(kind, key, provider, &why));
-                    }
+                    let result = proposal::settle(result, &full)
+                        .map_err(|why| unusable(kind, key, provider, &why))?;
                     return Ok(Observed {
                         result,
                         full,
