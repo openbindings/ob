@@ -288,7 +288,7 @@ fn explain_exclusions() {
         "OA31-029",
         "OA31-031",
         "OA31-098",
-        "OA31-091",
+        "openbindings.openapi.paths-key-components",
         "shelf/ping",
         "shelf_ping",
         "and 3 more",
@@ -302,9 +302,12 @@ fn explain_exclusions() {
         report.err
     );
     let doc = j.obi();
-    for key in ["shelf_pong", "withoutId", "both", "fragment"] {
+    for key in ["shelf_pong", "withoutId", "both"] {
         assert!(doc["operations"].get(key).is_none(), "{key}");
     }
+    assert_eq!(doc["bindings"]["fragment.kiln"]["data"]["path"], "/#fire");
+    host.expect(Wire::new("GET", "/", "*/*"), Reply::new(204, ""));
+    call(&j, "fragment", &[], 0);
     let grouped = j
         .run(&["source", "pull", DOC, "--check", "-F", "json"], 0)
         .json();

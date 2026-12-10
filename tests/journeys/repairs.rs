@@ -613,12 +613,14 @@ fn all_uncallable_bindings_report_their_own_problem_and_step() {
 #[test]
 fn a_false_property_schema_has_one_keyword_in_both_formats() {
     let j = Journey::new("refuse a property constrained by a false schema", 0);
+    let mut read = empty("read");
+    read["parameters"] = json!([{"name":"range","in":"query","schema":{"type":"string"}}]);
     add(
         &j,
         &api(
             "3.1.0",
             "https://kiln.example.test",
-            json!({"/read":{"get":empty("read")}}),
+            json!({"/read":{"get":read}}),
         ),
     );
     let mut doc = j.obi();
