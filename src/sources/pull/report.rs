@@ -1304,14 +1304,15 @@ fn entries(
                 "notice after apply",
                 None,
             );
-        } else if let Some(entry) = prior
-            && let Some(code) = explanation.preserved_binding_notice
-        {
+        } else if let Some(entry) = prior {
+            let still_true = |code: Option<&str>| {
+                code.is_some_and(|c| explanation.preserved_binding_notices.contains(&c))
+            };
             entry_notices(
                 &mut rows,
                 entry
                     .notices()
-                    .map(|notices| notices.filter(|n| n.code().as_str() == Some(code))),
+                    .map(|notices| notices.filter(|n| still_true(n.code().as_str()))),
                 || proposal::target(entry),
                 "notice",
                 None,
