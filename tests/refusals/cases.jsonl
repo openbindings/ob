@@ -293,7 +293,7 @@
 {"name": "validate-at-scalar", "args": ["validate", "doc.obi", "--at", "/openbindings"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
 {"name": "validate-at-syntax", "args": ["validate", "doc.obi", "--at", "x"], "stdin": "{\"openbindings\": \"0.2.0\", \"operations\": {}}", "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
 {"name": "validate-bad-inline", "args": ["validate", "doc.obi", "--operation", "read", "--input", "{\"bad\":}"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
-{"name": "validate-document-gated", "args": ["validate", "http://127.0.0.1:19940/401"], "files": {}}
+{"name": "validate-document-gated", "args": ["validate", "http://127.0.0.1:19940/description-bearer"], "files": {}}
 {"name": "validate-document-undetermined", "args": ["validate", "deep.obi", "--operation", "read", "--input", "null"], "files": {"deep.obi": "compat-document-undetermined/deep.obi"}}
 {"name": "validate-document-version-outside", "args": ["validate", "future.obi"], "files": {"future.obi": "validate-document-version-outside/future.obi"}}
 {"name": "validate-examples-input", "args": ["validate", "doc.obi", "--examples", "--input", "null"], "stdin": "{\"openbindings\": \"0.2.0\", \"operations\": {}}", "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
@@ -633,3 +633,35 @@
 {"name": "repin-text-body", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"payload\":{\"name\":\"x\"}}"], "files": {"doc.obi": "repin-text-body/doc.obi"}}
 {"name": "repin-text-json", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"payload\":{\"name\":\"x\"}}"], "files": {"doc.obi": "repin-text-json/doc.obi"}}
 {"name": "repin-excluded-request-media", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"payload\":{\"name\":\"x\"}}"], "files": {"doc.obi": "repin-excluded-request-media/doc.obi"}}
+{"name": "round13-truncated", "args": ["invoke", "doc.obi", "read"], "files": {"doc.obi": "round13/truncated.obi"}}
+{"name": "round13-missing-source", "args": ["invoke", "doc.obi", "read"], "files": {"doc.obi": "round13/dangling.obi"}}
+{"name": "round13-pull-missing-source", "args": ["source", "pull", "doc.obi", "--check"], "files": {"doc.obi": "round13/dangling.obi"}}
+{"name": "round13-read-401", "args": ["invoke", "http://127.0.0.1:19985/401", "read"], "files": {}}
+{"name": "round13-validate-401", "args": ["validate", "http://127.0.0.1:19985/401"], "files": {}}
+{"name": "round13-read-403", "args": ["invoke", "http://127.0.0.1:19985/403", "read"], "files": {}}
+{"name": "round13-validate-403", "args": ["validate", "http://127.0.0.1:19985/403"], "files": {}}
+{"name": "round13-source-read-429", "args": ["source", "add", "doc.obi", "api", "--from", "http://127.0.0.1:19985/429"], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "round13-source-read-503", "args": ["source", "add", "doc.obi", "api", "--from", "http://127.0.0.1:19985/503"], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "round13-source-read-404", "args": ["source", "add", "doc.obi", "api", "--from", "http://127.0.0.1:19985/404"], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "round13-source-read-short", "args": ["source", "add", "doc.obi", "api", "--from", "http://127.0.0.1:19985/short"], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "round13-obi-retry-after", "args": ["invoke", "http://127.0.0.1:19985/429", "read"], "files": {}}
+{"name": "round13-yaml-location", "args": ["source", "add", "doc.obi", "api", "--from", "http://127.0.0.1:19985/round13-tab.yaml", "--location", "http://127.0.0.1:19985/stable/api.yaml"], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "round13-replacement-preview", "args": ["source", "add", "a.obi", "api", "--replace", "--from", "newer.json", "--dry-run"], "files": {"a.obi": "source-unbound/a.obi", "newer.json": "source-unbound/newer.json"}}
+{"name": "round13-show-description", "args": ["show", "doc.obi"], "files": {"doc.obi": "round13/description.obi"}, "env": {"COLUMNS": "80"}}
+{"name": "round13-unknown-unread", "args": ["invoke", "doc.obi", "unlisted"], "files": {"api.json": "round13/unread.json", "doc.obi": "compare-unknown-operation/empty.obi"}, "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull", "--location", "http://127.0.0.1:19985/openapi.json"]]}
+{"name": "round13-unknown-split", "args": ["invoke", "doc.obi", "sameEcho"], "files": {"api.json": "round13/split.json", "doc.obi": "compare-unknown-operation/empty.obi"}, "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]]}
+{"name": "round13-post-429", "args": ["invoke", "doc.obi", "busy", "--no-input"], "files": {"api.json": "round13/retry.json", "doc.obi": "compare-unknown-operation/empty.obi"}, "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]]}
+{"name": "round13-post-503", "args": ["invoke", "doc.obi", "unavailable", "--no-input"], "files": {"api.json": "round13/retry.json", "doc.obi": "compare-unknown-operation/empty.obi"}, "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]]}
+{"name": "round13-timeout-headers", "args": ["invoke", "doc.obi", "headers", "--no-input", "--timeout", "400ms"], "files": {"api.json": "round13/timeouts.json", "doc.obi": "compare-unknown-operation/empty.obi"}, "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]]}
+{"name": "round13-timeout-body", "args": ["invoke", "doc.obi", "body", "--no-input", "--timeout", "400ms"], "files": {"api.json": "round13/timeouts.json", "doc.obi": "compare-unknown-operation/empty.obi"}, "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]]}
+{"name": "round13-timeout-reading", "args": ["invoke", "http://127.0.0.1:19985/round13-slow-body", "read", "--timeout", "400ms"], "files": {}}
+{"name": "round13-lending", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"api.json": "round13/lending.json", "doc.obi": "compare-unknown-operation/empty.obi", "server.json": "round13/server.json", "security.json": "round13/security.json"}, "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"], ["context", "set", "doc.obi", "api", "--operation", "lender", "@server.json"], ["context", "set", "doc.obi", "api", "--operation", "secure", "@security.json"]]}
+{"name": "round13-prune-dry", "args": ["source", "pull", "doc.obi", "api", "--add=read.api", "--prune", "--dry-run"], "files": {"doc.obi": "round13/prune.obi"}}
+{"name": "round13-prune-write", "args": ["source", "pull", "doc.obi", "api", "--add=read.api", "--prune"], "files": {"doc.obi": "round13/prune.obi"}, "after": [["show", "doc.obi", "bindings/read.api", "-F", "json"]]}
+{"name": "round13-fmt-finding", "args": ["fmt", "doc.obi"], "files": {"doc.obi": "round13/no-version.json"}}
+{"name": "round13-bundle-finding", "args": ["bundle", "doc.obi"], "files": {"doc.obi": "round13/no-version.json"}}
+{"name": "round13-add-finding", "args": ["source", "add", "doc.obi", "new", "--kind", "local.openapi-3.1.r3", "--data", "{\"document\": {\"openapi\": \"3.1.0\", \"info\": {\"title\": \"New\", \"version\": \"1\"}, \"paths\": {}}}"], "files": {"doc.obi": "round13/no-version.json"}}
+{"name": "round13-delegate-finding", "args": ["delegate", "add", "doc.obi", "--job", "invoke"], "files": {"doc.obi": "round13/dangling.obi"}}
+{"name": "round13-compat-finding", "args": ["compat", "doc.obi", "good.obi"], "files": {"doc.obi": "round13/dangling.obi", "good.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "round13-merge-finding", "args": ["merge", "good.obi", "doc.obi"], "files": {"doc.obi": "round13/dangling.obi", "good.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "round13-validate-finding", "args": ["validate", "doc.obi", "--operation", "read", "--input", "{}"], "files": {"doc.obi": "round13/dangling.obi"}}

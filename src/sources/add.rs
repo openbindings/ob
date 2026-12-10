@@ -1042,7 +1042,14 @@ fn unbound(
     if failing.is_empty() {
         return None;
     }
-    if binding_data > 0 || hints.is_empty() {
+    if dry && !flag(m, "pull") {
+        let mut command = with_context(attempt(m, provider.kind(), None), m);
+        command.push_str(" --pull");
+        if !flag(m, "replace") {
+            command.push_str(" --replace");
+        }
+        hints.push(format!("compare the proposed replacement with {command}"));
+    } else if !dry && (binding_data > 0 || hints.is_empty()) {
         let command = format!(
             "ob source pull {} {} --check",
             hint_document(one(m, "obi")),

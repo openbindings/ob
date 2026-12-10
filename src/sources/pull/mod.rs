@@ -332,6 +332,7 @@ pub(super) fn run(
         warnings.print(&mut io.warnings())?;
     } else {
         if flag(m, "prune") {
+            warn_pruned_fields(doc, &plan.doc, &rows, flag(m, "dry-run"), &mut notes);
             let unbound = unbound_after_prune(doc, &plan.doc, &rows);
             let verb = if flag(m, "dry-run") {
                 "would have"
@@ -1096,6 +1097,59 @@ fn repull(
     }
     Ok(())
 }
+fn warn_pruned_fields(
+    before: &Document,
+    after: &Document,
+    rows: &[Row],
+    dry: bool,
+    notes: &mut report::Notes,
+) {
+    let old = before.value().get("bindings");
+    let mut added = BTreeMap::<_, Vec<_>>::new();
+    for (key, binding) in entries(after.value().view(), "bindings") {
+        if old.is_none_or(|bindings| bindings.get(key).is_none())
+            && let Some(operation) = binding.get("operation").and_then(JsonRef::as_str)
+        {
+            added.entry(operation).or_default().push(text::visible(key));
+        }
+    }
+    for key in rows
+        .iter()
+        .filter_map(|row| row.pulled.as_ref())
+        .flat_map(|p| &p.pruned)
+    {
+        let Some(binding) = old.and_then(|bindings| bindings.get(key)) else {
+            continue;
+        };
+        let Some(operation) = binding.get("operation").and_then(JsonRef::as_str) else {
+            continue;
+        };
+        let Some(replacements) = added.get(operation) else {
+            continue;
+        };
+        let fields: Vec<_> = binding
+            .members()
+            .into_iter()
+            .flatten()
+            .filter_map(|member| {
+                let name = member.name.as_str()?;
+                (matches!(name, "description" | "preference" | "idempotent")
+                    || name.starts_with("x-"))
+                .then(|| text::visible(name))
+            })
+            .collect();
+        if !fields.is_empty() {
+            let verb = if dry { "would discard" } else { "discarded" };
+            let fields = text::series(&fields, "and");
+            let replacements = text::series(replacements, "and");
+            notes.warn(format!(
+                "pruning binding {} {verb} its authored fields {fields}. Pull adds {replacements} for operation {} without carrying those fields over",
+                text::visible(key), text::visible(operation)
+            ));
+        }
+    }
+}
+
 /// All sources contribute to the final set of bindings for an operation.
 fn unbound_after_prune<'a>(
     doc: &'a Document,

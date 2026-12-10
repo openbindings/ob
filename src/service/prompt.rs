@@ -285,25 +285,26 @@ pub(crate) fn held<'a>(
     for (operation, candidate) in candidates {
         let with = context::merged(held, candidate, &[]).ok()?;
         let walk = Walk::new(&schema, Some(&with), document, "").selecting(choices);
-        for asked in walk.found() {
-            lender.get_or_insert((operation, candidate));
-            distinct(&mut offered, asked);
+        // A sibling only lends a choice when it selects one complete answer
+        // and that answer uses a choice from the sibling.
+        let mut found = walk.found();
+        if found.len() != 1 {
+            continue;
         }
+        let asked = found.pop().expect("one complete answer");
+        let supplied = context::parse(asked.text.as_bytes()).ok()?;
+        if lent_choices(candidate, &supplied, choices).next().is_none() {
+            continue;
+        }
+        lender.get_or_insert((operation, candidate));
+        distinct(&mut offered, asked);
         if offered.len() >= FOUND {
             return None;
         }
     }
     let answer = answer(&offered)?;
     let (operation, candidate) = lender?;
-    let supplied = answer.value.value().value();
-    let chosen: Vec<_> = context::members(candidate)
-        .into_iter()
-        .filter(|(name, value)| {
-            choices.contains(&name.as_str())
-                && supplied
-                    .get(name)
-                    .is_some_and(|v| v.to_owned().semantic_eq(&(*value).to_owned()) == Some(true))
-        })
+    let chosen: Vec<_> = lent_choices(candidate, &answer.value, choices)
         .map(|(name, value)| {
             format!(
                 "{} {}",
@@ -321,6 +322,22 @@ pub(crate) fn held<'a>(
     });
     Some((answer, note))
 }
+fn lent_choices<'a>(
+    candidate: &'a Context,
+    answer: &'a Context,
+    choices: &'a [&str],
+) -> impl Iterator<Item = (String, JsonRef<'a>)> {
+    let supplied = answer.value().value();
+    context::members(candidate)
+        .into_iter()
+        .filter(move |(name, value)| {
+            choices.contains(&name.as_str())
+                && supplied
+                    .get(name)
+                    .is_some_and(|v| v.to_owned().semantic_eq(&(*value).to_owned()) == Some(true))
+        })
+}
+
 /// The code of the error [acquire] ends with when a person gives no value
 /// for one the challenge requires: the challenge's own, since it is still
 /// unmet.

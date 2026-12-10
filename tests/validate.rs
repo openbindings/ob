@@ -2806,7 +2806,7 @@ fn an_origin_is_read_through_http_discovery() {
         (
             1,
             format!(
-                "error: no OBI is published at {absent}: its well-known path {absent}/.well-known/openbindings answered 404 Not Found (ERR_NO_OBI_PUBLISHED)\n"
+                "error: no OBI is published at {absent}: its well-known path {absent}/.well-known/openbindings answered 404 Not Found (ERR_NO_OBI_PUBLISHED)\nhint: give the document's final URL or a local document file\n"
             )
         )
     );
@@ -2825,7 +2825,7 @@ fn an_origin_is_read_through_http_discovery() {
     assert_eq!(
         run.stderr,
         format!(
-            "error: {failing}/.well-known/openbindings answered HTTP 500 (ERR_DOCUMENT_UNREADABLE)\n"
+            "error: {failing}/.well-known/openbindings answered HTTP 500 (ERR_DOCUMENT_UNREADABLE)\nhint: check the service and retry the read, or give ob a readable local document\n"
         )
     );
     // The most serious status wins across URLs and files too.
@@ -2848,7 +2848,9 @@ fn an_origin_is_read_through_http_discovery() {
         (run.code, run.stderr),
         (
             2,
-            format!("error: {absent}/tasks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\n")
+            format!(
+                "error: {absent}/tasks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: give the document's final URL or a local document file\n"
+            )
         )
     );
 }
@@ -4249,7 +4251,9 @@ fn at_reads_a_url_as_served() {
         (run.code, run.stderr),
         (
             2,
-            format!("error: {absent}/fixture.json does not exist (ERR_DOCUMENT_UNREADABLE)\n")
+            format!(
+                "error: {absent}/fixture.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: give the document's final URL or a local document file\n"
+            )
         )
     );
 }
