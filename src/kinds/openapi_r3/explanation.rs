@@ -1161,11 +1161,7 @@ fn describe(
     }
     let remedy = diagnostic.remedy();
     let code = diagnostic.refusal().map_or("", |refusal| refusal.code());
-    let target = if remedy.kind() == "resource" {
-        remedy.target().to_owned()
-    } else {
-        mask.words(remedy.target())
-    };
+    let target = mask.words(remedy.target());
     fields.insert(
         "remedy".into(),
         json!({

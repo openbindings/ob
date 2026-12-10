@@ -55,8 +55,7 @@ pub(crate) fn source_repair_hint(
     } else {
         "correct the source description"
     };
-    let location = location.map(text::shell);
-    let replace = SourceCommands::new(doc, key).replace_from_file(location.as_deref());
+    let replace = SourceCommands::new(doc, key).replace_from_file(location);
     format!("{step}, then replace the source with {replace}")
 }
 impl<'a> SourceCommands<'a> {
@@ -77,9 +76,10 @@ impl<'a> SourceCommands<'a> {
             text::shell(self.key)
         )
     }
-    fn replace_from_file(&self, location_argument: Option<&str>) -> String {
-        let location = location_argument
-            .map(|argument| format!(" --location {argument}"))
+    /// A location whose query messages hide prints as the placeholder `'<url>'`.
+    fn replace_from_file(&self, location: Option<&str>) -> String {
+        let location = location
+            .map(|url| format!(" --location {}", text::hint_url(url)))
             .unwrap_or_default();
         self.add_command(&format!(" --from FILE{location} --replace"), "")
     }

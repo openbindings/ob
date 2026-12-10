@@ -999,9 +999,7 @@ fn unbound(
             } else {
                 "correct the source description"
             };
-            let location = location.map(text::hint_url);
-            let replace =
-                SourceCommands::new(one(m, "obi"), key).replace_from_file(location.as_deref());
+            let replace = SourceCommands::new(one(m, "obi"), key).replace_from_file(location);
             let hint = format!("{step}, then replace the source with {replace}");
             if !hints.contains(&hint) {
                 hints.push(hint);

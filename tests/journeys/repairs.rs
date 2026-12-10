@@ -16,7 +16,7 @@ fn the_source_repair_command_keeps_the_recorded_location() {
         0,
     );
     let base = "http://127.0.0.1:19985";
-    let location = format!("{base}/spec/openapi.json?edition=stable&revision=current");
+    let location = format!("{base}/spec/openapi.json");
     let mut spec = api("3.1.0", base, json!({"/read":{"get":empty("read")}}));
     add(&j, &spec);
     j.file("corrected.json", spec.to_string());
@@ -34,7 +34,7 @@ fn the_source_repair_command_keeps_the_recorded_location() {
         .unwrap();
     let command = command.lines().next().unwrap();
     assert!(
-        command.contains(&format!("--location '{location}'")),
+        command.contains(&format!("--location {location} ")),
         "{command}"
     );
     let operands: Vec<_> = command
@@ -46,6 +46,13 @@ fn the_source_repair_command_keeps_the_recorded_location() {
         .collect();
     j.run(&operands, 0);
     assert_eq!(j.obi()["sources"]["kiln"]["data"]["location"], location);
+
+    // A query can hold a token, so the command asks for the location instead.
+    held["sources"]["kiln"]["data"]["location"] = json!(format!("{location}?token=in-query"));
+    j.file(DOC, held.to_string());
+    let report = j.run(&["validate", DOC, "--kinds"], 0);
+    report.says(&["--location '<url>' --replace"]);
+    assert!(!report.err.contains("in-query"), "{}", report.err);
     j.finish();
 }
 
