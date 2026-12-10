@@ -1331,7 +1331,7 @@ fn a_body_changing_origins_requires_terminal_consent_even_with_yes() {
     {
         let refused = work.terminal(&args, &[("? [y/N] ", "")], 1);
         assert!(notes(&refused).contains("Resend its body to"));
-        assert!(notes(&refused).contains("redirect of the request body was declined"));
+        assert!(notes(&refused).contains("you declined to resend the request body"));
         assert_eq!(first.request().body, sent.body);
         other.empty();
         let agreed = work.terminal(&args, &[("? [y/N] ", "y")], 0);

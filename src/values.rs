@@ -389,10 +389,7 @@ pub(crate) enum Outcome {
         problems: Vec<Problem>,
         complete: bool,
     },
-    Undefined {
-        code: String,
-        message: String,
-    },
+    Undefined(UndefinedResult),
     NoVerdict {
         reason: String,
         code: String,
@@ -408,7 +405,7 @@ impl Outcome {
         match self {
             Self::Satisfies => "satisfies",
             Self::Fails { .. } => "fails",
-            Self::Undefined { .. } => "undefined",
+            Self::Undefined(_) => "undefined",
             Self::NoVerdict { .. } => "no-verdict",
             Self::NoSchema => "no-schema",
         }
@@ -697,7 +694,7 @@ fn judged_at(
                 complete: *problems_complete,
             }
         }
-        ValueOutcome::Undefined { detail } => undefined(detail.clone()),
+        ValueOutcome::Undefined { detail } => Outcome::Undefined(detail.clone()),
         ValueOutcome::NoVerdict { detail } => no_verdict(detail, document),
     }
 }
@@ -1425,20 +1422,14 @@ fn disallowed_member(problem: &ValueProblem, schemas: Option<JsonRef<'_>>) -> Op
     ))
 }
 
-fn undefined(detail: UndefinedResult) -> Outcome {
-    let mut message = detail.message;
-    if let Some(origin) = detail
-        .location
-        .filter(|origin| origin.retrieval_uri.is_none())
-    {
-        message.push_str(&format!(
-            " (schema at {})",
+pub(crate) fn undefined_message(detail: &UndefinedResult) -> String {
+    match detail.location.as_ref() {
+        Some(origin) if origin.retrieval_uri.is_none() => format!(
+            "{} (schema at {})",
+            detail.message,
             crate::text::at(&origin.pointer)
-        ));
-    }
-    Outcome::Undefined {
-        code: detail.code,
-        message,
+        ),
+        _ => detail.message.clone(),
     }
 }
 

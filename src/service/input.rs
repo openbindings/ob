@@ -250,7 +250,28 @@ pub(super) fn details(
                 })
                 .collect()
         }
-        Outcome::Undefined { code, message } | Outcome::NoVerdict { code, message, .. } => {
+        Outcome::Undefined(detail) => {
+            use crate::json::Json;
+            let mut problem = vec![
+                ("outcome", Json::string("undefined")),
+                ("code", Json::string(&detail.code)),
+                ("message", Json::string(&detail.message)),
+            ];
+            if let Some(origin) = &detail.location {
+                let mut location = vec![("pointer", Json::Pointer(origin.pointer.clone()))];
+                if let Some(uri) = &origin.retrieval_uri {
+                    location.push(("retrievalUri", Json::string(crate::text::resource_url(uri))));
+                }
+                problem.push(("schemaLocation", Json::Line(location)));
+            }
+            report.problems.push(Json::Object(problem));
+            vec![format!(
+                "{}: {}",
+                text::visible(&detail.code),
+                text::visible(&values::undefined_message(&detail))
+            )]
+        }
+        Outcome::NoVerdict { code, message, .. } => {
             vec![format!(
                 "{}: {}",
                 text::visible(&code),

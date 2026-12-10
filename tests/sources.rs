@@ -974,11 +974,9 @@ fn a_pull_updates_the_renamed_schema_in_place() {
         .code(0);
 }
 
-/// The contested hint's steps settle the contest (choice 78): under names of
-/// their own, with the operation both sources bind split, each source's shape
-/// is held and a check passes.
+/// Each binding needs an independent operation before the pull can assess its change.
 #[test]
-fn the_contested_hint_settles_the_contest() {
+fn splitting_a_shared_operation_lets_both_sources_check_their_contracts() {
     let s = Session::new();
     let api = |title: &str, own: &str| {
         let response = json!({"200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Order"}}}}});
@@ -1000,11 +998,22 @@ fn the_contested_hint_settles_the_contest() {
     add("billing", "invoice");
     add("orders", "status");
     let check = ["source", "pull", "c.json", "--check"];
-    let r = s.ob(&check).code(1);
+    let r = s.ob(&check).code(4);
+    for source in ["billing", "orders"] {
+        assert!(
+            r.stdout
+                .contains(&format!("unassessed   bindings/listOrders.{source}:")),
+            "{}",
+            r.stdout
+        );
+    }
     assert!(
-        r.stderr.contains("\nhint: to settle schemas/Order, give each source's schema a name of its own in your editor, and split listOrders, which both bind. Use --prefix when first pulling a source to keep its names separate\n"),
-        "{}",
-        r.stderr
+        r.stdout
+            .contains("Give the dependent bindings their own operations or schemas.")
+    );
+    assert!(
+        r.stdout
+            .contains("openbindings.openapi.operation-contract-shared")
     );
     let mut doc = s.json("c.json");
     for (key, own, schema, operation) in [

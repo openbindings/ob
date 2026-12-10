@@ -16,6 +16,19 @@ and is not kept.
 
 ### Added
 
+- Invoke reports the evaluator's reason and schema pointer when an invalid
+  regular expression leaves a value undefined. Its JSON error includes the
+  same evidence in `problems`.
+
+- Source checks repeat the reason and remedy for an omitted optional request
+  body. Invoke explains the omission when a caller supplies that body.
+
+- When ob stops a redirect, it names the reason, the preceding response's
+  status and both origins. An attempt to resend a body distinguishes a
+  missing terminal confirmation, a decline and closed terminal input.
+
+- Source adding help points to the shared document limits.
+
 - Pull offers a shared context choice when preflight finds it preserves working bindings of the source. It lists commands for up to ten bindings that still need context, counts the rest and points to the JSON report.
 
 - The late-prefix editor hint and pull help explain that a schema split requires prefixed operation keys bound exclusively through the source.

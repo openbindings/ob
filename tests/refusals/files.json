@@ -396,5 +396,274 @@
     "base": "round13/prune.obi",
     "patch": [[["bindings", "old.api", "preference"]], [["bindings", "old.api", "idempotent"]], [["bindings", "old.api", "x-owner"]]]
   },
-  "round13/competing-server.json": {"value": {"server": {"baseUrl": "http://127.0.0.1:19986/other"}}}
+  "round13/competing-server.json": {"value": {"server": {"baseUrl": "http://127.0.0.1:19986/other"}}},
+  "omitted-optional-body/api.json": {
+    "value": {
+      "openapi": "3.1.0",
+      "info": {
+        "title": "Fixture",
+        "version": "1"
+      },
+      "servers": [
+        {
+          "url": "http://127.0.0.1:19940"
+        }
+      ],
+      "paths": {
+        "/upload": {
+          "post": {
+            "operationId": "read",
+            "requestBody": {
+              "content": {
+                "multipart/form-data": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "responses": {
+              "204": {
+                "description": "Empty"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "shared-pull-contract/doc.obi": {
+    "value": {
+      "openbindings": "0.2.0",
+      "operations": {
+        "read": {
+          "input": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "output": {
+            "$ref": "#/schemas/Zone"
+          }
+        }
+      },
+      "schemas": {
+        "Zone": {
+          "type": "string"
+        }
+      },
+      "bindings": {
+        "read.api": {
+          "source": "api",
+          "operation": "read",
+          "data": {
+            "path": "/one",
+            "method": "get",
+            "input": {},
+            "responseMedia": "application/json"
+          }
+        },
+        "read.other": {
+          "source": "other",
+          "operation": "read",
+          "data": {
+            "path": "/two",
+            "method": "get",
+            "input": {},
+            "responseMedia": "application/json"
+          }
+        }
+      },
+      "sources": {
+        "api": {
+          "kind": "local.openapi-3.1.r3",
+          "data": {
+            "document": {
+              "openapi": "3.1.0",
+              "info": {
+                "title": "api",
+                "version": "1"
+              },
+              "paths": {
+                "/one": {
+                  "get": {
+                    "operationId": "read",
+                    "responses": {
+                      "200": {
+                        "description": "OK",
+                        "content": {
+                          "application/json": {
+                            "schema": {
+                              "$ref": "#/components/schemas/Zone"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "components": {
+                "schemas": {
+                  "Zone": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "other": {
+          "kind": "local.openapi-3.1.r3",
+          "data": {
+            "document": {
+              "openapi": "3.1.0",
+              "info": {
+                "title": "other",
+                "version": "1"
+              },
+              "paths": {
+                "/two": {
+                  "get": {
+                    "operationId": "read",
+                    "responses": {
+                      "200": {
+                        "description": "OK",
+                        "content": {
+                          "application/json": {
+                            "schema": {
+                              "$ref": "#/components/schemas/Zone"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "components": {
+                "schemas": {
+                  "Zone": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "source-does-not-own-schema/doc.obi": {
+    "value": {
+      "openbindings": "0.2.0",
+      "operations": {
+        "read": {
+          "input": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "output": {
+            "$ref": "#/schemas/Zone"
+          }
+        }
+      },
+      "schemas": {
+        "Zone": {
+          "type": "string"
+        }
+      },
+      "bindings": {
+        "read.carrier": {
+          "source": "carrier",
+          "operation": "read",
+          "data": {
+            "path": "/track",
+            "method": "get",
+            "input": {},
+            "responseMedia": "application/json"
+          }
+        }
+      },
+      "sources": {
+        "carrier": {
+          "kind": "local.openapi-3.1.r3",
+          "data": {
+            "document": {
+              "openapi": "3.1.0",
+              "info": {
+                "title": "carrier",
+                "version": "1"
+              },
+              "paths": {
+                "/track": {
+                  "get": {
+                    "operationId": "read",
+                    "responses": {
+                      "200": {
+                        "description": "OK",
+                        "content": {
+                          "application/json": {
+                            "schema": {
+                              "$ref": "#/components/schemas/Zone"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "components": {
+                "schemas": {
+                  "Zone": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "weather": {
+          "kind": "local.openapi-3.1.r3",
+          "data": {
+            "document": {
+              "openapi": "3.1.0",
+              "info": {
+                "title": "weather",
+                "version": "1"
+              },
+              "paths": {
+                "/zones": {
+                  "get": {
+                    "operationId": "zone",
+                    "responses": {
+                      "200": {
+                        "description": "OK",
+                        "content": {
+                          "application/json": {
+                            "schema": {
+                              "$ref": "#/components/schemas/Zone"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "components": {
+                "schemas": {
+                  "Zone": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }

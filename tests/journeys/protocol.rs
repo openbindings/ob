@@ -1147,7 +1147,13 @@ fn request_origins_and_client_wording_survive_matching_query_values() {
         error["diagnostic"]["clientCause"]["message"],
         "the HTTP transport failed"
     );
-    assert!(!result.err.contains("client cause:"), "{}", result.err);
+    assert_eq!(
+        error["diagnostic"]["remedy"],
+        json!({"kind":"retry","target":"the request"}),
+    );
+    result.says(&[
+        "The connection closed before a response was received. You may send the request again.",
+    ]);
     j.finish();
 }
 

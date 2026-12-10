@@ -1,6 +1,7 @@
 use crate::{
     kinds::{
-        Bound, CONNECT_FAILED, Carried, Exchange, Hop, MaskedRequest, Shown, credential_parts,
+        Bound, CONNECT_FAILED, Carried, Exchange, Hop, MaskedRequest, RedirectConsent, Shown,
+        credential_parts,
     },
     network::{
         self,
@@ -144,17 +145,19 @@ impl Native {
             Ok(Route::Proxy(endpoint)) => Some(endpoint.authority().to_owned()),
             _ => None,
         };
-        let mut prompt_hints = Vec::new();
         let (previous, shown_origin) = Exchange::request_origins(&origin);
         let refusal = if request.body().is_some()
             && let Some(previous) = previous
         {
-            confirm_redirect(&previous, &shown_origin, &mut prompt_hints).await
+            confirm_redirect(&previous, &shown_origin).await
         } else {
             None
         };
         let client = match refusal {
-            Some(failure) => Err(failure),
+            Some(reason) => {
+                Exchange::stopped(reason);
+                Err(reason.message().into())
+            }
             None => route.and_then(|route| self.client(route, limits, builder)),
         };
         let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
@@ -223,7 +226,7 @@ impl Native {
             report.invalid_content_coding();
         }
         Exchange::record_request(hop, masked);
-        Exchange::observe_native_openapi_response(&request, &outcome, prompt_hints, invalid_gzip);
+        Exchange::observe_native_openapi_response(&request, &outcome, invalid_gzip);
         outcome
     }
 }
@@ -476,29 +479,18 @@ fn hop(
     hop
 }
 
-async fn confirm_redirect(previous: &str, origin: &str, hints: &mut Vec<String>) -> Option<String> {
-    let sent = format!("the earlier request to {previous} was already sent");
+async fn confirm_redirect(previous: &str, origin: &str) -> Option<RedirectConsent> {
     if !Exchange::may_ask() || !prompt::interactive() {
-        Exchange::stopped("body-resend-needs-confirmation");
-        return Some(format!(
-            "redirect would resend the request body to {origin} and needs confirmation at a terminal; {sent}. Refresh the source if the publisher moved, or set server.baseUrl to the new base URL in context."
-        ));
+        return Some(RedirectConsent::NeedsTerminal);
     }
     let question = format!(
         "The earlier request to {previous} was already sent. Resend its body to {origin}? [y/N] "
     );
-    let eof_hint = "answer at a terminal to resend the body, refresh the source, or set server.baseUrl to the new base URL in context";
-    match service::confirm_call(&question, eof_hint).await {
+    match service::confirm_call(&question, "").await {
         Ok(true) => None,
-        Ok(false) => {
-            Exchange::stopped("body-resend-declined");
-            Some(format!("redirect of the request body was declined; {sent}"))
-        }
-        Err(error) => {
-            Exchange::stopped("body-resend-confirmation-unreadable");
-            *hints = error.hints;
-            Some(format!("{}; {sent}", error.message))
-        }
+        Ok(false) => Some(RedirectConsent::Declined),
+        Err(error) if error.terminal_input_ended() => Some(RedirectConsent::TerminalClosed),
+        Err(_) => Some(RedirectConsent::TerminalUnavailable),
     }
 }
 
@@ -832,7 +824,7 @@ mod tests {
                         &url[url::Position::BeforePath..url::Position::AfterQuery],
                     ),
                 );
-                Exchange::observe_native_openapi_response(&request, &outcome, Vec::new(), false);
+                Exchange::observe_native_openapi_response(&request, &outcome, false);
                 outcome
             })
         }

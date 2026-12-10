@@ -2205,7 +2205,7 @@ fn pull_help_explains_the_unmatched_keep_in_a_partial_inventory() {
     let refused = j.run(&keep, 2);
     refused.says(&[
         "binding is unmatched",
-        r#"no operation at path "/notes" and method post"#,
+        r#"The source declares path "/notes", which has no operation for method post. The path declares get. Correct binding data at /method."#,
         "redocly bundle",
         "remove the binding in your editor",
     ]);
