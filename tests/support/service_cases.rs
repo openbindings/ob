@@ -169,9 +169,9 @@ impl Dir {
 
 #[test]
 fn a_kind_without_a_coverage_rule_can_discard_input() {
-    let s = Session::new();
+    let s = Dir::new();
     s.echo(
-        "close",
+        "discard-input",
         "fixture.echo",
         r#""input":{"type":"object","properties":{"unused":{"type":"string"}}}"#,
     );
@@ -179,7 +179,7 @@ fn a_kind_without_a_coverage_rule_can_discard_input() {
         &["invoke", "echo", "echo", "--input", r#"{"unused":"value"}"#],
         "",
     )
-    .exact(0, "1\n", "");
+    .exact(0, "1\n", "using binding b\n");
 }
 
 impl Run {

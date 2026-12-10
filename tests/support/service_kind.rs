@@ -402,6 +402,12 @@ impl BindingInvoker for Fixture {
                     io.send(output("1")).await?;
                     io.send(output("false")).await?;
                 }
+                "discard-input" => {
+                    io.next()
+                        .await
+                        .ok_or_else(InvocationError::execution_failed)?;
+                    io.send(output("1")).await?;
+                }
                 "close" => {
                     io.close_input();
                     // Allow the caller to receive the notification while the exchange is open.

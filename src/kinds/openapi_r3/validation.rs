@@ -252,13 +252,22 @@ struct Source {
     api: OpenApi,
     /// Why the source cannot be read, naming the adapter's code when it
     /// gave one, and the code; `None` when the source check passed.
-    unreadable: Option<(String, Option<String>)>,
+    unreadable: OnceCell<Option<(String, Option<String>)>>,
     embedded_paths: OnceCell<Option<Value>>,
 }
 
 impl Source {
-    fn check(kind: &str, data: Option<JsonValue>) -> Self {
-        let api = super::adapter();
+    fn new() -> Self {
+        Self {
+            api: super::adapter(),
+            unreadable: OnceCell::new(),
+            embedded_paths: OnceCell::new(),
+        }
+    }
+
+    // Successful preflight has already admitted the source. Read it alone
+    // only to distinguish an unreadable source from a refusal of this binding.
+    fn unreadable(&self, kind: &str, data: Option<JsonValue>) -> Option<&(String, Option<String>)> {
         let why = |code: Option<&str>| match code {
             Some(code) => (
                 format!("holds a description this ob cannot read ({code})"),
@@ -266,30 +275,34 @@ impl Source {
             ),
             None => ("holds a description this ob cannot read".to_owned(), None),
         };
-        let unreadable = match CheckSourceRequest::new_with_limits(
-            kind,
-            data,
-            None,
-            crate::document_limits::json(),
-        ) {
-            Ok(request) => match api
-                .handle_check_source(request, CancellationToken::new())
-                .into_inner()
-            {
-                Ok(CheckResult::Checked(_)) => None,
-                Ok(CheckResult::Rejected(rejection)) => Some(why(rejection.code().as_str())),
-                Err(CheckFailure::Operational(error)) => Some(why(Some(&qualified(error.code())))),
-                // No context, no cancellation: neither occurs for this check.
-                _ => Some(why(None)),
-            },
-            // The data exceeds what ob can carry to the kind.
-            Err(_) => Some(why(None)),
-        };
-        Self {
-            api,
-            unreadable,
-            embedded_paths: OnceCell::new(),
-        }
+        self.unreadable
+            .get_or_init(|| {
+                match CheckSourceRequest::new_with_limits(
+                    kind,
+                    data,
+                    None,
+                    crate::document_limits::json(),
+                ) {
+                    Ok(request) => match self
+                        .api
+                        .handle_check_source(request, CancellationToken::new())
+                        .into_inner()
+                    {
+                        Ok(CheckResult::Checked(_)) => None,
+                        Ok(CheckResult::Rejected(rejection)) => {
+                            Some(why(rejection.code().as_str()))
+                        }
+                        Err(CheckFailure::Operational(error)) => {
+                            Some(why(Some(&qualified(error.code()))))
+                        }
+                        // No context, no cancellation: neither occurs for this check.
+                        _ => Some(why(None)),
+                    },
+                    // The data exceeds what ob can carry to the kind.
+                    Err(_) => Some(why(None)),
+                }
+            })
+            .as_ref()
     }
 
     fn absent(&self, source: Option<&JsonValue>, binding: JsonRef<'_>) -> (&'static str, String) {
@@ -354,17 +367,20 @@ impl Checks {
         let prepared = self
             .sources
             .entry(source.key().to_owned())
-            .or_insert_with(|| Source::check(source.kind(), source.data()));
+            .or_insert_with(Source::new);
         let request = BindingRequest::new(document.clone(), key);
         let result = prepared
             .api
             .preflight_details(&request, &CancellationToken::new());
+        if matches!(result, Ok(Preflight::Ready | Preflight::Challenge(_))) {
+            return BindingCheck::Met;
+        }
         if let Ok(Preflight::Refused(refusal)) = &result
             && let Some(why) = profile_refusal(refusal)
         {
             return BindingCheck::Uncallable(why);
         }
-        if let Some((why, code)) = &prepared.unreadable {
+        if let Some((why, code)) = prepared.unreadable(source.kind(), source.data()) {
             return BindingCheck::NotChecked(Unchecked {
                 at: "/path",
                 what: "target",
