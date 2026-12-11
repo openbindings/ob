@@ -336,7 +336,6 @@ async fn call(
     // A source replacement can win between reading the document and
     // looking up its context. Reselect and check the inputs against the
     // document read with the kept record before opening the call.
-    let mut inputs = Vec::new();
     let mut announced: Option<String> = None;
     let mut context = StartingContext::new(opts, deadline, control);
     loop {
@@ -366,7 +365,8 @@ async fn call(
                     continue;
                 }
             };
-        inputs = input::prepare(&opts.inputs, &op, inputs, opts.json, |outcome, value| {
+        let read = std::mem::take(&mut context.inputs);
+        let prepared = input::prepare(&opts.inputs, &op, read, opts.json, |outcome, value| {
             call.explain_input_problems(outcome, Some(value), control);
         })
         .await
@@ -386,6 +386,10 @@ async fn call(
             }
             e
         })?;
+        let Some(inputs) = prepared else {
+            return Err(empty_input(opts, &op).await);
+        };
+        context.inputs = inputs;
         if !opts.preflight {
             // A deprecated operation or binding is warned of before the call
             // (choice 79): the document says it may go away.
@@ -433,6 +437,7 @@ async fn call(
             store::Lookup::Absent
         };
         let initial = call.context(stored, &mut context).await?;
+        let inputs = context.inputs;
         let result = execute(&call, &op, &registry, &invoker, inputs, initial, control).await;
         if result.as_ref().is_err_and(|e| e.code == "CONTEXT_REQUIRED") {
             call.warn_on_copy();
@@ -920,6 +925,8 @@ struct StartingContext<'a> {
     deadline: &'a Deadline,
     supplied: Option<Context>,
     stored: HashMap<String, store::Lookup>,
+    /// The inputs as far as they are read.
+    inputs: Vec<input::Input>,
 }
 
 impl<'a> StartingContext<'a> {
@@ -930,6 +937,7 @@ impl<'a> StartingContext<'a> {
             deadline,
             supplied: None,
             stored: HashMap::new(),
+            inputs: Vec::new(),
         }
     }
 
@@ -986,6 +994,12 @@ impl<'a> StartingContext<'a> {
             InvocationBindingCheck::Refused(_) => return Ok(None),
             InvocationBindingCheck::NeedsContext(problem) => {
                 let supplied = if let Some(arg) = self.opts.context {
+                    if arg == "-" && self.supplied.is_none() {
+                        let Some(read) = input::ahead(&self.opts.inputs).await else {
+                            return Err(empty_input(self.opts, &binding.operation()).await.into());
+                        };
+                        self.inputs = read;
+                    }
                     Some(self.supplied(arg).await?.clone())
                 } else if self.opts.doc != "-" {
                     let key = store::Key::from_source(self.opts.doc, &binding.source())?;
@@ -1389,6 +1403,22 @@ fn changes(place: &str) -> String {
 /// gave nothing (choice 77).
 fn needs_input(op: &Operation) -> bool {
     JsonValue::parse("{}").is_ok_and(|empty| crate::values::Side::input(op).fails(&empty))
+}
+/// The refusal of --input arguments that hold no JSON value. An empty file or
+/// pipe, as an earlier step that failed leaves, must not become a call with no
+/// input.
+async fn empty_input(opts: &Options<'_>, op: &Operation) -> Error {
+    // Ctrl-C ends the writer of a pipe too: the signal is the answer.
+    tokio::task::yield_now().await;
+    let said = match opts.inputs.as_slice() {
+        [arg] => format!("{} holds", crate::values::label("--input", None, arg)),
+        _ => "the --input arguments hold".into(),
+    };
+    let hint = input_hint(opts, op).filter(|_| needs_input(op));
+    let hint = hint.unwrap_or("supply one, or leave --input out to call with no input".into());
+    let mut error = Error::usage(format!("{said} no JSON value")).hint(hint);
+    error.report.code = Some("ERR_INPUT_UNREADABLE");
+    error
 }
 /// The command that shows what the operation takes, when it states an input
 /// schema: the operation's view, or, where the input is only a reference to

@@ -477,6 +477,53 @@ fn a_choice_picked_after_a_rejection_governs_the_rest_of_the_call() {
     j.finish();
 }
 
+/// Empty input is refused before ob waits for context at a terminal, and a
+/// value read ahead of that context is still the one sent.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires loopback to receive the input read ahead of the context"]
+fn empty_input_is_refused_before_context_is_read_from_the_terminal() {
+    let j = Journey::new("give input from files and context at a terminal", 1);
+    let host = &j.servers[0];
+    let mut write = empty("write");
+    write["requestBody"] = json!({"content":{JSON:{"schema":{"type":"object"}}}});
+    // ob cannot call this server, so choosing the binding needs the context.
+    add(
+        &j,
+        &api(
+            "3.1.0",
+            "ftp://kiln.example",
+            json!({"/pots":{"post":write}}),
+        ),
+    );
+    j.file("empty", "");
+    j.file("blank", " \n");
+    for files in [&["@empty"][..], &["@empty", "@blank"]] {
+        let mut args = vec!["invoke", DOC, "write", "--context", "-"];
+        args.extend(files.iter().flat_map(|file| ["--input", *file]));
+        let refused = j.terminal(&args, &[], 2);
+        refused.says(&["no JSON value", "leave --input out to call with no input"]);
+        assert!(!refused.err.contains("context object"), "{}", refused.err);
+    }
+    let pipe = j.path("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let writer =
+        std::thread::spawn(move || std::fs::write(pipe, r#"{"payload":{"pot":1}}"#).unwrap());
+    host.expect(
+        Wire::new("POST", "/pots", "*/*").body(JSON, r#"{"pot":1}"#),
+        Reply::new(204, ""),
+    );
+    let context = json!({"server":{"baseUrl":host.url}}).to_string();
+    j.terminal(
+        &["invoke", DOC, "write", "--input", "@pipe", "--context", "-"],
+        &[("<paste until EOF>", &context)],
+        0,
+    );
+    writer.join().unwrap();
+    j.finish();
+}
+
 #[test]
 #[ignore = "requires loopback during the redirected TLS connection setup"]
 fn a_redirected_tls_deadline_keeps_the_earlier_dispatch() {

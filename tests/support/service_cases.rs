@@ -2950,7 +2950,7 @@ fn a_pipe_given_as_a_file_has_its_first_value_checked_before_the_call_opens() {
     piped(&["--input", "@pipe"], "\n").exact(
         2,
         "",
-        "error: --input file pipe holds no JSON value\nhint: supply one, or leave --input out to call with no input\n",
+        "error: --input file pipe holds no JSON value\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n",
     );
 }
 /// An empty pipe is what a script's earlier step leaves when it failed. It
@@ -3019,6 +3019,14 @@ fn input_arguments_that_hold_no_value_refuse_before_the_call_opens() {
         call(args, "").exact(0, "1\n", "using binding b\n");
     }
     call(&[], "").exact(0, "", "using binding b\n");
+
+    // Leaving --input out is no way to call an operation that requires it.
+    d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
+    call(&["--input", "@empty"], "").exact(
+        2,
+        "",
+        "error: --input file empty holds no JSON value\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n",
+    );
 }
 /// A binding's failure names the binding and relays the kind's message after
 /// a colon (STYLE S4), with or without --frames; a refusal, which promises no
