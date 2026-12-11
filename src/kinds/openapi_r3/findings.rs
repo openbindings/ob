@@ -169,7 +169,7 @@ pub(super) fn explain(
                 let check = hints.pull(" --check");
                 let apply = hints.pull(" --apply='bindings/<key>'");
                 explained.hints.push(format!(
-                    "in your editor, write the operation and a binding naming its path, method and a matching concrete partMedia for the member. {check} proposes the input and output the description supplies. {apply} writes the proposal"
+                    "in your editor, write the operation and a binding naming its path, its method or additionalMethod, and in partMedia one concrete type for each member whose contentType is only a list or range. {check} proposes the input and output the description supplies. {apply} writes the proposal"
                 ));
             }
             Some("openbindings.openapi.binding-key-occupied") => {
