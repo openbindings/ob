@@ -1,5 +1,4 @@
-use super::evaluator::Evaluator;
-use super::*;
+use super::{evaluator, *};
 use crate::{
     kinds::{self, CallHints, InvocationBindingCheck, Provider, Registry, Rejected},
     output::{Warning, display},
@@ -8,10 +7,11 @@ use crate::{
 use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, JsonValue, Operation};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
-    BindingRequest, CanActOnKind, CancellationToken, DefaultOperationInvoker, Direction,
-    Invocation, InvocationError, OperationAddress, OperationRequest, OutputEvent,
-    ValidationEvidence, ValidationFailure,
+    BindingRequest, CanActOnKind, CancellationToken, DefaultOperationInvoker, Invocation,
+    InvocationError, OperationAddress, OperationRequest, OutputEvent, ValidationEvidence,
+    ValidationFailure,
 };
+use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
     cell::{Cell, RefCell},
@@ -22,7 +22,6 @@ use std::{
 };
 
 struct Options<'a> {
-    output_problems: super::evaluator::OutputProblems,
     doc: &'a str,
     operation: &'a str,
     bindings: Vec<String>,
@@ -58,7 +57,6 @@ impl<'a> Options<'a> {
                 .collect()
         };
         Self {
-            output_problems: Default::default(),
             doc: arg(m, "obi"),
             operation: arg(m, "operation"),
             bindings: many("binding"),
@@ -351,7 +349,7 @@ async fn call(
         let registry = Rc::new(kinds(wanted).await?);
         let invoker = DefaultOperationInvoker::new(
             registry.as_ref(),
-            Evaluator::new(&op, opts.output_problems.clone()),
+            DefaultEvaluator::new(),
             ExternalSchemas::default(),
         )
         .with_preparation_limits(crate::document_limits::preparation())
@@ -382,7 +380,7 @@ async fn call(
                 e.code.as_str(),
                 "ERR_OPERATION_VALIDATION_FAILED" | "ERR_SCHEMA_UNRESOLVED"
             ) {
-                e.details = listed_input(opts, &op, e.details);
+                e.details = listed(opts, &op, "input", &e.details).into_owned();
             }
             e
         })?;
@@ -902,7 +900,7 @@ impl Drop for Hold<'_> {
         }
     }
 }
-type Invoker<'a> = DefaultOperationInvoker<&'a Registry, Evaluator>;
+type Invoker<'a> = DefaultOperationInvoker<&'a Registry, DefaultEvaluator>;
 
 type SelectionResult<T> = std::result::Result<T, SelectionError>;
 
@@ -2445,7 +2443,7 @@ impl Call<'_> {
         }
         if self.provider.input_credentials().is_some() {
             for problem in problems {
-                problem.mask_api_keys();
+                problem.mask_credentials();
             }
         }
     }
@@ -3631,14 +3629,14 @@ impl Advice<'_> {
         crate::sources::readd_command(&add, options, keep)
     }
 
-    fn withheld_output(
+    fn unvalidated_output(
         &self,
         schemas: &OutputSchemaEdits,
         keep_context: bool,
         unresolved: Option<&ValidationEvidence>,
     ) -> kinds::Explanation {
         let mut why = self.call.provider.explain(
-            kinds::CallEnd::WithheldOutput {
+            kinds::CallEnd::UnvalidatedOutput {
                 readd: &|options| self.readd_source(options, keep_context),
                 note: crate::sources::readd_note(keep_context),
             },
@@ -4160,6 +4158,26 @@ fn closed_call(binding: &str, effect: &str) -> Error {
     .hint("check the service for the result before retrying")
 }
 
+/// One warning describes the first output that did not pass; however the call
+/// ends, a deadline included, another counts the rest.
+struct Unvalidated<'a> {
+    count: usize,
+    warnings: &'a Warnings,
+}
+
+impl Drop for Unvalidated<'_> {
+    fn drop(&mut self) {
+        if self.count > 1 {
+            let n = self.count - 1;
+            let outputs = if n == 1 { "output" } else { "outputs" };
+            self.warnings.warn(format!(
+                "{n} more {outputs} did not pass the output schema's check; ob printed {} unchanged",
+                if n == 1 { "it" } else { "them" }
+            ));
+        }
+    }
+}
+
 async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     invocation: Invocation<F>,
     inputs: &mut [input::Input],
@@ -4178,7 +4196,18 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     let mut sending = std::pin::pin!(input::feed(inputs, input, sent));
     let mut done = false;
     let mut outputs = 0;
+    let mut unvalidated = Unvalidated {
+        count: 0,
+        warnings: advice.call.warnings,
+    };
     let mut out = crate::output::stdout();
+    let protect_key_input = || {
+        if let Some((binding, value)) = kinds::Exchange::take_key_input()
+            && let Some(protect) = advice.call.provider.input_credentials()
+        {
+            protect(&binding, value.as_ref());
+        }
+    };
     loop {
         tokio::task::yield_now().await;
         let event = tokio::select! {
@@ -4211,21 +4240,49 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             event.map_or((None, None), |frame| (frame.binding, Some(frame.event)));
         let binding = || binding_member(opts.first_binding.take().and(binding.clone()).as_deref());
         match event {
-            Some(OutputEvent::Output(v)) => {
+            Some(event @ (OutputEvent::Output(_) | OutputEvent::Unvalidated { .. })) => {
+                let (v, failure) = match event {
+                    OutputEvent::Unvalidated { value, failure } => (value, Some(failure)),
+                    OutputEvent::Output(value) => (value, None),
+                    _ => unreachable!("matched above"),
+                };
                 outputs += 1;
                 advice.call.deadline.emitted.set(true);
                 let value = text::compact(v.text());
                 let line = if frames {
-                    format!("{{\"kind\":\"output\"{},\"value\":{value}}}\n", binding())
+                    let why = failure.as_ref().map_or_else(String::new, |failure| {
+                        format!(",\"unvalidated\":\"{}\"", failure.code())
+                    });
+                    format!(
+                        "{{\"kind\":\"output\"{},\"value\":{value}{why}}}\n",
+                        binding()
+                    )
                 } else {
                     value + "\n"
                 };
-                let written = display(&mut out, line, advice.call.warnings);
-                if let Some(answer) = pending.take()
-                    && answer.was_used()
-                {
-                    answer.save(advice.call)?;
+                let mut written = display(&mut out, line, advice.call.warnings);
+                let saved = match pending.take() {
+                    Some(answer) if answer.was_used() => answer.save(advice.call),
+                    _ => Ok(()),
+                };
+                if let Some(failure) = failure {
+                    unvalidated.count += 1;
+                    if unvalidated.count == 1 {
+                        written = written.and_then(|()| out.flush());
+                        if written.is_ok() {
+                            protect_key_input();
+                            let keep_context = advice.stored_for_readd().await;
+                            advice.call.warnings.warn(unvalidated_output(
+                                &failure,
+                                (outputs, &v),
+                                op,
+                                advice,
+                                keep_context,
+                            ));
+                        }
+                    }
                 }
+                saved?;
                 written.map_err(Error::undelivered)?;
             }
             Some(OutputEvent::Complete) => {
@@ -4245,39 +4302,19 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 }
             }
             Some(OutputEvent::Error(e)) => {
-                if let Some((binding, value)) = kinds::Exchange::take_key_input()
-                    && let Some(protect) = advice.call.provider.input_credentials()
-                {
-                    protect(&binding, value.as_ref());
-                }
+                protect_key_input();
                 if let Some(failure) = control.validation_failure() {
-                    // The SDK withholds a failing value: an input was accepted
-                    // but never delivered, an output never printed. ob wrote
-                    // the input, so it words the failure from it; an output
-                    // it never received.
-                    let (n, value, keep_context) = match failure.direction() {
-                        Direction::Input => {
-                            let count = sent.count();
-                            let n =
-                                count - control.undelivered_inputs().unwrap_or(0).min(count) + 1;
-                            (n, sent.value(n), false)
-                        }
-                        Direction::Output => {
-                            let keep = if pending.is_some() {
-                                advice.call.provider.credentials_stay_bound()
-                            } else {
-                                advice.stored_for_readd().await
-                            };
-                            (outputs + 1, None, keep)
-                        }
-                    };
-                    return Err(invalid_value(
+                    // The SDK withholds a failing input: it was accepted but
+                    // never delivered.
+                    let count = sent.count();
+                    let n = count - control.undelivered_inputs().unwrap_or(0).min(count) + 1;
+                    return Err(invalid_input(
                         &e,
                         &failure,
-                        (n, value.as_ref()),
+                        n,
+                        sent.value(n).as_ref(),
                         op,
                         advice,
-                        keep_context,
                     ));
                 }
                 return Ok((Some(e), outputs));
@@ -4296,64 +4333,40 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         out.flush().map_err(Error::undelivered)?;
     }
 }
-/// A value the SDK checked during the call, after the call opened: the `n`th
-/// on its side, and the value itself when ob holds it.
-fn invalid_value(
+/// The `n`th input, which the SDK checked after the call opened, and the value
+/// itself when ob holds it.
+fn invalid_input(
     e: &InvocationError,
     failure: &ValidationFailure,
-    (n, value): (usize, Option<&JsonValue>),
+    n: usize,
+    value: Option<&JsonValue>,
     op: &Operation,
     advice: &Advice<'_>,
-    keep_context: bool,
 ) -> Error {
     let opts = advice.call.opts;
-    let side = failure.direction().as_str();
-    let problem = match e.code() {
-        "ERR_OPERATION_VALIDATION_FAILED" => "fails",
-        _ => "gets no verdict against",
-    };
-    // The SDK withholds a failing input value, but the call had opened, and
-    // what the binding did on opening is its kind's (help: Checks).
-    let consequence = match failure.direction() {
-        Direction::Input
-            if advice.call.deadline.dispatches.any()
-                && !advice.call.deadline.dispatches.may_have_taken_effect() =>
-        {
-            " and was not sent"
-        }
-        Direction::Input => " and was not sent; the call had opened, so it may have taken effect",
-        Direction::Output
-            if advice.call.deadline.dispatches.any()
-                && !advice.call.deadline.dispatches.may_have_taken_effect() =>
-        {
-            ""
-        }
-        Direction::Output => TAKEN_EFFECT,
+    // The call had opened, and what the binding did on opening is its kind's
+    // (help: Checks).
+    let dispatches = &advice.call.deadline.dispatches;
+    let consequence = if dispatches.any() && !dispatches.may_have_taken_effect() {
+        ""
+    } else {
+        "; the call had opened, so it may have taken effect"
     };
     let mut error = Error::new(
         1,
         e.code(),
         format!(
-            "{side} {n} {problem} the {side} schema of {}{consequence}",
+            "input {n} {} the input schema of {} and was not sent{consequence}",
+            problem(failure),
             text::visible(op.key())
         ),
     );
     error.report.value = Some(ValuePosition {
-        side,
+        side: "input",
         position: n,
         argument: None,
     });
     let mut outcome = match failure.evidence() {
-        ValidationEvidence::Evaluation(outcome) if failure.direction() == Direction::Output => {
-            opts.output_problems.take().unwrap_or_else(|| {
-                crate::values::judged_output(
-                    outcome,
-                    None,
-                    op.document(),
-                    op.output().map(|schema| schema.location().pointer).as_ref(),
-                )
-            })
-        }
         ValidationEvidence::Evaluation(outcome) => crate::values::judged_with(
             outcome,
             value,
@@ -4362,74 +4375,88 @@ fn invalid_value(
         ),
         ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
     };
-    if failure.direction() == Direction::Input {
-        advice
-            .call
-            .explain_input_problems(&mut outcome, value, &CancellationToken::new());
+    advice
+        .call
+        .explain_input_problems(&mut outcome, value, &CancellationToken::new());
+    let details = input::details(outcome, &mut error.report, opts.json);
+    error.details = listed(opts, op, "input", &details).into_owned();
+    error
+}
+
+fn problem(failure: &ValidationFailure) -> &'static str {
+    match failure.code() {
+        "ERR_OPERATION_VALIDATION_FAILED" => "fails",
+        _ => "gets no verdict against",
     }
+}
+
+/// The warning for the `n`th output, which ob printed though it does not
+/// satisfy the operation's output schema.
+fn unvalidated_output(
+    failure: &ValidationFailure,
+    (n, value): (usize, &JsonValue),
+    op: &Operation,
+    advice: &Advice<'_>,
+    keep_context: bool,
+) -> Warning {
+    let mut outcome = match failure.evidence() {
+        ValidationEvidence::Evaluation(outcome) => evaluator::judged(outcome, value, op),
+        ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
+    };
     let mut schemas = OutputSchemaEdits::new();
-    if failure.direction() == Direction::Output
-        && let crate::values::Outcome::Fails { problems, .. } = &outcome
-    {
-        for problem in problems.iter().filter(|p| !p.secondary) {
-            schemas
-                .entry(problem.output_schema.clone())
-                .or_default()
-                .insert(match (&problem.output_reference, &problem.null_type_at) {
-                    (Some(at), null_type) => OutputEdit::Reference {
-                        at: at.clone(),
-                        admits_null: null_type.is_some(),
-                    },
-                    (None, Some(at)) => OutputEdit::NullType(at.clone()),
-                    (None, None) => OutputEdit::Schema,
-                });
+    if let crate::values::Outcome::Fails { problems, .. } = &mut outcome {
+        for problem in problems {
+            if !problem.secondary {
+                schemas
+                    .entry(problem.output_schema.clone())
+                    .or_default()
+                    .insert(match (&problem.output_reference, &problem.null_type_at) {
+                        (Some(at), null_type) => OutputEdit::Reference {
+                            at: at.clone(),
+                            admits_null: null_type.is_some(),
+                        },
+                        (None, Some(at)) => OutputEdit::NullType(at.clone()),
+                        (None, None) => OutputEdit::Schema,
+                    });
+            }
+            problem.mask_credentials();
         }
     }
     if schemas.is_empty() {
         schemas.entry(None).or_default().insert(OutputEdit::Schema);
     }
-    if failure.direction() == Direction::Output
-        && let crate::values::Outcome::Fails { problems, .. } = &mut outcome
+    let mut facts = ReportFacts::default();
+    let mut warning = Warning::new(format!(
+        "output {n} {} the output schema of {}; ob printed it unchanged",
+        problem(failure),
+        text::visible(op.key())
+    ));
+    let problems = input::details(outcome, &mut facts, false);
+    for line in &*listed(advice.call.opts, op, "output", &problems) {
+        warning.detail(line);
+    }
+    if facts.problems_complete == Some(false)
+        && let ValidationEvidence::Evaluation(openbindings::ValueOutcome::Fails {
+            problems, ..
+        }) = failure.evidence()
     {
-        for problem in problems {
-            problem.mask_api_keys();
-        }
+        // The SDK reports incomplete evidence for other reasons too.
+        warning.detail(
+            if explanation_size(problems) >= SDK_EXPLANATION_PROBLEM_LIMIT {
+                format!(
+                    "the problem list stopped at the evaluator's limit of {SDK_EXPLANATION_PROBLEM_LIMIT} problems"
+                )
+            } else {
+                "the evaluator could not list every problem".into()
+            },
+        );
     }
-    let mut details = input::details(
-        outcome,
-        &mut error.report,
-        opts.json && failure.direction() == Direction::Input,
-    );
-    match failure.direction() {
-        Direction::Input => error.details = listed_input(opts, op, details),
-        Direction::Output => {
-            if error.report.problems_complete == Some(false)
-                && let ValidationEvidence::Evaluation(openbindings::ValueOutcome::Fails {
-                    problems,
-                    ..
-                }) = failure.evidence()
-            {
-                // The SDK reports incomplete evidence for other reasons too.
-                let message = if explanation_size(problems) >= SDK_EXPLANATION_PROBLEM_LIMIT {
-                    format!(
-                        "the problem list stopped at the evaluator's limit of {SDK_EXPLANATION_PROBLEM_LIMIT} problems"
-                    )
-                } else {
-                    "the evaluator could not list every problem".into()
-                };
-                details.push(message);
-            }
-            let unresolved = (e.code() == "ERR_SCHEMA_UNRESOLVED").then_some(failure.evidence());
-            let why = advice.withheld_output(&schemas, keep_context, unresolved);
-            error.report.diagnostic = why.diagnostic;
-            error.details = details;
-            error.report.text_details = why.text_details;
-            error.details.extend(why.details);
-            error.details.extend(why.notes);
-            error.hints = why.hints;
-        }
+    let unresolved = (failure.code() == "ERR_SCHEMA_UNRESOLVED").then_some(failure.evidence());
+    let why = advice.unvalidated_output(&schemas, keep_context, unresolved);
+    for note in why.notes {
+        warning.detail(note);
     }
-    error
+    warning.hints(why.hints)
 }
 
 // The SDK's evaluator caps the total across the root and all alternatives.
@@ -4447,18 +4474,22 @@ fn explanation_size(problems: &[openbindings::ValueProblem]) -> usize {
             })
             .sum::<usize>()
 }
-/// The lines under a value's error, at most ten in text, as warnings are
-/// capped (STYLE S5), then how many more and the ob validate command that
-/// lists every one for the input given it in a file.
-fn listed_input(opts: &Options<'_>, op: &Operation, details: Vec<String>) -> Vec<String> {
-    crate::output::capped(&details, |n| {
+/// The lines under a value's error or warning, at most ten in text, as
+/// warnings are capped (STYLE S5), then how many more and the ob validate
+/// command that lists every one for the value given it in a file.
+fn listed<'a>(
+    opts: &Options<'_>,
+    op: &Operation,
+    side: &str,
+    details: &'a [String],
+) -> std::borrow::Cow<'a, [String]> {
+    crate::output::capped(details, |n| {
         format!(
-            "and {n} more; ob validate {} --operation {} --input @FILE lists them all",
+            "and {n} more; ob validate {} --operation {} --{side} @FILE lists them all",
             copyable(opts.doc),
             text::shell(op.key())
         )
     })
-    .into_owned()
 }
 
 #[cfg(test)]

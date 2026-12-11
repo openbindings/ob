@@ -490,13 +490,11 @@ fn strings(value: Option<JsonRef<'_>>, out: &mut Vec<String>) {
     }
 }
 
-fn api_key_forms() -> Vec<Form> {
+fn credential_forms() -> Vec<Form> {
     CURRENT
         .try_with(|record| {
-            let values = record.api_keys.borrow();
-            let unique: std::collections::BTreeSet<_> = values.iter().collect();
-            unique
-                .into_iter()
+            (record.credentials(Some(record.credential_location.get().unwrap_or(""))))
+                .iter()
                 .flat_map(|value| diagnosed::forms(value))
                 .collect()
         })
@@ -783,10 +781,11 @@ impl Exchange {
         let _ = CURRENT.try_with(|record| record.api_keys.borrow_mut().extend(values));
     }
 
-    /// Redact the keys a caller gave as input from words ob prints about a call. A
-    /// result the service returned is the caller's and is never changed.
-    pub fn mask_api_key_text(text: &str) -> String {
-        let forms = api_key_forms();
+    /// Redact the call's credentials, the keys a caller gave as input among
+    /// them, from words ob prints about a call. A result the service returned
+    /// is the caller's and is never changed.
+    pub fn mask_credential_text(text: &str) -> String {
+        let forms = credential_forms();
         if forms.is_empty() {
             return text.to_owned();
         }

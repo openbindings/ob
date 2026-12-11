@@ -5,8 +5,8 @@ use crate::kinds::{Carrier, Cause, Explained, Explanation, Provider, ProviderErr
 use openbindings::{ConformantDocument, Detail, ExternalSchemas, JsonValue};
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CanActOnKind, CancellationToken, ContextChallenge,
-    DefaultOperationInvoker, Direction, INVOKE_BINDING, InvocationError, OperationRequest,
-    OutputEvent, PREFLIGHT_BINDING, ProviderIo, ValidationEvidence,
+    DefaultOperationInvoker, INVOKE_BINDING, InvocationError, OperationRequest, OutputEvent,
+    PREFLIGHT_BINDING, ProviderIo, ValidationEvidence, ValidationFailure,
 };
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{
@@ -224,23 +224,22 @@ pub(super) fn unread(op: &'static str, answer: &JsonValue, error: impl std::fmt:
     })
 }
 
-/// An answer the SDK withheld because it fails the delegate's own output
-/// schema for `op`, named by where it fails it, as ob invoke names an
-/// output value it never received.
+/// An answer that does not pass the delegate's own output schema for `op`,
+/// which ob does not use, named by where it fails it.
 pub(super) fn answered(
     op: &'static str,
-    evidence: &ValidationEvidence,
+    failure: &ValidationFailure,
     document: &ConformantDocument,
-) -> Option<Fault> {
-    let ValidationEvidence::Evaluation(outcome) = evidence else {
-        return None;
-    };
-    match crate::values::judged(outcome, None, document) {
-        crate::values::Outcome::Fails { problems, .. } => {
-            Some(Fault::Answer(Unfit::fails(op, &problems)))
-        }
-        _ => None,
+) -> Fault {
+    if let ValidationEvidence::Evaluation(outcome) = failure.evidence()
+        && let crate::values::Outcome::Fails { problems, .. } =
+            crate::values::judged(outcome, None, document)
+    {
+        return Fault::Answer(Unfit::fails(op, &problems));
     }
+    InvocationError::new(failure.code(), None)
+        .unwrap_or_else(|_| InvocationError::execution_failed())
+        .into()
 }
 
 /// How a call to a delegate's own operation failed: as the binding
@@ -885,6 +884,10 @@ impl Delegate {
                         "is more than one value",
                     )));
                 }
+                OutputEvent::Unvalidated { failure, .. } => {
+                    let fault = answered(key, &failure, &self.interface);
+                    return Err(self.explained(key, fault, &checks));
+                }
                 OutputEvent::InputClosed => (),
                 OutputEvent::Complete => {
                     return result.ok_or_else(|| {
@@ -895,13 +898,10 @@ impl Delegate {
                     });
                 }
                 OutputEvent::Error(error) => {
-                    let fault = match checks.validation_failure() {
-                        Some(failure) if failure.direction() == Direction::Output => {
-                            answered(key, failure.evidence(), &self.interface)
-                                .unwrap_or_else(|| error.into())
-                        }
-                        _ if self.own_errors(key) => Fault::carrying(error),
-                        _ => error.into(),
+                    let fault = if self.own_errors(key) {
+                        Fault::carrying(error)
+                    } else {
+                        error.into()
                     };
                     return Err(self.explained(key, fault, &checks));
                 }

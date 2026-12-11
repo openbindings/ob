@@ -12,7 +12,10 @@ use openbindings::{
     ValueOutcome, ValueProblem, ValueProblemDetails,
 };
 use openbindings_json_schema_evaluator::{DefaultEvaluator, DefaultValidator};
-use std::io::{self, Read};
+use std::{
+    borrow::Cow,
+    io::{self, Read},
+};
 
 /// A value argument ob could not read: why, in the words every value
 /// option uses (STYLE S4), and the hint that follows the error, if any.
@@ -450,7 +453,7 @@ impl Problem {
             let shown = if credential {
                 "<masked>".into()
             } else {
-                preview_enum(&crate::kinds::Exchange::mask_api_key_text(value.text()))
+                preview_enum(&crate::kinds::Exchange::mask_credential_text(value.text()))
             };
             self.message = format!("{shown}{rule}");
         }
@@ -464,18 +467,12 @@ impl Problem {
         self.scalar = None;
     }
 
-    pub(crate) fn mask_api_keys(&mut self) {
-        let mask = crate::kinds::Exchange::mask_api_key_text;
-        if let Some(pointer) = self.pointer.as_str() {
-            let masked = mask(pointer);
-            if masked != pointer {
-                self.pointer = masked
-                    .parse()
-                    .unwrap_or_else(|_| "".parse().expect("root pointer"));
-                self.place = None;
-            }
+    pub(crate) fn mask_credentials(&mut self) {
+        if let Cow::Owned(masked) = masked_pointer(&self.pointer) {
+            self.pointer = masked;
+            self.place = None;
         }
-        self.message = mask(&self.message);
+        self.message = crate::kinds::Exchange::mask_credential_text(&self.message);
     }
 
     pub(crate) fn report(&self) -> crate::json::Json {
@@ -574,8 +571,7 @@ impl Side {
 
 /// The SDK's verdict on a value, in one wording for one situation (STYLE
 /// S4): each problem worded from `value`, the value checked, when ob holds
-/// it; otherwise, as for an output value the SDK withheld during a call,
-/// a problem names it only as "the value". A failed `anyOf`, or a `oneOf`
+/// it; otherwise a problem names it only as "the value". A failed `anyOf`, or a `oneOf`
 /// no alternative satisfied, is followed down to the problems of the
 /// alternative that came closest ([reached]), each saying where it was
 /// reached. Problems are in [pointer_order].
@@ -1048,6 +1044,30 @@ fn reach(problems: &[ValueProblem]) -> usize {
     problems.iter().map(reached).max().unwrap_or(0)
 }
 
+/// A pointer into a call's value with the call's credentials masked in its
+/// tokens: a member's name is the service's or the caller's to choose.
+fn masked_pointer(pointer: &Pointer) -> Cow<'_, Pointer> {
+    let text = pointer.to_string();
+    let masked: Vec<String> = text
+        .split('/')
+        .map(|token| {
+            let name = token.replace("~1", "/").replace("~0", "~");
+            let shown = crate::kinds::Exchange::mask_credential_text(&name);
+            if shown == name {
+                token.to_owned()
+            } else {
+                shown.replace('~', "~0").replace('/', "~1")
+            }
+        })
+        .collect();
+    let masked = masked.join("/");
+    if masked == text {
+        Cow::Borrowed(pointer)
+    } else {
+        Cow::Owned(masked.parse().expect("each token is escaped"))
+    }
+}
+
 /// What a problem's message says after its own words of where it was
 /// reached ([reached]), each alternative outermost first, by its keyword
 /// and zero-based index as the schema's pointer names it: `; in anyOf/0 at
@@ -1069,7 +1089,7 @@ fn within(problem: &ValueProblem, through: &[Through<'_>], complete: bool) -> St
                 "in {}/{} at {}, {which}",
                 crate::text::visible(&t.applicator.code),
                 t.index,
-                crate::text::at(&t.applicator.instance)
+                crate::text::at(&masked_pointer(&t.applicator.instance))
             )
         })
         .collect();

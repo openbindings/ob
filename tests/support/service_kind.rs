@@ -50,7 +50,7 @@ pub(super) fn registry() -> Registry {
         if origin == "built-in" {
             provider = provider
                 .with_explanation(std::rc::Rc::new(move |end, hints| {
-                    if let CallEnd::WithheldOutput { readd, .. } = end
+                    if let CallEnd::UnvalidatedOutput { readd, .. } = end
                         && kind == "fixture.located"
                     {
                         return Explanation {

@@ -16,6 +16,10 @@ and is not kept.
 
 ### Added
 
+- Invoke prints a reply that fails the operation's output schema, or whose check
+  gives no verdict, unchanged with a warning, and the call goes on. `--frames`
+  marks the value `unvalidated` with the check's code. Invoke used to withhold
+  such a reply and fail.
 - Invoke sends a header parameter named `Cookie`. Messages mask its value whole.
 - Invoke compresses a text, JSON or form body when you set a declared
   `Content-Encoding` parameter to `gzip`.
@@ -570,6 +574,8 @@ and is not kept.
   what it needs, including referenced schemas.
 
 ### Fixed
+
+- What invoke says about a value that fails its schema masks every credential of the call, stored and `--context` ones included, in the problem's place and its message. Only a key given as input was masked there, so a service that repeated another key as a member name had it printed.
 
 - When a service rejects an anonymous request, ob keeps a choice of no credentials stored for that operation. It sends one request and returns the challenge with the command that replaces the choice. At a terminal it asks before using a stored credential in its place. A choice stored for the whole source still adapts to each operation.
 

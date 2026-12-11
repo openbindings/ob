@@ -176,20 +176,12 @@ pub(super) fn explain<T: Transport>(
             }
             explanation
         }
-        CallEnd::WithheldOutput { readd, note } => {
+        CallEnd::UnvalidatedOutput { readd, note } => {
             let exchange = Exchange::current().unwrap_or_default();
             let mut explanation = Explanation {
-                details: exchange
-                    .said()
-                    .into_iter()
-                    .chain(exchange.earlier_lines())
-                    .collect(),
                 notes: exchange.redirected_content().into_iter().collect(),
-                diagnostic: exchange.hops.last().map(|_| exchange_fields(&exchange)),
                 ..Default::default()
             };
-            explain_scope(&mut explanation, &exchange, false, None);
-            explain_authentication(&mut explanation, &exchange);
             let binding = hints.and_then(CallHints::binding);
             explanation.output_adapted = binding.and_then(|b| b.data()).is_some_and(|data| {
                 data.get("output")
@@ -199,7 +191,7 @@ pub(super) fn explain<T: Transport>(
             let location = data.as_ref().and_then(|d| d.get("location")?.as_str());
             explanation.compare_source = super::findings::readd(
                 location,
-                super::findings::Readd::WithheldOutput,
+                super::findings::Readd::UnvalidatedOutput,
                 readd,
                 note,
             );
