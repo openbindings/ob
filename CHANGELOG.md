@@ -16,6 +16,11 @@ and is not kept.
 
 ### Added
 
+- Invoke sends a header parameter named `Cookie`. Messages mask its value whole.
+- Invoke compresses a text, JSON or form body when you set a declared
+  `Content-Encoding` parameter to `gzip`.
+- Pull offers operations with parameters under `*/*` or `text/*`, and invoke sends
+  their values as text.
 - API-key parameters take their value from input or saved context. In `invoke`,
   ob masks the keys in messages, request reports and failed responses. A result is printed as the service sent it.
 - Invoke names supplied members with no place in the binding and explains
@@ -361,8 +366,8 @@ and is not kept.
 - The built-in OpenAPI kinds take the panel 7 adapter changes (openapi#47
   and #48). A binding can choose a multipart member's media type with
   `partMedia` where the description lists several, and pull writes the first
-  concrete one with a notice naming the others. An optional `Accept-Encoding`,
-  `Content-Encoding` or `Content-Length` header parameter no longer excludes
+  concrete one with a notice naming the others. An optional `Accept-Encoding`
+  or `Content-Length` header parameter no longer excludes
   its operation: pull leaves it out of the input and a value given for it is
   refused before sending. Pull notices also name the declared parameters an
   authored member map leaves out and say why a `Set-Cookie` response header

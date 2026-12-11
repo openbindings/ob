@@ -423,19 +423,25 @@ fn carried(request: &PreparedRequest, route: Option<&Route>, declared: &[String]
 /// `Cookie` field and in its query, as sent and, where the request
 /// percent-encoded it, decoded. Every cookie pair and query pair is a
 /// parameter's or an API key's, since the kinds add no other (OA31-103).
+/// A declared `Cookie` parameter's value need not be pairs, so the field and
+/// each of its parts count whole.
 /// ob's own fields, such as `Accept` and `Content-Type`, are no parameter's.
 fn sent(request: &PreparedRequest, declared: &[String]) -> Vec<String> {
     let mut values = Vec::new();
     for header in request.headers() {
         let value = String::from_utf8_lossy(header.value());
-        if header.name().eq_ignore_ascii_case("cookie") {
-            for pair in value.split(';') {
-                crate::network::sent_pair(&mut values, pair.trim());
-            }
-        } else if declared
+        let whole = declared
             .iter()
-            .any(|name| name.eq_ignore_ascii_case(header.name()))
-        {
+            .any(|name| name.eq_ignore_ascii_case(header.name()));
+        if header.name().eq_ignore_ascii_case("cookie") {
+            for pair in value.split(';').map(str::trim) {
+                crate::network::sent_pair(&mut values, pair);
+                if whole {
+                    values.push(pair.to_owned());
+                }
+            }
+        }
+        if whole {
             values.push(value.into_owned());
         }
     }
@@ -938,15 +944,12 @@ mod tests {
         );
     }
 
-    /// A key a description declares as a header parameter is input, not a
-    /// credential, and content can echo it as it echoes one (the kind's
-    /// security considerations, section 13). Every value the call sent in a
-    /// header, cookie or query parameter is masked in what ob shows of the
-    /// response, as sent and as decoded, however short it is: page=1 masks
-    /// every 1 in the content shown. Body values stay, and so do fields no
-    /// parameter declares.
-    #[tokio::test]
-    async fn values_sent_in_a_header_cookie_or_query_parameter_are_masked() {
+    /// The content ob shows of a failed response to a call with `parameters`.
+    async fn content_shown(
+        parameters: serde_json::Value,
+        echo: &'static [u8],
+        input: &'static str,
+    ) -> Option<String> {
         use openbindings_invocation::{BindingInvokerExt, BindingRequest, CancellationToken};
         let document = serde_json::json!({
             "openbindings":"0.2.0", "operations":{"read":{}},
@@ -955,13 +958,7 @@ mod tests {
                 "openapi":"3.1.0","info":{"title":"API","version":"1"},
                 "servers":[{"url":"https://api.test"}],
                 "paths":{"/read":{"post":{
-                    "parameters":[
-                        {"name":"Api-Key","in":"header","schema":{"type":"string"}},
-                        {"name":"Tag","in":"header","schema":{"type":"string"}},
-                        {"name":"session","in":"cookie","schema":{"type":"string"}},
-                        {"name":"filter","in":"query","schema":{"type":"string"}},
-                        {"name":"page","in":"query","schema":{"type":"string"}},
-                        {"name":"none","in":"query","schema":{"type":"string"}}],
+                    "parameters":parameters,
                     "requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}},
                     "responses":{"200":{"description":"done"}}}}}
             }}}}
@@ -971,7 +968,6 @@ mod tests {
             .conformant()
             .unwrap();
         fn none(_: &PreparedRequest) {}
-        let echo = br#"{"key":"discourse-key-0123","tag":"abc def","empty":"","session":"s3ss10n-value","filter":"status:open now","raw":"status%3Aopen%20now","page":"1","body":"order A-17-long","type":"application/json"}"#;
         let exchange = Exchange::observe(false, async move {
             let registry = crate::kinds::registry_with_openapi(Scripted {
                 status: 422,
@@ -984,30 +980,90 @@ mod tests {
                 .invoke(request, CancellationToken::new())
                 .unwrap();
             let observed = invocation.control();
-                let (mut input, mut output) = invocation.split();
-            let value = openbindings::JsonValue::parse(
-                r#"{"header":{"Api-Key":"discourse-key-0123","Tag":"abc def"},"cookie":{"session":"s3ss10n-value"},
-                    "query":{"filter":"status:open now","page":"1","none":""},"body":{"order":"A-17-long"}}"#,
-            )
-            .unwrap();
-            input.send(value).await.unwrap();
-            input.close();
+            let (mut sender, mut output) = invocation.split();
+            sender
+                .send(openbindings::JsonValue::parse(input).unwrap())
+                .await
+                .unwrap();
+            sender.close();
             let mut error = None;
             while let Some(event) = output.next().await {
-                if let openbindings_invocation::OutputEvent::Error(e) = event { error = Some(e); }
+                if let openbindings_invocation::OutputEvent::Error(e) = event {
+                    error = Some(e);
+                }
             }
-            provider.explain(crate::kinds::CallEnd::Invocation {completed_without_output: false, error: error.as_ref(), control: &observed}, None)
+            let end = crate::kinds::CallEnd::Invocation {
+                completed_without_output: false,
+                error: error.as_ref(),
+                control: &observed,
+            };
+            provider.explain(end, None)
         })
         .await;
+        let mut details = exchange.details.into_iter();
+        details.find(|s| s.starts_with("content:"))
+    }
+
+    /// A key a description declares as a header parameter is input, not a
+    /// credential, and content can echo it as it echoes one (the kind's
+    /// security considerations, section 13). Every value the call sent in a
+    /// header, cookie or query parameter is masked in what ob shows of the
+    /// response, as sent and as decoded, however short it is: page=1 masks
+    /// every 1 in the content shown. Body values stay, and so do fields no
+    /// parameter declares.
+    #[tokio::test]
+    async fn values_sent_in_a_header_cookie_or_query_parameter_are_masked() {
+        let shown = content_shown(
+            serde_json::json!([
+                {"name":"Api-Key","in":"header","schema":{"type":"string"}},
+                {"name":"Tag","in":"header","schema":{"type":"string"}},
+                {"name":"session","in":"cookie","schema":{"type":"string"}},
+                {"name":"filter","in":"query","schema":{"type":"string"}},
+                {"name":"page","in":"query","schema":{"type":"string"}},
+                {"name":"none","in":"query","schema":{"type":"string"}}
+            ]),
+            br#"{"key":"discourse-key-0123","tag":"abc def","empty":"","session":"s3ss10n-value","filter":"status:open now","raw":"status%3Aopen%20now","page":"1","body":"order A-17-long","type":"application/json"}"#,
+            r#"{"header":{"Api-Key":"discourse-key-0123","Tag":"abc def"},"cookie":{"session":"s3ss10n-value"},
+                "query":{"filter":"status:open now","page":"1","none":""},"body":{"order":"A-17-long"}}"#,
+        )
+        .await;
         assert_eq!(
-            exchange
-                .details
-                .iter()
-                .find(|s| s.starts_with("content:"))
-                .map(String::as_str),
+            shown.as_deref(),
             Some(
                 r#"content: {"key":"<masked>","tag":"<masked>","empty":"","session":"<masked>","filter":"<masked>","raw":"<masked>","page":"<masked>","body":"order A-<masked>7-long","type":"application/json"}"#
             )
+        );
+    }
+
+    /// The value of a header parameter named Cookie is masked whole, since it
+    /// need not be cookie pairs: a token can end in `=`.
+    #[tokio::test]
+    async fn a_cookie_header_parameter_is_masked_whole() {
+        let cookie = serde_json::json!({"name":"Cookie","in":"header","schema":{"type":"string"}});
+        let lang = serde_json::json!({"name":"lang","in":"cookie","schema":{"type":"string"}});
+        let zone = serde_json::json!({"name":"zone","in":"cookie","schema":{"type":"string"}});
+        assert_eq!(
+            content_shown(
+                serde_json::json!([cookie, lang]),
+                br#"{"value":"abc==","part":"wxyz","pair":"sid=q","field":"abc==; wxyz; sid=q; lang=en"}"#,
+                r#"{"header":{"Cookie":"abc==; wxyz; sid=q"},"cookie":{"lang":"en"},"body":{}}"#,
+            )
+            .await
+            .as_deref(),
+            Some(
+                r#"content: {"value":"<masked>","part":"<masked>","pair":"<masked>","field":"<masked>"}"#
+            )
+        );
+        // Without one, a pair's name still shows which cookie it was.
+        assert_eq!(
+            content_shown(
+                serde_json::json!([lang, zone]),
+                br#"{"field":"lang=en"}"#,
+                r#"{"cookie":{"lang":"en","zone":"utc"},"body":{}}"#,
+            )
+            .await
+            .as_deref(),
+            Some(r#"content: {"field":"lang=<masked>"}"#)
         );
     }
 }
