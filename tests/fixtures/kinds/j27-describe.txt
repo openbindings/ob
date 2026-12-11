@@ -37,12 +37,13 @@ Source data
   location: string   An absolute URI with no fragment and no userinfo: the entry document's retrieval URI and the base for its relative references and relative server URLs. With location alone, the host supplies the original document bytes at that URI. The adapter does not fetch them.
 
 Binding data
+  arrayFormat: object
   failure: JSON   Which final non-2xx responses become output values.
   input: JSON   How the operation's input becomes the native request. Without it, the input is the native request. A member map names the input member that fills each request part, or gives a fixed value as {"const": VALUE}, and "*" in the body slot takes the members no other slot names, such as {"path": {"id": "id"}, "query": {"view": {"const": "brief"}}}.
   media: string   The concrete media type the request content is sent as, with no *, CR, LF or boundary parameter, matched to the most specific declared key. Needed only when the declarations do not decide it.
   method: JSON   A lowercase Path Item method key.
   output: JSON   How a final 2xx response becomes the output value. Without it, the content's value is the output value. A member map puts the body in a member, or spreads it with "*", and response headers in members, such as {"body": "item", "header": {"ETag": "etag"}}.
-  partMedia: object   Concrete media types keyed by exact multipart member name. A choice matches a type or range in that member's contentType list or range.
+  partMedia: object   Concrete media types keyed by exact multipart or URL-encoded member name. A choice matches a type or range in that member's contentType list or range.
   path: string   An exact key of the document's Paths Object.
   responseMedia: string   The concrete media type for final 2xx content. It must match a success response declaration and contain no *, CR, LF or q parameter.
 

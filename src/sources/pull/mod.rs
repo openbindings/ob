@@ -844,12 +844,9 @@ fn keep_problems(
             let ("bindings", key) = proposal::target(&entry) else {
                 return None;
             };
-            if entry.status() == ExistingStatus::Current
+            let check_only_coverage = entry.status() == ExistingStatus::Current
                 && !pending.contains(&key)
-                && !row.records.contains(&key)
-            {
-                return None;
-            }
+                && !row.records.contains(&key);
             let label = format!("bindings/{key}");
             let apply = || {
                 entry.proposal().map(|_| {
@@ -876,6 +873,13 @@ fn keep_problems(
                     )
                 }),
             };
+            if check_only_coverage {
+                let problem = provider.current_input_problem(document, &key)?;
+                return Some((
+                    label.clone(),
+                    KeepProblem::new(problem.code, problem.message, unusable()),
+                ));
+            }
             let notice = entry.notices().into_iter().flatten().find_map(|notice| {
                 let message = row
                     .explain(SourceFinding::BindingNotice(&notice), &hints)
@@ -1318,13 +1322,8 @@ impl Command<'_> {
                 puller.pull_source_with_limits(request, CancellationToken::new(), limits),
             )) {
                 Ok(PullOutcome::Pulled((result, full))) => {
-                    if let Some((i, entry)) = proposal::unchanged(&result.report(), &full) {
-                        let why = format!(
-                            "proposes for {} what the document already holds (at /report/existing/{i})",
-                            text::visible(&entry)
-                        );
-                        return Err(unusable(kind, key, provider, &why));
-                    }
+                    let result = proposal::settle(result, &full)
+                        .map_err(|why| unusable(kind, key, provider, &why))?;
                     return Ok(Observed {
                         result,
                         full,

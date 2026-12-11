@@ -1,8 +1,10 @@
 //! The private OpenAPI editions, over the adapter's shared SDK roles.
+mod coverage;
 mod description;
 mod explanation;
 mod findings;
 mod input;
+pub(super) mod keys;
 use crate::{kinds::exchange::MessageMask, negotiation, text};
 mod response;
 pub(super) use response::ResponseFacts;
@@ -11,13 +13,38 @@ mod validation;
 pub use validation::invocation_problem_message;
 
 use super::{Exchange, KindFailure, Provider, ProviderError, Registry, SourceNote, Takes};
+use dynamic_openapi_client::inspect::Edition;
 use openbindings::{JsonRef, JsonValue};
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, InvocationError, ProviderIo,
 };
-use openbindings_openapi::{DirectLoopback, Error, KIND_30, KIND_31, OpenApi, Options, Transport};
+use openbindings_openapi::{
+    DirectLoopback, Error, KIND_30, KIND_31, KIND_32, OpenApi, Options, Transport,
+};
 use std::{borrow::Cow, collections::BTreeSet, io, rc::Rc};
 use std::{future::Future, pin::Pin};
+
+pub const EDITIONS: [(Edition, &str); 3] = [
+    (Edition::OpenApi32, KIND_32),
+    (Edition::OpenApi31, KIND_31),
+    (Edition::OpenApi30, KIND_30),
+];
+
+pub fn edition_names(conjunction: &str) -> String {
+    let editions: Vec<_> = EDITIONS
+        .iter()
+        .rev()
+        .map(|(_, kind)| {
+            kind.trim_start_matches("local.openapi-")
+                .trim_end_matches(".r3")
+        })
+        .collect();
+    crate::text::series(&editions, conjunction)
+}
+
+pub(super) fn supports(kind: &str) -> bool {
+    EDITIONS.iter().any(|(_, supported)| *supported == kind)
+}
 
 /// The limits ob gives the OpenAPI kinds for documents and pull results (OA31-112).
 pub fn options() -> Options {
@@ -325,7 +352,7 @@ fn observe_pull(
     control: &CancellationToken,
 ) -> Option<openbindings_source_pull::PullReport> {
     use openbindings_source_pull::{PullOutcome, PullRequest, SourcePuller};
-    if !matches!(source.kind(), KIND_30 | KIND_31) {
+    if !supports(source.kind()) {
         return None;
     }
     let mut request = PullRequest::new(document.clone(), source.key());
@@ -491,7 +518,10 @@ pub fn operation_lookup(
                 let data = binding.data()?;
                 let target = (
                     data.get("path")?.as_str()?.to_owned(),
-                    data.get("method")?.as_str()?.to_ascii_uppercase(),
+                    description::binding_method(data.view())?
+                        .1
+                        .as_str()
+                        .to_owned(),
                 );
                 targets
                     .contains(&target)
@@ -507,9 +537,10 @@ pub fn operation_lookup(
 pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transport: T) {
     let api = Rc::new(adapter().with_transport(transport));
     let check = validation::rule();
+    let coverage = coverage::rule();
     let reader = Rc::new(description::Reader);
     let base_url = options().caller_base_url;
-    for kind in [KIND_31, KIND_30] {
+    for (_, kind) in EDITIONS {
         let explain = api.clone();
         let project = api.clone();
         let preflight = api.clone();
@@ -528,6 +559,8 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_context_summary_group("credentials", 3, "credential")
             .marked_local_preflight()
             .marked_own_errors()
+            .with_input_credentials(keys::protect)
+            .with_input_coverage(coverage.clone())
             .with_binding_check(check.clone())
             .with_invocation_binding_check(invocation_check)
             .with_binding_notes(validation::notes)
@@ -543,10 +576,15 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             )
             .with_protected_choice(explanation::protect_security)
             .with_context_warnings(context_warnings)
-            .with_target_input(Rc::new(|_, data| {
+            .with_target_input(Rc::new(move |_, data| {
                 data.get("input").is_none().then(|| Takes {
                     types: vec!["object".into()],
-                    what: "the native HTTP request: path, query, header, cookie and body".into(),
+                    what: if kind == KIND_32 {
+                        "the native HTTP request: path, query, querystring, header, cookie and body"
+                            .into()
+                    } else {
+                        "the native HTTP request: path, query, header, cookie and body".into()
+                    },
                 })
             }))
             .with_explanation(Rc::new(move |end, hints| {

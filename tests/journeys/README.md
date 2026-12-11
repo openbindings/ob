@@ -2,7 +2,7 @@
 
 Each journey starts a new `ob` workspace, imports a hand-written service description, and checks what a caller can do with the resulting OBI. The test runs the executable as a child process. A loopback listener records each request before answering it. Each command must exit as expected, and each listener must receive exactly its scripted traffic, including zero requests on a refusal before sending.
 
-The OpenAPI lane covers 3.0.0 through 3.0.4 and 3.1.0 through 3.1.2. It tries 3.2.0 and 3.2.1 against the installed kind registry. This build explains that it has no 3.2 kind. The same test imports and calls both editions when that kind is present. Six small examples reproduce generator conventions from FastAPI, springdoc, NestJS, Swashbuckle, Huma and drf-spectacular. All descriptions were written for this suite. The large JSON and high-node-count YAML exist only while their journeys run.
+The OpenAPI lane covers 3.0.0 through 3.0.4 and 3.1.0 through 3.1.2. It also checks that the installed kind registry imports and invokes descriptions in versions 3.2.0 and 3.2.1. Six small examples reproduce generator conventions from FastAPI, springdoc, NestJS, Swashbuckle, Huma and drf-spectacular. All descriptions were written for this suite. The large JSON and high-node-count YAML exist only while their journeys run.
 
 The adoption loop still runs for discovery. Live publisher availability, changes in generators, the variety of an actual corpus, and whether a person finds a command unaided need independent journeys. These checks preserve particular outcomes the loop found. Their request count is a count at local listeners, including description retrievals and redirect hops.
 

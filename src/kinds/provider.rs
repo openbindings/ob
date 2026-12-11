@@ -1,6 +1,6 @@
 use super::SourceNote;
 
-use openbindings::{ConformantDocument, JsonRef, JsonValue};
+use openbindings::{Binding, ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::{
@@ -31,6 +31,8 @@ type Pull = std::result::Result<PullOutcome, PullFailure<io::Error>>;
 type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
+pub(super) type InputCoverage =
+    Rc<dyn Fn(&Binding, &dyn openbindings::WorkControl) -> Option<BindingCheck>>;
 pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
 pub(super) type InvocationBindingRule =
     Rc<dyn Fn(&ConformantDocument, &str, Option<&Context>) -> InvocationBindingCheck>;
@@ -117,6 +119,7 @@ type StoredChallenge = Rc<
 type ProtectChoice = fn(&ContextChallenge, &JsonValue, &Rejected) -> Option<ProtectedChoice>;
 type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
 type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<SourceNote>;
+type ProtectInput = fn(&Binding, Option<&JsonValue>) -> Vec<String>;
 type InputOmissions = Rc<
     dyn Fn(&openbindings::Binding, &BTreeSet<&str>, &CancellationToken) -> BTreeMap<String, String>,
 >;
@@ -363,6 +366,7 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
+    input_coverage: Option<InputCoverage>,
     invocation_binding_check: Option<InvocationBindingRule>,
     binding_notes: Option<BindingNotes>,
     binding_diagnostic: Option<BindingDiagnostic>,
@@ -383,6 +387,7 @@ pub struct Provider {
     stored_entries: Option<StoredEntries>,
     context_warnings: Option<ContextWarnings>,
     context_summary_group: Option<(&'static str, usize, &'static str)>,
+    protect_input: Option<ProtectInput>,
     input_omissions: Option<InputOmissions>,
     preview: bool,
     one_value: bool,
@@ -498,6 +503,7 @@ impl Provider {
             invoke: None,
             preflight: None,
             binding_check: None,
+            input_coverage: None,
             invocation_binding_check: None,
             binding_notes: None,
             binding_diagnostic: None,
@@ -518,6 +524,7 @@ impl Provider {
             stored_entries: None,
             context_warnings: None,
             context_summary_group: None,
+            protect_input: None,
             input_omissions: None,
             preview: false,
             one_value: false,
@@ -679,6 +686,41 @@ impl Provider {
         self
     }
 
+    /// Attach a kind's rule comparing declared input with the binding's input map.
+    #[must_use]
+    pub(super) fn with_input_coverage(mut self, check: InputCoverage) -> Self {
+        self.input_coverage = Some(check);
+        self
+    }
+
+    /// Pull has already judged this entry current. Only an independent input
+    /// coverage finding calls that judgment into question.
+    pub fn current_input_problem(
+        &self,
+        document: &ConformantDocument,
+        binding: &str,
+    ) -> Option<BindingProblem> {
+        let BindingCheck::Problem(coverage) =
+            self.check_input_coverage(document, binding, &openbindings::NeverCancelled)?
+        else {
+            return None;
+        };
+        match self.kind_check(document, binding) {
+            BindingCheck::Met => Some(coverage),
+            BindingCheck::Problem(problem) => Some(problem),
+            _ => None,
+        }
+    }
+
+    fn check_input_coverage(
+        &self,
+        document: &ConformantDocument,
+        binding: &str,
+        control: &dyn openbindings::WorkControl,
+    ) -> Option<BindingCheck> {
+        self.input_coverage.as_ref()?(&document.binding(binding)?, control)
+    }
+
     /// The kind's rule for binding data beyond its descriptor's schema, for
     /// the binding `binding` of the conformant `document`, which a call
     /// would be given too, so a kind can prepare what a call of it would to
@@ -686,9 +728,33 @@ impl Provider {
     /// and why. A provider with no such rule, as a delegate's is, answers
     /// met: its interface carries no further check.
     pub fn check_binding(&self, document: &ConformantDocument, binding: &str) -> BindingCheck {
+        self.coverage_after(
+            self.kind_check(document, binding),
+            document,
+            binding,
+            &openbindings::NeverCancelled,
+        )
+    }
+
+    fn kind_check(&self, document: &ConformantDocument, binding: &str) -> BindingCheck {
         self.binding_check
             .as_ref()
             .map_or(BindingCheck::Met, |check| check(document, binding))
+    }
+
+    fn coverage_after(
+        &self,
+        check: BindingCheck,
+        document: &ConformantDocument,
+        binding: &str,
+        control: &dyn openbindings::WorkControl,
+    ) -> BindingCheck {
+        if matches!(check, BindingCheck::Met)
+            && let Some(problem) = self.check_input_coverage(document, binding, control)
+        {
+            return problem;
+        }
+        check
     }
 
     #[must_use]
@@ -703,11 +769,16 @@ impl Provider {
         document: &ConformantDocument,
         binding: &str,
         context: Option<&Context>,
+        control: &CancellationToken,
     ) -> InvocationBindingCheck {
-        match &self.invocation_binding_check {
-            Some(check) => check(document, binding, context),
-            None => InvocationBindingCheck::Checked(self.check_binding(document, binding)),
-        }
+        let checked = match &self.invocation_binding_check {
+            Some(check) => match check(document, binding, context) {
+                InvocationBindingCheck::Checked(check) => check,
+                other => return other,
+            },
+            None => self.kind_check(document, binding),
+        };
+        InvocationBindingCheck::Checked(self.coverage_after(checked, document, binding, control))
     }
 
     #[must_use]
@@ -1052,6 +1123,15 @@ impl Provider {
     ) -> Vec<SourceNote> {
         self.context_warnings
             .map_or_else(Vec::new, |warnings| warnings(source, value))
+    }
+
+    pub fn input_credentials(&self) -> Option<ProtectInput> {
+        self.protect_input
+    }
+
+    pub(super) fn with_input_credentials(mut self, protect: ProtectInput) -> Self {
+        self.protect_input = Some(protect);
+        self
     }
 
     pub(super) fn with_input_omissions(mut self, omissions: InputOmissions) -> Self {

@@ -2334,14 +2334,56 @@ fn applying_a_proposal_keeps_or_names_the_authors_annotations() {
         d["schemas"]["S"],
         json!({"type":"object","properties":{},"title":"S title"})
     );
-    // Applied once, the annotations are part of the document: the same
-    // proposals would now change nothing, which is no stale entry's.
-    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(2);
-    assert_eq!(
-        r.stderr,
-        "error: test@1 could not read source s: its pull result proposes for bindings/b what the document already holds (at /report/existing/0)\nhint: check the source with ob validate --kinds and report the result to the kind provider\n"
-    );
+    // Carrying the author's annotations settles both entries on the next pull.
+    s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+    s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert_eq!(s.doc(), d);
+}
+
+#[test]
+fn applying_a_type_change_keeps_author_notes_and_the_proposed_format() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"current"},
+        {"schema":"S","status":"stale","change":"breaking","proposal":{"schema":{
+            "type":"object","properties":{
+                "id":{"type":"string","format":"uuid"},
+                "data":{"type":"object"},
+                "same":{"type":["null","string"]},
+                "nullable":{"type":["null","string"]}, "numeric":{"type":"number"},
+                "implicit":{"anyOf":[{"type":"integer"}]}
+            }
+        }}}
+    ]});
+    s.put_result(report, json!({}));
+    let mut document = s.doc();
+    document["schemas"] = json!({"S":{"type":"object","properties":{
+        "id":{"type":"integer","format":"int64","title":"Record ID"},
+        "data":{"type":"string","contentEncoding":"base64","contentMediaType":"image/png","description":"Record payload"},
+        "same":{"type":["string","null"],"contentEncoding":"base64"},
+        "nullable":{"type":"string","format":"uuid"},"numeric":{"type":"integer","format":"double"},
+        "implicit":{"const":"a","format":"uuid"}
+    }}});
+    s.put("doc", &document.to_string());
+    let result = s
+        .cmd(&["pull", "doc", "s", "--apply=schemas/S", "-Fjson"])
+        .code(0);
+    assert_eq!(
+        result.json()["sources"][0]["droppedAnnotations"],
+        json!([
+            {"entry":"schemas/S","pointer":"/schemas/S/properties/id","keyword":"format"}
+        ])
+    );
+    assert_eq!(
+        s.doc()["schemas"]["S"]["properties"],
+        json!({
+            "id":{"type":"string","format":"uuid","title":"Record ID"},
+            "data":{"type":"object","description":"Record payload"},
+            "same":{"type":["null","string"]},
+            "nullable":{"type":["null","string"],"format":"uuid"},"numeric":{"type":"number","format":"double"},
+            "implicit":{"anyOf":[{"type":"integer"}],"format":"uuid"}
+        })
+    );
 }
 
 /// e2e4-provider F3: a property the source renamed carries what the source
@@ -3409,7 +3451,7 @@ fn add_errors_name_the_value_and_the_way_out() {
         // kept, what it still needs, and where ob shows the kind's data.
         (
             vec!["add", "doc", "x"],
-            "error: --from or --kind is required without a terminal\nhint: ob source add doc x --from '<file-or-url>' adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects\nhint: ob source add doc x --kind '<kind>' runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n",
+            "error: --from or --kind is required without a terminal\nhint: ob source add doc x --from '<file-or-url>' adds an OpenAPI 3.0, 3.1 or 3.2 description, under the kind its edition selects\nhint: ob source add doc x --kind '<kind>' runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n",
         ),
         (
             vec![
@@ -3491,7 +3533,7 @@ fn add_without_a_kind_hints_a_command_for_sources_that_take_no_data() {
     assert_eq!(
         report["hints"],
         json!([
-            "ob source add doc x --from '<file-or-url>' --dry-run -F json adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects",
+            "ob source add doc x --from '<file-or-url>' --dry-run -F json adds an OpenAPI 3.0, 3.1 or 3.2 description, under the kind its edition selects",
             "ob source add doc x --kind '<kind>' --dry-run -F json runs without a terminal for a kind whose sources carry no data",
             "ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'"
         ])
@@ -5393,8 +5435,6 @@ fn a_proposal_of_what_the_document_holds_contradicts_the_source_puller() {
         json!({"binding":"c","status":"stale","change":"breaking","proposal":{"data":{"n":1}}}),
         json!({"binding":"b","status":"stale","change":"breaking","proposal":{"remove":["output"]}}),
         json!({"schema":"S","status":"stale","change":"breaking","proposal":{"schema":{"type":"integer"}}}),
-        // The author's annotations stay the author's.
-        json!({"binding":"b","status":"stale","change":"breaking","proposal":{"input":{"type":"string","description":"the kind's"}}}),
     ];
     for stale in same {
         let entry = match stale.get("schema") {

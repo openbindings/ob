@@ -19,10 +19,9 @@ use dynamic_openapi_client::{
     diagnostics::{Code, DiagnosticReason, LimitKind, VersionReason, YamlReason},
     exact::Value,
     graph::{DocumentBuilder, ReferenceKind, ResourceHandle, ResourceInput, YamlKeys},
-    inspect::{Edition, ServerDescription},
+    inspect::{Edition, Method, ServerDescription},
 };
 use openbindings::{JsonRef, JsonValue};
-use openbindings_openapi::{KIND_30, KIND_31};
 use std::collections::{BTreeSet, HashMap};
 use text::quoted;
 type Result<T> = std::result::Result<T, Error>;
@@ -33,7 +32,7 @@ mod kept_server;
 impl crate::kinds::Provider {
     /// Options to add to a file refresh command for this source's description.
     pub fn file_refresh_options(&self, data: Option<JsonRef<'_>>) -> &'static str {
-        if self.description_reader().is_none() || !matches!(self.kind(), KIND_30 | KIND_31) {
+        if self.description_reader().is_none() || !super::supports(self.kind()) {
             return "";
         }
         let Some(data) = data.filter(|d| d.get("location").is_none()) else {
@@ -82,7 +81,8 @@ impl DescriptionReader for Reader {
 
     fn add_hint(&self, command: &str) -> String {
         format!(
-            "{command} adds an OpenAPI 3.0 or 3.1 description, under the kind its edition selects"
+            "{command} adds an OpenAPI {} description, under the kind its edition selects",
+            super::edition_names("or")
         )
     }
 
@@ -498,10 +498,23 @@ pub(super) fn bound_operation(
 ) -> Option<dynamic_openapi_client::Operation> {
     let data = binding.data()?;
     let path = data.get("path")?.as_str()?;
-    let method = dynamic_openapi_client::inspect::Method::parse(data.get("method")?.as_str()?)?;
+    let method = binding_method(data.view())?.1;
     embedded(binding.source().value().get("data")?)?
         .operation(path, method)
         .ok()
+}
+
+pub(super) fn binding_method(data: JsonRef<'_>) -> Option<(&'static str, Method)> {
+    match (data.get("method"), data.get("additionalMethod")) {
+        (Some(method), None) if !method.as_str()?.bytes().any(|b| b.is_ascii_uppercase()) => {
+            Some(("/method", Method::parse(method.as_str()?)?))
+        }
+        (None, Some(method)) => Some((
+            "/additionalMethod",
+            Method::from_token(method.as_str()?).ok()?,
+        )),
+        _ => None,
+    }
 }
 
 fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<String> {
@@ -968,9 +981,7 @@ fn position(diagnostic: &Diagnostic, read: &[u8], offset: usize) -> String {
     format!("line {line}, column {column}")
 }
 
-/// The kind the description's edition selects: 3.1 for local.openapi-3.1.r3,
-/// 3.0 for local.openapi-3.0.r3. A `--kind` must agree with it. Swagger 2.0
-/// and 3.2 have no kind in this ob.
+/// The kind the description's edition selects. A `--kind` must agree with it.
 fn kind(what: &str, description: &OpenApi) -> Result<&'static str> {
     // A version written as a number, as YAML reads `openapi: 3.0`, is shown
     // as written.
@@ -989,29 +1000,24 @@ fn kind(what: &str, description: &OpenApi) -> Result<&'static str> {
             "{what} is {edition} description, which this ob has no kind for; nothing was written"
         ))
     };
-    let kind = match description.edition() {
-        Ok(Edition::OpenApi31) => KIND_31,
-        Ok(Edition::OpenApi30) => KIND_30,
+    match description.edition() {
         Ok(Edition::Swagger20) => {
-            return Err(none("a Swagger 2.0").hint("convert it to OpenAPI 3.0 first"));
+            Err(none("a Swagger 2.0").hint("convert it to OpenAPI 3.0 first"))
         }
-        Ok(Edition::OpenApi32) => {
-            return Err(none("an OpenAPI 3.2")
-                .hint("ob kind shows the kinds this ob supports, and for what"));
-        }
-        Ok(_) => {
-            return Err(
+        Ok(edition) => super::EDITIONS
+            .iter()
+            .find_map(|(supported, kind)| (*supported == edition).then_some(*kind))
+            .ok_or_else(|| {
                 none("an OpenAPI").hint("ob kind shows the kinds this ob supports, and for what")
-            );
-        }
+            }),
         Err(d) => {
-            return Err(match d.reason() {
+            Err(match d.reason() {
                 Some(DiagnosticReason::Version(VersionReason::Missing)) => Error::usage(format!(
                     "{what} is not an OpenAPI description: it has no openapi member"
-                )).hint("give --from an OpenAPI 3.1 description with an openapi version"),
+                )).hint("give --from an OpenAPI 3 description with an openapi version"),
                 Some(DiagnosticReason::Version(VersionReason::Conflicting)) => Error::usage(
                     format!("{what} declares both a swagger and an openapi version"),
-                ).hint("for an OpenAPI 3.1 description, keep openapi and remove swagger"),
+                ).hint("for an OpenAPI 3 description, keep openapi and remove swagger"),
                 Some(DiagnosticReason::Version(VersionReason::UnsupportedFamily)) => {
                     Error::refuse(format!(
                         "{what} declares the version {version}, which this ob has no kind for; nothing was written"
@@ -1022,10 +1028,9 @@ fn kind(what: &str, description: &OpenApi) -> Result<&'static str> {
                     "{what} declares the version {version}, which is not an OpenAPI version"
                 ))
                 .hint("an OpenAPI version is three numbers, such as 3.1.0"),
-            });
+            })
         }
-    };
-    Ok(kind)
+    }
 }
 
 /// The source data: the document's JSON value, every member in its order

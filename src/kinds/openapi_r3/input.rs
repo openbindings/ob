@@ -1,4 +1,8 @@
-use dynamic_openapi_client::{ParameterLocation, inspect::BodyFields};
+use dynamic_openapi_client::{
+    ParameterLocation,
+    diagnostics::DiagnosticReason,
+    inspect::{BodyFields, EffectiveOperationDescription},
+};
 use openbindings::Binding;
 use openbindings_invocation::CancellationToken;
 use openbindings_openapi::OpenApi;
@@ -49,8 +53,32 @@ pub(super) fn omissions<T>(
             }
         }
     }
+    let operation = super::description::bound_operation(binding).and_then(|op| op.describe().ok());
+    if let Some(operation) = &operation {
+        for header in operation.parameters.iter().filter(|parameter| {
+            parameter.unsupported_reason() == Some(&DiagnosticReason::IgnoredHeaderParameter)
+        }) {
+            let flat = member_pointer(header.name());
+            let native = format!("/header{flat}");
+            for pointer in pointers.iter().filter(|pointer| {
+                pointer.eq_ignore_ascii_case(&flat) || pointer.eq_ignore_ascii_case(&native)
+            }) {
+                add(
+                    &mut omitted,
+                    pointer,
+                    &format!(
+                        "OpenAPI ignores the header parameter {} (OA31-032). Remove it from the invocation input.",
+                        crate::text::quoted(header.name()),
+                    ),
+                );
+            }
+        }
+    }
     // An undescribed operation can hold a reference that the puller resolves.
-    if may_have_omitted(binding, pointers) == Some(false) {
+    if operation
+        .as_ref()
+        .is_some_and(|op| !may_have_omitted(binding, pointers, op))
+    {
         return omitted;
     }
     let request = PullRequest::new(binding.document().clone(), binding.source_key());
@@ -137,12 +165,12 @@ fn body_member(binding: &Binding) -> Option<&str> {
 
 /// A whole-parameter omission needs a declared optional parameter. Style and
 /// form disclosures identify members inside the slot as the binding maps it.
-fn may_have_omitted(binding: &Binding, pointers: &BTreeSet<&str>) -> Option<bool> {
-    let data = binding.value().get("data")?;
-    let operation = super::description::bound_operation(binding)?
-        .describe()
-        .ok()?;
-    let input = data.get("input");
+fn may_have_omitted(
+    binding: &Binding,
+    pointers: &BTreeSet<&str>,
+    operation: &EffectiveOperationDescription,
+) -> bool {
+    let input = binding.value().at("/data/input");
     let nested = |at: &str| {
         pointers
             .iter()
@@ -152,11 +180,12 @@ fn may_have_omitted(binding: &Binding, pointers: &BTreeSet<&str>) -> Option<bool
         let name = parameter.name();
         let at = member_pointer(name);
         if !parameter.required() && pointers.contains(at.as_str()) {
-            return Some(true);
+            return true;
         }
         let location = match parameter.location() {
             ParameterLocation::Path => "path",
             ParameterLocation::Query => "query",
+            ParameterLocation::QueryString => "querystring",
             ParameterLocation::Header => "header",
             ParameterLocation::Cookie => "cookie",
         };
@@ -180,13 +209,13 @@ fn may_have_omitted(binding: &Binding, pointers: &BTreeSet<&str>) -> Option<bool
             }
         };
         if nested(&at) {
-            return Some(true);
+            return true;
         }
     }
-    let Some(body) = operation.request_body else {
-        return Some(false);
+    let Some(body) = &operation.request_body else {
+        return false;
     };
-    Some(match body_member(binding) {
+    match body_member(binding) {
         // A residual body takes its named form fields straight from the input.
         Some("*") => body.media.iter().any(|media| match &media.fields {
             BodyFields::Declared { fields, .. } | BodyFields::Partial { fields, .. } => {
@@ -202,7 +231,7 @@ fn may_have_omitted(binding: &Binding, pointers: &BTreeSet<&str>) -> Option<bool
             (!body.required && pointers.contains(at.as_str())) || nested(&at)
         }
         None => false,
-    })
+    }
 }
 
 fn add(omitted: &mut BTreeMap<String, String>, name: &str, message: &str) {
@@ -215,7 +244,7 @@ fn add(omitted: &mut BTreeMap<String, String>, name: &str, message: &str) {
         .or_insert_with(|| message.to_owned());
 }
 
-fn member_pointer(name: &str) -> String {
+pub(super) fn member_pointer(name: &str) -> String {
     format!("/{}", name.replace('~', "~0").replace('/', "~1"))
 }
 
@@ -245,6 +274,10 @@ mod tests {
             .conformant()
             .unwrap();
         let binding = document.binding("b").unwrap();
+        let operation = super::super::description::bound_operation(&binding)
+            .unwrap()
+            .describe()
+            .unwrap();
         for (pointer, expected) in [
             ("/nmae", false),
             ("/nmae/nested", false),
@@ -256,8 +289,8 @@ mod tests {
             ("/v~1~0/member", true),
         ] {
             assert_eq!(
-                may_have_omitted(&binding, &BTreeSet::from([pointer])),
-                Some(expected),
+                may_have_omitted(&binding, &BTreeSet::from([pointer]), &operation),
+                expected,
                 "{pointer}"
             );
         }

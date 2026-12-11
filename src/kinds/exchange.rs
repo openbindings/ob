@@ -7,7 +7,7 @@
 //! the OpenAPI provider interprets it in [super::Provider::explain].
 
 use super::diagnosed::{self, CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Form, Shown};
-use openbindings::{JsonRef, JsonValue, Pointer};
+use openbindings::{Binding, JsonRef, JsonValue, Pointer};
 use serde_json::{Map, Value};
 use std::{
     cell::{Cell, RefCell},
@@ -274,6 +274,7 @@ pub fn observe_attempt<F: Future>(
     let mut record = Record::new(may_ask, context);
     let _ = CURRENT.try_with(|previous| {
         record.credentials = Rc::clone(&previous.credentials);
+        record.api_keys = Rc::clone(&previous.api_keys);
         record.sent = Rc::clone(&previous.sent);
     });
     CURRENT.scope(record, call)
@@ -288,6 +289,8 @@ pub fn field_display() -> impl Fn(&str) -> String {
 }
 
 struct Record {
+    key_input: RefCell<Option<(Binding, Option<JsonValue>)>>,
+    api_keys: Rc<RefCell<Vec<String>>>,
     exchange: RefCell<Exchange>,
     response: RefCell<super::openapi_r3::ResponseFacts>,
     may_ask: bool,
@@ -315,6 +318,8 @@ pub(super) struct UnconfiguredSource {
 impl Record {
     fn new(may_ask: bool, held: Option<JsonValue>) -> Self {
         Self {
+            key_input: RefCell::default(),
+            api_keys: Rc::default(),
             exchange: RefCell::default(),
             response: RefCell::default(),
             may_ask,
@@ -332,6 +337,7 @@ impl Record {
     /// carried whole.
     fn credentials(&self, held: Option<&str>) -> Vec<String> {
         let mut values = self.credentials.borrow().clone();
+        values.extend(self.api_keys.borrow().iter().cloned());
         if let Some(context) = self.held.borrow().as_ref() {
             let exchange = self.exchange.borrow();
             let carried = (exchange.hops.iter())
@@ -482,6 +488,19 @@ fn strings(value: Option<JsonRef<'_>>, out: &mut Vec<String>) {
             strings(Some(element), out);
         }
     }
+}
+
+fn api_key_forms() -> Vec<Form> {
+    CURRENT
+        .try_with(|record| {
+            let values = record.api_keys.borrow();
+            let unique: std::collections::BTreeSet<_> = values.iter().collect();
+            unique
+                .into_iter()
+                .flat_map(|value| diagnosed::forms(value))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The native transport's words for a connection, TLS included, that could
@@ -739,6 +758,41 @@ impl Exchange {
             *record.held.borrow_mut() = context;
             record.credential_location.set(Some(credential_location));
         });
+    }
+
+    pub fn capture_key_input(binding: &Binding) {
+        let _ = CURRENT.try_with(|record| record.key_input.replace(Some((binding.clone(), None))));
+    }
+
+    pub fn accepted_key_input(value: &JsonValue) {
+        let _ = CURRENT.try_with(|record| {
+            if let Some((_, first)) = record.key_input.borrow_mut().as_mut() {
+                first.get_or_insert_with(|| value.clone());
+            }
+        });
+    }
+
+    pub fn take_key_input() -> Option<(Binding, Option<JsonValue>)> {
+        CURRENT
+            .try_with(|record| record.key_input.take())
+            .ok()
+            .flatten()
+    }
+
+    pub fn withhold_input_keys(values: Vec<String>) {
+        let _ = CURRENT.try_with(|record| record.api_keys.borrow_mut().extend(values));
+    }
+
+    /// Redact the keys a caller gave as input from words ob prints about a call. A
+    /// result the service returned is the caller's and is never changed.
+    pub fn mask_api_key_text(text: &str) -> String {
+        let forms = api_key_forms();
+        if forms.is_empty() {
+            return text.to_owned();
+        }
+        Shown::of(text.as_bytes(), &forms, text.len())
+            .expect("UTF-8")
+            .text
     }
 
     /// Note values a request of the call carried as credentials beyond what

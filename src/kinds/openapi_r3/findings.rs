@@ -73,6 +73,7 @@ pub(super) fn explain(
                 explained.target_absent = true;
                 explained.hints.push(hints.check());
             }
+            "openbindings.openapi.input-member-unplaced" => explained.hints.push(hints.check()),
             "openbindings.openapi.adaptation-unimplemented" => {
                 explained.unusable_binding = Some(message.to_owned());
             }
@@ -209,7 +210,11 @@ pub(super) fn explain(
         }
         SourceFinding::Pull { report, can_add } => {
             explained.counted_binding_notice = Some("openbindings.openapi.wildcard-response-json");
-            explained.preserved_binding_notice = Some("openbindings.openapi.deprecated-operation");
+            explained.obsolete_binding_notices = &[
+                "openbindings.openapi.response-media-unmatched",
+                "openbindings.openapi.request-media-excluded",
+                "openbindings.openapi.output-header-unexposed",
+            ];
             explained.ambiguous_schemas = report
                 .existing()
                 .into_iter()

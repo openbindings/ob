@@ -1,6 +1,6 @@
 # OpenBindings CLI (`ob`)
 
-This Rust build checks, compares, pulls into and invokes OpenBindings interface documents (OBIs). It includes two built-in kinds, `local.openapi-3.1.r3` and `local.openapi-3.0.r3`, for OpenAPI 3.1 and 3.0 descriptions and the HTTP APIs they describe, both previews, and can register other tools for jobs with `ob delegate add`. `ob --version` prints the build's version with the OpenBindings release and revision it applies, and `ob kind` lists the kinds this installation supports.
+This Rust build checks, compares, pulls into and invokes OpenBindings interface documents (OBIs). It includes three built-in previews, `local.openapi-3.0.r3`, `local.openapi-3.1.r3` and `local.openapi-3.2.r3`, for their respective OpenAPI descriptions and the HTTP APIs they describe, and can register other tools for jobs with `ob delegate add`. `ob --version` prints the build's version with the OpenBindings release and revision it applies, and `ob kind` lists the kinds this installation supports.
 
 ob does what needs OpenBindings, and you edit the file: ob has no command that adds, renames or removes a part of a document. Write a document in your editor, or change it from a script with `jq`, and `ob validate` checks the result, naming each reference left behind with its line and column. `ob help obi` shows the smallest operation, example, binding and dependency, and how to rename a part by hand.
 

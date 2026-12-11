@@ -22,12 +22,11 @@ your own in your editor.
 
 --from reads a description from a URL, a file or standard input and adds
 it under the built-in kind that recognises it. For example, the built-in
-OpenAPI kinds read JSON or YAML and select the kind by its openapi version,
-local.openapi-3.0.r3 or local.openapi-3.1.r3 (a --kind must agree; Swagger
-2.0 and OpenAPI 3.2 are refused). ob reads a URL with no credentials and
-takes only a complete 200 response; for a description behind sign-in,
-fetch it with a tool that can sign in and give it as --from -. The data
-is the description's JSON value and its location. --location sets that
+OpenAPI kinds read JSON or YAML and select the kind by its openapi version.
+A --kind must agree. Swagger 2.0 is refused. ob reads a URL with no
+credentials. It takes only a complete 200 response. For a description that
+requires sign-in, use a tool that can sign in and pass its result to --from -.
+The data is the description's JSON value and its location. --location sets that
 location for any --from input. For a URL, the default is the URL that
 served the description after redirects. ob warns of a location with a
 query, which the document stores; of an operation whose
@@ -100,11 +99,9 @@ what each kind supports. A kind this ob supports only otherwise, such as
 for invoke, or for nothing, is refused, and the hint says to write the
 entry in your editor, unchecked (ob validate --kinds checks the data of a
 kind ob can ask about, and gives another no verdict); a kind's name close
-to one this ob supports keeps its did-you-mean. The kinds built into
-this ob, local.openapi-3.1.r3 and local.openapi-3.0.r3, are previews
-under private names: how their operations take input, report error
-responses and use credentials may change, and a changed kind takes a
-new name.
+to one this ob supports keeps its did-you-mean. The built-in OpenAPI kinds
+are previews under private names. How their operations take input, report
+errors and use credentials may change. A changed kind takes a new name.
 
 --pull runs ob source pull's plain pull of the source in the same write,
 once its check passes: additions are written, conflicts left out and

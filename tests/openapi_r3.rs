@@ -1469,8 +1469,14 @@ fn reauthentication_uses_the_real_query_and_header_challenge_and_hides_both_valu
     for secret in ["old-header", "old-query", "new-header", "new-query"] {
         assert!(!notes(&refreshed).contains(secret));
     }
-    assert!(server.request().line.contains("key=old-query"));
-    assert!(server.request().line.contains("key=new-query"));
+    for (query, header) in [("old-query", "old-header"), ("new-query", "new-header")] {
+        let request = server.request();
+        assert!(
+            request.line.contains(&format!("key={query}")),
+            "{request:?}"
+        );
+        assert_eq!(request.field("x-key"), Some(header));
+    }
     server.empty();
 
     let mut anonymous = held;
@@ -1485,8 +1491,19 @@ fn reauthentication_uses_the_real_query_and_header_challenge_and_hides_both_valu
         &[INVOKE, &["--context", "@anonymous.json"], &input].concat(),
         3,
     );
-    assert!(notes(&explicit).contains("ob does not choose another in its place"));
-    assert_eq!(server.request().field("x-key"), None);
+    let words = notes(&explicit);
+    for expected in [
+        "CONTEXT_REQUIRED",
+        "refused the anonymous request with status 401",
+        "correct the object in anonymous.json",
+        r#"set security to ["headerKey","queryKey"]"#,
+    ] {
+        assert!(words.contains(expected), "{words}");
+    }
+    let request = server.request();
+    assert_eq!(request.line, "GET /read HTTP/1.1");
+    assert_eq!(request.field("x-key"), None);
+    server.empty();
     work.run(
         &["context", "set", "call.obi.json", "api", "@anonymous.json"],
         0,
@@ -1570,6 +1587,238 @@ fn add_from(doc: &str, key: &str, from: &str) -> Vec<String> {
 
 fn written(work: &Work, name: &str) -> Value {
     serde_json::from_str(&work.read(name)).unwrap()
+}
+
+#[test]
+fn refreshed_source_content_keywords_survive_every_pull_mode() {
+    for (version, entry, pointer) in [
+        (
+            "3.1.0",
+            "schemas/Image",
+            "/schemas/Image/properties/data/contentMediaType",
+        ),
+        (
+            "3.0.3",
+            "bindings/upload.api",
+            "/operations/upload/input/properties/payload/properties/data/contentEncoding",
+        ),
+    ] {
+        let work = Work::new();
+        let description = |new| {
+            let mut source = api(version, "http://127.0.0.1:19969", json!({}));
+            let mut upload =
+                json!({"operationId":"upload","responses":{"204":{"description":"Stored"}}});
+            let field = if version == "3.1.0" {
+                json!({"type":"string","contentMediaType":if new {"image/jpeg"} else {"image/png"}})
+            } else if new {
+                json!({"type":"string"})
+            } else {
+                json!({"type":"string","format":"binary"})
+            };
+            let schema = json!({"type":"object","properties":{"data":field}});
+            let (media, schema) = if version == "3.1.0" {
+                source["components"]["schemas"]["Image"] = schema;
+                (
+                    "application/json",
+                    json!({"$ref":"#/components/schemas/Image"}),
+                )
+            } else {
+                ("multipart/form-data", schema)
+            };
+            upload["requestBody"] = json!({"required":true,"content":{(media):{"schema":schema}}});
+            source["paths"]["/up"]["post"] = upload;
+            source
+        };
+        let doc = "call.obi.json";
+        work.run(&["init", doc, "--name", "Images"], 0);
+        let add = ["source", "add", doc, "api", "--from", "api.json"];
+        work.file("api.json", description(false).to_string());
+        work.run(&[&add[..], &["--pull"]].concat(), 0);
+        let original = work.read(doc);
+        let old: Value = serde_json::from_str(&original).unwrap();
+        assert!(old.pointer(pointer).is_some(), "{old}");
+        work.file("api.json", description(true).to_string());
+        work.run(&[&add[..], &["--replace", "--pull"]].concat(), 0);
+        work.file(doc, &original);
+        work.run(&[&add[..], &["--replace"]].concat(), 0);
+        let replaced = work.read(doc);
+        let pull = ["source", "pull", doc, "api"];
+        work.run(&[&pull[..], &["--check"]].concat(), 1);
+        work.run(&pull, 0);
+        work.run(&[&pull[..], &[&format!("--keep={entry}")]].concat(), 0);
+        work.run(&[&pull[..], &["--check"]].concat(), 0);
+        work.file(doc, &replaced);
+        work.run(&[&pull[..], &["--apply"]].concat(), 0);
+        work.run(&[&pull[..], &["--check"]].concat(), 0);
+        let applied: Value = serde_json::from_str(&work.read(doc)).unwrap();
+        assert_eq!(
+            applied.pointer(pointer).and_then(Value::as_str),
+            (version == "3.1.0").then_some("image/jpeg")
+        );
+    }
+}
+
+#[test]
+fn applying_a_binding_reports_its_new_choices_and_retires_its_old_media_refusal() {
+    let work = Work::new();
+    let doc = "call.obi.json";
+    work.run(&["init", doc], 0);
+    let add = ["source", "add", doc, "api", "--from", "api.json"];
+    let pull = ["source", "pull", doc, "api"];
+    for media in ["application/json", "text/plain"] {
+        let mut read = get();
+        read["responses"] =
+            json!({"200":{"description":"OK","content":{(media):{"schema":{"type":"string"}}}}});
+        if media == "text/plain" {
+            read["security"] = json!([{"key":[]}]);
+            read["parameters"] = json!([{"name":"key","in":"query","schema":{"type":"string"}}]);
+        }
+        let mut source = api(
+            "3.1.0",
+            "http://127.0.0.1:19969",
+            json!({"/read":{"get":read}}),
+        );
+        source["components"]["securitySchemes"] =
+            json!({"key":{"type":"apiKey","name":"key","in":"query"}});
+        work.file("api.json", source.to_string());
+        if media == "application/json" {
+            work.run(&[&add[..], &["--pull"]].concat(), 0);
+            let mut obi: Value = serde_json::from_str(&work.read(doc)).unwrap();
+            obi["bindings"]["read.api"]["data"]["responseMedia"] = json!("application/json");
+            work.file(doc, obi.to_string());
+        } else {
+            work.run(&[&add[..], &["--replace"]].concat(), 0);
+        }
+    }
+    let check = work.run(&[&pull[..], &["--check"]].concat(), 1);
+    let check = String::from_utf8(check.stdout).unwrap();
+    assert!(
+        check.contains("openbindings.openapi.response-media-unmatched")
+            && check.contains("openbindings.openapi.parameter-credential"),
+        "{check}"
+    );
+    let apply = work.run(&[&pull[..], &["--apply=bindings/read.api"]].concat(), 0);
+    let apply = notes(&apply);
+    assert!(
+        apply.contains("openbindings.openapi.parameter-credential")
+            && !apply.contains("openbindings.openapi.response-media-unmatched"),
+        "{apply}"
+    );
+}
+
+#[test]
+fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
+    let work = Work::new();
+    let mut doc = document(
+        KIND_31,
+        json!({"document":api("3.1.0", "http://127.0.0.1:19950", json!({"/read":{"get":get()}}))}),
+        json!({"path":"/read", "method":"get", "input":{}}),
+    );
+    doc["operations"]["read"]["input"] = json!({
+        "$id":"urn:test:coverage",
+        "allOf":[{"$ref":"#/$defs/parts"}],
+        "$defs":{"parts":{"anyOf":[{"$ref":"#"},{"oneOf":[false,{"required":["filter","limit","page","sort","token"]}]}]}}
+    });
+    let before = doc.to_string();
+    let name = "call.obi.json";
+    work.file(name, &before);
+
+    // Conformance never depends on a kind, so the plain check only warns.
+    assert!(notes(&work.run(&["validate", name], 0)).contains("1 binding"));
+    for (args, status) in [
+        (vec!["validate", name, "--kinds"], 1),
+        (vec!["source", "pull", name, "api", "--check"], 1),
+        (
+            vec!["source", "pull", name, "api", "--keep=bindings/read.http"],
+            3,
+        ),
+        (vec!["invoke", name, "read", "--no-input"], 2),
+    ] {
+        let result = work.run(&args, status);
+        let words = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            notes(&result)
+        );
+        for expected in [
+            r#""filter", "limit", "page" and 2 more"#,
+            "OA31-044",
+            "input map",
+            "operation's input schema",
+        ] {
+            assert!(words.contains(expected), "{args:?}: {words}");
+        }
+    }
+    assert_eq!(work.read(name), before);
+}
+
+#[test]
+fn an_input_schema_too_large_to_compare_is_reported_as_unchecked() {
+    let work = Work::new();
+    let mut doc = document(
+        KIND_31,
+        json!({"document":api("3.1.0", "http://127.0.0.1:19950", json!({"/read":{"get":get()}}))}),
+        json!({"path":"/read", "method":"get", "input":{}}),
+    );
+    let names: Vec<_> = (0..1_000_001).map(|index| format!("m{index}")).collect();
+    doc["operations"]["read"]["input"] = json!({"allOf":[{"required":names}]});
+    work.file("call.obi.json", doc.to_string());
+    let result = work.run(&["validate", "call.obi.json", "--kinds"], 0);
+    let words = notes(&result);
+    assert!(
+        words.contains(
+            "was not checked: source api is bound to an operation whose input schema is too large"
+        ),
+        "{words}"
+    );
+}
+
+#[test]
+fn a_member_map_refuses_extra_input_that_the_operation_accepts() {
+    let work = Work::new();
+    let mut doc = document(
+        KIND_31,
+        json!({"document":api("3.1.0", "http://127.0.0.1:19950", json!({"/read":{"get":get()}}))}),
+        json!({"path":"/read", "method":"get", "input":{}}),
+    );
+    doc["operations"]["read"]["input"] = json!({"type":"object"});
+    work.file("call.obi.json", doc.to_string());
+    let refused = work.run(&[INVOKE, &["--input", r#"{"extra":12}"#]].concat(), 3);
+    for fragment in [
+        "input-member-unplaced",
+        "supplied member \"extra\"",
+        "correct /extra",
+    ] {
+        assert!(notes(&refused).contains(fragment), "{}", notes(&refused));
+    }
+}
+
+#[test]
+fn forbidden_ordinary_headers_explain_the_openapi_rule() {
+    let work = Work::new();
+    let headers = ["Accept", "Content-Type", "Authorization"];
+    let mut read = get();
+    read["parameters"] =
+        json!(headers.map(|name| json!({"in":"header","name":name,"schema":{"type":"string"}})));
+    let mut doc = document(
+        KIND_31,
+        json!({"document":api("3.1.0", "http://127.0.0.1:19950", json!({"/read":{"get":read}}))}),
+        json!({"path":"/read", "method":"get", "input":{}}),
+    );
+    for schema in [
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"object"}),
+    ] {
+        doc["operations"]["read"]["input"] = schema;
+        work.file("call.obi.json", doc.to_string());
+        for name in headers {
+            let value = json!({(name):"caller-value"}).to_string();
+            let refused = work.run(&[INVOKE, &["--input", &value]].concat(), 3);
+            for fragment in [name, "OpenAPI ignores", "OA31-032"] {
+                assert!(notes(&refused).contains(fragment), "{}", notes(&refused));
+            }
+        }
+    }
 }
 
 #[test]
@@ -2192,11 +2441,6 @@ fn from_refuses_editions_without_a_kind_composite_keys_and_other_kinds() {
             && swagger.contains("hint: convert it to OpenAPI 3.0 first"),
         "{swagger}"
     );
-    let next = refused(&tasks_yaml("3.2.0", None), 3);
-    assert!(
-        next.contains("api.yaml is an OpenAPI 3.2 description, which this ob has no kind for"),
-        "{next}"
-    );
     // A key that is a sequence names no member, and is refused at its line.
     let composite = tasks_yaml("3.1.0", None).replace("'200':", "? [200, 201]\n        :");
     let said = refused(&composite, 2);
@@ -2597,14 +2841,12 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
         said.contains(&format!("\nwarning: api: bindings/r00.api: {lost}\n")),
         "{said}"
     );
-    // What the pull leaves out alike is one warning too, naming each item:
-    // here what a kind rule excludes, with the rule.
+    // Every shared template still has an offer. The warning groups their
+    // notices and identifies the binding's exact selected key.
     let mut paths = serde_json::Map::new();
-    let mut keys = Vec::new();
     for i in 0..12 {
         let name = format!("p{i:02}");
         let key = format!("/p/{{{name}}}");
-        keys.push(format!(r#""{key}""#));
         paths.insert(
             key,
             json!({"get":{
@@ -2619,14 +2861,15 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
         api("3.1.0", "https://api.example.test", Value::Object(paths)).to_string(),
     );
     let said = notes(&work.run(&args, 0)).to_owned();
-    assert!(
-        said.contains(&format!("\nwarning: api: excluded 12 items under OA31-027: The Paths keys {} are equal once template names are disregarded. No binding can call these paths (OA31-027).\n  Correct the description at the representative location /paths/~1p~1{{p00}}.\n  operations/g00\n", keys.join(", "))),
-        "{said}"
-    );
-    assert!(
-        said.contains("\n  and 2 more omissions; -F json lists them all\n"),
-        "{said}"
-    );
+    for expected in [
+        "api: 12 bindings have notices",
+        "openbindings.openapi.path-template-shared",
+        "bindings/g00.api",
+        r#"This binding selects "/p/{p00}""#,
+        "and 2 more; -F json lists them all",
+    ] {
+        assert!(said.contains(expected), "{said}");
+    }
 }
 
 /// A description that refers to files the source does not hold is read in

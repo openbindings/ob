@@ -442,6 +442,42 @@ pub(crate) struct Problem {
 }
 
 impl Problem {
+    pub(crate) fn mask_enum_value(&mut self, value: Option<JsonRef<'_>>, credential: bool) {
+        if self.code == "enum"
+            && let Some(value) = value
+            && let Some(rule) = self.message.strip_prefix(&preview_enum(value.text()))
+        {
+            let shown = if credential {
+                "<masked>".into()
+            } else {
+                preview_enum(&crate::kinds::Exchange::mask_api_key_text(value.text()))
+            };
+            self.message = format!("{shown}{rule}");
+        }
+    }
+
+    pub(crate) fn withhold_credential(&mut self, slot: &str) {
+        self.pointer = slot.parse().expect("the input location is a JSON pointer");
+        self.place = None;
+        self.forbidden_member = None;
+        self.alternatives.clear();
+        self.scalar = None;
+    }
+
+    pub(crate) fn mask_api_keys(&mut self) {
+        let mask = crate::kinds::Exchange::mask_api_key_text;
+        if let Some(pointer) = self.pointer.as_str() {
+            let masked = mask(pointer);
+            if masked != pointer {
+                self.pointer = masked
+                    .parse()
+                    .unwrap_or_else(|_| "".parse().expect("root pointer"));
+                self.place = None;
+            }
+        }
+        self.message = mask(&self.message);
+    }
+
     pub(crate) fn report(&self) -> crate::json::Json {
         use crate::json::Json;
         let location = match &self.place {

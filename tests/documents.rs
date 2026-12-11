@@ -1327,14 +1327,15 @@ fn show_reads_discovery_and_direct_urls_distinguishes_404_and_follows_redirects(
         });
         (url, join)
     }
-    for (suffix, path, status, code) in [
-        ("", "/.well-known/openbindings", 200, 0),
-        ("/", "/.well-known/openbindings", 404, 1),
-        ("/file?version=2", "/file?version=2", 200, 0),
-        ("/file", "/file", 404, 2),
-        ("/file", "/file", 403, 2),
+    for (suffix, path, status, code, extra) in [
+        ("", "/.well-known/openbindings", 200, 0, ""),
+        ("/", "/.well-known/openbindings", 404, 1, ""),
+        ("/file?version=2", "/file?version=2", 200, 0, ""),
+        ("/file", "/file", 404, 2, ""),
+        ("/file", "/file", 403, 2, ""),
+        ("/file", "/file", 403, 2, "WWW-Authenticate: Bearer\r\n"),
     ] {
-        let (origin, request) = server(status, MIN, "");
+        let (origin, request) = server(status, MIN, extra);
         let url = format!("{origin}{suffix}");
         let r = d.run(&["show", &url, "-F", "json"], "");
         r.code(code);
@@ -1342,9 +1343,19 @@ fn show_reads_discovery_and_direct_urls_distinguishes_404_and_follows_redirects(
             assert_eq!(r.out(), MIN);
         }
         if status == 403 {
-            assert!(
+            let challenged = !extra.is_empty();
+            assert_eq!(
+                r.err().contains("refused access (HTTP 403)"),
+                !challenged,
+                "{}",
                 r.err()
-                    .contains("hint: fetch it with a tool that holds the credential")
+            );
+            assert_eq!(
+                r.err()
+                    .contains("hint: fetch it with a tool that holds the credential"),
+                challenged,
+                "{}",
+                r.err()
             );
         }
         let req = request.join().unwrap().to_lowercase();
@@ -1362,7 +1373,7 @@ fn show_reads_discovery_and_direct_urls_distinguishes_404_and_follows_redirects(
         2,
         "",
         &format!(
-            "error: cannot read {origin}/file: the response has a content encoding ob does not decode (ERR_DOCUMENT_UNREADABLE)\n"
+            "error: cannot read {origin}/file: the response has Content-Encoding gzip, which ob does not decode here (ERR_DOCUMENT_UNREADABLE)\nhint: check the service and retry the read, or give ob a readable local document\n"
         ),
     );
     request.join().unwrap();
@@ -1465,8 +1476,11 @@ fn a_document_another_host_served_is_warned_of_once() {
 fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
     let d = Dir::new();
     let url = "http://documents.invalid/d.json";
-    let unread =
-        |cause: &str| format!("error: cannot read {url}: {cause} (ERR_DOCUMENT_UNREADABLE)\n");
+    let read_step =
+        "hint: check the service and retry the read, or give ob a readable local document";
+    let unread = |cause: &str| {
+        format!("error: cannot read {url}: {cause} (ERR_DOCUMENT_UNREADABLE)\n{read_step}\n")
+    };
     for (var, value, shown) in [
         (
             "http_proxy",
@@ -1504,7 +1518,7 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
     .expect(
         2,
         "",
-        &unread(&format!("the proxy {proxy} refused the connection")),
+        &format!("error: cannot read {url}: the proxy {proxy} refused the connection (ERR_DOCUMENT_UNREADABLE)\nhint: check that the proxy at {proxy} is running, or give ob a local document\n"),
     );
     let add = |url: &str, var: &str, proxy: &str| {
         with_proxies(
@@ -1522,7 +1536,7 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
         2,
         "",
         &format!(
-            "error: cannot read {url}: the proxy {proxy} refused the connection\nhint: {}\n",
+            "error: cannot read {url}: the proxy {proxy} refused the connection (ERR_DOCUMENT_UNREADABLE)\nhint: {}\n",
             running(&proxy)
         ),
     );
@@ -1542,7 +1556,8 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
             2,
             "",
             &format!(
-                "error: cannot read {secure}: the proxy {at} {cause} (ERR_DOCUMENT_UNREADABLE)\n"
+                "error: cannot read {secure}: the proxy {at} {cause} (ERR_DOCUMENT_UNREADABLE)\n{show_hint}\n",
+                show_hint = if answer.starts_with("407") { read_step.to_owned() } else { format!("hint: check that the proxy at {at} is running, or give ob a local document") },
             ),
         );
         let hint = if answer.starts_with("407") {
@@ -1553,7 +1568,7 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
         add(&secure, "HTTPS_PROXY", at).expect(
             2,
             "",
-            &format!("error: cannot read {secure}: the proxy {at} {cause}\nhint: {hint}\n"),
+            &format!("error: cannot read {secure}: the proxy {at} {cause} (ERR_DOCUMENT_UNREADABLE)\nhint: {hint}\n"),
         );
         assert_eq!(
             connects.join().unwrap(),

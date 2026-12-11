@@ -93,8 +93,8 @@ Its stored context stays with that OBI.
 ob source pull then brings in what the source offers.
 
 Use --from when a built-in kind can read the description. For example,
-the built-in OpenAPI kinds recognise 3.0 and 3.1 descriptions in JSON or
-YAML and embed them under the matching kind. Bundle any definitions you
+the built-in kinds recognise OpenAPI {editions} descriptions in JSON
+or YAML and embed them under the matching kind. Bundle any definitions you
 need from other files into the OpenAPI description first. For these kinds,
 --location sets the recorded location. For a URL, the default is the URL
 that served the description after redirects.

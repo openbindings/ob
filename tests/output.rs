@@ -272,17 +272,13 @@ fn a_run_that_wrote_a_file_says_so_when_its_report_cannot_be_written() {
     let content = json!({"application/json": {"schema": {}}});
     let list = json!({"get": {"operationId": "list", "responses": {"200": {
         "description": "ok", "content": content}}}});
-    // Two paths that are one once template names are disregarded, which
-    // every pull leaves out and warns of.
-    let page = |name: &str| {
-        let parameter =
-            json!({"name": name, "in": "path", "required": true, "schema": {"type": "string"}});
-        json!({"get": {"operationId": format!("page{name}"), "parameters": [parameter],
-            "responses": {"200": {"description": "ok"}}}})
-    };
+    // A required header whose name cannot be sent is omitted on every pull.
+    let page = json!({"get": {"operationId":"page", "parameters":[
+        {"name":"bad header", "in":"header", "required":true, "schema":{"type":"string"}}
+    ], "responses":{"200":{"description":"ok"}}}});
     let api = json!({"openapi": "3.1.0", "info": {"title": "Api", "version": "1"},
         "servers": [{"url": "http://127.0.0.1:9"}],
-        "paths": {"/list": list, "/page/{a}": page("a"), "/page/{b}": page("b")}});
+        "paths": {"/list": list, "/page": page}});
     let data = json!({ "document": api }).to_string();
     let kind = ["--kind", "local.openapi-3.1.r3", "--data"];
     let add = ["source", "add", "a.obi.json", "api", "-F", "json"];
@@ -428,7 +424,9 @@ fn an_opened_call_whose_output_cannot_be_written_may_have_taken_effect() {
     let dir = Dir::new();
     dir.put("s.obi.json", &service(&origin));
     let using = "using binding list.api\n";
-    let unsaid = format!("error: {UNWRITTEN}; the call may have taken effect\n");
+    let unsaid = format!(
+        "error: {UNWRITTEN}; the call may have taken effect\nhint: keep the output reader open and check the service before retrying\n"
+    );
     // The frames begin with the binding closing its input, which can come
     // before the request is sent, so only a call without --frames is sure
     // to reach the service. ob has exited, so a request it sent is on its
@@ -440,7 +438,12 @@ fn an_opened_call_whose_output_cannot_be_written_may_have_taken_effect() {
     for frames in [&[][..], &["--frames"]] {
         let call = [&["invoke", "s.obi.json", "list"][..], frames].concat();
         let (code, said) = dir.run(&call, "");
-        assert_eq!((code, said), (1, format!("{using}{unsaid}")), "{call:?}");
+        assert_eq!(code, 1, "{call:?}: {said}");
+        assert_eq!(
+            said.replace(&format!("  {UNWRITTEN}\n"), ""),
+            format!("{using}{unsaid}"),
+            "{call:?}"
+        );
         reached(frames);
     }
     // Nothing is sent to answer --preflight, or in a call refused before it
@@ -454,12 +457,19 @@ fn an_opened_call_whose_output_cannot_be_written_may_have_taken_effect() {
     assert_eq!(lines[2], format!("  {UNWRITTEN}"));
     assert!(lines[3].starts_with("hint: ") && lines.len() == 4, "{said}");
     assert!(requests.try_recv().is_err());
-    // A call whose output a reader that went away left unread ended before
-    // ob saw its end, so the run fails, quietly; one refused before it
-    // opened keeps its refusal.
+    // Closing the result reader after an invocation opens still fails delivery.
     for frames in [&[][..], &["--frames"]] {
         let call = [&["invoke", "s.obi.json", "list"][..], frames].concat();
-        assert_eq!(dir.unread(&call), (1, using.to_owned()), "{call:?}");
+        let (code, said) = dir.unread(&call);
+        assert_eq!(code, 1, "{call:?}: {said}");
+        assert!(
+            said.contains("the output reader closed before ob could deliver the result"),
+            "{said}"
+        );
+        assert!(
+            said.contains("keep the output reader open and check the service before retrying"),
+            "{said}"
+        );
         reached(frames);
     }
     let (code, said) = dir.unread(&refused);
@@ -621,7 +631,7 @@ fn a_message_on_standard_error_is_written_at_once() {
     starts(&["delegate", "add", "one.obi.json"], hinted);
     starts(
         &["kind", "local.openapi-3.1.r4"],
-        &[&["hint: "], &["hint: "]],
+        &[&["hint: "], &["hint: "], &["hint: "]],
     );
     // An error's details, as many lines as it has, and its hints.
     let no_binding = ["invoke", "s.obi.json", "list", "--binding", "wat"];

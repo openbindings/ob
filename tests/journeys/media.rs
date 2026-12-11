@@ -226,28 +226,21 @@ fn query_shapes() {
     paths["/deep"] = json!({"get":deep});
     paths["/page"] = json!({"get":page});
     add(&j, &api("3.1.1", &host.url, paths));
-    call(
-        &j,
-        "page",
-        &["--input", r#"{"pageable":{"page":1,"sort":["name"]}}"#],
-        3,
-    )
-    .says(&[r#"leave "sort" out of "pageable" to send the remaining members"#]);
-    call(
-        &j,
-        "deep",
-        &["--input", r#"{"pageable":{"page":1,"sort":["name"]}}"#],
-        3,
-    )
-    .says(&[
-        "OA31-059",
-        r#"leave "sort" out of "pageable" to send the remaining members"#,
-    ]);
     for (id, input, target) in [
         (
             "filter",
             r#"{"q":{"tone":"a b"}}"#,
             "/filter?q%5Btone%5D=a%20b",
+        ),
+        (
+            "page",
+            r#"{"pageable":{"page":1,"sort":["name"]}}"#,
+            "/page?page=1&sort%5B%5D=name",
+        ),
+        (
+            "deep",
+            r#"{"pageable":{"page":1,"sort":["name"]}}"#,
+            "/deep?pageable%5Bpage%5D=1&pageable%5Bsort%5D%5B%5D=name",
         ),
         ("page", r#"{"pageable":{"page":1}}"#, "/page?page=1"),
         ("content", r#"{"q":[]}"#, "/content?q=%5B%5D"),
@@ -258,31 +251,17 @@ fn query_shapes() {
         host.expect(Wire::new("GET", target, "*/*"), Reply::new(204, ""));
         call(&j, id, &["--input", input], 0);
     }
-    // Pull leaves each unrepresentable optional parameter out: an array or an
-    // unexploded object under deepObject. An author can still expose one
-    // through a hand-written input map; the invoker explains why.
-    let mut doc = j.obi();
-    for id in ["array", "unexploded"] {
-        assert!(
-            doc["operations"][id]["input"]["properties"]
-                .get("q")
-                .is_none()
-        );
+    for (id, input, target) in [
+        ("array", r#"{"q":["clay"]}"#, "/array?q%5B%5D=clay"),
+        (
+            "unexploded",
+            r#"{"q":{"tone":"blue"}}"#,
+            "/unexploded?q%5Btone%5D=blue",
+        ),
+    ] {
+        host.expect(Wire::new("GET", target, "*/*"), Reply::new(204, ""));
+        call(&j, id, &["--input", input], 0);
     }
-    doc["operations"]["array"]["input"]["properties"]["q"] =
-        json!({"type":"array","items":{"type":"string"}});
-    doc["bindings"]["array.kiln"]["data"]["input"]["query"]["q"] = json!("q");
-    doc["operations"]["unexploded"]["input"]["properties"]["q"] = json!({"type":"object"});
-    doc["bindings"]["unexploded.kiln"]["data"]["input"]["query"]["q"] = json!("q");
-    j.file(DOC, doc.to_string());
-    call(&j, "array", &["--input", r#"{"q":["clay"]}"#], 3).says(&["deepObject"]);
-    call(
-        &j,
-        "unexploded",
-        &["--input", r#"{"q":{"tone":"blue"}}"#],
-        3,
-    )
-    .says(&["explode: true"]);
     call(&j, "filter", &["--input", "{}", "--input", "{}"], 3)
         .says(&["second-input", "cannotBeSent"]);
     j.finish();

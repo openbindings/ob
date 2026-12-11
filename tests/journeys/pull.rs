@@ -288,7 +288,7 @@ fn explain_exclusions() {
         "OA31-029",
         "OA31-031",
         "OA31-098",
-        "OA31-091",
+        "openbindings.openapi.paths-key-components",
         "shelf/ping",
         "shelf_ping",
         "and 3 more",
@@ -302,9 +302,12 @@ fn explain_exclusions() {
         report.err
     );
     let doc = j.obi();
-    for key in ["shelf_pong", "withoutId", "both", "fragment"] {
+    for key in ["shelf_pong", "withoutId", "both"] {
         assert!(doc["operations"].get(key).is_none(), "{key}");
     }
+    assert_eq!(doc["bindings"]["fragment.kiln"]["data"]["path"], "/#fire");
+    host.expect(Wire::new("GET", "/", "*/*"), Reply::new(204, ""));
+    call(&j, "fragment", &[], 0);
     let grouped = j
         .run(&["source", "pull", DOC, "--check", "-F", "json"], 0)
         .json();
@@ -653,7 +656,7 @@ fn author_a_binding_for_a_range_only_part_then_apply_its_proposal() {
 }
 
 #[test]
-fn an_applied_binding_drops_the_notice_for_its_old_map() {
+fn a_moved_binding_reports_only_what_its_new_map_leaves_out() {
     let j = Journey::new("apply a moved stock binding", 0);
     let spec = |path: &str, parameter: &str| {
         let mut read = empty("getStock");
@@ -667,7 +670,12 @@ fn an_applied_binding_drops_the_notice_for_its_old_map() {
     doc["operations"]["getStock"]["input"]["required"] = json!(["itemId"]);
     doc["bindings"]["getStock.kiln"]["data"]["input"]["path"]["id"] = json!("itemId");
     j.file(DOC, doc.to_string());
-    j.file("service.json", spec("/products/{sku}", "sku").to_string());
+    let mut moved = spec("/products/{sku}", "sku");
+    moved["paths"]["/products/{sku}"]["get"]["parameters"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"in":"query","name":"warehouse","schema":{"type":"string"}}));
+    j.file("service.json", moved.to_string());
     j.run(
         &[
             "source",
@@ -680,9 +688,11 @@ fn an_applied_binding_drops_the_notice_for_its_old_map() {
         ],
         0,
     );
-    let notice = "member map leaves out the declared path";
-    j.run(&["source", "pull", DOC, "kiln", "--check"], 1)
-        .says(&[notice]);
+    let notice = "member map leaves out the declared query \"warehouse\" parameter";
+    let old = "declared path";
+    let checked = j.run(&["source", "pull", DOC, "kiln", "--check"], 1);
+    checked.says(&[notice]);
+    assert!(!checked.err.contains(old), "{}", checked.err);
     let applied = j.run(
         &[
             "source",
@@ -693,8 +703,8 @@ fn an_applied_binding_drops_the_notice_for_its_old_map() {
         ],
         0,
     );
-    applied.says(&["applied", "bindings/getStock.kiln"]);
-    assert!(!applied.err.contains(notice), "{}", applied.err);
+    applied.says(&["applied", "bindings/getStock.kiln", notice]);
+    assert!(!applied.err.contains(old), "{}", applied.err);
     j.run(&["source", "pull", DOC, "kiln", "--check"], 0);
     j.finish();
 }

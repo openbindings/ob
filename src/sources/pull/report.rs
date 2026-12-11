@@ -1304,14 +1304,24 @@ fn entries(
                 "notice after apply",
                 None,
             );
-        } else if let Some(entry) = prior
-            && let Some(code) = explanation.preserved_binding_notice
-        {
+        }
+        if let Some(entry) = prior {
+            let repeated: std::collections::HashSet<_> = after
+                .as_ref()
+                .and_then(ExistingEntry::notices)
+                .into_iter()
+                .flatten()
+                .map(|n| (word(n.code()), word(n.message())))
+                .collect();
             entry_notices(
                 &mut rows,
-                entry
-                    .notices()
-                    .map(|notices| notices.filter(|n| n.code().as_str() == Some(code))),
+                entry.notices().map(|notices| {
+                    notices.filter(|n| {
+                        !n.code().as_str().is_some_and(|code| {
+                            explanation.obsolete_binding_notices.contains(&code)
+                        }) && !repeated.contains(&(word(n.code()), word(n.message())))
+                    })
+                }),
                 || proposal::target(entry),
                 "notice",
                 None,

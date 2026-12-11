@@ -215,7 +215,7 @@ fn unauthorized(outcome: &Outcome) -> Option<Unauthorized> {
 }
 
 pub fn safe_method(method: &str) -> bool {
-    matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE")
+    matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE" | "QUERY")
 }
 
 /// Invoking again repeats the original operation, even if a redirect changed the method.

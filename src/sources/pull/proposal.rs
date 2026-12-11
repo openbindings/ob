@@ -227,6 +227,7 @@ pub(super) struct Dropped {
 }
 impl ProposalEdit {
     pub fn new(entry: &ExistingEntry, doc: &Document) -> Option<Self> {
+        let proposal = entry.proposal()?;
         let (map, key) = target(entry);
         let label = format!("{map}/{key}");
         let mut p = Self {
@@ -240,7 +241,7 @@ impl ProposalEdit {
             carries: String::new(),
             compatibility: vec![],
         };
-        match entry.proposal()? {
+        match proposal {
             Proposal::Schema(s) => {
                 let schema = s.schema();
                 let changes =
@@ -314,16 +315,6 @@ impl ProposalEdit {
             }
         }
         Some(p)
-    }
-    /// Whether applying the proposal would leave the document as it is, the
-    /// author's annotations kept.
-    fn changes_nothing(&self, doc: &ConformantDocument) -> bool {
-        self.carry(doc).is_ok_and(|(writes, _)| {
-            writes.iter().all(|(path, value)| {
-                let held = doc.document().value().at(path);
-                context::same(held, value.as_ref().map(JsonValue::view))
-            })
-        })
     }
     /// Name what relies on each operation the proposal changes. A proposal
     /// changes every operation whose input or output reaches what it writes,
@@ -590,13 +581,17 @@ impl ProposalEdit {
                 continue;
             };
             let mut edits = Vec::new();
+            let old_value = old.json();
             for (at, keyword, annotation, kind) in annotations(&old) {
                 let place = value
                     .as_ref()
                     .and_then(|v| v.at(&at))
                     .filter(|_| kind == Place::Schema);
-                if place.is_some_and(|v| v.members().is_some()) {
-                    let keep = place.and_then(|v| v.get(&keyword));
+                if let Some(place) = place.filter(|v| {
+                    v.members().is_some()
+                        && (keyword != "format" || format_fits(old_value.at(&at), *v))
+                }) {
+                    let keep = place.get(&keyword);
                     if keep.is_none_or(|v| v.to_owned().semantic_eq(&annotation) != Some(true)) {
                         edits.push(Edit::set_at(
                             &format!("{at}/{}", segment(&keyword)),
@@ -642,20 +637,48 @@ pub(super) fn offered(report: &PullReport, doc: &Document) -> Vec<ProposalEdit> 
         .collect()
 }
 
-/// The first entry `report` lists with a proposal of what the document
-/// already holds, by its place in the list and its label. Each member of a
-/// proposal appears where the puller would write it differently (Source
-/// Puller, Existing), so such an entry is current.
-pub(super) fn unchanged(report: &PullReport, doc: &ConformantDocument) -> Option<(usize, String)> {
-    report
-        .existing()
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .find_map(|(i, entry)| {
-            let proposal = ProposalEdit::new(&entry, doc.document())?;
-            proposal.changes_nothing(doc).then_some((i, proposal.label))
+/// Preserve the puller's evidence, reconciling proposals with the author's
+/// annotations before any consumer of the report sees their status.
+pub(super) fn settle(
+    result: PullResult,
+    doc: &ConformantDocument,
+) -> std::result::Result<PullResult, String> {
+    let mut edits = Vec::new();
+    let same = |writes: &[edit::Change]| {
+        writes.iter().all(|(path, value)| {
+            context::same(doc.value().at(path), value.as_ref().map(JsonValue::view))
         })
+    };
+    for (i, entry) in result.report().existing().into_iter().flatten().enumerate() {
+        let Some(proposal) = ProposalEdit::new(&entry, doc.document()) else {
+            continue;
+        };
+        if same(&proposal.writes) {
+            return Err(format!(
+                "proposes for {} what the document already holds (at /report/existing/{i})",
+                text::visible(&proposal.label)
+            ));
+        }
+        if proposal.carry(doc).is_ok_and(|(writes, _)| same(&writes)) {
+            let path = format!("/report/existing/{i}");
+            for name in ["proposal", "change", "message", "details", "reasonCode"] {
+                if entry.value().value().get(name).is_some() {
+                    edits.push(Edit::remove_at(&format!("{path}/{name}")));
+                }
+            }
+            edits.push(Edit::set_at(
+                &format!("{path}/status"),
+                JsonValue::string("current").expect("literal status"),
+            ));
+        }
+    }
+    if edits.is_empty() {
+        return Ok(result);
+    }
+    let document = crate::document_limits::document(result.value().value().text())
+        .map_err(|e| e.to_string())?;
+    let settled = document.edit(&edits).map_err(|e| e.to_string())?;
+    PullResult::from_json(settled.value().clone()).map_err(|e| e.to_string())
 }
 
 /// Whether the proposed schema itself supplies an annotation whose place it
@@ -735,11 +758,31 @@ fn old_schema(doc: &ConformantDocument, path: &str) -> Option<Schema> {
 fn decode(token: &str) -> String {
     token.replace("~1", "/").replace("~0", "~")
 }
+fn format_fits(old: Option<JsonRef<'_>>, new: JsonRef<'_>) -> bool {
+    fn types(value: JsonRef<'_>) -> Option<std::collections::BTreeSet<&str>> {
+        let ty = value.get("type")?;
+        Some(
+            ty.elements()
+                .into_iter()
+                .flatten()
+                .chain([ty])
+                .filter_map(JsonRef::as_str)
+                .filter(|name| *name != "null")
+                .map(|name| if name == "integer" { "number" } else { name })
+                .collect(),
+        )
+    }
+    old.and_then(types)
+        .zip(types(new))
+        .is_none_or(|(old, new)| !old.is_disjoint(&new))
+}
+
 pub(super) fn is_annotation(keyword: &str) -> bool {
     keyword.starts_with("x-")
         || matches!(
             keyword,
-            "title"
+            "format"
+                | "title"
                 | "description"
                 | "examples"
                 | "default"
@@ -748,7 +791,6 @@ pub(super) fn is_annotation(keyword: &str) -> bool {
                 | "writeOnly"
                 | "$comment"
                 | "$schema"
-                | "format"
                 | "discriminator"
         )
 }

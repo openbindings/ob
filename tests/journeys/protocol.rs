@@ -1618,12 +1618,14 @@ fn a_matching_fixed_member_outranks_problem_count_in_either_union() {
         "With complete evidence, fewer problems",
     ]);
 
+    let mut read = empty("read");
+    read["parameters"] = json!([{"name":"kind","in":"query","schema":{"type":"string"}},{"name":"n","in":"query","schema":{"type":"integer"}},{"name":"label","in":"query","schema":{"type":"string"}}]);
     add(
         &j,
         &api(
             "3.1.2",
             "https://kiln.example.test",
-            json!({"/read":{"get":empty("read")}}),
+            json!({"/read":{"get":read}}),
         ),
     );
     let mut doc = j.obi();
@@ -1835,7 +1837,7 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
     spec["paths"]["/legacy"] = json!({"get":legacy});
     spec["parameters"]["legacy"] = json!({"in":"query","name":"legacy"});
     spec["components"]["parameters"]["ids"] = json!({
-        "in":"cookie","name":"ids","schema":{"type":"array","items":{"type":"string"}}
+        "in":"cookie","name":"ids kept","schema":{"type":"string"}
     });
     add(&j, &spec);
     for (op, input, location, rule) in [
@@ -1847,7 +1849,7 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
         ),
         (
             "read",
-            r#"{"id":"one","ids":["one"]}"#,
+            r#"{"id":"one","ids kept":"one"}"#,
             "cookie parameter",
             "OA31-072",
         ),
@@ -2838,7 +2840,7 @@ fn gzip_descriptions_are_bounded() {
 
 #[test]
 #[ignore = "replays input validation against a pulled OpenAPI source"]
-fn input_refusals_use_the_disclosures_for_their_own_members() {
+fn nested_query_and_form_fields_use_the_choices_from_pull() {
     let j = Journey::new("explain nested query and form members", 1);
     let object = json!({"type":"object","properties":{
         "t/~":{"type":"array","items":{"type":"string"}},"keep":{"type":"integer"}
@@ -2855,43 +2857,24 @@ fn input_refusals_use_the_disclosures_for_their_own_members() {
         &j,
         &api("3.1.2", &j.servers[0].url, json!({"/write":{"post":op}})),
     );
-    let report = j
-        .run(&["source", "pull", DOC, "kiln", "--check", "-Fjson"], 0)
-        .json();
-    let notices = report["sources"][0]["report"]["existing"][0]["notices"]
-        .as_array()
-        .unwrap();
-    for (pointer, value) in [
-        ("/v/t~1~0", json!({"v":{"t/~":["a"]}})),
-        ("/payload/v/t~1~0", json!({"payload":{"v":{"t/~":["a"]}}})),
-        ("/payload/omit", json!({"payload":{"omit":"s"}})),
+    let host = &j.servers[0];
+    for (wire, input) in [
+        (
+            Wire::new("POST", "/write?v%5Bt%2F~%5D%5B%5D=a", "*/*"),
+            json!({"v":{"t/~":["a"]}}),
+        ),
+        (
+            Wire::new("POST", "/write", "*/*")
+                .body("application/x-www-form-urlencoded", "v%5Bt%2F~%5D%5B%5D=a"),
+            json!({"payload":{"v":{"t/~":["a"]}}}),
+        ),
+        (
+            Wire::new("POST", "/write", "*/*").body("application/x-www-form-urlencoded", "omit=s"),
+            json!({"payload":{"omit":"s"}}),
+        ),
     ] {
-        let refused = call(&j, "write", &["--input", &value.to_string(), "-Fjson"], 3);
-        let error: serde_json::Value =
-            serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
-        let message = error["problems"][0]["message"].as_str().unwrap();
-        // Older adapters disclose the reason without identifying its input
-        // member. Attribute it only when the pull report supplies the pointer.
-        let notice = notices
-            .iter()
-            .find(|n| n["details"]["inputPointer"] == pointer);
-        match notice {
-            Some(notice) => {
-                let disclosure = notice["message"].as_str().unwrap();
-                if pointer.ends_with("/t~1~0") {
-                    assert_eq!(
-                        message,
-                        format!(
-                            "{disclosure} If the operation's input allows it, leave \"t/~\" out of \"v\" to send the remaining members."
-                        )
-                    );
-                } else {
-                    assert_eq!(message, disclosure);
-                }
-            }
-            None => assert!(!message.contains("OA31-059")),
-        }
-        assert_eq!(error["mayHaveTakenEffect"], false);
+        host.expect(wire, Reply::new(204, ""));
+        call(&j, "write", &["--input", &input.to_string()], 0);
     }
     j.finish();
 }

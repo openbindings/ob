@@ -278,7 +278,7 @@ fn invoke_timeout_bounds_reading_a_url_document() {
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         format!(
-            "error: cannot read {origin}/stalled.obi.json: the --timeout deadline passed while ob was reading it; nothing was sent (ERR_DOCUMENT_UNREADABLE)\n"
+            "error: cannot read {origin}/stalled.obi.json: the --timeout deadline passed while ob was reading it; nothing was sent (ERR_DOCUMENT_UNREADABLE)\nhint: give a longer --timeout or a local document\n"
         )
     );
 }
@@ -397,7 +397,7 @@ fn a_refused_connection_reads_in_plain_words() {
         assert_eq!(
             String::from_utf8(out.stderr).unwrap(),
             format!(
-                "error: cannot read {url}: the connection was refused (ERR_DOCUMENT_UNREADABLE)\n"
+                "error: cannot read {url}: the connection was refused (ERR_DOCUMENT_UNREADABLE)\nhint: check the service and retry the read, or give ob a readable local document\n"
             )
         );
     }

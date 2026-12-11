@@ -1,0 +1,404 @@
+use super::{
+    http::{Origin, Reply, Wire},
+    openapi::{JSON, api, body, call, empty, json_reply, output, validate},
+    runner::{DOC, Journey, Report},
+};
+use serde_json::{Value, json};
+
+fn journey(name: &str, port: u16) -> Journey {
+    Journey::with_services(name, vec![Origin::on_port(port)])
+}
+
+fn pull(j: &Journey, description: Value, input_members: &[&str]) -> (String, Report) {
+    j.file("description.json", description.to_string());
+    let added = j.run(
+        &[
+            "source",
+            "add",
+            DOC,
+            "api",
+            "--from",
+            "description.json",
+            "--pull",
+            "-Fjson",
+        ],
+        0,
+    );
+    let offer = &added.json()["pull"]["sources"][0]["report"]["added"][0];
+    let operation = offer["operation"]
+        .as_str()
+        .expect("the pulled operation")
+        .to_owned();
+    validate(j);
+    j.run(&["source", "pull", DOC, "api", "--check"], 0);
+    let contract = j.run(&["show", DOC, &operation, "-Fjson"], 0).json();
+    for member in input_members {
+        assert!(
+            contract["input"]["properties"].get(member).is_some(),
+            "the displayed input must describe {member}: {contract}"
+        );
+    }
+    (operation, added)
+}
+
+#[test]
+#[ignore = "requires a loopback socket for Google Speech request bytes"]
+fn google_speech_sends_the_declared_base64_string_in_json() {
+    let j = journey("send Base64 in the Google Speech request", 19950);
+    let service = &j.servers[0];
+    // googleapis.com/speech/v1, speech.speech.recognize and RecognitionAudio.
+    let mut recognize = empty("speech.speech.recognize");
+    body(
+        &mut recognize,
+        JSON,
+        json!({"type":"object","properties":{
+            "audio":{"type":"object","properties":{"content":{"type":"string","format":"byte"}}},
+            "config":{"type":"object","properties":{"languageCode":{"type":"string"}}}
+        }}),
+    );
+    let (operation, _) = pull(
+        &j,
+        api(
+            "3.0.0",
+            &service.url,
+            json!({"/v1/speech:recognize":{"post":recognize}}),
+        ),
+        &["payload"],
+    );
+    let payload = r#"{"audio":{"content":"AP8="},"config":{"languageCode":"en-US"}}"#;
+    service.expect(
+        Wire::new("POST", "/v1/speech:recognize", "*/*").body(JSON, payload.as_bytes()),
+        Reply::new(204, ""),
+    );
+    call(
+        &j,
+        &operation,
+        &["--input", &format!(r#"{{"payload":{payload}}}"#)],
+        0,
+    );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for Stripe list serialization"]
+fn stripe_subscriptions_sends_the_list_as_repeated_brackets() {
+    let j = journey("send a Stripe expansion list", 19951);
+    let service = &j.servers[0];
+    // stripe.com/2022-11-15, GetSubscriptions and its expand parameter.
+    let mut list = empty("GetSubscriptions");
+    list["parameters"] = json!([{"name":"expand","in":"query","schema":{"type":"array","items":{"type":"string"}},"style":"deepObject"}]);
+    let (operation, added) = pull(
+        &j,
+        api(
+            "3.0.0",
+            &service.url,
+            json!({"/v1/subscriptions":{"get":list}}),
+        ),
+        &["expand"],
+    );
+    added.says(&["array-format-chosen", "brackets", "expand"]);
+    service.expect(
+        Wire::new(
+            "GET",
+            "/v1/subscriptions?expand%5B%5D=data.customer&expand%5B%5D=data.latest_invoice",
+            "*/*",
+        ),
+        Reply::new(204, ""),
+    );
+    call(
+        &j,
+        &operation,
+        &[
+            "--input",
+            r#"{"expand":["data.customer","data.latest_invoice"]}"#,
+        ],
+        0,
+    );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback for both ways of supplying Trello credentials"]
+fn trello_input_and_saved_login_send_the_same_call() {
+    const KEY: &str = "test-trello-key";
+    const TOKEN: &str = "test-trello-token";
+    let mut j = journey("send Trello credentials as input or from context", 19952);
+    j.protect(&[KEY, TOKEN]);
+    let service = &j.servers[0];
+    // trello.com/1.0, getBoardsByIdBoard and its required key and token.
+    let mut read = output("getBoardsByIdBoard", JSON, json!({"type":"object"}));
+    read["parameters"] = json!([
+        {"name":"idBoard","in":"path","required":true,"schema":{"type":"string"}},
+        {"name":"key","in":"query","required":true,"schema":{"type":"string"}},
+        {"name":"token","in":"query","required":true,"schema":{"type":"string"}}
+    ]);
+    read["security"] = json!([{"api_key":[]},{"api_token":[]}]);
+    let mut description = api(
+        "3.0.0",
+        &format!("{}/1", service.url),
+        json!({"/boards/{idBoard}":{"get":read}}),
+    );
+    description["components"]["securitySchemes"] = json!({
+        "api_key":{"type":"apiKey","in":"query","name":"key"},
+        "api_token":{"type":"apiKey","in":"query","name":"token"}
+    });
+    let (operation, added) = pull(&j, description, &["idBoard", "key", "token"]);
+    added.says(&["parameter-credential", "api_key", "api_token"]);
+    call(&j, &operation, &["--input", "{}"], 3).says(&["required", "idBoard", "is missing"]);
+    let target = format!("/1/boards/board7?key={KEY}&token={TOKEN}");
+    let input = json!({"idBoard":"board7","key":KEY,"token":TOKEN}).to_string();
+    service.expect(
+        Wire::new("GET", &target, JSON),
+        json_reply(&json!({"name":"Board"})),
+    );
+    call(&j, &operation, &["--input", &input], 0);
+    service.expect(
+        Wire::new("GET", &target, JSON),
+        Reply::new(401, format!("Rejected {KEY} and {TOKEN}")),
+    );
+    let rejected = call(&j, &operation, &["--input", &input, "-Fjson"], 1);
+    rejected.says(&[
+        "openbindings.openapi.status",
+        "Rejected <masked> and <masked>",
+    ]);
+    assert!(!rejected.err.contains("CONTEXT_REQUIRED"));
+
+    let board = r#"{"idBoard":"board7"}"#;
+    call(&j, &operation, &["--input", board, "-Fjson"], 3).says(&[
+        "CONTEXT_REQUIRED",
+        "api_key",
+        "api_token",
+    ]);
+    let credentials =
+        json!({"credentials":{(&service.url):{"api_key":KEY,"api_token":TOKEN}}}).to_string();
+    j.input(&["context", "set", DOC, "api", "-"], Some(&credentials), 0);
+    service.expect(
+        Wire::new("GET", &target, JSON),
+        json_reply(&json!({"name":"Board"})),
+    );
+    call(&j, &operation, &["--input", board], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to record an S3-style query in a Paths key"]
+fn s3_style_paths_key_sends_a_literal_query_before_the_version() {
+    let j = journey("send the S3 object ACL subresource", 19953);
+    let service = &j.servers[0];
+    // amazonaws.com/s3/2006-03-01, GetObjectAcl. Express the acl
+    // subresource as a query component of the Paths key.
+    let mut read = empty("GetObjectAcl");
+    read["parameters"] = json!([
+        {"name":"Bucket","in":"path","required":true,"schema":{"type":"string"}},
+        {"name":"Key","in":"path","required":true,"schema":{"type":"string"}},
+        {"name":"versionId","in":"query","schema":{"type":"string"}}
+    ]);
+    let (operation, added) = pull(
+        &j,
+        api(
+            "3.0.0",
+            &service.url,
+            json!({"/{Bucket}/{Key}?acl":{"get":read}}),
+        ),
+        &["Bucket", "Key", "versionId"],
+    );
+    added.says(&["paths-key-components", "?acl"]);
+    service.expect(
+        Wire::new("GET", "/example/record.txt?acl&versionId=v1", "*/*"),
+        Reply::new(204, ""),
+    );
+    call(
+        &j,
+        &operation,
+        &[
+            "--input",
+            r#"{"Bucket":"example","Key":"record.txt","versionId":"v1"}"#,
+        ],
+        0,
+    );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback for the OpenAPI 3.2 querystring parameter"]
+fn openapi_32_sends_a_whole_query_form() {
+    let j = journey("send an OpenAPI 3.2 whole query", 19954);
+    let service = &j.servers[0];
+    let mut read = empty("read");
+    read["parameters"] = json!([{"name":"filters","in":"querystring","required":true,"content":{
+        "application/x-www-form-urlencoded":{"schema":{"type":"object","properties":{"select":{"type":"string"}}}}
+    }}]);
+    let (operation, _) = pull(
+        &j,
+        api("3.2.0", &service.url, json!({"/read":{"get":read}})),
+        &["filters"],
+    );
+    j.run(&["kind", "local.openapi-3.2.r3", "-Fjson"], 0)
+        .says(&["querystring"]);
+    service.expect(
+        Wire::new("GET", "/read?select=hot+kiln", "*/*"),
+        Reply::new(204, ""),
+    );
+    call(
+        &j,
+        &operation,
+        &["--input", r#"{"filters":{"select":"hot kiln"}}"#],
+        0,
+    );
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to send additional HTTP methods"]
+fn openapi_32_pulls_and_sends_additional_methods_as_written() {
+    let j = journey("send declared additional HTTP methods", 19957);
+    let service = &j.servers[0];
+    let description = api(
+        "3.2.0",
+        &service.url,
+        json!({"/item":{"additionalOperations":{
+            "COPY":empty("copyItem"),"ReIndex":empty("indexItem")
+        }}}),
+    );
+    j.file("description.json", description.to_string());
+    let added = j
+        .run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "api",
+                "--from",
+                "description.json",
+                "--pull",
+                "-Fjson",
+            ],
+            0,
+        )
+        .json();
+    let report = &added["pull"]["sources"][0]["report"];
+    let offers = report["added"].as_array().expect("pull lists its offers");
+    validate(&j);
+    for (method, id) in [("COPY", "copyItem"), ("ReIndex", "indexItem")] {
+        let offer = offers
+            .iter()
+            .find(|o| o["operation"] == id)
+            .unwrap_or_else(|| panic!("pull did not offer {method}: {report}"));
+        let key = offer["binding"].as_str().unwrap();
+        assert_eq!(j.obi()["bindings"][key]["data"]["additionalMethod"], method);
+        service.expect(Wire::new(method, "/item", "*/*"), Reply::new(204, ""));
+        call(&j, id, &[], 0);
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to check API-key input in headers, cookies and Paths keys"]
+fn ordinary_api_keys_stay_masked_in_diagnostics() {
+    const KEY: &str = "a-test-key-value";
+    let mut j = journey("mask a key wherever the request carries it", 19955);
+    j.protect(&[KEY]);
+    let service = &j.servers[0];
+    let mut paths = serde_json::Map::new();
+    for (slot, path, location) in [
+        ("fromHeader", "/header", "header"),
+        ("fromCookie", "/cookie", "cookie"),
+        ("fromQuery", "/query?key={key}", "query"),
+    ] {
+        let mut read = output(slot, JSON, json!({"type":"object"}));
+        read["parameters"] = json!([{"name":"key","in":location,"schema":{"type":"string"}}]);
+        read["security"] = json!([{(location):[]}]);
+        paths.insert(path.into(), json!({"get":read}));
+    }
+    let mut description = api("3.1.0", &service.url, paths.into());
+    for location in ["header", "cookie", "query"] {
+        description["components"]["securitySchemes"][location] =
+            json!({"type":"apiKey","in":location,"name":"key"});
+    }
+    let (_, added) = pull(&j, description, &["key"]);
+    let additions = added.json()["pull"]["sources"][0]["report"]["added"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let input = json!({"key":KEY}).to_string();
+    let document = j.run(&["show", DOC, "-Fjson"], 0).json();
+    for (path, wire) in [
+        (
+            "/header",
+            Wire::new("GET", "/header", JSON).field("key", KEY),
+        ),
+        (
+            "/cookie",
+            Wire::new("GET", "/cookie", JSON).field("cookie", format!("key={KEY}")),
+        ),
+        (
+            "/query",
+            Wire::new("GET", format!("/query?key={KEY}"), JSON),
+        ),
+    ] {
+        let binding_path = if path == "/query" {
+            "/query?key={key}"
+        } else {
+            path
+        };
+        let operation = additions
+            .iter()
+            .find_map(|offer| {
+                let binding = offer["binding"].as_str()?;
+                (document["bindings"][binding]["data"]["path"] == binding_path)
+                    .then(|| offer["operation"].as_str().unwrap())
+            })
+            .unwrap();
+        service.expect(wire, Reply::new(400, format!("Rejected {KEY}.")));
+        let refused = call(&j, operation, &["--input", &input, "-Fjson", "--frames"], 1);
+        refused.says(&["Rejected <masked>.", "openbindings.openapi.status"]);
+    }
+    #[cfg(unix)]
+    {
+        service.expect(
+            Wire::new("GET", "/header", JSON).field("key", KEY),
+            json_reply(&json!({})),
+        );
+        let prompted = j.terminal(
+            &["invoke", DOC, "fromHeader"],
+            &[("not echoed):", KEY), ("[Y/n] ", "n")],
+            0,
+        );
+        assert_eq!(
+            prompted.err.matches("not echoed):").count(),
+            1,
+            "{}",
+            prompted.err
+        );
+    }
+    let input = json!({"key":{(KEY):"wrong type"}}).to_string();
+    let bad = call(&j, "fromHeader", &["--input", &input, "-Fjson"], 3);
+    bad.says(&["ERR_OPERATION_VALIDATION_FAILED", "is not a string", "/key"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to check a result that repeats an API key"]
+fn a_result_that_repeats_the_key_is_unchanged() {
+    let j = journey("read a result that repeats the caller's key", 19956);
+    let service = &j.servers[0];
+    let mut read = output("read", JSON, json!({"type":"object"}));
+    read["parameters"] = json!([{"name":"key","in":"query","schema":{"type":"string"}}]);
+    read["security"] = json!([{"k":[]}]);
+    let mut description = api("3.1.0", &service.url, json!({"/read":{"get":read}}));
+    description["components"]["securitySchemes"] =
+        json!({"k":{"type":"apiKey","in":"query","name":"key"}});
+    let (operation, _) = pull(&j, description, &["key"]);
+    let held = json!({"credentials":{(&service.url):{"k":"7"}}}).to_string();
+    j.file("context.json", &held);
+    // A short key also matches parts of other values, numbers included.
+    let result = json!({"id":"board-7","count":7,"key":"7"});
+    for args in [
+        ["--input", r#"{"key":"7"}"#].as_slice(),
+        &["--input", "{}", "--context", "@context.json"],
+    ] {
+        service.expect(Wire::new("GET", "/read?key=7", JSON), json_reply(&result));
+        assert_eq!(call(&j, &operation, args, 0).json(), result);
+    }
+    j.finish();
+}

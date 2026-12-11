@@ -218,9 +218,7 @@ fn server_offers(
             .iter()
             .filter_map(|binding| {
                 let path = binding.get("path")?.as_str()?;
-                let method = dynamic_openapi_client::inspect::Method::parse(
-                    binding.get("method")?.as_str()?,
-                )?;
+                let method = super::binding_method(*binding)?.1;
                 Some(inherited(description.operation(path, method).ok()?))
             })
             .collect(),

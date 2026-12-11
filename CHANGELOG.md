@@ -16,6 +16,14 @@ and is not kept.
 
 ### Added
 
+- API-key parameters take their value from input or saved context. In `invoke`,
+  ob masks the keys in messages, request reports and failed responses. A result is printed as the service sent it.
+- Invoke names supplied members with no place in the binding and explains
+  when OpenAPI ignores a declared header parameter.
+- Validate, pull checks, explicit keeps and invocation flag OpenAPI bindings
+  whose input map has no place for a declared input member.
+- Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r3`.
+
 - Invoke reports the evaluator's reason and schema pointer when an invalid
   regular expression leaves a value undefined. Its JSON error includes the
   same evidence in `problems`.
@@ -538,6 +546,9 @@ and is not kept.
 
 ### Fixed
 
+- A pull proposal warns when it drops an author's `format` because the old and
+  new explicit types have no non-null type in common. Changes to `contentEncoding`
+  and `contentMediaType` follow the source.
 - Commands that require conformance report the first validation finding and count the other findings. An invalid version shows its finding first. URL read refusals distinguish an access denial from a sign-in challenge, tell callers to check their access after a denial and retain the read evidence in JSON. Source repair hints carry an explicit `--location`.
 
 - Stored choices outside the current challenge leave sibling server choices available. A conflicting or incomplete choice prevents lending. Replacement checks and previews point to a dry-run pull of the proposed source. Hints for applying proposals tell callers to write that source first. Pull warns when pruning a binding discards authored fields while adding a binding for the same operation.

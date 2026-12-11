@@ -76,6 +76,11 @@ pub(crate) fn prepare_at(schema: &JsonValue, at: &str) -> Result<KindSchema, Str
 const FORM_DEPTH: usize = 4;
 
 impl KindSchema {
+    /// The SDK's verdict alone, for validation summaries.
+    pub(crate) fn evaluate(&self, value: &JsonValue) -> ValueOutcome {
+        self.prepared.evaluate(value)
+    }
+
     /// The SDK's verdict, with each problem's message in plain words naming
     /// what the schema expects. A failure of a set of forms that the value
     /// aims at one of, by having its required members, is explained as that

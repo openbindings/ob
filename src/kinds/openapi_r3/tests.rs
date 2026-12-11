@@ -19,17 +19,23 @@ type Ended = Result<(), InvocationError>;
 #[test]
 fn the_diagnostic_reports_only_methods_admitted_by_the_binding_kind() {
     for method in [
-        "get", "put", "post", "delete", "options", "head", "patch", "trace",
+        "get", "put", "post", "delete", "options", "head", "patch", "trace", "query",
     ] {
         let data = JsonValue::from_serializable(&json!({"method": method})).unwrap();
         let fields = explanation::binding_diagnostic(data.view()).unwrap();
         assert_eq!(fields["method"], method.to_ascii_uppercase());
     }
+    let extension = JsonValue::parse(r#"{"additionalMethod":"Purge"}"#).unwrap();
+    assert_eq!(
+        explanation::binding_diagnostic(extension.view()).unwrap()["method"],
+        "Purge"
+    );
     for data in [
         json!({}),
         json!({"method": 1}),
-        json!({"method": "POST"}),
-        json!({"method": "query"}),
+        json!({"method": "nonsense"}),
+        json!({"method": "get", "additionalMethod": "PURGE"}),
+        json!({"additionalMethod": "with space"}),
     ] {
         let data = JsonValue::from_serializable(&data).unwrap();
         assert!(explanation::binding_diagnostic(data.view()).is_none());
@@ -265,7 +271,7 @@ fn the_destination_words_name_the_base_url_member_ob_accepts() {
     let value: serde_json::Value = serde_json::from_str(example).unwrap();
     assert!(words.contains("the context member server.baseUrl"));
     assert!(value["server"]["baseUrl"].is_string());
-    for kind in [KIND_31, KIND_30] {
+    for (_, kind) in EDITIONS {
         let described = adapter()
             .handle_describe_kind(
                 DescribeKindRequest::new(kind).unwrap(),
