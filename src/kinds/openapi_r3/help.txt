@@ -114,9 +114,9 @@ alternative. The JSON diagnostic gives bearerError and scopes.
 
 On failure, ob shows available status, Retry-After and masked content.
 It does not wait on Retry-After. It masks credentials everywhere and sent
-header, cookie and query values of eight or more characters in exchanges and in
-values quoted by the adapter. This includes their decoded forms. A redirected
-401 can show where ob sent no credential.
+header, cookie and query values in exchanges and in values quoted by the
+adapter, decoded forms included: page=1 masks each 1 in the content shown. A
+redirected 401 can show where ob sent no credential.
 Malformed JSON is for the service to correct, including a truncated body.
 
 With ob invoke -F json, diagnostic.kind names the kind that carried the call.

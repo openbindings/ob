@@ -45,7 +45,7 @@ mod openapi_r3;
 mod provider;
 
 pub use diagnosed::{
-    CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Form, SHORTEST_MASKED, Shown, credential_parts,
+    CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Form, Shown, credential_parts,
     forms as mask_forms,
 };
 

@@ -944,7 +944,6 @@ fn retry_after<'a>(
     }
     let forms: Vec<_> = values
         .iter()
-        .filter(|v| v.chars().count() >= crate::kinds::SHORTEST_MASKED)
         .chain(&credentials)
         .flat_map(|s| mask_forms(s))
         .collect();

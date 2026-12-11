@@ -942,10 +942,9 @@ mod tests {
     /// credential, and content can echo it as it echoes one (the kind's
     /// security considerations, section 13). Every value the call sent in a
     /// header, cookie or query parameter is masked in what ob shows of the
-    /// response, as sent and as decoded, unless it is shorter than eight
-    /// characters, so page=1 leaves every 1 in the content shown. Body
-    /// values stay, and so do fields no parameter declares (Decision panel
-    /// 2026-12-02, item 54).
+    /// response, as sent and as decoded, however short it is: page=1 masks
+    /// every 1 in the content shown. Body values stay, and so do fields no
+    /// parameter declares.
     #[tokio::test]
     async fn values_sent_in_a_header_cookie_or_query_parameter_are_masked() {
         use openbindings_invocation::{BindingInvokerExt, BindingRequest, CancellationToken};
@@ -961,7 +960,8 @@ mod tests {
                         {"name":"Tag","in":"header","schema":{"type":"string"}},
                         {"name":"session","in":"cookie","schema":{"type":"string"}},
                         {"name":"filter","in":"query","schema":{"type":"string"}},
-                        {"name":"page","in":"query","schema":{"type":"string"}}],
+                        {"name":"page","in":"query","schema":{"type":"string"}},
+                        {"name":"none","in":"query","schema":{"type":"string"}}],
                     "requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}},
                     "responses":{"200":{"description":"done"}}}}}
             }}}}
@@ -971,7 +971,7 @@ mod tests {
             .conformant()
             .unwrap();
         fn none(_: &PreparedRequest) {}
-        let echo = br#"{"key":"discourse-key-0123","tag":"abc def","session":"s3ss10n-value","filter":"status:open now","raw":"status%3Aopen%20now","page":"1","body":"order A-17-long","type":"application/json"}"#;
+        let echo = br#"{"key":"discourse-key-0123","tag":"abc def","empty":"","session":"s3ss10n-value","filter":"status:open now","raw":"status%3Aopen%20now","page":"1","body":"order A-17-long","type":"application/json"}"#;
         let exchange = Exchange::observe(false, async move {
             let registry = crate::kinds::registry_with_openapi(Scripted {
                 status: 422,
@@ -987,7 +987,7 @@ mod tests {
                 let (mut input, mut output) = invocation.split();
             let value = openbindings::JsonValue::parse(
                 r#"{"header":{"Api-Key":"discourse-key-0123","Tag":"abc def"},"cookie":{"session":"s3ss10n-value"},
-                    "query":{"filter":"status:open now","page":"1"},"body":{"order":"A-17-long"}}"#,
+                    "query":{"filter":"status:open now","page":"1","none":""},"body":{"order":"A-17-long"}}"#,
             )
             .unwrap();
             input.send(value).await.unwrap();
@@ -1006,7 +1006,7 @@ mod tests {
                 .find(|s| s.starts_with("content:"))
                 .map(String::as_str),
             Some(
-                r#"content: {"key":"<masked>","tag":"abc def","session":"<masked>","filter":"<masked>","raw":"<masked>","page":"1","body":"order A-17-long","type":"application/json"}"#
+                r#"content: {"key":"<masked>","tag":"<masked>","empty":"","session":"<masked>","filter":"<masked>","raw":"<masked>","page":"<masked>","body":"order A-<masked>7-long","type":"application/json"}"#
             )
         );
     }

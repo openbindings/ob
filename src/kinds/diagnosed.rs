@@ -21,13 +21,6 @@ pub const CONTENT_SHOWN: usize = 1024;
 pub const FIELD_SHOWN: usize = 64;
 /// What stands in for a credential in what ob shows of a response.
 pub const MASK: &str = "<masked>";
-/// The fewest characters a value a request sent in a header, cookie or
-/// query parameter has for ob to mask it: a key a description declares as
-/// a parameter, such as Discourse's `Api-Key` header, is long, while a
-/// shorter value, such as `page=1` or `order=desc`, would mask every place
-/// the content holds the same characters and leave it unreadable. A
-/// credential is masked at any length.
-pub const SHORTEST_MASKED: usize = 8;
 
 /// The diagnostics of the final response, as ob keeps them: masked and cut
 /// when they were recorded, so no record holds more than ob shows, nor a

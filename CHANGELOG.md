@@ -990,7 +990,8 @@ and is not kept.
   Two empty menu answers end the call. Secret prompts discard type-ahead.
   OAuth token prompts name the token endpoint when supplied and explain why
   browser sign-in is unavailable. ob accepts HTTPS and loopback HTTP flow URLs.
-  Short header parameters can be read in excerpts. Credentials stay masked.
+  Values sent in a header, cookie or query parameter are masked in excerpts
+  at any length, as credentials are.
 - Context listings mark choices for operations that have left the document.
   They show values only for choices the matching source entry's kind declares.
   Other values stay masked, including every value in a stale or unchecked

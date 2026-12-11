@@ -1294,7 +1294,7 @@ fn a_failure_shows_the_resolved_request_path_and_masks_sent_values() {
     );
     assert!(
         report.err.contains(&format!(
-            "GET {path}?page=7&label=<masked>: {} answered with status 404",
+            "GET {path}?page=<masked>&label=<masked>: {} answered with status 404",
             host.url
         )),
         "{}",
