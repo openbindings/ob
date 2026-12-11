@@ -360,7 +360,7 @@ fn webhook_name(details: JsonValue) -> Option<String> {
 pub(super) enum Readd {
     Check,
     Refresh,
-    WithheldOutput,
+    UnvalidatedOutput,
 }
 
 pub(super) fn readd(
@@ -370,7 +370,7 @@ pub(super) fn readd(
     note: &str,
 ) -> Option<String> {
     let check = !matches!(step, Readd::Refresh);
-    let withheld = matches!(step, Readd::WithheldOutput);
+    let unvalidated = matches!(step, Readd::UnvalidatedOutput);
     let option = if check { "--dry-run" } else { "--pull" };
     let add = |from: &str, base: &str| command(&format!(" --from {from}{base} --replace {option}"));
     let purpose = if check {
@@ -390,7 +390,7 @@ pub(super) fn readd(
                 ),
                 None => (String::new(), ""),
             };
-            let instruction = if withheld {
+            let instruction = if unvalidated {
                 let setup = if setup.is_empty() {
                     ""
                 } else {
@@ -406,7 +406,7 @@ pub(super) fn readd(
     if text::public_url(url) != url {
         let from = shell_variable("DESCRIPTION_URL");
         let base = format!(" --location {}", shell_variable("LOCATION"));
-        let instruction = if withheld {
+        let instruction = if unvalidated {
             "Then set DESCRIPTION_URL to a fresh URL for the description and LOCATION to a URL without a query. Run the comparison with --dry-run."
         } else {
             "set DESCRIPTION_URL to a fresh URL for the description and LOCATION to a URL without a query, then run:"
@@ -417,7 +417,7 @@ pub(super) fn readd(
     let base = format!(" --location {url}");
     let command = add(&url, &base);
     let file = add("'<file>'", &base);
-    let instruction = if withheld {
+    let instruction = if unvalidated {
         format!("Then {purpose} with {option}.")
     } else {
         format!("to {purpose} with {option}:")

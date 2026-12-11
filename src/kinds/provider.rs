@@ -57,7 +57,7 @@ pub enum CallEnd<'a> {
         error: Option<&'a InvocationError>,
         control: &'a openbindings_invocation::InvocationControl,
     },
-    WithheldOutput {
+    UnvalidatedOutput {
         readd: &'a dyn Fn(&str) -> String,
         note: &'a str,
     },
@@ -189,7 +189,7 @@ pub struct Explanation {
     /// A text detail the host prints only once across context questions.
     pub context_note: Option<String>,
     pub hints: Vec<String>,
-    /// How to read a fresh description for the withheld-output comparison.
+    /// How to read a fresh description for the unvalidated-output comparison.
     pub compare_source: Option<String>,
     /// The binding adapts the service's response before the output check.
     pub output_adapted: bool,

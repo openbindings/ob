@@ -21,9 +21,8 @@ either way nothing is sent. A later value from -, a pipe or a device is
 checked as it is read, after the call opened: one that fails ends the call
 with ERR_OPERATION_VALIDATION_FAILED, one with no verdict with
 ERR_SCHEMA_UNRESOLVED, and the call may have taken effect (exit 1). An
-output value that fails or gets no verdict ends the call the same way.
-For an output enum failure, ob shows the masked value, cut at 64 bytes.
-With more than eleven choices, it lists the first ten and the count left.
+output value that does not pass is printed unchanged with a warning, and
+the call goes on; --frames marks it unvalidated.
 ob never fetches a schema: when the input or output schema refers, even
 indirectly, to one the document does not contain, ob refuses before
 sending (ERR_EXTERNAL_SCHEMA), names each, and gives the ob bundle command
@@ -107,10 +106,11 @@ on standard error.
 
 --frames prints every frame of the call on standard output instead of the
 output values, one JSON object per line, in the format the interfaces define:
-each output, the binding closing its input early, and
-one final complete or error frame. A failure before completion ends in an
-error frame even if no call opened. The frame carries the code and any data,
-such as a CONTEXT_REQUIRED challenge. Standard error describes the failure,
+each output, whose unvalidated gives the code of a check it did not pass,
+the binding closing its input early, and one final complete or error frame.
+A failure before completion ends in an error frame even if no call opened.
+The frame carries the code and any data, such as a CONTEXT_REQUIRED
+challenge. Standard error describes the failure,
 including a context store failure after completion.
 
 With -F json, a failure ends standard error with one JSON error object.
@@ -118,7 +118,7 @@ It gives the call's code, or ob's own code for an error such as malformed
 input. challenge gives the binding's message and schema. contextRejected is true
 when the binding asks for context again after the call supplied it.
 mayHaveTakenEffect stays true while any attempt could have made a change.
-A selected binding is named with its source. On a value-check failure,
+A selected binding is named with its source. On an input-check failure,
 value gives the side and one-based position. Problems give a location,
 code and message. For failed alternatives, JSON lists each retained
 branch, closest first. Text shows the closest branch.

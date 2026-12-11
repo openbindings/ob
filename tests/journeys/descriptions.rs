@@ -1478,8 +1478,8 @@ fn embedded_relative_id() {
         Wire::new("GET", "/tile", JSON),
         json_reply(&json!("not a count")),
     );
-    let result = call(&j, "tile", &[], 1);
-    assert!(result.out.is_empty());
+    let result = call(&j, "tile", &[], 0);
+    assert_eq!(result.json(), json!("not a count"));
     result.says(&["integer"]);
     j.finish();
 }
@@ -1514,9 +1514,9 @@ fn locate_relative_schema() {
         Wire::new("GET", "/tile", JSON),
         json_reply(&json!({"grade":"soft"})),
     );
-    let failure = call(&j, "tile", &[], 1);
-    assert!(failure.out.is_empty());
-    failure.says(&["/grade", "integer"]);
+    let result = call(&j, "tile", &[], 0);
+    assert_eq!(result.json(), json!({"grade":"soft"}));
+    result.says(&["/grade", "integer"]);
     j.finish();
 }
 

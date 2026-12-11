@@ -554,8 +554,7 @@ fn streams_exchange_unary_many_empty_and_late_failures() {
         r#""output":{"type":"integer"}"#,
     );
     let bad = call(&[], "");
-    assert_eq!(bad.code, 1);
-    assert_eq!(bad.out, "1\n");
+    assert_eq!((bad.code, bad.out.as_str()), (0, "1\nfalse\n"));
     d.echo("late-refusal", "fixture.echo", "");
     let refused = call(&["--frames"], "");
     assert_eq!(refused.code, 3);
@@ -2601,16 +2600,16 @@ fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
     input(11).exact(3, "", &format!("{refused}{}{hint}", lines(11, false)));
     d.echo("echo", "fixture.echo", &format!(r#""output":{integers}"#));
     input(13).exact(
-        1,
-        "",
+        0,
+        &format!("{}\n", strings(13)),
         &format!(
-            "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n{}hint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
-            lines(13, true)
+            "using binding b\nwarning: output 1 fails the output schema of echo; ob printed it unchanged\n{}  and 3 more; ob validate echo --operation echo --output @FILE lists them all\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
+            lines(10, true)
         ),
     );
 }
 #[test]
-fn a_rejected_output_names_its_masked_value_and_bounds_the_enum() {
+fn an_unvalidated_output_warns_with_its_masked_value_and_bounds_the_enum() {
     let d = Dir::new();
     let schema = serde_json::json!({"type":"array","items":{"enum":(0..112).collect::<Vec<_>>()}});
     d.echo("echo", "fixture.echo", &format!(r#""output":{schema}"#));
@@ -2630,7 +2629,7 @@ fn a_rejected_output_names_its_masked_value_and_bounds_the_enum() {
         ],
         "",
     );
-    assert_eq!(result.code, 1);
+    assert_eq!(result.code, 0);
     assert!(result.err.contains(&format!(
         "at /0: enum: \"rank-<masked>-{}...\" is not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, and 102 more",
         "x".repeat(53)
@@ -2638,7 +2637,9 @@ fn a_rejected_output_names_its_masked_value_and_bounds_the_enum() {
     assert!(!result.err.contains("TOKEN"));
     assert_eq!(
         result.out,
-        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n"
+        format!(
+            "{{\"kind\":\"output\",\"binding\":\"b\",\"value\":{input},\"unvalidated\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n{{\"kind\":\"complete\"}}\n"
+        )
     );
     let compound = d.run(
         &[
@@ -2652,7 +2653,7 @@ fn a_rejected_output_names_its_masked_value_and_bounds_the_enum() {
         ],
         "",
     );
-    assert_eq!(compound.code, 1);
+    assert_eq!(compound.code, 0);
     assert!(
         compound
             .err
@@ -2680,7 +2681,7 @@ fn a_rejected_output_names_its_masked_value_and_bounds_the_enum() {
             ],
             "",
         );
-        assert_eq!(result.code, 1);
+        assert_eq!(result.code, 0);
         assert!(
             result.err.contains(&format!(
                 r#""rank-<masked>-{}..." {expected}"#,
@@ -2694,11 +2695,11 @@ fn a_rejected_output_names_its_masked_value_and_bounds_the_enum() {
 }
 
 #[test]
-fn withheld_output_keeps_the_kinds_own_hint_alongside_the_checks() {
+fn an_unvalidated_output_keeps_the_kinds_own_hint_alongside_the_checks() {
     let d = Dir::new();
     d.echo("echo", "fixture.located", r#""output":{"type":"integer"}"#);
     let result = d.run(&["invoke", "echo", "echo", "--input", "false"], "");
-    assert_eq!(result.code, 1);
+    assert_eq!((result.code, result.out.as_str()), (0, "false\n"));
     assert!(
         result
             .err
@@ -2713,11 +2714,53 @@ fn withheld_output_keeps_the_kinds_own_hint_alongside_the_checks() {
     );
 }
 
-/// AL-006, AL-042: an output that fails its schema is still withheld, and
-/// where it fails a failed anyOf the error names the deepest failing
-/// location, in the alternative that came closest, with the masked value. The frame carries the code alone.
 #[test]
-fn a_withheld_output_is_named_at_its_deepest_failing_location() {
+fn later_unvalidated_outputs_are_counted() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", r#""output":{"type":"integer"}"#);
+    for (input, out, more) in [
+        ("1 \"a\"", "1\n\"a\"\n", ""),
+        (
+            "\"a\" 1 \"b\"",
+            "\"a\"\n1\n\"b\"\n",
+            "warning: 1 more output did not pass the output schema's check; ob printed it unchanged\n",
+        ),
+        (
+            "\"a\" \"b\" \"c\" 1",
+            "\"a\"\n\"b\"\n\"c\"\n1\n",
+            "warning: 2 more outputs did not pass the output schema's check; ob printed them unchanged\n",
+        ),
+    ] {
+        let result = d.run(&["invoke", "echo", "echo", "--input", "-"], input);
+        assert_eq!((result.code, result.out.as_str()), (0, out));
+        assert_eq!(result.err.matches("fails the output schema").count(), 1);
+        assert_eq!(
+            result.err.matches(" more output").count(),
+            usize::from(!more.is_empty())
+        );
+        assert!(result.err.ends_with(more), "{}", result.err);
+    }
+    // A deadline ends the call without a terminal frame.
+    let mut child = d
+        .command(&["invoke", "echo", "echo", "--input", "-", "--timeout", "2s"])
+        .spawn()
+        .unwrap();
+    let mut held = child.stdin.take().unwrap();
+    std::io::Write::write_all(&mut held, b"\"a\" \"b\" ").unwrap();
+    let timed = Run::from_output(child.wait_with_output().unwrap());
+    drop(held);
+    assert_eq!(timed.out, "\"a\"\n\"b\"\n");
+    assert!(
+        timed.err.contains("warning: 1 more output"),
+        "{}",
+        timed.err
+    );
+}
+
+/// The warning names the deepest failing location of a failed anyOf, in the
+/// alternative that came closest, and the frame carries the code alone.
+#[test]
+fn an_unvalidated_output_is_described_at_its_deepest_failing_location() {
     let d = Dir::new();
     d.echo(
         "echo",
@@ -2725,16 +2768,18 @@ fn a_withheld_output_is_named_at_its_deepest_failing_location() {
         r#""output":{"anyOf":[{"type":"object","properties":{"satellites":{"type":"array","items":{"properties":{"orbit":{"properties":{"planet":{"type":"object"}}}}}}}},{"type":"string"}]}"#,
     );
     let galaxy = r#"{"satellites":[{"orbit":{"planet":null}}]}"#;
-    let failed = "using binding b\nerror: output 1 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /satellites/0/orbit/planet: type: null is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n";
+    let failed = "using binding b\nwarning: output 1 fails the output schema of echo; ob printed it unchanged\n  at /satellites/0/orbit/planet: type: null is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n";
     d.run(&["invoke", "echo", "echo", "--input", galaxy], "")
-        .exact(1, "", failed);
+        .exact(0, &format!("{galaxy}\n"), failed);
     d.run(
         &["invoke", "echo", "echo", "--input", galaxy, "--frames"],
         "",
     )
     .exact(
-        1,
-        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n",
+        0,
+        &format!(
+            "{{\"kind\":\"output\",\"binding\":\"b\",\"value\":{galaxy},\"unvalidated\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n{{\"kind\":\"complete\"}}\n"
+        ),
         failed,
     );
 }
@@ -2799,9 +2844,9 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
         r#""output":{"type":"integer"}"#,
     );
     echo(&[], "").exact(
-        1,
-        "1\n",
-        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: false is not an integer\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
+        0,
+        "1\nfalse\n",
+        "using binding b\nwarning: output 2 fails the output schema of echo; ob printed it unchanged\n  at /: type: false is not an integer\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
     );
 }
 /// The first value from -, a pipe or a device is read and checked before the

@@ -966,7 +966,7 @@ fn a_nullable_reference_repair_keeps_the_schema_at_its_use() {
     let value = json!({"satellites":[{"diam":null,"orbit":{"planet":null}}]});
     let wire = || Wire::new("GET", "/planet", JSON);
     host.expect(wire(), json_reply(&value));
-    let report = call(&j, "read", &[], 1);
+    let report = call(&j, "read", &[], 0);
     report.says(&[
         "allow null at /properties/orbit/properties/planet in schema Satellite",
         r#"add "null" to the type at /properties/diam in schema Satellite"#,
@@ -983,7 +983,9 @@ fn a_nullable_reference_repair_keeps_the_schema_at_its_use() {
         0,
     );
     host.expect(wire(), json_reply(&value));
-    assert_eq!(call(&j, "read", &[], 0).json(), value);
+    let repaired = call(&j, "read", &[], 0);
+    assert_eq!(repaired.json(), value);
+    assert!(!repaired.err.contains("warning:"));
     j.finish();
 }
 
@@ -1090,7 +1092,7 @@ fn a_reference_to_a_container_does_not_explain_its_members() {
         j.file(DOC, original.to_string());
         let wire = || Wire::new("GET", format!("/{op}"), JSON);
         host.expect(wire(), json_reply(&value));
-        let report = call(&j, op, &["-Fjson"], 1);
+        let report = call(&j, op, &[], 0);
         let edit = if wrong_type {
             format!("edit schema {schema}")
         } else {
@@ -1098,17 +1100,16 @@ fn a_reference_to_a_container_does_not_explain_its_members() {
         };
         let keep = format!("--keep=schemas/{schema}");
         report.says(&[&edit, &keep]);
-        assert_eq!(
-            diagnostic(&report)["problems"][0]["location"]["pointer"],
-            pointer
-        );
+        report.says(&[&format!("  at {pointer}: ")]);
         let mut repaired = original.clone();
         let admitted = if wrong_type { "integer" } else { "null" };
         repaired["schemas"][schema]["properties"][member]["type"] = json!(["string", admitted]);
         j.file(DOC, repaired.to_string());
         j.run(&["source", "pull", DOC, "kiln", &keep], 0);
         host.expect(wire(), json_reply(&value));
-        assert_eq!(call(&j, op, &[], 0).json(), value);
+        let after = call(&j, op, &[], 0);
+        assert_eq!(after.json(), value);
+        assert!(!after.err.contains("warning:"));
     }
     j.finish();
 }

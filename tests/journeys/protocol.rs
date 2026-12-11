@@ -1374,9 +1374,9 @@ fn respond_to_a_call() {
         }
     }
     service.expect(get(), json_reply(&json!({"level":"undisclosed-value"})));
-    let invalid = call(&j, "read", &[], 1);
-    invalid.says(&["/level"]);
-    assert!(invalid.out.is_empty());
+    let unforeseen = call(&j, "read", &[], 0);
+    unforeseen.says(&["/level"]);
+    assert_eq!(unforeseen.json(), json!({"level":"undisclosed-value"}));
     service.expect(Wire::new("HEAD", "/silent", "*/*"), Reply::new(204, ""));
     assert!(call(&j, "head", &[], 0).out.is_empty());
     let text = || Wire::new("GET", "/export", "text/plain");
@@ -1695,7 +1695,7 @@ fn the_keep_target_follows_only_a_decided_branch() {
             Wire::new("GET", "/values", JSON),
             json_reply(&json!({"kind":value, "n":"wrong"})),
         );
-        let result = call(&j, "values", &[], 1);
+        let result = call(&j, "values", &[], 0);
         result.says(&[
             &format!("edit schema {expected} and keep"),
             "--keep=bindings/values.kiln\n",
@@ -1706,7 +1706,7 @@ fn the_keep_target_follows_only_a_decided_branch() {
 
 #[test]
 #[ignore = "requires a loopback socket for the withheld output"]
-fn a_withheld_output_discloses_the_explanation_cap() {
+fn an_unvalidated_output_discloses_the_explanation_cap() {
     let j = Journey::new(
         "report incomplete output problems and retain alternatives",
         1,
@@ -1775,36 +1775,32 @@ fn a_withheld_output_discloses_the_explanation_cap() {
             Wire::new("GET", "/values", JSON),
             json_reply(&json!(vec![1; count])),
         );
-        let result = call(&j, "values", &["-Fjson"], 1);
-        let error: serde_json::Value =
-            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
-        assert_eq!(error["value"], json!({"side":"output","position":1}));
-        if incomplete {
-            result.says(&["the problem list stopped at the evaluator's limit"]);
-            assert_eq!(error["problemsComplete"], false);
-        } else {
-            assert!(error.get("problemsComplete").is_none());
-            assert!(
-                !result
-                    .err
-                    .contains("the problem list stopped at the evaluator's limit")
-            );
-        }
-        let problems = error["problems"].as_array().unwrap();
-        if alternatives {
-            assert_eq!(problems.len(), 99);
-            assert_eq!(problems[0]["alternatives"][0]["index"], 0);
-            assert_eq!(problems.last().unwrap()["alternatives"][0]["index"], 1);
-        } else {
-            assert_eq!(problems.len(), 100);
-        }
-        assert_eq!(problems[0]["location"]["pointer"], "/0");
+        let result = call(&j, "values", &[], 0);
+        assert_eq!(result.json(), json!(vec![1; count]));
+        let stopped = "the problem list stopped at the evaluator's limit of 100 problems";
+        assert_eq!(result.err.contains(stopped), incomplete);
+        let lines: Vec<_> = result
+            .err
+            .lines()
+            .filter(|line| line.starts_with("  at /"))
+            .collect();
+        assert_eq!(lines.len(), 10);
+        assert!(lines[0].starts_with("  at /0: "));
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.contains("oneOf/0") == alternatives)
+        );
+        let left = if alternatives { 40 } else { 90 };
+        // Text lists the closest alternative's problems alone.
+        result.says(&[&format!(
+            "and {left} more; ob validate {DOC} --operation values --output @FILE lists them all"
+        )]);
         assert!(
             !result
                 .err
                 .contains("the evaluator gave no detail of its alternatives")
         );
-        assert!(result.out.is_empty());
     }
     j.finish();
 }
@@ -1962,7 +1958,7 @@ fn exchange_failures() {
 
 #[test]
 #[ignore = "requires two loopback origins for a redirected output"]
-fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
+fn an_unvalidated_output_gives_the_checks_and_the_live_comparison() {
     let mut j = Journey::new("compare a redirected response with its description", 2);
     let label = "private-query";
     j.protect(&[label]);
@@ -1999,7 +1995,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         Wire::new("GET", format!("/changed?label={label}"), JSON),
         json_reply(&json!(false)),
     );
-    let report = call(&j, "read", &["-Fjson"], 1);
+    let report = call(&j, "read", &[], 0);
     report.says(&[
         &format!("ob source pull {DOC} kiln --check"),
         &format!(
@@ -2018,7 +2014,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         Wire::new("GET", "/read", JSON),
         json_reply(&json!({"count":"bad"})),
     );
-    let named = call(&j, "read", &[], 1);
+    let named = call(&j, "read", &[], 0);
     named.says(&[
         "at /count",
         "edit schema Reading",
@@ -2029,7 +2025,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         Wire::new("GET", "/read", JSON),
         json_reply(&json!({"count":null})),
     );
-    let nullable = call(&j, "read", &[], 1);
+    let nullable = call(&j, "read", &[], 0);
     nullable.says(&[
         r#"add "null" to the type at /properties/count in schema Reading and keep the change:"#,
         "--keep=bindings/read.kiln",
@@ -2040,7 +2036,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         Wire::new("GET", "/read", JSON),
         json_reply(&json!({"count":null})),
     );
-    let mixed = call(&j, "read", &[], 1);
+    let mixed = call(&j, "read", &[], 0);
     mixed.says(&[
         r#"required: "title" is missing"#,
         "at /count",
@@ -2054,14 +2050,14 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         Wire::new("GET", "/read", JSON),
         json_reply(&json!({"count":null,"unit":null})),
     );
-    call(&j, "read", &[], 1).says(&[
+    call(&j, "read", &[], 0).says(&[
         "allow null at /properties/unit in schema Reading by wrapping its reference in an anyOf with a null schema and edit schema Reading",
         "--keep=bindings/read.kiln",
     ]);
     doc["operations"]["read"]["output"] = json!({"type":"integer"});
     j.file(DOC, doc.to_string());
     start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(null)));
-    call(&j, "read", &[], 1).says(&[
+    call(&j, "read", &[], 0).says(&[
         r#"add "null" to the type at / in the operation's output and keep the change:"#,
         "--keep=bindings/read.kiln",
     ]);
@@ -2105,22 +2101,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
             format!("    ob source pull {DOC} kiln --keep=bindings/read.kiln"),
         ]
     );
-    let error: serde_json::Value =
-        serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
-    let d = &error["diagnostic"];
-    assert_eq!(error["code"], "ERR_OPERATION_VALIDATION_FAILED");
-    assert_eq!(error["problems"][0]["location"]["pointer"], "");
-    assert!(error["problems"][0]["code"].is_string());
-    assert_eq!(d["kind"], KIND31);
-    assert_eq!(d["origin"], end.url);
-    assert_eq!(
-        d["redirectedFrom"],
-        json!([{"origin":start.url,"request":"GET /read","status":302}])
-    );
-    assert!(d.get("redirectOrigin").is_none());
-    assert_eq!(d["status"], 200);
-    assert_eq!(d["request"], "GET /changed?label=<masked>");
-    assert!(report.out.is_empty());
+    assert_eq!(report.json(), json!(false));
 
     let mut doc = j.obi();
     doc["sources"]["kiln"]["data"]
@@ -2129,7 +2110,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         .remove("location");
     j.file(DOC, doc.to_string());
     start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
-    call(&j, "read", &[], 1).says(&[
+    call(&j, "read", &[], 0).says(&[
         "Then compare a newer copy of the description from its file with --dry-run.",
         &format!("ob source add {DOC} kiln --from '<file>' --replace --dry-run"),
     ]);
@@ -2137,7 +2118,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
         json!(format!("{location}?secret=fixture-location-query"));
     j.file(DOC, doc.to_string());
     start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
-    let hidden = call(&j, "read", &[], 1);
+    let hidden = call(&j, "read", &[], 0);
     let (from, base) = if cfg!(windows) {
         (r#""$env:DESCRIPTION_URL""#, r#""$env:LOCATION""#)
     } else {
@@ -2151,7 +2132,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
     j.file("explicit.json", "{}");
     for options in [&[][..], &["--context", "@explicit.json"][..]] {
         start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
-        call(&j, "read", options, 1).says(&[
+        call(&j, "read", options, 0).says(&[
             &format!("{compare} --keep-context"),
             "--keep-context carries the stored context",
         ]);
@@ -2160,7 +2141,7 @@ fn a_withheld_output_names_the_final_exchange_and_live_comparison() {
 }
 
 #[test]
-#[ignore = "requires a loopback origin for a withheld output"]
+#[ignore = "requires a loopback origin for an unvalidated output"]
 fn a_oneof_tie_follows_a_matching_fixed_member() {
     let j = Journey::new("locate a problem in the matching alert variant", 1);
     let host = &j.servers[0];
@@ -2199,7 +2180,7 @@ fn a_oneof_tie_follows_a_matching_fixed_member() {
             &j,
             "alert",
             &["--input", &json!({"payload":good}).to_string()],
-            1,
+            0,
         )
         .says(&["oneOf/1", r#""sigma" is missing"#]);
     }
@@ -2524,32 +2505,10 @@ fn incomplete_union_branches_do_not_win_by_showing_fewer_problems() {
                 Wire::new("GET", "/items", JSON),
                 json_reply(&json!({"a":-1, "b":-1})),
             );
-            let report = call(&j, "read", &["-Fjson"], 1);
-            report.says(&[&format!("{keyword}/{nearest}")]);
-            let error: serde_json::Value =
-                serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
-            assert_eq!(
-                error.get("problemsComplete").and_then(|v| v.as_bool()),
-                (!complete).then_some(false)
-            );
-            let problems = error["problems"].as_array().unwrap();
-            assert_eq!(problems.len(), if complete { 3 } else { 99 });
-            assert_eq!(
-                problems[0]["alternatives"],
-                json!([{"schema":format!("/operations/read/output/{keyword}"),"index":nearest}])
-            );
-            let indexes = problems
-                .iter()
-                .map(|p| p["alternatives"][0]["index"].as_u64().unwrap())
-                .collect::<std::collections::BTreeSet<_>>();
-            assert_eq!(indexes.len(), if complete { 2 } else { 64 });
-            host.expect(
-                Wire::new("GET", "/items", JSON),
-                json_reply(&json!({"a":-1,"b":-1})),
-            );
-            let text = call(&j, "read", &[], 1);
+            let text = call(&j, "read", &[], 0);
             assert!(!text.err.contains(&format!("{keyword}/{}", 1 - nearest)));
             text.says(&[&format!("{keyword}/{nearest}")]);
+            assert_eq!(text.err.contains("the problem list stopped"), !complete);
         }
     }
     j.finish();

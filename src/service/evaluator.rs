@@ -1,89 +1,18 @@
-//! The SDK withholds a rejected output at the operation boundary. Word
-//! its enum, type and const problems and choose the closest alternative while the value is
-//! available. Retain only the display facts for the failed output.
-use crate::{json::quoted, kinds::field_display, output};
+//! Word an unvalidated output's enum, type and const problems from its value and
+//! choose the closest alternative.
+use crate::{json::quoted, kinds::field_display, output, values::Outcome};
 use openbindings::{
-    Detail, EvaluationRequest, JsonRef, JsonValue, Operation, PreparationFailure,
-    PreparationLimits, SchemaEvaluator, SchemaOrigin, SchemaRoot, SchemaValidator, ValueOutcome,
-    ValueProblem, ValueProblemDetails, WorkControl,
+    JsonRef, JsonValue, Operation, ValueOutcome, ValueProblem, ValueProblemDetails,
 };
-use openbindings_json_schema_evaluator::{DefaultEvaluator, DefaultValidator};
 
-use std::{cell::Cell, rc::Rc};
-
-pub(super) type OutputProblems = Rc<Cell<Option<crate::values::Outcome>>>;
-
-pub(super) struct Evaluator {
-    problems: OutputProblems,
-    output: Option<SchemaOrigin>,
-}
-
-impl Evaluator {
-    pub fn new(op: &Operation, problems: OutputProblems) -> Self {
-        Self {
-            problems,
-            output: op.output().map(|schema| schema.location()),
-        }
+pub(super) fn judged(outcome: &ValueOutcome, value: &JsonValue, op: &Operation) -> Outcome {
+    let mut outcome = outcome.clone();
+    if let ValueOutcome::Fails { problems, .. } = &mut outcome {
+        let show = std::cell::OnceCell::new();
+        describe_values(problems, value, &|s| show.get_or_init(field_display)(s));
     }
-}
-
-impl SchemaEvaluator for Evaluator {
-    type Validator = Validator;
-    fn prepare(
-        &self,
-        request: EvaluationRequest<'_>,
-        limits: &PreparationLimits,
-        control: &dyn WorkControl,
-    ) -> Result<Validator, PreparationFailure> {
-        let output = match request.root {
-            SchemaRoot::Contained(schema) if Some(schema.location()) == self.output => Some((
-                schema.document().clone(),
-                schema.location().pointer,
-                self.problems.clone(),
-            )),
-            _ => None,
-        };
-        Ok(Validator {
-            inner: DefaultEvaluator::new().prepare(request, limits, control)?,
-            output,
-        })
-    }
-}
-
-pub(super) struct Validator {
-    inner: DefaultValidator,
-    output: Option<(
-        openbindings::ConformantDocument,
-        openbindings::Pointer,
-        OutputProblems,
-    )>,
-}
-
-impl SchemaValidator for Validator {
-    fn retained_bytes(&self) -> Option<usize> {
-        self.inner.retained_bytes()
-    }
-    fn evaluate(
-        &self,
-        value: &JsonValue,
-        detail: Detail,
-        control: &dyn WorkControl,
-    ) -> ValueOutcome {
-        let mut result = self.inner.evaluate(value, detail, control);
-        if let Some((document, root, display)) = &self.output
-            && let ValueOutcome::Fails { problems, .. } = &mut result
-        {
-            let show = std::cell::OnceCell::new();
-            describe_values(problems, value, &|s| show.get_or_init(field_display)(s));
-            display.set(Some(crate::values::judged_output(
-                &result,
-                Some(value),
-                document,
-                Some(root),
-            )));
-        }
-        result
-    }
+    let root = op.output().map(|schema| schema.location().pointer);
+    crate::values::judged_output(&outcome, Some(value), op.document(), root.as_ref())
 }
 
 fn describe_values(

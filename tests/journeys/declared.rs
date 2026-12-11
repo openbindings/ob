@@ -378,6 +378,49 @@ fn ordinary_api_keys_stay_masked_in_diagnostics() {
 }
 
 #[test]
+#[ignore = "requires loopback to check the warning about a result that repeats an API key"]
+fn a_warning_about_a_result_masks_the_key_it_repeats() {
+    // A pointer writes / and ~ as escapes.
+    const KEY: &str = "test/key~value";
+    let j = journey("warn about a result that repeats the caller's key", 19958);
+    let service = &j.servers[0];
+    let values = json!({"type":"object","properties":{"in":{"additionalProperties":{
+        "anyOf":[{"properties":{"n":{"type":"integer"}}},{"type":"null"}]
+    }},"only":{"additionalProperties":false}}});
+    let mut read = output("read", JSON, values);
+    read["parameters"] = json!([{"name":"key","in":"header","schema":{"type":"string"}}]);
+    read["security"] = json!([{"k":[]}]);
+    let mut description = api("3.1.0", &service.url, json!({"/read":{"get":read}}));
+    description["components"]["securitySchemes"] =
+        json!({"k":{"type":"apiKey","in":"header","name":"key"}});
+    let (operation, _) = pull(&j, description, &["key"]);
+    let held = json!({"credentials":{(&service.url):{"k":KEY}}}).to_string();
+    j.file("context.json", &held);
+    let result = json!({"in":{(KEY):{"n":KEY}},"only":{(KEY):1}});
+    let read = |args: &[&str]| {
+        service.expect(
+            Wire::new("GET", "/read", JSON).field("key", KEY),
+            json_reply(&result),
+        );
+        let report = call(&j, &operation, args, 0);
+        assert_eq!(report.json(), result);
+        report.says(&[
+            "  at /in/<masked>/n: ",
+            "in anyOf/0 at /in/<masked>",
+            r#"member "<masked>" is not allowed"#,
+        ]);
+        for form in [KEY, "test~1key~0value"] {
+            assert!(!report.err.contains(form), "{}", report.err);
+        }
+    };
+    read(&["--input", &json!({"key":KEY}).to_string()]);
+    read(&["--context", "@context.json"]);
+    j.run(&["context", "set", DOC, "api", "@context.json"], 0);
+    read(&[]);
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires loopback to check a result that repeats an API key"]
 fn a_result_that_repeats_the_key_is_unchanged() {
     let j = journey("read a result that repeats the caller's key", 19956);
