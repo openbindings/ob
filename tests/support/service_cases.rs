@@ -2974,11 +2974,6 @@ fn input_arguments_that_hold_no_value_refuse_before_the_call_opens() {
         (&["--input", "@empty"], "", "--input file empty holds"),
         (&["--input", "@blank"], "", "--input file blank holds"),
         (
-            &["--input", "@/dev/null"],
-            "",
-            "--input file /dev/null holds",
-        ),
-        (
             &["--input", "@empty", "--input", "-"],
             "",
             "the --input arguments hold",
@@ -2986,6 +2981,8 @@ fn input_arguments_that_hold_no_value_refuse_before_the_call_opens() {
     ] {
         call(args, stdin).exact(2, "", &refused(said));
     }
+    #[cfg(unix)]
+    call(&["--input", "@/dev/null"], "").exact(2, "", &refused("--input file /dev/null holds"));
     let json = call(&["--input", "-", "-F", "json"], "");
     let report: serde_json::Value = serde_json::from_str(json.err.lines().last().unwrap()).unwrap();
     assert_eq!((json.code, json.out.as_str()), (2, ""));
