@@ -303,11 +303,13 @@ fn multipart_editions() {
         // Even a required body needs a part on the wire.
         call(&j, "upload", &["--input", r#"{"payload":{}}"#], 3).says(&[
             "body-unsendable",
-            "the form has no part",
+            "the form yields no parts",
             "cannotBeSent",
         ]);
-        call(&j, "optionalPhoto", &["--input", r#"{"payload":{}}"#], 3)
-            .says(&["the form has no part", "correct /payload in the call input"]);
+        call(&j, "optionalPhoto", &["--input", r#"{"payload":{}}"#], 3).says(&[
+            "the form yields no parts",
+            "correct /payload in the call input",
+        ]);
         // Leaving the body out is a correction only where it is optional.
         call(&j, "upload", &["--input", "{}"], 3).says(&["payload"]);
         host.expect(
