@@ -615,7 +615,7 @@ fn author_a_binding_for_a_range_only_part_then_apply_its_proposal() {
         ),
     );
     report.says(&[
-        "a binding's partMedia must name one (OA31-078, OA31-132)",
+        "has a contentType with no concrete part media type (OA31-078, OA31-132)",
         "a matching concrete partMedia",
         &format!("ob source pull {DOC} kiln --check"),
         "--apply='bindings/<key>'",
@@ -631,7 +631,10 @@ fn author_a_binding_for_a_range_only_part_then_apply_its_proposal() {
         omitted[0]["reasonCode"],
         "openbindings.openapi.form-content-type-unusable"
     );
-    assert_eq!(omitted[0]["details"]["partMediaRequired"], true);
+    assert_eq!(
+        omitted[0]["details"]["remedy"],
+        json!({"kind":"bindingData","target":"/partMedia/image"})
+    );
     let mut doc = j.obi();
     doc["operations"]["upload"] = json!({});
     doc["bindings"]["upload.kiln"] = json!({"operation":"upload","source":"kiln","data":{"path":"/image","method":"put","partMedia":{"image":"image/png"}}});

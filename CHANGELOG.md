@@ -241,6 +241,14 @@ and is not kept.
 
 - `ob validate` reads each OpenAPI source once, however many bindings use it. Validating the stable Microsoft Graph OBI, with 11,422 bindings, takes 1.5 seconds instead of 17.
 
+- OpenAPI calls send more of what descriptions declare. ob supplies a required
+  `Accept-Encoding` or `Content-Length`. Null items in a list or object are left
+  out where its style leaves them out. A query API key goes with a 3.2
+  whole-query form. Form fields named only by a pattern are sent. Parameters that
+  send the same name are all sent. A `text/json` body is JSON, and a form may
+  have more than 128 fields.
+- A server variable whose value would put `.`, `..` or a second leading slash
+  into the URL's path is refused before anything is sent.
 - `ob invoke` refuses `--input` arguments that hold no JSON value, such as an empty pipe for `-` or an empty `@file`, with exit 2 before any request, prompt or sign-in, and before it reads `--context -`. An operation that requires input gets the command that shows its schema. Leave `--input` out to call with no input.
 
 - ob admits documents, schemas and checked OpenAPI source entries up to 72 MiB and 3,000,000 JSON values. This fits the stable Microsoft Graph description and its pulled OBI. Schema inspection accepts up to 140,000 schemas and subschemas.

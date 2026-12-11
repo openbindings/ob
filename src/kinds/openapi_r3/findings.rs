@@ -162,10 +162,9 @@ pub(super) fn explain(
                 }
             }
             Some("openbindings.openapi.form-content-type-unusable")
-                if loss
-                    .details()
-                    .and_then(|details| details.get("partMediaRequired")?.as_bool())
-                    == Some(true) =>
+                if loss.details().is_some_and(|details| {
+                    details.at("/remedy/kind").and_then(JsonRef::as_str) == Some("bindingData")
+                }) =>
             {
                 let check = hints.pull(" --check");
                 let apply = hints.pull(" --apply='bindings/<key>'");
