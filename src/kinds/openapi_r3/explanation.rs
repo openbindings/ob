@@ -463,13 +463,18 @@ fn undeclared_credential_schemes(
 pub(super) fn protect_security(
     challenge: &ContextChallenge,
     choice: &JsonValue,
-    rejected: &Rejected,
+    rejected: Option<&Rejected>,
 ) -> Option<ProtectedChoice> {
     let elected: BTreeSet<_> = choice
         .get("security")?
         .elements()?
         .map(JsonRef::as_str)
         .collect::<Option<_>>()?;
+    let Some(rejected) = rejected else {
+        return elected.is_empty().then(|| ProtectedChoice {
+            reask: Some(challenge.clone()),
+        });
+    };
     rejected
         .carried
         .iter()

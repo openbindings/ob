@@ -1,4 +1,6 @@
 {
+  "stored-anonymous/keys.json": {"value": {"credentials": {"http://127.0.0.1:19985": {"auth": "test-stored-credential"}}}},
+  "stored-anonymous/election.json": {"value": {"security": []}},
   "round13/no-version.json": {"value": {"name": "Example"}},
   "round13/truncated.obi": {"value": "{\"openbindings\":\"0.2.0\",\n\"operations\":"},
   "round13/dangling.obi": {"value": {"openbindings": "0.2.0", "operations": {"read": {}}, "bindings": {"read.api": {"operation": "read", "source": "api", "data": {"method": "get", "path": "/ok", "input": {}, "responseMedia": "application/json"}}, "other.api": {"operation": "read", "source": "gone", "data": {"method": "get", "path": "/other", "input": {}, "responseMedia": "application/json"}}}}},

@@ -546,6 +546,8 @@ and is not kept.
 
 ### Fixed
 
+- When a service rejects an anonymous request, ob keeps a choice of no credentials stored for that operation. It sends one request and returns the challenge with the command that replaces the choice. At a terminal it asks before using a stored credential in its place. A choice stored for the whole source still adapts to each operation.
+
 - A pull proposal warns when it drops an author's `format` because the old and
   new explicit types have no non-null type in common. Changes to `contentEncoding`
   and `contentMediaType` follow the source.

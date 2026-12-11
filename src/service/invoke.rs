@@ -2599,6 +2599,12 @@ impl Call<'_> {
             text::shell(&self.operation)
         )
     }
+    fn choice_replaces(&self) -> String {
+        format!(
+            "{} replaces the stored choice for this operation",
+            self.choice_set()
+        )
+    }
     fn choice_hint(&self) -> String {
         let command = self.choice_set();
         let mut hint = format!(
@@ -2976,11 +2982,11 @@ impl Call<'_> {
                     ),
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-                    None if !rejection && self.has_stored_choice(ch) && self.choice_only(ch) => {
-                        format!(
-                            "{} replaces the stored choice for this operation",
-                            self.choice_set()
-                        )
+                    None if (!rejection || rejected.is_none())
+                        && self.has_stored_choice(ch)
+                        && self.choice_only(ch) =>
+                    {
+                        self.choice_replaces()
                     }
                     None if !refused && self.choice_only(ch) => self.choice_hint(),
                     None => self.set_stores(replaced, rejection),
@@ -3213,10 +3219,12 @@ impl Call<'_> {
             self.candidates
                 .get()
                 .and_then(|choices| choices.get(&self.operation))
-                .zip(explanation.rejected.as_ref())
-                .and_then(|(choice, rejected)| {
-                    self.provider
-                        .protected_choice(ch, choice.value().value(), rejected)
+                .and_then(|choice| {
+                    self.provider.protected_choice(
+                        ch,
+                        choice.value().value(),
+                        explanation.rejected.as_ref(),
+                    )
                 })
         } else {
             None
@@ -3247,10 +3255,10 @@ impl Call<'_> {
         let missing = |rejected, refused, unanswered| {
             let mut err = self.missing(ch, context, rejected, rejection, refused, unanswered);
             if protected.is_some() {
-                err.hints.push(format!(
-                    "{} replaces the stored choice for this operation",
-                    self.choice_set()
-                ));
+                let replaces = self.choice_replaces();
+                if !err.hints.iter().any(|hint| hint.starts_with(&replaces)) {
+                    err.hints.push(replaces);
+                }
             }
             err
         };
@@ -3328,17 +3336,35 @@ impl Call<'_> {
         // An answer made of what ob holds that the binding was given and
         // asked again for is wanted otherwise: nothing ob holds is used.
         let reused = held.values.as_ref().filter(|_| !given);
-        let mut answer =
-            match prompt::acquire(question, &from, self.binding.document(), reused).await {
-                // No value was given: nothing is sent or stored, and the call
-                // stops with the challenge and how to supply it.
-                Err(unanswered)
-                    if unanswered.report.terminal_eof || unanswered.code == prompt::UNANSWERED =>
-                {
-                    return Err(missing(rejected, refused, Some(unanswered)));
+        let answer = async {
+            let mut answer =
+                prompt::acquire(question, &from, self.binding.document(), reused).await?;
+            // What ob holds settles the answer, but only a person changes
+            // the choice stored for the operation.
+            if let Some(was) = context.filter(|_| protected.is_some() && !answer.acquired) {
+                let source = self.binding.source().data();
+                let (was, now) = (was.value().value(), answer.value.value().value());
+                let words = self.provider.replaced(source.as_ref(), was, now);
+                let words = words.as_deref().map_or("".into(), text::visible);
+                let question = format!("  {words}. Use it? [y/N] ");
+                if !prompt::confirm(&question, false, prompt::CONTEXT_HINT).await? {
+                    let stays = "the stored choice for this operation stays";
+                    return Err(Error::new(3, prompt::UNANSWERED, stays));
                 }
-                answer => answer?,
-            };
+                answer.acquired = true;
+            }
+            Ok(answer)
+        };
+        let mut answer = match answer.await {
+            // No value was given: nothing is sent or stored, and the call
+            // stops with the challenge and how to supply it.
+            Err(unanswered)
+                if unanswered.report.terminal_eof || unanswered.code == prompt::UNANSWERED =>
+            {
+                return Err(missing(rejected, refused, Some(unanswered)));
+            }
+            answer => answer?,
+        };
         drop(_asking);
         if answer.acquired
             && let Some(key) = self.key()?

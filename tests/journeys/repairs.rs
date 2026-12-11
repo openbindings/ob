@@ -232,6 +232,126 @@ fn an_anonymous_election_names_available_credentialed_alternatives() {
     j.finish();
 }
 
+/// No key is a choice like any other: one stored for an operation is never
+/// replaced by a key ob holds, which would send the request twice.
+#[test]
+#[ignore = "requires loopback to count the requests an anonymous choice sends"]
+fn a_stored_anonymous_choice_is_not_replaced_after_a_rejection() {
+    let mut j = Journey::new("keep one operation anonymous beside a stored key", 1);
+    let key = "stored-anonymous-credential";
+    j.protect(&[key]);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/items":{"get":empty("read"),"post":empty("write")}}),
+    );
+    spec["components"] =
+        json!({"securitySchemes":{"auth":{"type":"apiKey","in":"header","name":"X-Example"}}});
+    spec["security"] = json!([{},{"auth":[]}]);
+    add(&j, &spec);
+    let credentials = json!({"credentials":{(&host.url):{"auth":key}}});
+    let store = |operation: &[&str], value: &serde_json::Value| {
+        let args = [&["context", "set", DOC, "kiln"], operation, &["-"]].concat();
+        j.input(&args, Some(&value.to_string()), 0);
+    };
+    let wire = |method: &str| Wire::new(method, "/items", "*/*");
+    let refuse = |method: &str| host.expect(wire(method), Reply::new(401, ""));
+    let accept = |method: &str| {
+        host.expect(wire(method).field("x-example", key), Reply::new(204, ""));
+    };
+    store(&[], &credentials);
+    for (operation, method) in [("read", "GET"), ("write", "POST")] {
+        store(&["--operation", operation], &json!({"security":[]}));
+        let replaces = format!(
+            "ob context set {DOC} kiln --operation {operation} - replaces the stored choice for this operation"
+        );
+        // Without a terminal, one request and the way to switch. A second
+        // request would fail the recorder's count.
+        refuse(method);
+        let refused = call(&j, operation, &["-Fjson"], 3);
+        let report = diagnostic(&refused);
+        assert_eq!(report["code"], "CONTEXT_REQUIRED");
+        assert_eq!(
+            report["diagnostic"]["reason"],
+            "openbindings.openapi.anonymous-unauthorized"
+        );
+        assert_eq!(
+            report["hints"],
+            json!([
+                replaces,
+                "elect a credentialed alternative this context supplies: set security to [\"auth\"]"
+            ])
+        );
+        refused.says(&["refused the anonymous request with status 401"]);
+        #[cfg(unix)]
+        {
+            let args = ["invoke", DOC, operation];
+            let question = "the security alternative auth replaces the anonymous alternative, which the context elected. Use it? [y/N] ";
+            // Anything but yes leaves the choice and sends nothing more.
+            refuse(method);
+            let kept = j.terminal(&args, &[(question, "")], 3);
+            kept.says(&["the stored choice for this operation stays", &replaces]);
+            refuse(method);
+            accept(method);
+            let used = j.terminal(&args, &[(question, "y"), ("[Y/n] ", "y")], 0);
+            used.says(&[&format!(
+                "for operation {operation}: replaced 1 member: security"
+            )]);
+            accept(method);
+            call(&j, operation, &[], 0);
+        }
+    }
+    // A choice for the whole source adapts to each operation.
+    j.run(&["context", "remove", DOC, "kiln"], 0);
+    let mut shared = credentials.clone();
+    shared["security"] = json!([]);
+    store(&[], &shared);
+    refuse("GET");
+    accept("GET");
+    call(&j, "read", &[], 0);
+    j.finish();
+}
+
+/// The choice a person stores by answering ob's menu is the same choice.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires loopback to count the requests an anonymous choice sends"]
+fn an_anonymous_choice_picked_from_the_menu_is_not_replaced_after_a_rejection() {
+    let mut j = Journey::new("pick no credentials for one operation", 1);
+    let (first, second) = ("menu-first-credential", "menu-second-credential");
+    j.protect(&[first, second]);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/items":{"post":empty("write")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{
+        "one":{"type":"apiKey","in":"header","name":"X-One"},
+        "two":{"type":"apiKey","in":"header","name":"X-Two"}}});
+    spec["security"] = json!([{"one":[]},{"two":[]},{}]);
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"credentials":{(&host.url):{"one":first,"two":second}}}).to_string()),
+        0,
+    );
+    let wire = || Wire::new("POST", "/items", "*/*");
+    host.expect(wire(), Reply::new(204, ""));
+    j.terminal(
+        &["invoke", DOC, "write"],
+        &[("> ", "3"), ("[Y/n] ", "y")],
+        0,
+    );
+    host.expect(wire(), Reply::new(401, ""));
+    call(&j, "write", &[], 3).says(&[
+        "refused the anonymous request with status 401",
+        &format!("ob context set {DOC} kiln --operation write - replaces the stored choice for this operation"),
+    ]);
+    j.finish();
+}
+
 #[test]
 #[ignore = "requires loopback during the redirected TLS connection setup"]
 fn a_redirected_tls_deadline_keeps_the_earlier_dispatch() {
