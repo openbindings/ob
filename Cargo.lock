@@ -1273,7 +1273,7 @@ dependencies = [
 [[package]]
 name = "openbindings-openapi"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=8edd7f435058890e1c0f08b2ac74a1edfac67b1b#8edd7f435058890e1c0f08b2ac74a1edfac67b1b"
+source = "git+https://github.com/openbindings/openapi?rev=b96044639d3bb802158564ba1b51c92a9313dbf2#b96044639d3bb802158564ba1b51c92a9313dbf2"
 dependencies = [
  "base64 0.23.1",
  "dynamic-openapi-client",
