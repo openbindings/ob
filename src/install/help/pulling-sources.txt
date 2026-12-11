@@ -61,9 +61,11 @@ What pull writes, and what it leaves to you:
     tied alternatives. An entry the kind could not judge is unassessed, with its
     reason and left as it is, with no proposal and no second binding beside it.
 
-Pruning requires an exhaustive pull with no implementation-unsupported
-omissions. Otherwise ob refuses (exit 3) and reports the limitation or
-omissions. Unassessed entries stay in place and allow pruning to proceed.
+Pruning requires an exhaustive pull that can read every operation an
+unmatched binding may have moved to: no omission is implementation-unsupported,
+and no invalid one is of an operation that such a binding realizes. Otherwise ob
+refuses (exit 3) and reports the limitation or omissions. Unassessed entries
+stay in place and allow pruning to proceed.
 
 The report goes to standard error, or to standard output with --check.
 It lists kinds, delegates, entries and reasons for partial reads, then totals.
@@ -103,10 +105,10 @@ missing entries, moved bindings and schemas absent from a complete pull.
 --check writes nothing. Use -q for the exit status alone. Exit 1 means a stale
 entry without a matching keep record, a confirmed missing target in an
 exhaustive pull, another unmatched entry in a complete pull, an unusable
-binding, or a conflict over what the source's bindings reach. A complete pull
-meets the prune requirements and has no unassessed entries. Review changed
-proposals and observations before keeping again, including after an upgrade.
-Additions and stale schemas outside the bindings' reach pass.
+binding, or a conflict over what the source's bindings reach. A complete pull is
+exhaustive, with no implementation-unsupported omission and no unassessed entry.
+Review changed proposals and observations before keeping again, including after
+an upgrade. Additions and stale schemas outside the bindings' reach pass.
 
 A binding passes with a note if every assessed part is current
 (judgedPartsCurrent). OpenAPI can judge around an unread schema. Other

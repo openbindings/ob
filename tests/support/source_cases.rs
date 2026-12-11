@@ -1402,7 +1402,7 @@ fn changed_observations_fail_a_kept_binding() {
 }
 
 #[test]
-fn prune_requires_an_exhaustive_pull_without_unsupported_omissions() {
+fn prune_requires_an_exhaustive_pull_that_reads_what_may_have_moved() {
     let s = Session::new();
     let removed =
         json!({"binding":"b","status":"unmatched","message":"target removed","reasonCode":"gone"});
@@ -1434,10 +1434,29 @@ fn prune_requires_an_exhaustive_pull_without_unsupported_omissions() {
         assert_eq!(
             r.stderr,
             format!(
-                "error: cannot prune s: pruning needs an exhaustive pull with no implementation-unsupported omissions; nothing was written\n  {missing}\nhint: ob source pull doc s --check -F json lists every omission and missing resource before you remove bindings in your editor\n"
+                "error: cannot prune s: pruning needs an exhaustive pull that can read every operation an unmatched binding may have moved to; nothing was written\n  {missing}\nhint: ob source pull doc s --check -F json lists every omission and missing resource before you remove bindings in your editor\n"
             )
         );
         assert_eq!(s.text("doc"), old);
+    }
+    // An invalid item can be what an unmatched binding moved to only when it names the
+    // binding's operation.
+    for (existing, code) in [("operations/op", 3), ("operations/up", 0)] {
+        s.put_result(
+            json!({"added":[],"exhaustive":true,"existing":[removed],"omitted":[
+                {"status":"invalid","item":"operations/moved","existing":existing,"message":"malformed server","reasonCode":"server"}]}),
+            json!({}),
+        );
+        let mut doc = s.doc();
+        doc["operations"]["up"] = json!({});
+        s.put("doc", &doc.to_string());
+        let r = s
+            .cmd(&["pull", "doc", "s", "--prune", "--dry-run"])
+            .code(code);
+        let refused = r
+            .stderr
+            .contains("\n  invalid operations/moved: malformed server\n");
+        assert_eq!(refused, code == 3, "{}", r.stderr);
     }
     s.put_result(
         json!({"added":[{"binding":"n","operation":"new"}],"exhaustive":false,"limitation":{"code":"partial","message":"page unavailable"},"existing":[removed]}),

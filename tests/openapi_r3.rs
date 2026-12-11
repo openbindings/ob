@@ -1922,6 +1922,52 @@ fn operation_and_schema_collisions_hint_at_prefix_in_both_modes() {
         }
     }
 }
+#[test]
+fn prune_keeps_the_binding_of_an_operation_the_pull_could_not_read() {
+    let malformed = json!([{"description":"no URL"}]);
+    let excluded = json!([{"url":"https://bad host.invalid"}]);
+    for (kind, version) in [(KIND_30, "3.0.4"), (KIND_31, "3.1.1")] {
+        for (id, servers, status, kept) in [
+            ("read", &malformed, "invalid", true),
+            // Another operation's declaration says nothing of this one.
+            ("other", &malformed, "invalid", false),
+            // The pull read this one, and the kind excludes it.
+            ("read", &excluded, "excluded", false),
+        ] {
+            let work = Work::new();
+            let moved = json!({"operationId":id, "servers":servers, "responses":{"204":{"description":"Done"}}});
+            let source =
+                json!({"document":api(version, "https://api.test", json!({"/new":{"get":moved}}))});
+            let before = document(
+                kind,
+                source,
+                json!({"path":"/old", "method":"get", "input":{}}),
+            );
+            work.file("doc.obi", before.to_string());
+            let check = work.run(&["source", "pull", "doc.obi", "--check", "-F", "json"], 1);
+            let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+            let report = &report["sources"][0]["report"];
+            assert_eq!(report["existing"][0]["status"], "unmatched", "{report}");
+            assert_eq!(report["omitted"][0]["status"], status, "{report}");
+            assert_eq!(notes(&check).contains("--prune removes"), !kept);
+            let prune = work.run(
+                &["source", "pull", "doc.obi", "--prune"],
+                if kept { 3 } else { 0 },
+            );
+            let mut after = before;
+            if kept {
+                assert_eq!(work.read("doc.obi"), after.to_string());
+                let said = notes(&prune);
+                assert!(said.contains("\n  invalid operations/read: "), "{said}");
+                assert!(said.contains("/paths/~1new/get"), "{said}");
+            } else {
+                after["bindings"] = json!({});
+                assert_eq!(written(&work, "doc.obi"), after, "{id} {status}");
+            }
+        }
+    }
+}
+
 
 #[test]
 fn an_occupied_generated_binding_key_has_a_remedy_even_when_prune_refuses() {
