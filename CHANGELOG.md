@@ -554,7 +554,7 @@ and is not kept.
 
 - Invoke names the destination of a read, as it does for a write, when the context stored for the source was for an earlier version of the source entry.
 
-- Source pull and its check say how to point an unmatched binding at its new target, before the `--prune` advice, when the report names no rename candidate.
+- Source pull and its check say how to point an unmatched binding at its new target, before any command that prunes, when the report names no rename candidate. They leave the advice out when the pull offers no target the binding could use and a target was left out or could not be read.
 
 - The warning that a call uses a choice stored for another operation gives the command that stores it for the whole source, when that source has no stored object to replace.
 
