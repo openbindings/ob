@@ -659,7 +659,7 @@ impl<T: BindingInvoker + 'static> BindingInvoker for Observed<T> {
 /// destination named by the responding service.
 pub async fn sending_notice(method: &str, origin: &str) -> Option<String> {
     let source = Exchange::take_unconfigured_source()?;
-    if safe_method(method) {
+    if safe_method(method) && !source.stored_for_other_entry {
         return None;
     }
     let key = crate::text::visible(&source.key);

@@ -1281,6 +1281,30 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
         declared.url
     )]);
     assert!(!changed.err.contains("No context is stored"));
+    // A read says so too: its answer may come from a server the caller no
+    // longer meant. The copy's read above, with nothing stored, says nothing.
+    let stale = format!(
+        "sending GET to {}, the description's server. The context stored for source kiln was for an earlier version of this source entry and is not used.",
+        declared.url
+    );
+    for args in [&[][..], &["-Fjson"]] {
+        declared.expect(Wire::new("GET", "/items", "*/*"), Reply::new(204, ""));
+        let read = call(&j, "read", args, 0);
+        assert_eq!(
+            read.err.lines().filter(|line| *line == stale).count(),
+            1,
+            "{}",
+            read.err
+        );
+    }
+    assert!(
+        !call(&j, "read", &["--preflight"], 0)
+            .err
+            .contains("sending")
+    );
+    j.input(&["context", "set", DOC, "kiln", "-"], Some(&ctx), 0);
+    chosen.expect(Wire::new("GET", "/items", "*/*"), Reply::new(204, ""));
+    assert!(!call(&j, "read", &[], 0).err.contains("sending"));
     j.finish();
 }
 
