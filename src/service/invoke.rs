@@ -992,7 +992,7 @@ impl<'a> StartingContext<'a> {
                 kinds::BindingCheck::Uncallable(why)
             }
             InvocationBindingCheck::Refused(_) => return Ok(None),
-            InvocationBindingCheck::NeedsContext(problem) => {
+            InvocationBindingCheck::NeedsContext { problem, relayed } => {
                 let supplied = if let Some(arg) = self.opts.context {
                     if arg == "-" && self.supplied.is_none() {
                         let Some(read) = input::ahead(&self.opts.inputs).await else {
@@ -1018,9 +1018,7 @@ impl<'a> StartingContext<'a> {
                         kinds::BindingCheck::Uncallable(why)
                     }
                     Some(InvocationBindingCheck::Refused(_)) => return Ok(None),
-                    _ if !alternatives && problem.remedy().is_some_and(|r| r.kind != "context") => {
-                        return Ok(None);
-                    }
+                    _ if relayed && !alternatives => return Ok(None),
                     _ => kinds::BindingCheck::Problem(problem),
                 }
             }

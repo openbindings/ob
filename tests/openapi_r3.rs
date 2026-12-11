@@ -523,8 +523,7 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     );
     assert!(
         report.contains("openbindings.openapi.server-scheme-excluded")
-            && report.contains(r#""location": { "source": "ftpOnly", "pointer": "/servers" }"#)
-            && !report.contains("/bindings/ftpOnly/data"),
+            && report.contains("/bindings/ftpOnly/data"),
         "{report}"
     );
     let refused = work.run(
