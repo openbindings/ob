@@ -660,15 +660,20 @@ fn a_moved_binding_reports_only_what_its_new_map_leaves_out() {
     let j = Journey::new("apply a moved stock binding", 0);
     let spec = |path: &str, parameter: &str| {
         let mut read = empty("getStock");
-        read["parameters"] =
-            json!([{"in":"path","name":parameter,"required":true,"schema":{"type":"string"}}]);
+        read["parameters"] = json!([
+            {"in":"path","name":parameter,"required":true,"schema":{"type":"string"}},
+            {"in":"query","name":"limit","schema":{"type":"integer"}}
+        ]);
         api("3.1.0", "https://example.org", json!({(path):{"get":read}}))
     };
     add(&j, &spec("/items/{id}", "id"));
     let mut doc = j.obi();
-    doc["operations"]["getStock"]["input"]["properties"] = json!({"itemId":{"type":"string"}});
+    doc["operations"]["getStock"]["input"]["properties"] =
+        json!({"itemId":{"type":"string"},"count":{"type":"integer"}});
     doc["operations"]["getStock"]["input"]["required"] = json!(["itemId"]);
-    doc["bindings"]["getStock.kiln"]["data"]["input"]["path"]["id"] = json!("itemId");
+    // A renamed query member makes the map its author's.
+    doc["bindings"]["getStock.kiln"]["data"]["input"] =
+        json!({"path":{"id":"itemId"},"query":{"limit":"count"}});
     j.file(DOC, doc.to_string());
     let mut moved = spec("/products/{sku}", "sku");
     moved["paths"]["/products/{sku}"]["get"]["parameters"]
