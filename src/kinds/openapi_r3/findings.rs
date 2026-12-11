@@ -54,9 +54,9 @@ pub(super) fn explain(
             if entry.reason_code().and_then(|code| code.as_str())
                 == Some("openbindings.openapi.output-adapted")
                 && let Some(cause) = entry.message().and_then(|message| {
-                    message.as_str()?.strip_suffix(
-                        " Review the mapped failure values and record a keep for this binding.",
-                    )
+                    message
+                        .as_str()?
+                        .strip_suffix(" Review them and record a keep for this binding.")
                 })
             {
                 explained.sentence = Some(format!(

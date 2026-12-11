@@ -31,7 +31,7 @@ fn invoke_and_validate_keep_binding_rule_details() {
             "$",
             "OA31-043",
             "adaptation-unimplemented",
-            "fills request slots",
+            "The binding's input is a JSONata expression",
             0,
         ),
         (
@@ -39,7 +39,7 @@ fn invoke_and_validate_keep_binding_rule_details() {
             "$",
             "OA31-045",
             "adaptation-unimplemented",
-            "spreads an object's members",
+            "The binding's output is a JSONata expression",
             0,
         ),
     ] {

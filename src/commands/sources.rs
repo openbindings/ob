@@ -288,8 +288,8 @@ Exit status:
   3    refused, nothing written: the document cannot be changed, a named
        source cannot be pulled, --keep names a binding whose target is
        confirmed missing in an exhaustive pull or through which the kind
-       refuses every call, or pruning needs an exhaustive pull with no
-       implementation-unsupported omissions
+       refuses every call, or pruning needs an exhaustive pull that can read
+       every operation an unmatched binding may have moved to
   4    no failure, but a source was skipped, --keep could not establish
        the proposal, or --check found an unassessed entry without a
        passing note or an unmatched entry in an incomplete pull

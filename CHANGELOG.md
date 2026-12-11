@@ -243,6 +243,8 @@ and is not kept.
 
 - ob admits documents, schemas and checked OpenAPI source entries up to 72 MiB and 3,000,000 JSON values. This fits the stable Microsoft Graph description and its pulled OBI. Schema inspection accepts up to 140,000 schemas and subschemas.
 
+- Messages from the OpenAPI kinds are shorter. Each says what is wrong and where, names the value or key at fault and gives one next step. Where every declared server is of another protocol, that step is to supply `server.baseUrl` in context.
+
 - Pull and invoke use the round 12 OpenAPI adapter and client. Refusals identify usable media, malformed header names, undefined security requirements and the exact credential to correct. Source add points to the indentation tab in YAML.
 
 - Pull and invoke use the round 10 OpenAPI adapter and client. Pull reports
@@ -261,7 +263,7 @@ and is not kept.
 
 - Source pull prints notices under added bindings. Its JSON report carries `added[].notices`, including deprecation on the first pull.
 
-- The updated OpenAPI kinds offer server templates with replaceable unsendable defaults, identify the variables at invocation, show member-map examples and quote malformed boolean fields. Pull and invoke give more precise declaration, media, style and refusal diagnostics. Reading malformed YAML names the unexpected character at its location.
+- The updated OpenAPI kinds offer server templates with replaceable unsendable defaults, identify the variables at invocation and quote malformed boolean fields. Pull and invoke give more precise declaration, media, style and refusal diagnostics. Reading malformed YAML names the unexpected character at its location.
 
 - The built-in OpenAPI kinds use the adapter from openapi#59. An empty response with a content coding follows the ordinary empty-body rules, including when the binding maps a failure status. An unmapped failure reports an empty diagnostic excerpt of length zero.
 
@@ -296,7 +298,7 @@ and is not kept.
 
 - OpenAPI pull names ignored response keys, empty success statuses whose output comes from the default response, and a sole loopback server declared by a description with a remote origin.
 
-- An OpenAPI response media mismatch now explains which selector accepts a declared representation, when removing the selector preserves the output, or when the service returned a type its description did not declare.
+- An OpenAPI response media mismatch says whether the description declares the type the service sent, and whether to correct the binding or the description.
 
 - The built-in OpenAPI kinds include the round 6 SDK, adapter and client fixes
   (sdk#138, openapi#49 and #50, and openapi-client#108). Pull judges authored
@@ -309,9 +311,8 @@ and is not kept.
 
 - Pull leaves `responseMedia` unset when one response offers several types
   with the same projected output and reading. A broader authored selector
-  can match a declared type when their shared parameters agree. If a reply
-  differs only in its parameters, invoke suggests which constraints to keep.
-  Keys derived from a path use underscores between words separated by dots.
+  can match a declared type when their shared parameters agree. Keys
+  derived from a path use underscores between words separated by dots.
   Keys taken from an operationId keep their dots. A shared schema reference
   stays identifiable when another branch of the output was inlined.
 
@@ -403,8 +404,9 @@ and is not kept.
   and `ob help invoking` explain how a script can address the new origin.
 - The rename hint and `ob help obi` explain how keeping an alias affects pull.
 - `--prune` requires an exhaustive pull with no implementation-unsupported
-  omissions. An unassessed entry stays in place while unmatched bindings can
-  be removed.
+  omission and no invalid one of an operation that an unmatched binding
+  realizes: that binding may have moved to what the pull could not read. An
+  unassessed entry stays in place while unmatched bindings can be removed.
 - A prune report names each operation that lost its last binding, in text and
   in JSON. `ob help obi` shows how to remove one and check its references.
 

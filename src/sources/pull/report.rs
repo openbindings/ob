@@ -316,7 +316,7 @@ pub(super) fn render(
             for hint in rename_hints(doc, row, p, m, mode, None) {
                 notes.hint(hint);
             }
-            steps.collect(row, p, m, mode, has_bundle);
+            steps.collect(doc, row, p, m, mode, has_bundle);
             if many(m, "apply").is_empty() && many(m, "add").is_empty() && !flag(m, "prune") {
                 let mut bindings = p
                     .proposals
@@ -572,7 +572,7 @@ pub(super) fn rename_hints(
     {
         pull.push_str(&format!(" --prefix {}", text::shell(prefix)));
     }
-    let prunable = std::cell::LazyCell::new(|| can_prune(latest(p)));
+    let prunable = std::cell::LazyCell::new(|| can_prune(latest(p), doc));
     let offers = std::cell::LazyCell::new(|| {
         added(p)
             .into_iter()
@@ -720,7 +720,8 @@ fn rename_hint(
             add,
         )
     };
-    let when = "once the pull is exhaustive with no implementation-unsupported omissions";
+    let when =
+        "once an exhaustive pull can read every operation an unmatched binding may have moved to";
     let finish = match (prunable, add) {
         (true, Some(binding)) => format!("{pull} --add {binding} --prune"),
         (true, None) => format!("{pull} --prune"),
@@ -2209,7 +2210,15 @@ impl Steps {
         });
         &mut self.named[index]
     }
-    fn collect(&mut self, row: &Row, p: &Pulled, m: &ArgMatches, mode: Mode, has_bundle: bool) {
+    fn collect(
+        &mut self,
+        doc: &Document,
+        row: &Row,
+        p: &Pulled,
+        m: &ArgMatches,
+        mode: Mode,
+        has_bundle: bool,
+    ) {
         let key = row.key.clone();
         let applying = many(m, "apply");
         // A plain pull applies its additions; one that names some with --add
@@ -2252,7 +2261,7 @@ impl Steps {
         if left && !applying.contains(&"") {
             self.proposals.push(key.clone());
         }
-        if !flag(m, "prune") && unmatched(p).next().is_some() && can_prune(latest(p)) {
+        if !flag(m, "prune") && unmatched(p).next().is_some() && can_prune(latest(p), doc) {
             self.prune.push(key.clone());
         }
         let contesting = p.proposals.iter().flat_map(|q| q.contested.iter().cloned());

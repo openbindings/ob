@@ -535,7 +535,7 @@ fn refuse_expression() {
     j.file(DOC, doc.to_string());
     call(&j, "read", &["--input", r#"{"tray":4}"#], 2).says(&[
         "ERR_BINDING_NOT_FOUND",
-        "An input member map fills request slots",
+        "JSONata expression, which this implementation does not evaluate (OA31-043)",
     ]);
     j.run(&["source", "pull", DOC, "kiln", "--check"], 4)
         .says(&[
@@ -550,7 +550,7 @@ fn refuse_expression() {
         .says(&["kept, not assessed"]);
     call(&j, "read", &["--input", r#"{"tray":4}"#], 2).says(&[
         "ERR_BINDING_NOT_FOUND",
-        "An input member map fills request slots",
+        "JSONata expression, which this implementation does not evaluate (OA31-043)",
     ]);
     j.finish();
 }
@@ -615,7 +615,7 @@ fn author_a_binding_for_a_range_only_part_then_apply_its_proposal() {
         ),
     );
     report.says(&[
-        "No binding is written for this operation (OA31-078).",
+        "a binding's partMedia must name one (OA31-078, OA31-132)",
         "a matching concrete partMedia",
         &format!("ob source pull {DOC} kiln --check"),
         "--apply='bindings/<key>'",
@@ -1263,7 +1263,7 @@ fn repair_a_shared_operation_by_repulling_under_a_prefix() {
     let shared = j.run(&check, 4);
     shared.says(&[
         "unassessed   bindings/getItem.desk",
-        "Give the dependent bindings their own operations or schemas.",
+        "Give the dependent bindings their own operations.",
     ]);
     assert!(!shared.err.contains("--apply=schemas/desk.Item"));
 

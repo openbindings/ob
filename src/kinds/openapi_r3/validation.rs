@@ -91,7 +91,11 @@ pub(super) fn invocation_rule<T: 'static>(
                 _ => {}
             }
         }
-        NeedsContext(invocation_problem(&refusal))
+        NeedsContext {
+            problem: invocation_problem(&refusal),
+            relayed: refusal.code() == "server-scheme-excluded"
+                || refusal.remedy().kind() != "context",
+        }
     })
 }
 
@@ -139,6 +143,7 @@ fn profile_refusal(refusal: &openbindings_openapi::Refusal) -> Option<Uncallable
                 | "security-scheme-excluded"
                 | "security-unimplemented"
                 | "server-profile-unimplemented"
+                | "server-scheme-excluded"
                 | "server-url-unusable"
                 | "trace-unsendable"
                 | "unqualified-method"

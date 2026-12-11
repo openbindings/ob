@@ -71,7 +71,11 @@ fn a_replacement_locates_unusable_binding_data_and_gives_the_kind_remedy() {
             "image/*",
             "media is not a media type with no *, CR, LF or boundary parameter (OA31-024)",
         ),
-        ("output", "$", "(OA31-045). A member map evaluates nothing"),
+        (
+            "output",
+            "$",
+            "The binding's output is a JSONata expression, which this implementation does not evaluate (OA31-045).",
+        ),
     ] {
         let mut doc = held.clone();
         doc["bindings"]["read.api"]["data"][member] = json!(value);

@@ -523,8 +523,7 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     );
     assert!(
         report.contains("openbindings.openapi.server-scheme-excluded")
-            && report.contains(r#""location": { "source": "ftpOnly", "pointer": "/servers" }"#)
-            && !report.contains("/bindings/ftpOnly/data"),
+            && report.contains("/bindings/ftpOnly/data"),
         "{report}"
     );
     let refused = work.run(
@@ -1295,7 +1294,7 @@ fn a_bearer_call_over_plain_http_to_another_host_is_refused() {
         let out = work.run(&[INVOKE, &["--context", "@context.json"]].concat(), 3);
         let message = notes(&out);
         assert!(
-            message.contains("requires HTTPS or a guaranteed direct loopback connection"),
+            message.contains("requires HTTPS or a direct loopback connection"),
             "{message}"
         );
     }
@@ -1786,7 +1785,7 @@ fn a_member_map_refuses_extra_input_that_the_operation_accepts() {
     let refused = work.run(&[INVOKE, &["--input", r#"{"extra":12}"#]].concat(), 3);
     for fragment in [
         "input-member-unplaced",
-        "supplied member \"extra\"",
+        "no slot for the input member \"extra\"",
         "correct /extra",
     ] {
         assert!(notes(&refused).contains(fragment), "{}", notes(&refused));
@@ -1924,6 +1923,52 @@ fn operation_and_schema_collisions_hint_at_prefix_in_both_modes() {
 }
 
 #[test]
+fn prune_keeps_the_binding_of_an_operation_the_pull_could_not_read() {
+    let malformed = json!([{"description":"no URL"}]);
+    let excluded = json!([{"url":"https://bad host.invalid"}]);
+    for (kind, version) in [(KIND_30, "3.0.4"), (KIND_31, "3.1.1")] {
+        for (id, servers, status, kept) in [
+            ("read", &malformed, "invalid", true),
+            // Another operation's declaration says nothing of this one.
+            ("other", &malformed, "invalid", false),
+            // The pull read this one, and the kind excludes it.
+            ("read", &excluded, "excluded", false),
+        ] {
+            let work = Work::new();
+            let moved = json!({"operationId":id, "servers":servers, "responses":{"204":{"description":"Done"}}});
+            let source =
+                json!({"document":api(version, "https://api.test", json!({"/new":{"get":moved}}))});
+            let before = document(
+                kind,
+                source,
+                json!({"path":"/old", "method":"get", "input":{}}),
+            );
+            work.file("doc.obi", before.to_string());
+            let check = work.run(&["source", "pull", "doc.obi", "--check", "-F", "json"], 1);
+            let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+            let report = &report["sources"][0]["report"];
+            assert_eq!(report["existing"][0]["status"], "unmatched", "{report}");
+            assert_eq!(report["omitted"][0]["status"], status, "{report}");
+            assert_eq!(notes(&check).contains("--prune removes"), !kept);
+            let prune = work.run(
+                &["source", "pull", "doc.obi", "--prune"],
+                if kept { 3 } else { 0 },
+            );
+            let mut after = before;
+            if kept {
+                assert_eq!(work.read("doc.obi"), after.to_string());
+                let said = notes(&prune);
+                assert!(said.contains("\n  invalid operations/read: "), "{said}");
+                assert!(said.contains("/paths/~1new/get"), "{said}");
+            } else {
+                after["bindings"] = json!({});
+                assert_eq!(written(&work, "doc.obi"), after, "{id} {status}");
+            }
+        }
+    }
+}
+
+#[test]
 fn an_occupied_generated_binding_key_has_a_remedy_even_when_prune_refuses() {
     let work = Work::new();
     // Springdoc renumbered /pets to list_2 and gave the old key to /vets.
@@ -2023,8 +2068,8 @@ fn check_groups_wildcard_json_notices_within_each_source() {
     let text = String::from_utf8(work.run(&args, 0).stdout).unwrap();
     assert_eq!(text.matches(wildcard).count(), 2, "{text}");
     assert!(text.contains(&format!("3 bindings ({wildcard})")), "{text}");
-    let any = r#"The only success media is "*/*"."#;
-    let application = r#"The only success media is "application/*"."#;
+    let any = r#"Pull reads the only success media, "*/*", as application/json"#;
+    let application = r#"Pull reads the only success media, "application/*", as application/json"#;
     assert_eq!(text.matches(any).count(), 1, "{text}");
     assert_eq!(text.matches(application).count(), 2, "{text}");
     for id in ["a", "b", "c"] {
@@ -2135,7 +2180,7 @@ fn pull_groups_webhook_omissions_and_shows_each_deprecation_notice() {
                 "status":"excluded",
                 "reasonCode":"openbindings.openapi.webhook-excluded",
                 "rule":"OA31-025",
-                "message":format!(r#"The webhook "{name}" describes requests the API makes. Only a Paths operation can be a binding target (OA31-025). Use an operation declared under paths."#),
+                "message":format!(r#"The webhook "{name}" is not a Paths operation, so no binding can name it (OA31-025)."#),
                 "details":{"target":target,"remedy":{"kind":"description","target":"/paths"}}
             })
         );
@@ -2314,7 +2359,7 @@ fn from_checks_original_yaml_key_spelling_before_embedding_json() {
             let args = ["source", "add", "doc", "api", "--from", from];
             let output = work.filter(&args, yaml.as_bytes(), 2);
             let error = notes(&output);
-            for part in ["line 5", "/x-thing/<<", "Expand", "quote"] {
+            for part in ["line 5", "/x-thing/<<", "Expand the merge."] {
                 assert!(error.contains(part), "{error}");
             }
             assert_eq!(work.read("doc"), before);
@@ -2640,8 +2685,8 @@ fn a_location_only_source_is_refused_with_the_way_to_embed_it() {
     let said = refused("https://api.example.test/openapi.json");
     assert!(
         said.contains(concat!(
-            "Source location \"https://api.example.test/openapi.json\" has no supplied entry document. ",
-            "Supply the original bytes for that URI or embed the entry document as document. ",
+            "No entry document was supplied for the source location \"https://api.example.test/openapi.json\". ",
+            "Supply the resource at https://api.example.test/openapi.json. ",
             "(openbindings.openapi.document-retrieval-unimplemented)\n",
             "hint: --from fetches the description at the location and embeds it:\n",
             "    ob source add doc.obi.json api --from https://api.example.test/openapi.json\n"
@@ -2678,7 +2723,7 @@ fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
     let called = work.run(&["invoke", "doc.obi.json", "read"], 3);
     assert!(
         notes(&called).contains(&format!(
-            "Supply the original bytes for that URI or embed the entry document as document. (ERR_REFUSED)\n  refusal class: notSupported\n{fetch}"
+            "Supply the resource at https://api.example.test/openapi.json. (ERR_REFUSED)\n  refusal class: notSupported\n{fetch}"
         )),
         "{}",
         notes(&called)
@@ -2865,7 +2910,7 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
         "api: 12 bindings have notices",
         "openbindings.openapi.path-template-shared",
         "bindings/g00.api",
-        r#"This binding selects "/p/{p00}""#,
+        r#"this binding selects "/p/{p00}""#,
         "and 2 more; -F json lists them all",
     ] {
         assert!(said.contains(expected), "{said}");

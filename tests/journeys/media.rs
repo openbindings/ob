@@ -23,7 +23,7 @@ fn a_corrected_description_can_leave_a_response_selector_to_edit() {
     let saved = || Wire::new("GET", "/read", JSON);
     host.expect(saved(), reply());
     call(&j, "read", &[], 1).says(&[
-        "The service sent a media type its description does not declare for this status",
+        "The description does not declare this media type for this status (OA31-105).",
         &format!("ob source pull {DOC} kiln --check"),
         "edit responseMedia in the binding's data to select text/plain",
     ]);
@@ -307,7 +307,14 @@ fn multipart_editions() {
             "cannotBeSent",
         ]);
         call(&j, "optionalPhoto", &["--input", r#"{"payload":{}}"#], 3)
-            .says(&["leave out /payload if the operation's input allows it"]);
+            .says(&["the form has no part", "correct /payload in the call input"]);
+        // Leaving the body out is a correction only where it is optional.
+        call(&j, "upload", &["--input", "{}"], 3).says(&["payload"]);
+        host.expect(
+            Wire::new("POST", "/optional-photo", "*/*"),
+            Reply::new(204, ""),
+        );
+        call(&j, "optionalPhoto", &["--input", "{}"], 0);
         let part = format!(
             "--{{boundary}}\r\nContent-Disposition: form-data; {wire_part}\r\nContent-Type: {media}\r\n\r\nCLAY\r\n--{{boundary}}--\r\n"
         );
@@ -353,7 +360,7 @@ fn malformed_response() {
     host.expect(get(), malformed());
     call(&j, "samples", &[], 1).says(&[
         "status 200",
-        "is not well-formed JSON: it fails at line ",
+        "its JSON is not well-formed at line ",
         "hint: the service labelled this content as JSON, but it is not well-formed JSON. The service needs to correct it.",
         "including responseMedia",
     ]);
@@ -445,7 +452,7 @@ fn selected_success_media() {
     refused.says(&[
         "answered with status 200",
         named.as_str(),
-        r#"Set responseMedia to "application/x-ndjson" and check the operation's output."#,
+        r#"To accept this response, set responseMedia to "application/x-ndjson"."#,
         "openbindings.openapi.response",
     ]);
     host.expect(get(), mismatch());
@@ -470,20 +477,21 @@ fn selected_success_media() {
         "openbindings.openapi.response-media-undeclared"
     );
     undeclared.says(&[
-        "The service sent a media type its description does not declare for this status (OA31-105).",
-        "If you remove responseMedia to accept the reply, check the operation's output schema and the Accept header sent to the service.",
+        "The description does not declare this media type for this status (OA31-105). Correct the description at /paths/~1stream/get/responses.",
         "correct a copy to declare text/csv for status 200",
         &format!("ob source add {DOC} kiln --from '<file>' --location {location} --replace"),
         &format!("ob source pull {DOC} kiln --apply=bindings/stream.kiln"),
     ]);
     doc["bindings"]["image.kiln"]["data"]["responseMedia"] = json!("image/jpeg");
     j.file(DOC, doc.to_string());
-    host.expect(
-        Wire::new("GET", "/image", "image/jpeg"),
-        Reply::new(200, vec![0, 255]).field("Content-Type", "image/png"),
-    );
+    let png = || Reply::new(200, vec![0, 255]).field("Content-Type", "image/png");
+    host.expect(Wire::new("GET", "/image", "image/jpeg"), png());
     call(&j, "image", &[], 1)
-        .says(&["Remove responseMedia to accept the declared media that share this output."]);
+        .says(&[r#"To accept this response, set responseMedia to "image/png"."#]);
+    doc["bindings"]["image.kiln"]["data"]["responseMedia"] = json!("image/png");
+    j.file(DOC, doc.to_string());
+    host.expect(Wire::new("GET", "/image", "image/png"), png());
+    assert_eq!(call(&j, "image", &[], 0).json(), "AP8=");
     j.finish();
 }
 
@@ -535,7 +543,7 @@ fn an_unusable_response_media_cannot_be_kept() {
         let check = pull(&["--check"], 1);
         check.says(&[
             "found 1 unusable binding",
-            "Every call through the binding as written is refused.",
+            "matches no content key for a 2xx response (OA31-105).",
         ]);
         assert!(!check.err.contains("--keep"), "{}", check.err);
         let report = pull(&["--check", "-Fjson"], 1).json();
@@ -594,11 +602,15 @@ fn an_unusable_response_media_cannot_be_kept() {
     host.expect(get(declared), reading(other_profile));
     let mismatch = call(&j, "reading", &[], 1);
     assert!(mismatch.out.is_empty());
-    mismatch.says(&[
-        "Only the media parameters differ.",
-        r#"To accept this response, set responseMedia to "application/json; charset=utf-8""#,
-    ]);
+    let printed = "application/json; charset=utf-8";
+    mismatch.says(&[&format!(
+        "To accept this response, set responseMedia to {printed:?}."
+    )]);
     let mut broader = j.obi();
+    broader["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!(printed);
+    j.file(DOC, broader.to_string());
+    host.expect(get(printed), reading(other_profile));
+    assert_eq!(call(&j, "reading", &[], 0).json(), 42);
     broader["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!(JSON);
     j.file(DOC, broader.to_string());
     let checked = pull(&["--check", "-Fjson"], 0).json();

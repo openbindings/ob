@@ -77,7 +77,7 @@ fn a_same_origin_redirect_explains_a_dropped_query_credential() {
                 "{what} was sent on the final request to {0}/next (request 2). The redirect from {0} to {0} dropped the query credential at request 2 (OA31-115)",
                 host.url
             );
-            let step = "Use a binding for the redirect destination directly, or ask the service to avoid the redirect when it requires a query credential";
+            let step = "Use a binding for the redirect's destination";
             assert_eq!(result.err.matches(step).count(), 1, "{}", result.err);
             assert!(!result.err.contains("Correct binding data at /failure"));
             if flags.is_empty() {
@@ -401,7 +401,11 @@ fn context_and_schemes() {
     let mut spec = api("3.1.0", &service.url, paths);
     spec["components"] = json!({"securitySchemes":schemes});
     spec["security"] = json!([{"bear":[]}]);
-    add(&j, &spec).says(&["cert", "mutualTLS", "no client certificate"]);
+    add(&j, &spec).says(&[
+        "cert",
+        "mutualTLS",
+        "a client certificate this implementation does not hold (OA31-098)",
+    ]);
     assert!(j.obi()["operations"].get("cert").is_none());
     // This preflight sends nothing and needs no operation input or credentials.
     j.file(
@@ -956,7 +960,7 @@ fn answer_stored_choice(wrong_origin: bool) {
     assert_eq!(challenge, &report["challenge"]);
     assert_eq!(challenge["schema"]["title"], "legacyKey");
     let message = format!(
-        "Supply the credentials of one of the operation's security alternatives for {}.",
+        "Supply the credentials of one security alternative for {}.",
         host.url
     );
     assert_eq!(challenge["message"], message);
