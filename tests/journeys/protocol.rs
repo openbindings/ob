@@ -1819,7 +1819,7 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
     let host = &j.servers[0];
     let mut upload = empty("upload");
     upload["parameters"] = json!([
-        {"in":"header","name":"Content-Encoding","schema":{"type":"string"}},
+        {"in":"header","name":"Accept-Encoding","schema":{"type":"string"}},
         {"in":"header","name":"X-Tag","schema":{"type":"string"}}
     ]);
     body(&mut upload, JSON, json!({"type":"object"}));
@@ -1846,7 +1846,7 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
     for (op, input, location, rule) in [
         (
             "upload",
-            r#"{"Content-Encoding":"gzip","payload":{}}"#,
+            r#"{"Accept-Encoding":"gzip","payload":{}}"#,
             "header parameter",
             "OA31-104",
         ),
