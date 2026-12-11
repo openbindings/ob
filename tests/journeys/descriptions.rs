@@ -472,6 +472,13 @@ fn acquire_and_repair() {
         assert_eq!(j.obi(), saved);
     }
     assert_ne!(before, saved);
+    let expanded =
+        "openapi: 3.1.1\nx-stamp:\n  name: pot\ninfo: {title: Pots, version: '2'}\npaths: {}";
+    j.input(
+        &["source", "add", DOC, "kiln", "--from", "-", "--replace"],
+        Some(expanded),
+        0,
+    );
     j.finish();
 }
 
@@ -1897,10 +1904,17 @@ fn a_replaceable_server_default_is_offered_and_names_the_variable_at_call_time()
     );
     spec["servers"][0]["variables"] = json!({"agent_url":{"default":"{your-agent-url}"}});
     add(&j, &spec).says(&["added       operations/read, bindings/read.kiln"]);
-    call(&j, "read", &[], 3).says(&[
+    call(&j, "read", &["--preflight"], 3).says(&[
         "server-url-unsendable",
         r#"The server "https://{agent_url}""#,
+        "supply context member /server/variables with --context @FILE",
     ]);
+    // The step as printed, for the variable that the URL names.
+    j.file(
+        "agent.json",
+        r#"{"server":{"variables":{"agent_url":"agent.example.test"}}}"#,
+    );
+    call(&j, "read", &["--preflight", "--context", "@agent.json"], 0);
     j.finish();
 }
 

@@ -1921,6 +1921,7 @@ fn operation_and_schema_collisions_hint_at_prefix_in_both_modes() {
         }
     }
 }
+
 #[test]
 fn prune_keeps_the_binding_of_an_operation_the_pull_could_not_read() {
     let malformed = json!([{"description":"no URL"}]);
@@ -1966,7 +1967,6 @@ fn prune_keeps_the_binding_of_an_operation_the_pull_could_not_read() {
         }
     }
 }
-
 
 #[test]
 fn an_occupied_generated_binding_key_has_a_remedy_even_when_prune_refuses() {

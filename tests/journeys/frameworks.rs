@@ -115,7 +115,7 @@ fn generated_shapes() {
                 named.as_str(),
                 "the binding's responseMedia",
                 "(OA31-117)",
-                "Correct binding data at /responseMedia.",
+                &format!(r#"To accept this response, set responseMedia to "{alternate}"."#),
             ]);
         }
         service.expect(

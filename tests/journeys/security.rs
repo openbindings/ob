@@ -401,7 +401,11 @@ fn context_and_schemes() {
     let mut spec = api("3.1.0", &service.url, paths);
     spec["components"] = json!({"securitySchemes":schemes});
     spec["security"] = json!([{"bear":[]}]);
-    add(&j, &spec).says(&["cert", "mutualTLS", "client certificate"]);
+    add(&j, &spec).says(&[
+        "cert",
+        "mutualTLS",
+        "a client certificate this implementation does not hold (OA31-098)",
+    ]);
     assert!(j.obi()["operations"].get("cert").is_none());
     // This preflight sends nothing and needs no operation input or credentials.
     j.file(

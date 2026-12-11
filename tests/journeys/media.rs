@@ -308,6 +308,13 @@ fn multipart_editions() {
         ]);
         call(&j, "optionalPhoto", &["--input", r#"{"payload":{}}"#], 3)
             .says(&["the form has no part", "correct /payload in the call input"]);
+        // Leaving the body out is a correction only where it is optional.
+        call(&j, "upload", &["--input", "{}"], 3).says(&["payload"]);
+        host.expect(
+            Wire::new("POST", "/optional-photo", "*/*"),
+            Reply::new(204, ""),
+        );
+        call(&j, "optionalPhoto", &["--input", "{}"], 0);
         let part = format!(
             "--{{boundary}}\r\nContent-Disposition: form-data; {wire_part}\r\nContent-Type: {media}\r\n\r\nCLAY\r\n--{{boundary}}--\r\n"
         );
@@ -445,7 +452,7 @@ fn selected_success_media() {
     refused.says(&[
         "answered with status 200",
         named.as_str(),
-        "Correct binding data at /responseMedia.",
+        r#"To accept this response, set responseMedia to "application/x-ndjson"."#,
         "openbindings.openapi.response",
     ]);
     host.expect(get(), mismatch());
@@ -477,11 +484,14 @@ fn selected_success_media() {
     ]);
     doc["bindings"]["image.kiln"]["data"]["responseMedia"] = json!("image/jpeg");
     j.file(DOC, doc.to_string());
-    host.expect(
-        Wire::new("GET", "/image", "image/jpeg"),
-        Reply::new(200, vec![0, 255]).field("Content-Type", "image/png"),
-    );
-    call(&j, "image", &[], 1).says(&["Correct binding data at /responseMedia."]);
+    let png = || Reply::new(200, vec![0, 255]).field("Content-Type", "image/png");
+    host.expect(Wire::new("GET", "/image", "image/jpeg"), png());
+    call(&j, "image", &[], 1)
+        .says(&[r#"To accept this response, set responseMedia to "image/png"."#]);
+    doc["bindings"]["image.kiln"]["data"]["responseMedia"] = json!("image/png");
+    j.file(DOC, doc.to_string());
+    host.expect(Wire::new("GET", "/image", "image/png"), png());
+    assert_eq!(call(&j, "image", &[], 0).json(), "AP8=");
     j.finish();
 }
 
@@ -592,8 +602,15 @@ fn an_unusable_response_media_cannot_be_kept() {
     host.expect(get(declared), reading(other_profile));
     let mismatch = call(&j, "reading", &[], 1);
     assert!(mismatch.out.is_empty());
-    mismatch.says(&["Correct binding data at /responseMedia."]);
+    let printed = "application/json; charset=utf-8";
+    mismatch.says(&[&format!(
+        "To accept this response, set responseMedia to {printed:?}."
+    )]);
     let mut broader = j.obi();
+    broader["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!(printed);
+    j.file(DOC, broader.to_string());
+    host.expect(get(printed), reading(other_profile));
+    assert_eq!(call(&j, "reading", &[], 0).json(), 42);
     broader["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!(JSON);
     j.file(DOC, broader.to_string());
     let checked = pull(&["--check", "-Fjson"], 0).json();
