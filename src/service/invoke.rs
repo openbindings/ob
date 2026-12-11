@@ -3350,15 +3350,18 @@ impl Call<'_> {
                 prompt::acquire(question, &from, self.binding.document(), reused).await?;
             // What ob holds settles the answer, but only a person changes
             // the choice in force.
-            if let Some(was) = context.filter(|_| protected.is_some() && !answer.acquired) {
-                let source = self.binding.source().data();
-                let (was, now) = (was.value().value(), answer.value.value().value());
-                let words = self.provider.replaced(source.as_ref(), was, now);
-                let words = words.as_deref().map_or("".into(), text::visible);
-                let question = format!("  {words}. Use it? [y/N] ");
+            if let (Some(was), Some(now), false) = (&held.choice, &protected, answer.acquired) {
+                let with = |choice: &Context| {
+                    text::visible(&(now.with)(choice.value().value())).into_owned()
+                };
+                let question = format!(
+                    "  the service refused the call {}. Send it again {}? [y/N] ",
+                    with(was),
+                    with(&answer.value)
+                );
                 if !prompt::confirm(&question, false, prompt::CONTEXT_HINT).await? {
-                    let stays = "the stored choice for this operation stays";
-                    return Err(Error::new(3, prompt::UNANSWERED, stays));
+                    let stopped = "the call was not sent again";
+                    return Err(Error::new(3, prompt::UNANSWERED, stopped));
                 }
                 answer.acquired = true;
             }

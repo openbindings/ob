@@ -288,8 +288,8 @@ fn reelected(
 }
 
 /// A security alternative by its scheme names, or the anonymous one.
-fn names(schemes: &BTreeSet<String>) -> String {
-    let names: Vec<&str> = schemes.iter().map(String::as_str).collect();
+fn names<T: AsRef<str>>(schemes: &BTreeSet<T>) -> String {
+    let names: Vec<&str> = schemes.iter().map(AsRef::as_ref).collect();
     match names.split_last() {
         None => "the anonymous alternative".to_owned(),
         Some((last, [])) => (*last).to_owned(),

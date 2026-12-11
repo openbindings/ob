@@ -287,11 +287,12 @@ fn a_stored_anonymous_choice_is_not_replaced_after_a_rejection() {
         #[cfg(unix)]
         {
             let args = ["invoke", DOC, operation];
-            let question = "the security alternative auth replaces the anonymous alternative, which the context elected. Use it? [y/N] ";
+            let question =
+                "the service refused the call without credentials. Send it again with auth? [y/N] ";
             // Anything but yes leaves the choice and sends nothing more.
             refuse(method);
             let kept = j.terminal(&args, &[(question, "")], 3);
-            kept.says(&["the stored choice for this operation stays", &replaces]);
+            kept.says(&["  the call was not sent again\n", &replaces]);
             refuse(method);
             accept(method);
             let used = j.terminal(&args, &[(question, "y"), ("[Y/n] ", "y")], 0);
@@ -453,7 +454,7 @@ fn a_choice_picked_after_a_rejection_governs_the_rest_of_the_call() {
         &["invoke", DOC, "write"],
         &[
             (
-                "the security alternative one and two replaces the anonymous alternative, which the context elected. Use it? [y/N] ",
+                "the service refused the call without credentials. Send it again with one and two? [y/N] ",
                 "y",
             ),
             ("[Y/n] ", "n"),

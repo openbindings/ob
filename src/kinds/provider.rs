@@ -165,6 +165,8 @@ pub struct Rejected {
 pub struct ProtectedChoice {
     /// A challenge that asks only for replacements within this choice, when available.
     pub reask: Option<ContextChallenge>,
+    /// How a call carries the choice a context makes, such as `with key`.
+    pub with: fn(&JsonValue) -> String,
 }
 
 /// A kind's local explanation of one ended call. Only the provider interprets
