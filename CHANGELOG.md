@@ -245,10 +245,16 @@ and is not kept.
   `Accept-Encoding` or `Content-Length`. Null items in a list or object are left
   out where its style leaves them out. A query API key goes with a 3.2
   whole-query form. Form fields named only by a pattern are sent. Parameters that
-  send the same name are all sent. A `text/json` body is JSON, and a form may
-  have more than 128 fields.
-- A server variable whose value would put `.`, `..` or a second leading slash
-  into the URL's path is refused before anything is sent.
+  send the same name are all sent. A form may have more than 128 fields.
+- A server URL without a host, such as `/{v}/api`, is refused before anything is
+  sent when a variable's value puts `.`, `..` or a second leading slash into its
+  path.
+- Messages of the OpenAPI kinds name the declaration at fault in more cases: an
+  absent additional method, a Path Item reference that is cyclic or not a string,
+  a malformed `servers` list, and a form member whose type the binding must
+  choose. Pull's notices tell a person to change something only where a declared
+  part needs it. A call through a binding whose path is gone exits 2 for an
+  additional method, as it does for other methods.
 - `ob invoke` refuses `--input` arguments that hold no JSON value, such as an empty pipe for `-` or an empty `@file`, with exit 2 before any request, prompt or sign-in, and before it reads `--context -`. An operation that requires input gets the command that shows its schema. Leave `--input` out to call with no input.
 
 - ob admits documents, schemas and checked OpenAPI source entries up to 72 MiB and 3,000,000 JSON values. This fits the stable Microsoft Graph description and its pulled OBI. Schema inspection accepts up to 140,000 schemas and subschemas.

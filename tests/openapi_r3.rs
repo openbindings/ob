@@ -2850,7 +2850,7 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
             api("3.1.0", "https://api.example.test", Value::Object(paths)).to_string(),
         );
     };
-    let lost = "The success responses declare headers, which the operation's output does not carry. The binding's output map can add them at /output/header. (openbindings.openapi.response-headers-not-projected)";
+    let lost = "The success responses declare headers, which the operation's output does not carry. The binding's output map can add headers at /output/header. (openbindings.openapi.response-headers-not-projected)";
     headed(12);
     let args = [
         "source",

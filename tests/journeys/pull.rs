@@ -616,7 +616,7 @@ fn author_a_binding_for_a_range_only_part_then_apply_its_proposal() {
     );
     report.says(&[
         "its contentType is a list or range, so the binding's partMedia must choose its type (OA31-078, OA31-132)",
-        "a matching concrete partMedia",
+        "in partMedia one concrete type for each member",
         &format!("ob source pull {DOC} kiln --check"),
         "--apply='bindings/<key>'",
     ]);
