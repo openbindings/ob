@@ -3178,7 +3178,7 @@ fn report_lines_name_entries_and_say_what_is_left() {
         // remedies are the editor's, never a binding written by hand
         // (item 27).
         format!(
-            "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nno change; 1 unmatched binding left; 1 conflict left out\nhint: a pull with --prefix writes every remaining addition of source s under prefixed keys (1 operation and the schemas it needs):{PREFIX_HINT}{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
+            "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nno change; 1 unmatched binding left; 1 conflict left out\nhint: if the target moved, edit the data of bindings/b to name its new target, then run ob source pull doc s --check\nhint: a pull with --prefix writes every remaining addition of source s under prefixed keys (1 operation and the schemas it needs):{PREFIX_HINT}{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
         )
     );
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
@@ -3187,7 +3187,7 @@ fn report_lines_name_entries_and_say_what_is_left() {
         (
             "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nfound 1 unmatched binding and 1 conflict\n",
             format!(
-                "hint: a pull with --prefix writes every remaining addition of source s under prefixed keys (1 operation and the schemas it needs):{PREFIX_HINT}{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
+                "hint: if the target moved, edit the data of bindings/b to name its new target, then run ob source pull doc s --check\nhint: a pull with --prefix writes every remaining addition of source s under prefixed keys (1 operation and the schemas it needs):{PREFIX_HINT}{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
             )
         )
     );
@@ -4330,7 +4330,7 @@ fn a_dry_run_heads_its_report_as_a_check_does_and_hints_whole_commands() {
     // name the command to run, not this one again (STYLE S6).
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  stale       bindings/b: new binding data (proposal, non-breaking)\n  unmatched   bindings/gone: target removed (g)\nno change; 1 proposal left as it is; 1 unmatched binding left\nhint: if you adapted the binding by hand, ob source pull doc s --keep=bindings/b keeps it as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        "s   test@1   read in full\n  stale       bindings/b: new binding data (proposal, non-breaking)\n  unmatched   bindings/gone: target removed (g)\nno change; 1 proposal left as it is; 1 unmatched binding left\nhint: if the target moved, edit the data of bindings/gone to name its new target, then run ob source pull doc s --check\nhint: if you adapted the binding by hand, ob source pull doc s --keep=bindings/b keeps it as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
     );
     assert_eq!(r.stdout, "");
     // e2e6-provider C5: the label column is three spaces past the longest
@@ -4358,7 +4358,7 @@ fn warnings_come_before_the_next_steps() {
     // hint last. The summary counts what was applied (e2e2-newcomer).
     assert_eq!(
         s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
-        "s   test@1   read in full\n  applied     bindings/c: declares op's output (non-breaking)\n  stale       bindings/b: op's input: replaces the schema (proposal, breaking; op is also realized by c, x)\n  unmatched   bindings/d: gone (g)\npreflight for op through c: unknown whether context is newly required\napplied 1 proposal; 1 proposal left for --apply=<entry>; 1 unmatched binding left\nwarning: the proposal for bindings/c changed op's output, which b, x also realize; check that it still does\nhint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        "s   test@1   read in full\n  applied     bindings/c: declares op's output (non-breaking)\n  stale       bindings/b: op's input: replaces the schema (proposal, breaking; op is also realized by c, x)\n  unmatched   bindings/d: gone (g)\npreflight for op through c: unknown whether context is newly required\napplied 1 proposal; 1 proposal left for --apply=<entry>; 1 unmatched binding left\nwarning: the proposal for bindings/c changed op's output, which b, x also realize; check that it still does\nhint: if the target moved, edit the data of bindings/d to name its new target, then run ob source pull doc s --check\nhint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
     );
 }
 

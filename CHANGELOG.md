@@ -552,6 +552,8 @@ and is not kept.
 
 - Invoke names the destination of a read, as it does for a write, when the context stored for the source was for an earlier version of the source entry.
 
+- Source pull and its check say how to point an unmatched binding at its new target, before the `--prune` advice, when the report names no rename candidate.
+
 - A pull proposal warns when it drops an author's `format` because the old and
   new explicit types have no non-null type in common. Changes to `contentEncoding`
   and `contentMediaType` follow the source.

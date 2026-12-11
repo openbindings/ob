@@ -301,6 +301,18 @@ pub(super) fn render(
             for hint in rename_hints(doc, row, p, m, mode, None) {
                 notes.hint(hint);
             }
+            let mut moved = unmatched(p).filter(|(_, candidates)| !candidates);
+            if let Some((first, _)) = moved.next() {
+                let key = moved.next().map_or(first.as_str(), |_| "<key>");
+                let write = if replacement_preview {
+                    "write the replacement first. Then "
+                } else {
+                    ""
+                };
+                for hint in retarget_hints(row, key, &hints) {
+                    notes.hint(format!("{write}{hint}"));
+                }
+            }
             steps.collect(row, p, m, mode, has_bundle);
             if many(m, "apply").is_empty() && many(m, "add").is_empty() && !flag(m, "prune") {
                 let mut bindings = p
@@ -2243,7 +2255,7 @@ impl Steps {
         if left && !applying.contains(&"") {
             self.proposals.push(key.clone());
         }
-        if !flag(m, "prune") && unmatched(p) && can_prune(latest(p)) {
+        if !flag(m, "prune") && unmatched(p).next().is_some() && can_prune(latest(p)) {
             self.prune.push(key.clone());
         }
         let contesting = p.proposals.iter().flat_map(|q| q.contested.iter().cloned());
@@ -2463,11 +2475,16 @@ impl Steps {
         }
     }
 }
-/// Whether a binding is unmatched and left in place.
-fn unmatched(p: &Pulled) -> bool {
-    p.report.existing().into_iter().flatten().any(|e| {
+/// Each binding unmatched and left in place, and whether the kind names
+/// candidates for its new target.
+fn unmatched(p: &Pulled) -> impl Iterator<Item = (String, bool)> {
+    p.report.existing().into_iter().flatten().filter_map(|e| {
         let (map, key) = proposal::target(&e);
-        e.status() == ExistingStatus::Unmatched && map == "bindings" && !p.pruned.contains(&key)
+        let left = e.status() == ExistingStatus::Unmatched
+            && map == "bindings"
+            && !p.pruned.contains(&key);
+        let candidates = || e.details()?.get("renameCandidates").map(|_| ());
+        left.then(|| (key, candidates().is_some()))
     })
 }
 /// Items joined as a sentence lists them: `a`, `a and b`, `a, b and c`.
