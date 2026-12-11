@@ -3049,7 +3049,18 @@ impl Call<'_> {
             self.provider,
             self.candidates.get(),
             self.opts.context.is_some(),
-            |note| self.warnings.warn(note),
+            |note| {
+                let mut warning = Warning::new(note);
+                // The command replaces the whole stored object, so it is
+                // given only while there is none to lose.
+                if (self.stored.get()).is_none_or(|stored| context::members(stored).is_empty()) {
+                    warning = warning.hints(vec![format!(
+                        "{} stores the choice for the whole source and ends this warning",
+                        self.source_set()
+                    )]);
+                }
+                self.warnings.warn(warning);
+            },
         );
         if matches!(answer, Unasked::Lacking)
             && let Some(place) = held

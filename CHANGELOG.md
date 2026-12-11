@@ -554,6 +554,8 @@ and is not kept.
 
 - Source pull and its check say how to point an unmatched binding at its new target, before the `--prune` advice, when the report names no rename candidate.
 
+- The warning that a call uses a choice stored for another operation gives the command that stores it for the whole source, when that source has no stored object to replace.
+
 - A pull proposal warns when it drops an author's `format` because the old and
   new explicit types have no non-null type in common. Changes to `contentEncoding`
   and `contentMediaType` follow the source.
