@@ -37,7 +37,7 @@ fn an_omitted_operation_ref_gives_the_publishers_bundle_hint_once() {
     spec["openapi"] = json!("3.0.3");
     j.file("service.json", spec.to_string());
     let excluded = j.run(&args, 0);
-    excluded.says(&["OpenAPI 3.0 does not define there"]);
+    excluded.says(&["which OpenAPI 3.0 ignores there"]);
     assert!(
         !excluded.err.contains("--replace --pull"),
         "{}",
@@ -467,7 +467,7 @@ fn acquire_and_repair() {
         );
         said.says(&[reason]);
         if bad.contains("<<") {
-            said.says(&["line 3", "Expand", "quote"]);
+            said.says(&["line 3", "Expand the merge."]);
         }
         assert_eq!(j.obi(), saved);
     }
@@ -1897,7 +1897,10 @@ fn a_replaceable_server_default_is_offered_and_names_the_variable_at_call_time()
     );
     spec["servers"][0]["variables"] = json!({"agent_url":{"default":"{your-agent-url}"}});
     add(&j, &spec).says(&["added       operations/read, bindings/read.kiln"]);
-    call(&j, "read", &[], 3).says(&["server-url-unsendable", "set server.variables.agent_url"]);
+    call(&j, "read", &[], 3).says(&[
+        "server-url-unsendable",
+        r#"The server "https://{agent_url}""#,
+    ]);
     j.finish();
 }
 
@@ -2198,7 +2201,7 @@ fn pull_help_explains_the_unmatched_keep_in_a_partial_inventory() {
     let refused = j.run(&keep, 2);
     refused.says(&[
         "binding is unmatched",
-        r#"The source declares path "/notes", which has no operation for method post. The path declares get. Correct binding data at /method."#,
+        r#"The path "/notes" has no operation for method post. It declares "get". Correct binding data at /method."#,
         "redocly bundle",
         "remove the binding in your editor",
     ]);

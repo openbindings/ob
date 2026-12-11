@@ -115,8 +115,7 @@ fn narrowed_response_media() {
         };
         pull(&["--check"], 1).says(&[
             "stale       bindings/getItem.kiln",
-            "A fresh pull writes no responseMedia here because every success media type projects the same output.",
-            r#"Pull proposes removing responseMedia "application/json"."#,
+            r#"Every success media type gives the same output, so pull proposes removing responseMedia "application/json"."#,
         ]);
         let report = pull(&["--check", "-Fjson"], 1).json();
         let row = &report["sources"][0]["report"]["existing"][0];

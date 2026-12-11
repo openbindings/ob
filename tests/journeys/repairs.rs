@@ -119,7 +119,7 @@ fn the_printed_text_input_proposal_accepts_a_string_after_apply() {
     j.file(DOC, held.to_string());
 
     let report = call(&j, "write", &["--input", r#"{"payload":{"name":"x"}}"#], 3);
-    report.says(&["The operation's input schema excludes a string for this body."]);
+    report.says(&["The operation's input schema excludes a string here."]);
     let (_, command) = report
         .err
         .split_once("hint: take the proposed input with ob ")
@@ -142,7 +142,7 @@ fn the_printed_text_input_proposal_accepts_a_string_after_apply() {
     j.file(DOC, native.to_string());
     let report = call(&j, "write", &["--input", r#"{"body":{"name":"x"}}"#], 3);
     report.says(&[
-        "change the operation's input schema to admit a string in body and supply a string",
+        "The operation's input schema excludes a string here. Correct the OBI document at /operations/write/input.",
     ]);
     assert!(!report.err.contains("--apply"));
     j.finish();
@@ -1004,7 +1004,7 @@ fn the_redirect_ceiling_gives_one_concrete_step() {
     }
     let report = call(&j, "read", &[], 1);
     report.says(&[
-        "the ceiling for following redirects (OA31-113)",
+        "more than 20 redirects (OA31-113)",
         "hint: bind directly to the final URI or ask the service to shorten its redirect chain",
     ]);
     assert_eq!(

@@ -1295,7 +1295,7 @@ fn a_bearer_call_over_plain_http_to_another_host_is_refused() {
         let out = work.run(&[INVOKE, &["--context", "@context.json"]].concat(), 3);
         let message = notes(&out);
         assert!(
-            message.contains("requires HTTPS or a guaranteed direct loopback connection"),
+            message.contains("requires HTTPS or a direct loopback connection"),
             "{message}"
         );
     }
@@ -1786,7 +1786,7 @@ fn a_member_map_refuses_extra_input_that_the_operation_accepts() {
     let refused = work.run(&[INVOKE, &["--input", r#"{"extra":12}"#]].concat(), 3);
     for fragment in [
         "input-member-unplaced",
-        "supplied member \"extra\"",
+        "no slot for the input member \"extra\"",
         "correct /extra",
     ] {
         assert!(notes(&refused).contains(fragment), "{}", notes(&refused));
@@ -2023,8 +2023,8 @@ fn check_groups_wildcard_json_notices_within_each_source() {
     let text = String::from_utf8(work.run(&args, 0).stdout).unwrap();
     assert_eq!(text.matches(wildcard).count(), 2, "{text}");
     assert!(text.contains(&format!("3 bindings ({wildcard})")), "{text}");
-    let any = r#"The only success media is "*/*"."#;
-    let application = r#"The only success media is "application/*"."#;
+    let any = r#"Pull reads the only success media, "*/*", as application/json"#;
+    let application = r#"Pull reads the only success media, "application/*", as application/json"#;
     assert_eq!(text.matches(any).count(), 1, "{text}");
     assert_eq!(text.matches(application).count(), 2, "{text}");
     for id in ["a", "b", "c"] {
@@ -2135,7 +2135,7 @@ fn pull_groups_webhook_omissions_and_shows_each_deprecation_notice() {
                 "status":"excluded",
                 "reasonCode":"openbindings.openapi.webhook-excluded",
                 "rule":"OA31-025",
-                "message":format!(r#"The webhook "{name}" describes requests the API makes. Only a Paths operation can be a binding target (OA31-025). Use an operation declared under paths."#),
+                "message":format!(r#"The webhook "{name}" is not a Paths operation, so no binding can name it (OA31-025)."#),
                 "details":{"target":target,"remedy":{"kind":"description","target":"/paths"}}
             })
         );
@@ -2314,7 +2314,7 @@ fn from_checks_original_yaml_key_spelling_before_embedding_json() {
             let args = ["source", "add", "doc", "api", "--from", from];
             let output = work.filter(&args, yaml.as_bytes(), 2);
             let error = notes(&output);
-            for part in ["line 5", "/x-thing/<<", "Expand", "quote"] {
+            for part in ["line 5", "/x-thing/<<", "Expand the merge."] {
                 assert!(error.contains(part), "{error}");
             }
             assert_eq!(work.read("doc"), before);
@@ -2640,8 +2640,8 @@ fn a_location_only_source_is_refused_with_the_way_to_embed_it() {
     let said = refused("https://api.example.test/openapi.json");
     assert!(
         said.contains(concat!(
-            "Source location \"https://api.example.test/openapi.json\" has no supplied entry document. ",
-            "Supply the original bytes for that URI or embed the entry document as document. ",
+            "No entry document was supplied for the source location \"https://api.example.test/openapi.json\". ",
+            "Supply the resource at https://api.example.test/openapi.json. ",
             "(openbindings.openapi.document-retrieval-unimplemented)\n",
             "hint: --from fetches the description at the location and embeds it:\n",
             "    ob source add doc.obi.json api --from https://api.example.test/openapi.json\n"
@@ -2678,7 +2678,7 @@ fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
     let called = work.run(&["invoke", "doc.obi.json", "read"], 3);
     assert!(
         notes(&called).contains(&format!(
-            "Supply the original bytes for that URI or embed the entry document as document. (ERR_REFUSED)\n  refusal class: notSupported\n{fetch}"
+            "Supply the resource at https://api.example.test/openapi.json. (ERR_REFUSED)\n  refusal class: notSupported\n{fetch}"
         )),
         "{}",
         notes(&called)
@@ -2865,7 +2865,7 @@ fn alike_losses_are_one_warning_with_the_bindings_below_it() {
         "api: 12 bindings have notices",
         "openbindings.openapi.path-template-shared",
         "bindings/g00.api",
-        r#"This binding selects "/p/{p00}""#,
+        r#"this binding selects "/p/{p00}""#,
         "and 2 more; -F json lists them all",
     ] {
         assert!(said.contains(expected), "{said}");

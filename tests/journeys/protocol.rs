@@ -122,7 +122,7 @@ fn selection_explains_why_no_binding_can_be_called() {
     sole.says(&[
         "read has no binding this ob can invoke",
         "read.kiln",
-        "An input member map fills request slots",
+        "JSONata expression, which this implementation does not evaluate (OA31-043)",
         &format!("ob source pull {DOC} kiln --check"),
     ]);
     assert_eq!(sole.json()["error"]["code"], "ERR_BINDING_NOT_FOUND");
@@ -134,7 +134,7 @@ fn selection_explains_why_no_binding_can_be_called() {
     refused.says(&[
         "read has no binding this ob can invoke",
         "ERR_BINDING_NOT_FOUND",
-        "An input member map fills request slots",
+        "JSONata expression, which this implementation does not evaluate (OA31-043)",
         "this ob cannot invoke second, whose kind is example.unknown",
     ]);
     assert!(!refused.err.contains("using binding"));
@@ -158,7 +158,7 @@ fn selection_explains_why_no_binding_can_be_called() {
         for key in ["read.kiln", "second"] {
             assert!(report["details"].as_array().unwrap().iter().any(|line| {
                 let line = line.as_str().unwrap();
-                line.contains(key) && line.contains("An input member map fills request slots")
+                line.contains(key) && line.contains("JSONata expression, which this implementation does not evaluate (OA31-043)")
             }));
         }
         result.says(&[&format!("ob source pull {DOC} kiln --check")]);
@@ -249,7 +249,10 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
         let failed = call(&j, "read", &[selector, &["--frames", "-Fjson"]].concat(), 2);
         assert_eq!(failed.json()["error"]["code"], "ERR_BINDING_NOT_FOUND");
         assert!(failed.json().get("binding").is_none());
-        failed.says(&["unusable", "An input member map fills request slots"]);
+        failed.says(&[
+            "unusable",
+            "JSONata expression, which this implementation does not evaluate (OA31-043)",
+        ]);
         assert_eq!(failed.err.contains("example.unknown"), selector.len() == 4);
     }
     j.finish();
@@ -1412,7 +1415,7 @@ fn respond_to_a_call() {
             "1 binding this ob can invoke",
             "select it with --binding",
             "unsupported",
-            "An input member map fills request slots",
+            "JSONata expression, which this implementation does not evaluate (OA31-043)",
         ]);
         choice.says(&["this ob can invoke through source kiln"]);
         let report: serde_json::Value =
@@ -1426,7 +1429,7 @@ fn respond_to_a_call() {
     }
     let other = call(&j, "read", &["--binding", "head.kiln", "-Fjson"], 2);
     other.says(&[
-        "An input member map fills request slots",
+        "JSONata expression, which this implementation does not evaluate (OA31-043)",
         "--binding read.kiln",
     ]);
     assert!(!other.err.contains("--binding unsupported"));
@@ -1460,7 +1463,7 @@ fn respond_to_a_call() {
     assert_eq!(error["candidates"], json!(["fallback"]));
     timed.says(&[
         "--binding fallback",
-        "An input member map fills request slots",
+        "JSONata expression, which this implementation does not evaluate (OA31-043)",
     ]);
     timed.says(&[
         "nothing took effect",
@@ -1860,7 +1863,12 @@ fn an_omitted_parameter_names_the_rule_that_left_it_out() {
             serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
         assert_eq!(error["value"], json!({"side":"input","position":1}));
         assert_eq!(error["source"], "kiln");
-        report.says(&["nothing was sent", location, rule, "input leaves it out"]);
+        report.says(&[
+            "nothing was sent",
+            location,
+            rule,
+            "input leaves out the optional",
+        ]);
         assert!(!report.err.contains("did you mean id?"));
     }
     call(&j, "read", &["--input", r#"{"id":"one","idd":"two"}"#], 3).says(&["did you mean id?"]);

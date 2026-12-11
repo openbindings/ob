@@ -289,9 +289,7 @@ fn diagnostic_message(
 ) -> crate::kinds::Shown {
     if diagnostic.limit() == Some("limits.redirects") && diagnostic.remedy().target() == "OA31-113"
     {
-        let raw = diagnostic.to_string();
-        let message = raw.trim_end_matches(" Shorten the service's redirect chain.");
-        return mask.show(message, Some(&[]), bound);
+        return mask.show(&diagnostic.to_string(), Some(&[]), bound);
     }
     if diagnostic.limit() == Some("limits.body_bytes")
         && let Some(response) = diagnostic.response()
@@ -1270,7 +1268,7 @@ fn describe(
     );
     let omit_optional_body = code == "body-unsendable"
         && remedy.kind() == "input"
-        && raw_message.ends_with("Omit the optional body if the operation allows it.");
+        && raw_message.ends_with(" Leave the body out.");
     let says = |phrase| {
         diagnostic
             .refusal()
@@ -1286,8 +1284,7 @@ fn describe(
         && remedy.kind() == "bindingData"
         && remedy.target() == "/media"
         && says("Set the binding's media to ")
-        && (says("The selected request media ")
-            || says("The operation's input schema excludes a string for this body."));
+        && (says("The selected request media ") || says(" to send the value as JSON."));
     if explanation.hints.is_empty()
         && !omit_optional_body
         && !body_media_named
@@ -1345,7 +1342,7 @@ fn describe(
     if code == "body-unsendable"
         && let Some(hints) = hints
         && let Some(binding) = hints.binding()
-        && says("A pull of the source proposes string input for binding ")
+        && (json_selector.is_some() || says("The operation's input schema excludes a string here."))
         && super::has_input_proposal(binding, hints.stored_context().cloned())
     {
         let step = if json_selector.is_some() {

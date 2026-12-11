@@ -237,8 +237,8 @@ fn a_source_that_cannot_be_read_says_why() {
     let code = "openbindings.openapi.document-retrieval-unimplemented";
     let message = format!(
         "{KIND} could not read source httpApi: OpenAPI adapter admission: \
-         document-retrieval-unimplemented: Source location \"{location}\" has no supplied entry document. \
-         Supply the original bytes for that URI or embed the entry document as document."
+         document-retrieval-unimplemented: No entry document was supplied for the source location \"{location}\". \
+         Supply the resource at {location}."
     );
     let r = s.ob(&["source", "pull", "missing.json", "httpApi"]).code(2);
     assert_eq!(
@@ -581,7 +581,7 @@ fn a_named_apply_settles_the_conflict_and_leaves_the_new_offer_for_a_plain_pull(
     let before = s.text("c.json");
     let r = s.ob(&["source", "pull", "c.json", "httpApi"]).code(0);
     assert!(
-        r.stderr.ends_with("  current     schemas/Task\nno change; 1 omitted\nwarning: httpApi: excluded under OA31-025: The webhook \"taskCompleted\" describes requests the API makes. Only a Paths operation can be a binding target (OA31-025). Use an operation declared under paths.\n"),
+        r.stderr.ends_with("  current     schemas/Task\nno change; 1 omitted\nwarning: httpApi: excluded under OA31-025: The webhook \"taskCompleted\" is not a Paths operation, so no binding can name it (OA31-025).\n"),
         "{}",
         r.stderr
     );
@@ -1002,7 +1002,7 @@ fn splitting_a_shared_operation_lets_both_sources_check_their_contracts() {
     }
     assert!(
         r.stdout
-            .contains("Give the dependent bindings their own operations or schemas.")
+            .contains("Give the dependent bindings their own operations.")
     );
     assert!(
         r.stdout
