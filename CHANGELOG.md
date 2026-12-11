@@ -184,9 +184,11 @@ and is not kept.
   adapted by hand. Later checks pass that binding while its proposal matches.
   Plain `--apply` leaves a kept binding in place even when its proposal changes.
   Applying the named binding takes the proposal and clears the record.
-  For an unassessed binding, ob records what pull observed. An unchanged
-  observation passes with `kept, not assessed`. A changed observation or a
-  later proposal fails the check.
+  For an unassessed entry, ob records the status, the reason code and a hash of
+  what the source offers for it, so a reworded report changes nothing and a
+  changed input or output does (AL-214, AL-251). An unchanged observation passes
+  with `kept, not assessed`. A changed observation or a later proposal fails the
+  check.
 - `ob source pull <key> --prefix` and `ob source add --pull --prefix` store a
   per-source key prefix for later pulls and checks. A pull that sets one
   names exactly one source. A conflict between two sources with the same

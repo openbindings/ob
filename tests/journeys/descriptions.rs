@@ -2056,7 +2056,7 @@ fn split_resources_keep_exact_uris_and_share_one_public_label() {
 }
 
 #[test]
-fn a_kept_observation_changes_when_its_resource_selector_changes() {
+fn a_kept_observation_of_an_unread_resource_holds_its_status_and_code() {
     let j = Journey::new("keep an observation of an unread resource", 0);
     let mut doc = json!({
         "openbindings":"0.2.0",
@@ -2074,10 +2074,61 @@ fn a_kept_observation_changes_when_its_resource_selector_changes() {
     j.run(&[&pull[..], &["--keep=bindings/read.api"]].concat(), 0);
     j.run(&check, 0).says(&["kept, not assessed"]);
     doc = j.obi();
-    doc["sources"]["api"]["data"]["document"]["paths"]["/read"]["$ref"] =
-        json!("parts.yaml?key=models#/Item");
+    let item = "/sources/api/data/document/paths/~1read";
+    doc.pointer_mut(item).unwrap()["$ref"] = json!("parts.yaml?key=models#/Item");
+    j.file(DOC, doc.to_string());
+    j.run(&check, 0).says(&["kept, not assessed"]);
+    // Once pull can read the operation, there is more to review.
+    *doc.pointer_mut(item).unwrap() = json!({"get":empty("read")});
+    doc["bindings"]["read.api"]["data"]["input"] = json!("$");
     j.file(DOC, doc.to_string());
     j.run(&check, 1).says(&["the pull's observation differs"]);
+    j.finish();
+}
+
+#[test]
+fn a_kept_observation_changes_with_the_publishers_reply() {
+    let j = Journey::new("keep a review of a binding pull cannot judge", 0);
+    let reply = |properties: Value| {
+        let mut read = output(
+            "read",
+            "application/json",
+            json!({"$ref":"#/components/schemas/Pet"}),
+        );
+        read["responses"]["404"] = json!({"description":"None",
+            "content":{"application/json":{"schema":{"type":"object"}}}});
+        let mut api = api(
+            "3.1.0",
+            "https://example.test",
+            json!({"/pet":{"get":read}}),
+        );
+        api["components"] = json!({"schemas":{"Pet":{"type":"object","properties":properties}}});
+        api
+    };
+    let mut doc = json!({
+        "openbindings":"0.2.0",
+        "operations":{"read":{
+            "input":{"type":"object","properties":{},"additionalProperties":false},
+            "output":{"type":"object"}
+        }},
+        "sources":{"api":{"kind":"local.openapi-3.1.r3",
+            "data":{"document":reply(json!({"name":{"type":"string"}}))}}},
+        "bindings":{"read.api":{"operation":"read","source":"api","data":{
+            "path":"/pet","method":"get","responseMedia":"application/json","input":{},
+            "output":{"body":"pet"},"failure":["404"]}}}
+    });
+    j.file(DOC, doc.to_string());
+    let pull = ["source", "pull", DOC, "api"];
+    let check = [&pull[..], &["--check"]].concat();
+    j.run(&[&pull[..], &["--keep=bindings/read.api"]].concat(), 0);
+    j.run(&check, 0).says(&["kept, not assessed"]);
+    doc = j.obi();
+    let description = doc.pointer_mut("/sources/api/data/document").unwrap();
+    *description = reply(json!({"fullName":{"type":"number"}}));
+    j.file(DOC, doc.to_string());
+    j.run(&check, 1).says(&["the pull's observation differs"]);
+    j.run(&[&pull[..], &["--keep=bindings/read.api"]].concat(), 0);
+    j.run(&check, 0).says(&["kept, not assessed"]);
     j.finish();
 }
 
