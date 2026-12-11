@@ -161,7 +161,7 @@ pub struct Rejected {
     pub held: Vec<String>,
 }
 
-/// The rejected operation choice still governs the call.
+/// The rejected choice still governs the call.
 pub struct ProtectedChoice {
     /// A challenge that asks only for replacements within this choice, when available.
     pub reask: Option<ContextChallenge>,
@@ -1097,8 +1097,9 @@ impl Provider {
         self
     }
 
-    /// Decide whether the rejected choice the operation stored still governs
-    /// the call. `rejected` is none when the request carried no credentials.
+    /// Decide whether the rejected choice, stored for the operation or made in
+    /// this call, still governs it. `rejected` is none when the request
+    /// carried no credentials.
     pub fn protected_choice(
         &self,
         challenge: &ContextChallenge,

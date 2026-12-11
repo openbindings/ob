@@ -352,6 +352,130 @@ fn an_anonymous_choice_picked_from_the_menu_is_not_replaced_after_a_rejection() 
     j.finish();
 }
 
+/// What a person picks after a rejection governs the rest of the call. When
+/// the service rejects that too, ob asks for its keys again and never sends
+/// another alternative. A request more would fail the recorder's count.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires loopback to count the requests after a choice is picked"]
+fn a_choice_picked_after_a_rejection_governs_the_rest_of_the_call() {
+    let mut j = Journey::new("pick a key the service rejects too", 1);
+    let (one, two, fresh) = ("picked-one", "picked-two", "corrected-one");
+    j.protect(&[one, two, fresh]);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/items":{"get":empty("read"),"post":empty("write")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{
+        "one":{"type":"apiKey","in":"header","name":"X-One"},
+        "two":{"type":"apiKey","in":"header","name":"X-Two"}}});
+    let pull = |alternatives: Value| {
+        let mut spec = spec.clone();
+        spec["security"] = alternatives;
+        j.file("service.json", spec.to_string());
+        let add = ["source", "add", DOC, "kiln", "--from", "service.json"];
+        j.run(&[&add[..], &["--pull", "--replace"]].concat(), 0);
+    };
+    add(&j, &spec);
+    let keys = json!({"credentials":{(&host.url):{"one":one,"two":two}}});
+    let store = |operation: &[&str], value: &Value| {
+        let args = [&["context", "set", DOC, "kiln"], operation, &["-"]].concat();
+        j.input(&args, Some(&value.to_string()), 0);
+    };
+    let reset = |operation: &str| {
+        store(&[], &keys);
+        store(&["--operation", operation], &json!({"security":[]}));
+    };
+    let wire = |method: &str, fields: &[(&'static str, &str)]| {
+        (fields.iter()).fold(Wire::new(method, "/items", "*/*"), |wire, (name, value)| {
+            wire.field(name, *value)
+        })
+    };
+    let refuse = |wire| host.expect(wire, Reply::new(401, ""));
+    let ask = "one (not echoed):";
+
+    pull(json!([{},{"one":[]},{"two":[]}]));
+    for (operation, method) in [("read", "GET"), ("write", "POST")] {
+        let invoke = ["invoke", DOC, operation];
+        for keep in ["n", "y"] {
+            // Two empty answers end the call.
+            reset(operation);
+            refuse(wire(method, &[]));
+            refuse(wire(method, &[("x-one", one)]));
+            let stopped = j.terminal(
+                &invoke,
+                &[("> ", "1"), ("[Y/n] ", keep), (ask, ""), (ask, "")],
+                3,
+            );
+            stopped.says(&["rejected the credentials for one", "CONTEXT_REQUIRED"]);
+            assert!(!stopped.err.contains("two ("), "{}", stopped.err);
+
+            reset(operation);
+            refuse(wire(method, &[]));
+            refuse(wire(method, &[("x-one", one)]));
+            host.expect(wire(method, &[("x-one", fresh)]), Reply::new(204, ""));
+            j.terminal(
+                &invoke,
+                &[("> ", "1"), ("[Y/n] ", keep), (ask, fresh), ("[Y/n] ", "n")],
+                0,
+            );
+        }
+    }
+
+    // A choice ob was given with --context is the same, and no hint offers
+    // to replace a stored choice where the call used none.
+    j.run(&["context", "remove", DOC, "kiln"], 0);
+    let mut given = keys.clone();
+    given["security"] = json!([]);
+    j.file("ctx.json", given.to_string());
+    refuse(wire("POST", &[]));
+    refuse(wire("POST", &[("x-one", one)]));
+    let stopped = j.terminal(
+        &["invoke", DOC, "write", "--context", "@ctx.json"],
+        &[("> ", "1"), ("[Y/n] ", "n"), (ask, ""), (ask, "")],
+        3,
+    );
+    assert!(
+        !stopped.err.contains("replaces the stored choice"),
+        "{}",
+        stopped.err
+    );
+
+    // An alternative of two keys is asked about, and asked for, as one.
+    pull(json!([{},{"one":[],"two":[]}]));
+    let both = [("x-one", one), ("x-two", two)];
+    reset("write");
+    refuse(wire("POST", &[]));
+    refuse(wire("POST", &both));
+    j.terminal(
+        &["invoke", DOC, "write"],
+        &[
+            (
+                "the security alternative one and two replaces the anonymous alternative, which the context elected. Use it? [y/N] ",
+                "y",
+            ),
+            ("[Y/n] ", "n"),
+            (ask, ""),
+            (ask, ""),
+        ],
+        3,
+    )
+    .says(&["rejected the credentials for one and two"]);
+
+    // Where nobody chose for this operation, the keys ob holds still answer.
+    pull(json!([{},{"one":[]},{"two":[]}]));
+    store(
+        &[],
+        &json!({"credentials":{(&host.url):{"one":one}},"security":[]}),
+    );
+    refuse(wire("POST", &[]));
+    host.expect(wire("POST", &[("x-one", one)]), Reply::new(204, ""));
+    j.terminal(&["invoke", DOC, "write"], &[], 0);
+    j.finish();
+}
+
 #[test]
 #[ignore = "requires loopback during the redirected TLS connection setup"]
 fn a_redirected_tls_deadline_keeps_the_earlier_dispatch() {

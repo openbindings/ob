@@ -550,6 +550,8 @@ and is not kept.
 
 - When a service rejects an anonymous request, ob keeps a choice of no credentials stored for that operation. It sends one request and returns the challenge with the command that replaces the choice. At a terminal it asks before using a stored credential in its place. A choice stored for the whole source still adapts to each operation.
 
+- What a person chooses at ob's menu after a rejection governs the rest of the call. When the service rejects those credentials too, ob asks for them again or returns the challenge. It no longer sends the credentials of another alternative.
+
 - Invoke names the destination of a read, as it does for a write, when the context stored for the source was for an earlier version of the source entry.
 
 - Source pull and its check say how to point an unmatched binding at its new target, before the `--prune` advice, when the report names no rename candidate.
