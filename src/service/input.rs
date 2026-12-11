@@ -126,6 +126,7 @@ pub(super) async fn prepare(
     // Once nothing else is left to refuse, the first value a stream gives:
     // the first stream's, or, when that one ends with none, the next's. Any
     // value after it is read during the call.
+    let mut holds = count > 0;
     for (i, place) in streams {
         let Input::Stream(stream) = &mut inputs[i] else {
             unreachable!("a stream's argument");
@@ -144,8 +145,21 @@ pub(super) async fn prepare(
                 json,
                 &diagnose,
             )?;
+            holds = true;
             break;
         }
+    }
+    // An empty file or pipe, as an earlier step that failed leaves, must not
+    // become a call with no input.
+    if !holds && !args.is_empty() {
+        // Ctrl-C ends the writer of a pipe too: the signal is the answer.
+        tokio::task::yield_now().await;
+        let said = match args {
+            [arg] => format!("{} holds", values::label("--input", None, arg)),
+            _ => "the --input arguments hold".into(),
+        };
+        return Err(Error::usage(format!("{said} no JSON value"))
+            .hint("supply one, or leave --input out to call with no input"));
     }
     Ok(inputs)
 }

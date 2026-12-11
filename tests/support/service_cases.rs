@@ -2843,10 +2843,6 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
         "{}",
         ended.err
     );
-    // With no value at all, the call opens and its input closes at once.
-    for nothing in ["", " \n\n"] {
-        echo(&["--input", "-"], nothing).exact(0, "", "using binding b\n");
-    }
     // Every value is sent once, in order, whatever was read to find the
     // first; a later one keeps its byte, from the start of the stream.
     let spaces = " ".repeat(30_000);
@@ -2951,8 +2947,78 @@ fn a_pipe_given_as_a_file_has_its_first_value_checked_before_the_call_opens() {
         "{}",
         later.err
     );
-    d.run(&["invoke", "echo", "echo", "--input", "@/dev/null"], "")
-        .exact(0, "", "using binding b\n");
+    piped(&["--input", "@pipe"], "\n").exact(
+        2,
+        "",
+        "error: --input file pipe holds no JSON value\nhint: supply one, or leave --input out to call with no input\n",
+    );
+}
+/// An empty pipe is what a script's earlier step leaves when it failed. It
+/// refuses before ob asks for context or opens the call, as does an empty
+/// file; only a call with no --input at all sends no input.
+#[test]
+fn input_arguments_that_hold_no_value_refuse_before_the_call_opens() {
+    const HINT: &str = "hint: supply one, or leave --input out to call with no input\n";
+    let d = Dir::new();
+    d.echo("wait-before-dispatch", "fixture.echo", "");
+    for (file, text) in [("empty", ""), ("blank", " \n\n"), ("one", "1\n")] {
+        fs::write(d.path(file), text).unwrap();
+    }
+    let call =
+        |args: &[&str], stdin: &str| d.run(&[&["invoke", "echo", "echo"], args].concat(), stdin);
+    let refused = |said: &str| format!("error: {said} no JSON value\n{HINT}");
+    // The binding would wait forever once opened.
+    for (args, stdin, said) in [
+        (&["--input", "-"][..], "", "--input holds"),
+        (&["--input", "-"], " \n\n", "--input holds"),
+        (&["--input", "@empty"], "", "--input file empty holds"),
+        (&["--input", "@blank"], "", "--input file blank holds"),
+        (
+            &["--input", "@/dev/null"],
+            "",
+            "--input file /dev/null holds",
+        ),
+        (
+            &["--input", "@empty", "--input", "-"],
+            "",
+            "the --input arguments hold",
+        ),
+    ] {
+        call(args, stdin).exact(2, "", &refused(said));
+    }
+    let json = call(&["--input", "-", "-F", "json"], "");
+    let report: serde_json::Value = serde_json::from_str(json.err.lines().last().unwrap()).unwrap();
+    assert_eq!((json.code, json.out.as_str()), (2, ""));
+    assert_eq!(report["code"], "ERR_INPUT_UNREADABLE");
+    assert_eq!(report["message"], "--input holds no JSON value");
+    assert_eq!(report["mayHaveTakenEffect"], false);
+
+    // The challenge is never reached, nor the preflight that prints it.
+    d.echo("challenge", "fixture.echo", "");
+    for extra in [&[][..], &["--preflight"]] {
+        call(&[&["--input", "@empty"], extra].concat(), "").exact(
+            2,
+            "",
+            &refused("--input file empty holds"),
+        );
+    }
+    #[cfg(unix)]
+    terminal(&d, &["invoke", "echo", "echo", "--input", "@empty"], &[]).exact(
+        2,
+        "",
+        &refused("--input file empty holds"),
+    );
+
+    // One value anywhere is input, and no --input is still a call without.
+    d.echo("echo", "fixture.echo", "");
+    for args in [
+        &["--input", "@empty", "--input", "1"][..],
+        &["--input", "-", "--input", "@one"],
+        &["--input", "@blank", "--input", "@one", "--input", "-"],
+    ] {
+        call(args, "").exact(0, "1\n", "using binding b\n");
+    }
+    call(&[], "").exact(0, "", "using binding b\n");
 }
 /// A binding's failure names the binding and relays the kind's message after
 /// a colon (STYLE S4), with or without --frames; a refusal, which promises no

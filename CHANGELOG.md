@@ -239,6 +239,8 @@ and is not kept.
 
 ### Changed
 
+- `ob invoke` refuses `--input` arguments that hold no JSON value, such as an empty pipe for `-` or an empty `@file`, with exit 2 before any request, prompt or sign-in. Leave `--input` out to call with no input.
+
 - ob admits documents, schemas and checked OpenAPI source entries up to 72 MiB and 3,000,000 JSON values. This fits the stable Microsoft Graph description and its pulled OBI. Schema inspection accepts up to 140,000 schemas and subschemas.
 
 - Pull and invoke use the round 12 OpenAPI adapter and client. Refusals identify usable media, malformed header names, undefined security requirements and the exact credential to correct. Source add points to the indentation tab in YAML.
