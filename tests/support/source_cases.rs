@@ -1375,8 +1375,7 @@ fn a_sentence_counts_its_unlabelled_items_beside_its_named_targets() {
 #[test]
 fn changed_observations_fail_a_kept_binding() {
     let s = Session::new();
-    let entry = json!({"binding":"b","status":"unassessed","reasonCode":"limit","message":"not read",
-        "details":{"fingerprint":"sha256:1"},"judgedPartsCurrent":true});
+    let entry = json!({"binding":"b","status":"unassessed","reasonCode":"limit","message":"not read","judgedPartsCurrent":true});
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[entry]}),
         json!({}),
@@ -1384,40 +1383,21 @@ fn changed_observations_fail_a_kept_binding() {
     s.cmd(&["pull", "doc", "s", "--keep=b"]).code(0);
     let mut original = s.doc();
     original["schemas"] = json!({"Known":{"type":"string"}});
-    // The report's own words and labels are not the finding.
-    for (field, value, code, says) in [
-        ("message", json!("other"), 0, "kept, not assessed"),
-        (
-            "references",
-            json!(["schemas/Known"]),
-            0,
-            "kept, not assessed",
-        ),
-        (
-            "details",
-            json!({"fingerprint":"sha256:1","remedy":{"kind":"bindingData","target":"/input"}}),
-            0,
-            "kept, not assessed",
-        ),
-        (
-            "reasonCode",
-            json!("gone"),
-            1,
-            "the pull's observation differs",
-        ),
-        (
-            "details",
-            json!({"fingerprint":"sha256:2"}),
-            1,
-            "the pull's observation differs",
-        ),
-        ("details", json!({}), 1, "the pull's observation differs"),
+    for (field, value) in [
+        ("message", json!("other")),
+        ("reasonCode", json!("gone")),
+        ("details", json!({"limit":2})),
+        ("references", json!(["schemas/Known"])),
     ] {
         let mut doc = original.clone();
         doc["sources"]["s"]["data"]["result"]["report"]["existing"][0][field] = value;
         s.put("doc", &doc.to_string());
-        let check = s.cmd(&["pull", "doc", "s", "--check"]).code(code);
-        assert!(check.stdout.contains(says), "{field}: {}", check.stdout);
+        assert!(
+            s.cmd(&["pull", "doc", "s", "--check"])
+                .code(1)
+                .stdout
+                .contains("the pull's observation differs")
+        );
     }
 }
 

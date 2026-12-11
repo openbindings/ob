@@ -196,12 +196,10 @@ impl Row<'_> {
             let observed = saved.get(&name).is_some_and(|s| s.starts_with(OBSERVATION));
             let Some(proposal) = e.proposal() else {
                 if e.status() == ExistingStatus::Unassessed && (requested || observed) {
-                    // The finding and the hash of what the source offers, without the
-                    // report's words, which a newer ob can change.
                     let raw = e.value().value();
-                    let fields = ["/status", "/reasonCode", "/details/fingerprint"]
+                    let fields = ["status", "reasonCode", "message", "details", "references"]
                         .into_iter()
-                        .filter_map(|at| Some((at.to_owned(), raw.at(at)?.to_owned())))
+                        .filter_map(|field| Some((field.to_owned(), raw.get(field)?.to_owned())))
                         .collect();
                     let digest =
                         format!("{OBSERVATION}{}", crate::service::proposal_digest(&fields));

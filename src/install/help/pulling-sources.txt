@@ -88,11 +88,9 @@ output and use --keep=bindings/<key> or --keep=<key>. For an adapted named
 schema, use --keep=schemas/<key> for each source whose proposal you keep.
 The source's x-ob-pull has kept for bindings and keptSchemas for schemas.
 Repeat --keep or preview with --dry-run. Current entries need no record.
-For an unassessed entry, ob records the observation: the status, the reason
-code and a hash of what the source offers for the entry, where the kind could
-read it. A matching --check says "kept, not assessed". --keep exits 3 for a
-target confirmed missing in an exhaustive pull or a binding through which the
-kind refuses every call.
+For an unassessed entry, ob records the observation. A matching --check
+says "kept, not assessed". --keep exits 3 for a target confirmed missing in
+an exhaustive pull or a binding through which the kind refuses every call.
 Use --apply=bindings/<key> to take a repair. --keep exits 4 when it cannot
 trace the proposed schemas. An unmatched or missing entry, including an
 unmatched entry in a partial pull, gives exit 2, as do invalid names and
