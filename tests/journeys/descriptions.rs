@@ -156,7 +156,7 @@ fn failed_description_reads_offer_the_next_step() {
             assert!(!error.err.contains("Retry-After"));
         } else {
             let shown = format!(
-                "answered HTTP {status}, Retry-After: 120 <masked> {}...",
+                "answered HTTP {status}, Retry-After: <masked>20 <masked> {}...",
                 "a".repeat(64 - 5 - secret.len())
             );
             error.says(&[&shown, "the server reported an error; try again later, or give a file with --from FILE --location URL"]);

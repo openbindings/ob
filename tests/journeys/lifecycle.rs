@@ -513,6 +513,7 @@ fn renamed_operation_alias() {
     };
     let add_one = format!("ob source pull {DOC} kiln --add '<binding>' --prune");
     check_hints(&report, &add_one);
+    assert!(!report.err.contains("target moved"), "{}", report.err);
     check_hints(&pull(&["--keep=bindings/count.kiln"], 3), &add_one);
     let apply = pull(&["--apply=bindings/count.kiln"], 2);
     apply.says(&["no proposal named", "edit the path and method"]);
@@ -608,6 +609,180 @@ fn renamed_operation_alias() {
             .join(" ")
             .contains("lists tied alternatives")
     );
+    j.finish();
+}
+
+/// The binding of an operation that moved, was renamed and changed has no
+/// rename candidate. Every pull that leaves it says how to point it at its
+/// target, before it offers to prune it.
+#[test]
+fn a_moved_and_renamed_operation_gets_the_retarget_hint_before_the_prune_hint() {
+    let j = Journey::new("follow an operation that moved and changed", 0);
+    let reading = |id: &str, name: &str| {
+        output(
+            id,
+            JSON,
+            json!({"type":"object","required":[name],"properties":{(name):{"type":"string"}}}),
+        )
+    };
+    let mut spec = api(
+        "3.1.1",
+        "https://kiln.example",
+        json!({"/reservations":{"get":reading("readReservation", "code")},
+            "/pots":{"get":reading("readPot", "pot")}}),
+    );
+    add(&j, &spec);
+    spec["paths"] = json!({"/holds":{"get":reading("readHold", "reference")},
+        "/pots":{"get":reading("readPot", "pot")}});
+    let retarget = format!(
+        "if the target moved, edit the path and method in the data of bindings/readReservation.kiln to name its new target, keeping its input mapping and public operation, then run ob source pull {DOC} kiln --check"
+    );
+    let prune = format!("ob source pull {DOC} kiln --prune removes the unmatched bindings");
+    let one_then_prune = |report: &super::runner::Report, write: &str| {
+        let hints: Vec<_> = (report.err.lines())
+            .filter_map(|line| line.strip_prefix("hint: "))
+            .collect();
+        let at = |wanted: &str| {
+            let at: Vec<_> = (0..hints.len()).filter(|i| hints[*i] == wanted).collect();
+            assert_eq!(at.len(), 1, "{wanted}\n{}", report.err);
+            at[0]
+        };
+        let retarget = at(&format!("{write}{retarget}"));
+        assert!(retarget < at(&format!("{write}{prune}")), "{}", report.err);
+    };
+    let preview = replace(&j, &spec, &["--dry-run", "--pull"]);
+    one_then_prune(&preview, "write the replacement first. Then ");
+    replace(&j, &spec, &[]);
+    let replaced = j.obi();
+    let pull =
+        |args: &[&str], code| j.run(&[&["source", "pull", DOC, "kiln"][..], args].concat(), code);
+    for (args, code) in [
+        (&["--check"][..], 1),
+        (&["--check", "-Fjson"], 1),
+        (&["--dry-run"], 0),
+        (&[], 0),
+    ] {
+        one_then_prune(&pull(args, code), "");
+    }
+    // Nothing is left to point anywhere once the binding is gone.
+    let pruned = pull(&["--prune"], 0);
+    assert!(!pruned.err.contains("target moved"), "{}", pruned.err);
+
+    // Two such bindings get one hint between them.
+    j.file(DOC, replaced.to_string());
+    spec["paths"] = json!({"/holds":{"get":reading("readHold", "reference")}});
+    replace(&j, &spec, &[]);
+    let both = pull(&["--check"], 1);
+    assert_eq!(both.err.matches("target moved").count(), 1, "{}", both.err);
+    both.says(&["in the data of bindings/<key> to name its new target"]);
+
+    // The step the hint gives leaves a binding the check can judge.
+    let mut followed = replaced;
+    followed["bindings"]["readReservation.kiln"]["data"]["path"] = json!("/holds");
+    j.file(DOC, followed.to_string());
+    let check = pull(&["--check"], 1);
+    check.says(&["  stale       bindings/readReservation.kiln"]);
+    assert!(!check.err.contains("target moved"), "{}", check.err);
+    j.finish();
+}
+
+/// Retarget advice comes before every command that prunes, a rename hint's
+/// included, whichever source the hint is for.
+#[test]
+fn the_retarget_hint_comes_before_a_rename_hint_that_prunes() {
+    let j = Journey::new("rename one operation and move another", 0);
+    let reading = |id: &str, name: &str| {
+        output(
+            id,
+            JSON,
+            json!({"type":"object","required":[name],"properties":{(name):{"type":"string"}}}),
+        )
+    };
+    let paths = json!({"/pots":{"get":reading("readPot", "pot")},
+        "/reservations":{"get":reading("readReservation", "code")}});
+    let mut spec = api("3.1.1", "https://kiln.example", paths);
+    add(&j, &spec);
+    let other = ["source", "add", DOC, "other", "--from", "service.json"];
+    j.run(&[&other[..], &["--pull"]].concat(), 0);
+    spec["paths"] = json!({"/vessels":{"get":reading("readVessel", "pot")},
+        "/holds":{"get":reading("readHold", "reference")}});
+    let check = |report: &super::runner::Report, retargets: usize| {
+        let at = |wanted: &str| {
+            let hints = report.err.lines().enumerate();
+            let at = hints.filter(|(_, line)| line.contains(wanted));
+            at.map(|(i, _)| i).collect::<Vec<_>>()
+        };
+        let (moved, prunes) = (at("target moved"), at("--prune"));
+        assert_eq!(moved.len(), retargets, "{}", report.err);
+        report.says(&["the source may have renamed", "bindings/readReservation."]);
+        assert!(moved.last() < prunes.first(), "{}", report.err);
+    };
+    check(&replace(&j, &spec, &["--dry-run", "--pull"]), 1);
+    replace(&j, &spec, &[]);
+    let pull = ["source", "pull", DOC];
+    for (args, code) in [
+        (&["kiln", "--check"][..], 1),
+        (&["kiln", "--check", "-Fjson"], 1),
+        (&["kiln", "--dry-run"], 0),
+    ] {
+        check(&j.run(&[&pull, args].concat(), code), 1);
+    }
+    let mut replaced = other.to_vec();
+    replaced[5] = "next.json";
+    j.run(&[&replaced[..], &["--replace"]].concat(), 0);
+    check(&j.run(&[&pull[..], &["--check"]].concat(), 1), 2);
+    check(&j.run(&[&pull[..], &["kiln"]].concat(), 0), 1);
+    j.finish();
+}
+
+/// Where the pull offers no target a binding could take, the repair it names
+/// for the description or the data comes first, so no retarget hint does.
+#[test]
+fn no_retarget_hint_points_at_a_target_the_binding_cannot_use() {
+    let j = Journey::new("move an operation to one ob cannot bind", 0);
+    let mut spec = api(
+        "3.1.1",
+        "https://kiln.example",
+        json!({"/reservations":{"get":empty("readReservation")}}),
+    );
+    add(&j, &spec);
+    let bound = j.obi();
+    let check = |code| j.run(&["source", "pull", DOC, "kiln", "--check"], code);
+    let silent = |report: super::runner::Report, repair: &[&str]| {
+        report.says(repair);
+        assert!(!report.err.contains("target moved"), "{}", report.err);
+    };
+    // A kind rule excludes the only operation left.
+    let mut form = empty("upload");
+    form["requestBody"] = json!({"required":true,"content":{
+        "multipart/form-data":{"schema":{"type":"array"}}}});
+    spec["paths"] = json!({"/upload":{"post":form}});
+    replace(&j, &spec, &[]);
+    silent(
+        check(1),
+        &[
+            "unmatched   bindings/readReservation.kiln",
+            "correct the OpenAPI description at",
+        ],
+    );
+    // The path may be in a file ob was not given.
+    spec["paths"] = json!({"/holds":{"$ref":"paths.json#/holds"}});
+    replace(&j, &spec, &[]);
+    silent(
+        check(4),
+        &["unmatched   bindings/readReservation.kiln", "ob needs"],
+    );
+    // A webhook is never a target, so leaving one out says nothing.
+    spec["paths"] = json!({});
+    spec["webhooks"] = json!({"fired":{"post":empty("fired")}});
+    replace(&j, &spec, &[]);
+    check(1).says(&["if the target moved"]);
+    // The kind does not recognise the data of one binding and judges it
+    // unusable; the operation it names is there.
+    let mut unrecognised = bound;
+    unrecognised["bindings"]["readReservation.kiln"]["data"] = json!({"route":"/reservations"});
+    j.file(DOC, unrecognised.to_string());
+    silent(check(1), &["unusable    bindings/readReservation.kiln"]);
     j.finish();
 }
 

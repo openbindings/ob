@@ -22,14 +22,15 @@ pub(super) enum Input {
 /// value is "input N", its place among every value written to the call,
 /// counting from 1 (R7), as `ob validate` numbers them; after a stream,
 /// whose count is known only during the call, an inline value is named by
-/// its argument and a file's value by its place in the file.
+/// its argument and a file's value by its place in the file. None when there
+/// are arguments and none holds a value.
 pub(super) async fn prepare(
     args: &[String],
     operation: &Operation,
     previous: Vec<Input>,
     json: bool,
     diagnose: impl Fn(&mut Outcome, &JsonValue),
-) -> Result<Vec<Input>> {
+) -> Result<Option<Vec<Input>>> {
     let mut previous = previous.into_iter();
     let mut inputs = vec![];
     let prepared = std::cell::OnceCell::new();
@@ -126,6 +127,7 @@ pub(super) async fn prepare(
     // Once nothing else is left to refuse, the first value a stream gives:
     // the first stream's, or, when that one ends with none, the next's. Any
     // value after it is read during the call.
+    let mut holds = count > 0 || args.is_empty();
     for (i, place) in streams {
         let Input::Stream(stream) = &mut inputs[i] else {
             unreachable!("a stream's argument");
@@ -144,10 +146,29 @@ pub(super) async fn prepare(
                 json,
                 &diagnose,
             )?;
+            holds = true;
             break;
         }
     }
-    Ok(inputs)
+    Ok(holds.then_some(inputs))
+}
+/// Look for a value in the files named, before ob waits for context.
+/// [prepare] takes what was read, and words what cannot be.
+pub(super) async fn ahead(args: &[String]) -> Option<Vec<Input>> {
+    let mut inputs = vec![];
+    for arg in args {
+        let Some(path) = values::file(arg) else {
+            return Some(inputs);
+        };
+        let name = values::label("--input", None, arg);
+        let mut stream = Stream::new(Source::Open(Some(path.into())), name);
+        let first = stream.first().await;
+        inputs.push(Input::Stream(stream));
+        if !matches!(first, Ok(None)) {
+            return Some(inputs);
+        }
+    }
+    args.is_empty().then_some(inputs)
 }
 /// Read a regular file before the call opens, handing `each` every value in
 /// order with its place in the file, counting from 1, and count them; it is

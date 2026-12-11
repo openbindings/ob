@@ -239,6 +239,8 @@ and is not kept.
 
 ### Changed
 
+- `ob invoke` refuses `--input` arguments that hold no JSON value, such as an empty pipe for `-` or an empty `@file`, with exit 2 before any request, prompt or sign-in, and before it reads `--context -`. An operation that requires input gets the command that shows its schema. Leave `--input` out to call with no input.
+
 - ob admits documents, schemas and checked OpenAPI source entries up to 72 MiB and 3,000,000 JSON values. This fits the stable Microsoft Graph description and its pulled OBI. Schema inspection accepts up to 140,000 schemas and subschemas.
 
 - Pull and invoke use the round 12 OpenAPI adapter and client. Refusals identify usable media, malformed header names, undefined security requirements and the exact credential to correct. Source add points to the indentation tab in YAML.
@@ -545,6 +547,16 @@ and is not kept.
   what it needs, including referenced schemas.
 
 ### Fixed
+
+- When a service rejects an anonymous request, ob keeps a choice of no credentials stored for that operation. It sends one request and returns the challenge with the command that replaces the choice. At a terminal it asks before using a stored credential in its place. A choice stored for the whole source still adapts to each operation.
+
+- What a person chooses at ob's menu after a rejection governs the rest of the call. When the service rejects those credentials too, ob asks for them again or returns the challenge. It no longer sends the credentials of another alternative.
+
+- Invoke names the destination of a read, as it does for a write, when the context stored for the source was for an earlier version of the source entry.
+
+- Source pull and its check say how to point an unmatched binding at its new target, before any command that prunes, when the report names no rename candidate. They leave the advice out when the pull offers no target the binding could use and a target was left out or could not be read.
+
+- The warning that a call uses a choice stored for another operation gives the command that stores it for the whole source, when that source has no stored object to replace.
 
 - A pull proposal warns when it drops an author's `format` because the old and
   new explicit types have no non-null type in common. Changes to `contentEncoding`
@@ -980,7 +992,8 @@ and is not kept.
   Two empty menu answers end the call. Secret prompts discard type-ahead.
   OAuth token prompts name the token endpoint when supplied and explain why
   browser sign-in is unavailable. ob accepts HTTPS and loopback HTTP flow URLs.
-  Short header parameters can be read in excerpts. Credentials stay masked.
+  Values sent in a header, cookie or query parameter are masked in excerpts
+  at any length, as credentials are.
 - Context listings mark choices for operations that have left the document.
   They show values only for choices the matching source entry's kind declares.
   Other values stay masked, including every value in a stale or unchecked

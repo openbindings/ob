@@ -463,20 +463,33 @@ fn undeclared_credential_schemes(
 pub(super) fn protect_security(
     challenge: &ContextChallenge,
     choice: &JsonValue,
-    rejected: &Rejected,
+    rejected: Option<&Rejected>,
 ) -> Option<ProtectedChoice> {
-    let elected: BTreeSet<_> = choice
-        .get("security")?
-        .elements()?
-        .map(JsonRef::as_str)
-        .collect::<Option<_>>()?;
-    rejected
-        .carried
-        .iter()
-        .any(|name| elected.contains(name.as_str()))
-        .then(|| ProtectedChoice {
-            reask: reask_security(challenge, &elected, &rejected.held),
-        })
+    let elected = elected(choice)?;
+    let reask = match rejected {
+        None if elected.is_empty() => Some(challenge.clone()),
+        Some(Rejected { carried, held, .. })
+            if carried.iter().any(|name| elected.contains(name.as_str())) =>
+        {
+            reask_security(challenge, &elected, held)
+        }
+        _ => return None,
+    };
+    Some(ProtectedChoice { reask, with })
+}
+
+/// The scheme names of the security alternative `context` elects.
+fn elected(context: &JsonValue) -> Option<BTreeSet<&str>> {
+    let names = context.get("security")?.elements()?;
+    names.map(JsonRef::as_str).collect()
+}
+
+/// How a call carries the security alternative `context` elects.
+fn with(context: &JsonValue) -> String {
+    match elected(context) {
+        Some(names) if !names.is_empty() => format!("with {}", super::names(&names)),
+        _ => "without credentials".into(),
+    }
 }
 
 /// Re-ask only when the challenge offers the elected set and ob can set
@@ -1678,6 +1691,17 @@ mod tests {
     use super::*;
     use crate::kinds::Bound;
     use std::time::Duration;
+
+    #[test]
+    fn a_choice_is_named_by_how_the_call_carries_it() {
+        for (context, carried) in [
+            (r#"{"security":[]}"#, "without credentials"),
+            (r#"{"security":["one"]}"#, "with one"),
+            (r#"{"security":["two","one"]}"#, "with one and two"),
+        ] {
+            assert_eq!(with(&JsonValue::parse(context).unwrap()), carried);
+        }
+    }
 
     #[tokio::test]
     async fn adjacent_value_spans_can_echo_one_sent_value() {

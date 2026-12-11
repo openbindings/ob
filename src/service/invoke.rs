@@ -336,7 +336,6 @@ async fn call(
     // A source replacement can win between reading the document and
     // looking up its context. Reselect and check the inputs against the
     // document read with the kept record before opening the call.
-    let mut inputs = Vec::new();
     let mut announced: Option<String> = None;
     let mut context = StartingContext::new(opts, deadline, control);
     loop {
@@ -366,7 +365,8 @@ async fn call(
                     continue;
                 }
             };
-        inputs = input::prepare(&opts.inputs, &op, inputs, opts.json, |outcome, value| {
+        let read = std::mem::take(&mut context.inputs);
+        let prepared = input::prepare(&opts.inputs, &op, read, opts.json, |outcome, value| {
             call.explain_input_problems(outcome, Some(value), control);
         })
         .await
@@ -386,6 +386,10 @@ async fn call(
             }
             e
         })?;
+        let Some(inputs) = prepared else {
+            return Err(empty_input(opts, &op).await);
+        };
+        context.inputs = inputs;
         if !opts.preflight {
             // A deprecated operation or binding is warned of before the call
             // (choice 79): the document says it may go away.
@@ -433,6 +437,7 @@ async fn call(
             store::Lookup::Absent
         };
         let initial = call.context(stored, &mut context).await?;
+        let inputs = context.inputs;
         let result = execute(&call, &op, &registry, &invoker, inputs, initial, control).await;
         if result.as_ref().is_err_and(|e| e.code == "CONTEXT_REQUIRED") {
             call.warn_on_copy();
@@ -920,6 +925,8 @@ struct StartingContext<'a> {
     deadline: &'a Deadline,
     supplied: Option<Context>,
     stored: HashMap<String, store::Lookup>,
+    /// The inputs as far as they are read.
+    inputs: Vec<input::Input>,
 }
 
 impl<'a> StartingContext<'a> {
@@ -930,6 +937,7 @@ impl<'a> StartingContext<'a> {
             deadline,
             supplied: None,
             stored: HashMap::new(),
+            inputs: Vec::new(),
         }
     }
 
@@ -986,6 +994,12 @@ impl<'a> StartingContext<'a> {
             InvocationBindingCheck::Refused(_) => return Ok(None),
             InvocationBindingCheck::NeedsContext(problem) => {
                 let supplied = if let Some(arg) = self.opts.context {
+                    if arg == "-" && self.supplied.is_none() {
+                        let Some(read) = input::ahead(&self.opts.inputs).await else {
+                            return Err(empty_input(self.opts, &binding.operation()).await.into());
+                        };
+                        self.inputs = read;
+                    }
                     Some(self.supplied(arg).await?.clone())
                 } else if self.opts.doc != "-" {
                     let key = store::Key::from_source(self.opts.doc, &binding.source())?;
@@ -1389,6 +1403,22 @@ fn changes(place: &str) -> String {
 /// gave nothing (choice 77).
 fn needs_input(op: &Operation) -> bool {
     JsonValue::parse("{}").is_ok_and(|empty| crate::values::Side::input(op).fails(&empty))
+}
+/// The refusal of --input arguments that hold no JSON value. An empty file or
+/// pipe, as an earlier step that failed leaves, must not become a call with no
+/// input.
+async fn empty_input(opts: &Options<'_>, op: &Operation) -> Error {
+    // Ctrl-C ends the writer of a pipe too: the signal is the answer.
+    tokio::task::yield_now().await;
+    let said = match opts.inputs.as_slice() {
+        [arg] => format!("{} holds", crate::values::label("--input", None, arg)),
+        _ => "the --input arguments hold".into(),
+    };
+    let hint = input_hint(opts, op).filter(|_| needs_input(op));
+    let hint = hint.unwrap_or("supply one, or leave --input out to call with no input".into());
+    let mut error = Error::usage(format!("{said} no JSON value")).hint(hint);
+    error.report.code = Some("ERR_INPUT_UNREADABLE");
+    error
 }
 /// The command that shows what the operation takes, when it states an input
 /// schema: the operation's view, or, where the input is only a reference to
@@ -2181,6 +2211,9 @@ const ASKS: usize = 3;
 /// but each answer, once.
 struct Held {
     values: Option<Context>,
+    /// The choice in force: the one stored for the operation, then what a
+    /// person answers in this call.
+    choice: Option<Context>,
     /// Whether answers are kept: not for a delegate.
     keeps: bool,
     /// Each context an attempt carried, so ob never gives one again unasked.
@@ -2318,6 +2351,9 @@ impl Held {
         if self.keeps {
             let values = context::merged(self.values.as_ref(), &answer.value, &answer.open)?;
             self.values = Some(values);
+        }
+        if answer.acquired {
+            self.choice = Some(context::merged(self.choice.as_ref(), &answer.value, &[])?);
         }
         Ok(answer.value)
     }
@@ -2458,6 +2494,7 @@ impl Call<'_> {
         let keeps = self.provider.origin() == "built-in";
         Held {
             values: context.filter(|_| keeps).cloned(),
+            choice: self.stored_choice().cloned(),
             keeps,
             carried: Vec::new(),
             pending: None,
@@ -2568,6 +2605,7 @@ impl Call<'_> {
         )?;
         let context = self.using(found)?;
         held.values = Some(context.clone());
+        held.choice = self.stored_choice().cloned();
         Ok(Some(context))
     }
     /// Why stored context was not used, when the store holds some for the
@@ -2597,6 +2635,12 @@ impl Call<'_> {
             copyable(self.opts.doc),
             text::shell(self.binding.source_key()),
             text::shell(&self.operation)
+        )
+    }
+    fn choice_replaces(&self) -> String {
+        format!(
+            "{} replaces the stored choice for this operation",
+            self.choice_set()
         )
     }
     fn choice_hint(&self) -> String {
@@ -2976,11 +3020,11 @@ impl Call<'_> {
                     ),
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-                    None if !rejection && self.has_stored_choice(ch) && self.choice_only(ch) => {
-                        format!(
-                            "{} replaces the stored choice for this operation",
-                            self.choice_set()
-                        )
+                    None if (!rejection || rejected.is_none())
+                        && self.has_stored_choice(ch)
+                        && self.choice_only(ch) =>
+                    {
+                        self.choice_replaces()
                     }
                     None if !refused && self.choice_only(ch) => self.choice_hint(),
                     None => self.set_stores(replaced, rejection),
@@ -3024,17 +3068,15 @@ impl Call<'_> {
         err.frame.data = Some(ch.value().value().clone());
         err
     }
+    fn stored_choice(&self) -> Option<&Context> {
+        self.candidates.get()?.get(&self.operation)
+    }
     fn has_stored_choice(&self, challenge: &ContextChallenge) -> bool {
-        self.opts.context.is_none()
-            && self
-                .candidates
-                .get()
-                .and_then(|choices| choices.get(&self.operation))
-                .is_some_and(|choice| {
-                    prompt::described(challenge)
-                        .iter()
-                        .any(|name| choice.value().value().get(name).is_some())
-                })
+        self.stored_choice().is_some_and(|choice| {
+            prompt::described(challenge)
+                .iter()
+                .any(|name| choice.value().value().get(name).is_some())
+        })
     }
     fn unasked(&self, ch: &ContextChallenge, held: &Held) -> Unasked {
         let answer = held.unasked(
@@ -3043,7 +3085,18 @@ impl Call<'_> {
             self.provider,
             self.candidates.get(),
             self.opts.context.is_some(),
-            |note| self.warnings.warn(note),
+            |note| {
+                let mut warning = Warning::new(note);
+                // The command replaces the whole stored object, so it is
+                // given only while there is none to lose.
+                if (self.stored.get()).is_none_or(|stored| context::members(stored).is_empty()) {
+                    warning = warning.hints(vec![format!(
+                        "{} stores the choice for the whole source and ends this warning",
+                        self.source_set()
+                    )]);
+                }
+                self.warnings.warn(warning);
+            },
         );
         if matches!(answer, Unasked::Lacking)
             && let Some(place) = held
@@ -3081,17 +3134,13 @@ impl Call<'_> {
         let words = if after_rejection {
             self.provider.replaced(source.as_ref(), was, now)
         } else {
-            let choice = self
-                .candidates
-                .get()
-                .and_then(|choices| choices.get(&self.operation));
             self.stored.get().and_then(|_| {
                 self.provider.narrowed(
                     source.as_ref(),
                     was,
                     now,
                     challenge,
-                    choice.map(|ctx| ctx.value().value()),
+                    self.stored_choice().map(|ctx| ctx.value().value()),
                 )
             })
         };
@@ -3209,18 +3258,17 @@ impl Call<'_> {
     ) -> Result<Context> {
         let rejection = explanation.request_rejected;
         let refused = explanation.context_refused || explanation.rejected.is_some();
-        let protected = if rejection {
-            self.candidates
-                .get()
-                .and_then(|choices| choices.get(&self.operation))
-                .zip(explanation.rejected.as_ref())
-                .and_then(|(choice, rejected)| {
-                    self.provider
-                        .protected_choice(ch, choice.value().value(), rejected)
-                })
-        } else {
-            None
-        };
+        let protected = held
+            .choice
+            .as_ref()
+            .filter(|_| rejection)
+            .and_then(|choice| {
+                self.provider.protected_choice(
+                    ch,
+                    choice.value().value(),
+                    explanation.rejected.as_ref(),
+                )
+            });
         let question = protected
             .as_ref()
             .map_or(Some(ch), |choice| choice.reask.as_ref());
@@ -3244,13 +3292,12 @@ impl Call<'_> {
         if let Some(moved) = self.moved(held).await? {
             return Ok(moved);
         }
-        let missing = |rejected, refused, unanswered| {
+        let missing = |rejected: Option<String>, refused, unanswered| {
+            // With only a choice to make, replacing it is the hint already.
+            let more = rejected.is_some() || !self.choice_only(ch);
             let mut err = self.missing(ch, context, rejected, rejection, refused, unanswered);
-            if protected.is_some() {
-                err.hints.push(format!(
-                    "{} replaces the stored choice for this operation",
-                    self.choice_set()
-                ));
+            if more && protected.is_some() && self.has_stored_choice(ch) {
+                err.hints.push(self.choice_replaces());
             }
             err
         };
@@ -3328,17 +3375,38 @@ impl Call<'_> {
         // An answer made of what ob holds that the binding was given and
         // asked again for is wanted otherwise: nothing ob holds is used.
         let reused = held.values.as_ref().filter(|_| !given);
-        let mut answer =
-            match prompt::acquire(question, &from, self.binding.document(), reused).await {
-                // No value was given: nothing is sent or stored, and the call
-                // stops with the challenge and how to supply it.
-                Err(unanswered)
-                    if unanswered.report.terminal_eof || unanswered.code == prompt::UNANSWERED =>
-                {
-                    return Err(missing(rejected, refused, Some(unanswered)));
+        let answer = async {
+            let mut answer =
+                prompt::acquire(question, &from, self.binding.document(), reused).await?;
+            // What ob holds settles the answer, but only a person changes
+            // the choice in force.
+            if let (Some(was), Some(now), false) = (&held.choice, &protected, answer.acquired) {
+                let with = |choice: &Context| {
+                    text::visible(&(now.with)(choice.value().value())).into_owned()
+                };
+                let question = format!(
+                    "  the service refused the call {}. Send it again {}? [y/N] ",
+                    with(was),
+                    with(&answer.value)
+                );
+                if !prompt::confirm(&question, false, prompt::CONTEXT_HINT).await? {
+                    let stopped = "the call was not sent again";
+                    return Err(Error::new(3, prompt::UNANSWERED, stopped));
                 }
-                answer => answer?,
-            };
+                answer.acquired = true;
+            }
+            Ok(answer)
+        };
+        let mut answer = match answer.await {
+            // No value was given: nothing is sent or stored, and the call
+            // stops with the challenge and how to supply it.
+            Err(unanswered)
+                if unanswered.report.terminal_eof || unanswered.code == prompt::UNANSWERED =>
+            {
+                return Err(missing(rejected, refused, Some(unanswered)));
+            }
+            answer => answer?,
+        };
         drop(_asking);
         if answer.acquired
             && let Some(key) = self.key()?
@@ -3460,6 +3528,7 @@ pub(crate) async fn refresh_preflight(
         .ok()?;
     let mut held = Held {
         values: context.clone(),
+        choice: None,
         keeps: true,
         carried: Vec::new(),
         pending: None,

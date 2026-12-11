@@ -232,6 +232,298 @@ fn an_anonymous_election_names_available_credentialed_alternatives() {
     j.finish();
 }
 
+/// No key is a choice like any other: one stored for an operation is never
+/// replaced by a key ob holds, which would send the request twice.
+#[test]
+#[ignore = "requires loopback to count the requests an anonymous choice sends"]
+fn a_stored_anonymous_choice_is_not_replaced_after_a_rejection() {
+    let mut j = Journey::new("keep one operation anonymous beside a stored key", 1);
+    let key = "stored-anonymous-credential";
+    j.protect(&[key]);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/items":{"get":empty("read"),"post":empty("write")}}),
+    );
+    spec["components"] =
+        json!({"securitySchemes":{"auth":{"type":"apiKey","in":"header","name":"X-Example"}}});
+    spec["security"] = json!([{},{"auth":[]}]);
+    add(&j, &spec);
+    let credentials = json!({"credentials":{(&host.url):{"auth":key}}});
+    let store = |operation: &[&str], value: &serde_json::Value| {
+        let args = [&["context", "set", DOC, "kiln"], operation, &["-"]].concat();
+        j.input(&args, Some(&value.to_string()), 0);
+    };
+    let wire = |method: &str| Wire::new(method, "/items", "*/*");
+    let refuse = |method: &str| host.expect(wire(method), Reply::new(401, ""));
+    let accept = |method: &str| {
+        host.expect(wire(method).field("x-example", key), Reply::new(204, ""));
+    };
+    store(&[], &credentials);
+    for (operation, method) in [("read", "GET"), ("write", "POST")] {
+        store(&["--operation", operation], &json!({"security":[]}));
+        let replaces = format!(
+            "ob context set {DOC} kiln --operation {operation} - replaces the stored choice for this operation"
+        );
+        // Without a terminal, one request and the way to switch. A second
+        // request would fail the recorder's count.
+        refuse(method);
+        let refused = call(&j, operation, &["-Fjson"], 3);
+        let report = diagnostic(&refused);
+        assert_eq!(report["code"], "CONTEXT_REQUIRED");
+        assert_eq!(
+            report["diagnostic"]["reason"],
+            "openbindings.openapi.anonymous-unauthorized"
+        );
+        assert_eq!(
+            report["hints"],
+            json!([
+                replaces,
+                "elect a credentialed alternative this context supplies: set security to [\"auth\"]"
+            ])
+        );
+        refused.says(&["refused the anonymous request with status 401"]);
+        #[cfg(unix)]
+        {
+            let args = ["invoke", DOC, operation];
+            let question =
+                "the service refused the call without credentials. Send it again with auth? [y/N] ";
+            // Anything but yes leaves the choice and sends nothing more.
+            refuse(method);
+            let kept = j.terminal(&args, &[(question, "")], 3);
+            kept.says(&["  the call was not sent again\n", &replaces]);
+            refuse(method);
+            accept(method);
+            let used = j.terminal(&args, &[(question, "y"), ("[Y/n] ", "y")], 0);
+            used.says(&[&format!(
+                "for operation {operation}: replaced 1 member: security"
+            )]);
+            accept(method);
+            call(&j, operation, &[], 0);
+        }
+    }
+    // A choice for the whole source adapts to each operation.
+    j.run(&["context", "remove", DOC, "kiln"], 0);
+    let mut shared = credentials.clone();
+    shared["security"] = json!([]);
+    store(&[], &shared);
+    refuse("GET");
+    accept("GET");
+    call(&j, "read", &[], 0);
+    j.finish();
+}
+
+/// The choice a person stores by answering ob's menu is the same choice.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires loopback to count the requests an anonymous choice sends"]
+fn an_anonymous_choice_picked_from_the_menu_is_not_replaced_after_a_rejection() {
+    let mut j = Journey::new("pick no credentials for one operation", 1);
+    let (first, second) = ("menu-first-credential", "menu-second-credential");
+    j.protect(&[first, second]);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/items":{"post":empty("write")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{
+        "one":{"type":"apiKey","in":"header","name":"X-One"},
+        "two":{"type":"apiKey","in":"header","name":"X-Two"}}});
+    spec["security"] = json!([{"one":[]},{"two":[]},{}]);
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"credentials":{(&host.url):{"one":first,"two":second}}}).to_string()),
+        0,
+    );
+    let wire = || Wire::new("POST", "/items", "*/*");
+    host.expect(wire(), Reply::new(204, ""));
+    j.terminal(
+        &["invoke", DOC, "write"],
+        &[("> ", "3"), ("[Y/n] ", "y")],
+        0,
+    );
+    host.expect(wire(), Reply::new(401, ""));
+    call(&j, "write", &[], 3).says(&[
+        "refused the anonymous request with status 401",
+        &format!("ob context set {DOC} kiln --operation write - replaces the stored choice for this operation"),
+    ]);
+    j.finish();
+}
+
+/// What a person picks after a rejection governs the rest of the call. When
+/// the service rejects that too, ob asks for its keys again and never sends
+/// another alternative. A request more would fail the recorder's count.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires loopback to count the requests after a choice is picked"]
+fn a_choice_picked_after_a_rejection_governs_the_rest_of_the_call() {
+    let mut j = Journey::new("pick a key the service rejects too", 1);
+    let (one, two, fresh) = ("picked-one", "picked-two", "corrected-one");
+    j.protect(&[one, two, fresh]);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/items":{"get":empty("read"),"post":empty("write")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{
+        "one":{"type":"apiKey","in":"header","name":"X-One"},
+        "two":{"type":"apiKey","in":"header","name":"X-Two"}}});
+    let pull = |alternatives: Value| {
+        let mut spec = spec.clone();
+        spec["security"] = alternatives;
+        j.file("service.json", spec.to_string());
+        let add = ["source", "add", DOC, "kiln", "--from", "service.json"];
+        j.run(&[&add[..], &["--pull", "--replace"]].concat(), 0);
+    };
+    add(&j, &spec);
+    let keys = json!({"credentials":{(&host.url):{"one":one,"two":two}}});
+    let store = |operation: &[&str], value: &Value| {
+        let args = [&["context", "set", DOC, "kiln"], operation, &["-"]].concat();
+        j.input(&args, Some(&value.to_string()), 0);
+    };
+    let reset = |operation: &str| {
+        store(&[], &keys);
+        store(&["--operation", operation], &json!({"security":[]}));
+    };
+    let wire = |method: &str, fields: &[(&'static str, &str)]| {
+        (fields.iter()).fold(Wire::new(method, "/items", "*/*"), |wire, (name, value)| {
+            wire.field(name, *value)
+        })
+    };
+    let refuse = |wire| host.expect(wire, Reply::new(401, ""));
+    let ask = "one (not echoed):";
+
+    pull(json!([{},{"one":[]},{"two":[]}]));
+    for (operation, method) in [("read", "GET"), ("write", "POST")] {
+        let invoke = ["invoke", DOC, operation];
+        for keep in ["n", "y"] {
+            // Two empty answers end the call.
+            reset(operation);
+            refuse(wire(method, &[]));
+            refuse(wire(method, &[("x-one", one)]));
+            let stopped = j.terminal(
+                &invoke,
+                &[("> ", "1"), ("[Y/n] ", keep), (ask, ""), (ask, "")],
+                3,
+            );
+            stopped.says(&["rejected the credentials for one", "CONTEXT_REQUIRED"]);
+            assert!(!stopped.err.contains("two ("), "{}", stopped.err);
+
+            reset(operation);
+            refuse(wire(method, &[]));
+            refuse(wire(method, &[("x-one", one)]));
+            host.expect(wire(method, &[("x-one", fresh)]), Reply::new(204, ""));
+            j.terminal(
+                &invoke,
+                &[("> ", "1"), ("[Y/n] ", keep), (ask, fresh), ("[Y/n] ", "n")],
+                0,
+            );
+        }
+    }
+
+    // A choice ob was given with --context is the same, and no hint offers
+    // to replace a stored choice where the call used none.
+    j.run(&["context", "remove", DOC, "kiln"], 0);
+    let mut given = keys.clone();
+    given["security"] = json!([]);
+    j.file("ctx.json", given.to_string());
+    refuse(wire("POST", &[]));
+    refuse(wire("POST", &[("x-one", one)]));
+    let stopped = j.terminal(
+        &["invoke", DOC, "write", "--context", "@ctx.json"],
+        &[("> ", "1"), ("[Y/n] ", "n"), (ask, ""), (ask, "")],
+        3,
+    );
+    assert!(
+        !stopped.err.contains("replaces the stored choice"),
+        "{}",
+        stopped.err
+    );
+
+    // An alternative of two keys is asked about, and asked for, as one.
+    pull(json!([{},{"one":[],"two":[]}]));
+    let both = [("x-one", one), ("x-two", two)];
+    reset("write");
+    refuse(wire("POST", &[]));
+    refuse(wire("POST", &both));
+    j.terminal(
+        &["invoke", DOC, "write"],
+        &[
+            (
+                "the service refused the call without credentials. Send it again with one and two? [y/N] ",
+                "y",
+            ),
+            ("[Y/n] ", "n"),
+            (ask, ""),
+            (ask, ""),
+        ],
+        3,
+    )
+    .says(&["rejected the credentials for one and two"]);
+
+    // Where nobody chose for this operation, the keys ob holds still answer.
+    pull(json!([{},{"one":[]},{"two":[]}]));
+    store(
+        &[],
+        &json!({"credentials":{(&host.url):{"one":one}},"security":[]}),
+    );
+    refuse(wire("POST", &[]));
+    host.expect(wire("POST", &[("x-one", one)]), Reply::new(204, ""));
+    j.terminal(&["invoke", DOC, "write"], &[], 0);
+    j.finish();
+}
+
+/// Empty input is refused before ob waits for context at a terminal, and a
+/// value read ahead of that context is still the one sent.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires loopback to receive the input read ahead of the context"]
+fn empty_input_is_refused_before_context_is_read_from_the_terminal() {
+    let j = Journey::new("give input from files and context at a terminal", 1);
+    let host = &j.servers[0];
+    let mut write = empty("write");
+    write["requestBody"] = json!({"content":{JSON:{"schema":{"type":"object"}}}});
+    // ob cannot call this server, so choosing the binding needs the context.
+    add(
+        &j,
+        &api(
+            "3.1.0",
+            "ftp://kiln.example",
+            json!({"/pots":{"post":write}}),
+        ),
+    );
+    j.file("empty", "");
+    j.file("blank", " \n");
+    for files in [&["@empty"][..], &["@empty", "@blank"]] {
+        let mut args = vec!["invoke", DOC, "write", "--context", "-"];
+        args.extend(files.iter().flat_map(|file| ["--input", *file]));
+        let refused = j.terminal(&args, &[], 2);
+        refused.says(&["no JSON value", "leave --input out to call with no input"]);
+        assert!(!refused.err.contains("context object"), "{}", refused.err);
+    }
+    let pipe = j.path("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let writer =
+        std::thread::spawn(move || std::fs::write(pipe, r#"{"payload":{"pot":1}}"#).unwrap());
+    host.expect(
+        Wire::new("POST", "/pots", "*/*").body(JSON, r#"{"pot":1}"#),
+        Reply::new(204, ""),
+    );
+    let context = json!({"server":{"baseUrl":host.url}}).to_string();
+    j.terminal(
+        &["invoke", DOC, "write", "--input", "@pipe", "--context", "-"],
+        &[("<paste until EOF>", &context)],
+        0,
+    );
+    writer.join().unwrap();
+    j.finish();
+}
+
 #[test]
 #[ignore = "requires loopback during the redirected TLS connection setup"]
 fn a_redirected_tls_deadline_keeps_the_earlier_dispatch() {

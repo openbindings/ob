@@ -826,16 +826,12 @@ impl Exchange {
     /// Note values a request of the call sent in a header, cookie or query
     /// parameter, so what ob keeps of a response never shows them: a key a
     /// description declares as a parameter is input, not a credential, and
-    /// a server can echo it as it echoes one (the kinds' section 13). A
-    /// value shorter than [diagnosed::SHORTEST_MASKED] characters is left
-    /// out, so the content stays readable. Body values are never noted:
-    /// they are what an error message usefully repeats. Nothing outside a
-    /// record.
+    /// a server can echo it as it echoes one (the kinds' section 13). Length
+    /// says nothing about whether a value is secret, so a short one counts
+    /// too. Body values are never noted: they are what an error message
+    /// usefully repeats. Nothing outside a record.
     pub fn sent(values: impl IntoIterator<Item = String>) {
-        let long = values
-            .into_iter()
-            .filter(|value| value.chars().count() >= diagnosed::SHORTEST_MASKED);
-        let _ = CURRENT.try_with(|record| record.sent.borrow_mut().extend(long));
+        let _ = CURRENT.try_with(|record| record.sent.borrow_mut().extend(values));
     }
 
     /// Keep the diagnostics of the response the call ends on, masked and

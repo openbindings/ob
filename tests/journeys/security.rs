@@ -1281,6 +1281,30 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
         declared.url
     )]);
     assert!(!changed.err.contains("No context is stored"));
+    // A read says so too: its answer may come from a server the caller no
+    // longer meant. The copy's read above, with nothing stored, says nothing.
+    let stale = format!(
+        "sending GET to {}, the description's server. The context stored for source kiln was for an earlier version of this source entry and is not used.",
+        declared.url
+    );
+    for args in [&[][..], &["-Fjson"]] {
+        declared.expect(Wire::new("GET", "/items", "*/*"), Reply::new(204, ""));
+        let read = call(&j, "read", args, 0);
+        assert_eq!(
+            read.err.lines().filter(|line| *line == stale).count(),
+            1,
+            "{}",
+            read.err
+        );
+    }
+    assert!(
+        !call(&j, "read", &["--preflight"], 0)
+            .err
+            .contains("sending")
+    );
+    j.input(&["context", "set", DOC, "kiln", "-"], Some(&ctx), 0);
+    chosen.expect(Wire::new("GET", "/items", "*/*"), Reply::new(204, ""));
+    assert!(!call(&j, "read", &[], 0).err.contains("sending"));
     j.finish();
 }
 
@@ -2500,7 +2524,46 @@ fn sibling_server_choices_must_agree_before_any_request_is_sent() {
             Wire::new("GET", "/west/two/read", "*/*").field("x-pin", credential),
             Reply::new(204, ""),
         );
-        call(&j, "read", &[], 0).says(&["using server", "stored for operation a"]);
+        let lent = call(&j, "read", &[], 0);
+        lent.says(&["using server", "stored for operation a"]);
+        // The command replaces the stored object, which holds the PIN.
+        assert!(!lent.err.contains("ends this warning"), "{}", lent.err);
         j.finish();
     }
+}
+
+#[test]
+#[ignore = "requires loopback origins for a borrowed server choice"]
+fn a_borrowed_server_says_how_to_choose_it_for_the_whole_source() {
+    let j = Journey::new("end the warning about a server chosen for a sibling", 2);
+    let second = &j.servers[1];
+    let mut spec = api(
+        "3.1.0",
+        &j.servers[0].url,
+        json!({"/a":{"get":empty("a")},"/read":{"get":empty("read")}}),
+    );
+    spec["servers"] = json!([{"url":j.servers[0].url},{"url":second.url}]);
+    add(&j, &spec);
+    let choice = json!({"server":{"url":second.url}}).to_string();
+    j.input(
+        &["context", "set", DOC, "kiln", "--operation", "a", "-"],
+        Some(&choice),
+        0,
+    );
+    let warning = format!(
+        "using server {{\"url\":\"{}\"}} stored for operation a",
+        second.url
+    );
+    let command = format!("ob context set {DOC} kiln -");
+    let hint = format!("{command} stores the choice for the whole source and ends this warning");
+    let read = || second.expect(Wire::new("GET", "/read", "*/*"), Reply::new(204, ""));
+    for args in [&[][..], &["-Fjson"]] {
+        read();
+        call(&j, "read", args, 0).says(&[&format!("warning: {warning}\nhint: {hint}\n")]);
+    }
+    // The command does what the hint says.
+    j.input(&["context", "set", DOC, "kiln", "-"], Some(&choice), 0);
+    read();
+    assert!(!call(&j, "read", &[], 0).err.contains("warning"));
+    j.finish();
 }

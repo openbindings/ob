@@ -157,10 +157,25 @@ pub(super) fn render(
         refresh: prior.is_none(),
         ..Steps::default()
     };
-    // Offer the operation repair before any source's keep hints.
+    // Offer the operation repair before any source's keep hints, and say how
+    // to retarget a binding before any hint that prunes it.
     for (row, rendered) in rows.iter().zip(&reports) {
-        if let (Some(p), Some((_, commands, _))) = (&row.pulled, rendered)
-            && shared_contract_hints(latest(p), doc, &row.key, commands, &mut notes)
+        let (Some(p), Some((_, commands, _))) = (&row.pulled, rendered) else {
+            continue;
+        };
+        let mut moved = moved(p);
+        if let Some(first) = moved.next() {
+            let key = moved.next().map_or(first.as_str(), |_| "<key>");
+            let write = if replacement_preview {
+                "write the replacement first. Then "
+            } else {
+                ""
+            };
+            for hint in retarget_hints(row, key, commands) {
+                notes.hint(format!("{write}{hint}"));
+            }
+        }
+        if shared_contract_hints(latest(p), doc, &row.key, commands, &mut notes)
             && mode == Mode::Check
             && p.re_add
         {
@@ -593,14 +608,8 @@ pub(super) fn rename_hints(
             if only.is_some_and(|wanted| key.as_str() != Some(wanted)) {
                 continue;
             }
-            let Some(details) = e.details() else { continue };
-            let Some(candidates) = details.get("renameCandidates").and_then(JsonRef::elements)
-            else {
-                continue;
-            };
-            for label in candidates
-                .filter_map(|v| v.as_str())
-                .filter(|l| selected.is_none_or(|s| s.contains(*l)))
+            for label in
+                (candidates(&e).iter()).filter(|l| selected.is_none_or(|s| s.contains(l.as_str())))
             {
                 if let Some(binding) = label.strip_prefix("bindings/")
                     && let Some(new) = offers.get(binding)
@@ -2243,7 +2252,7 @@ impl Steps {
         if left && !applying.contains(&"") {
             self.proposals.push(key.clone());
         }
-        if !flag(m, "prune") && unmatched(p) && can_prune(latest(p)) {
+        if !flag(m, "prune") && unmatched(p).next().is_some() && can_prune(latest(p)) {
             self.prune.push(key.clone());
         }
         let contesting = p.proposals.iter().flat_map(|q| q.contested.iter().cloned());
@@ -2463,12 +2472,43 @@ impl Steps {
         }
     }
 }
-/// Whether a binding is unmatched and left in place.
-fn unmatched(p: &Pulled) -> bool {
-    p.report.existing().into_iter().flatten().any(|e| {
-        let (map, key) = proposal::target(&e);
+/// Each binding unmatched and left in place.
+fn unmatched(p: &Pulled) -> impl Iterator<Item = ExistingEntry> {
+    (p.report.existing().into_iter().flatten()).filter(|e| {
+        let (map, key) = proposal::target(e);
         e.status() == ExistingStatus::Unmatched && map == "bindings" && !p.pruned.contains(&key)
     })
+}
+/// The entries the kind names as what an unmatched binding may have become.
+fn candidates(e: &ExistingEntry) -> Vec<String> {
+    let details = e.details();
+    let names = (details.as_ref()).and_then(|d| d.get("renameCandidates")?.elements());
+    (names.into_iter().flatten())
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect()
+}
+/// Each unmatched binding to point at a new target by hand: the kind names no
+/// candidate for it and recognises its data, and the source may hold a target
+/// it can use. Where the pull offers none and leaves something out, the
+/// description comes first. An exclusion that names no item, such as a
+/// webhook, never was a target.
+fn moved(p: &Pulled) -> impl Iterator<Item = String> {
+    let taken: BTreeSet<_> = unmatched(p).flat_map(|e| candidates(&e)).collect();
+    let offered =
+        (p.report.added()).any(|a| !taken.contains(&format!("bindings/{}", word(a.binding()))));
+    let whole = p.report.exhaustive()
+        && (p.report.omitted().into_iter().flatten()).all(|loss| match loss.status() {
+            OmittedStatus::Conflict => true,
+            OmittedStatus::Excluded => loss.item().is_none(),
+            _ => false,
+        });
+    unmatched(p)
+        .filter(move |e| {
+            (offered || whole)
+                && candidates(e).is_empty()
+                && keep_problem(p, e).is_none_or(KeepProblem::missing_target)
+        })
+        .map(|e| proposal::target(&e).1)
 }
 /// Items joined as a sentence lists them: `a`, `a and b`, `a, b and c`.
 fn series(items: &[String]) -> String {

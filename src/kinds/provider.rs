@@ -116,7 +116,8 @@ type StoredChallenge = Rc<
         &CancellationToken,
     ) -> Option<(ContextChallenge, Context)>,
 >;
-type ProtectChoice = fn(&ContextChallenge, &JsonValue, &Rejected) -> Option<ProtectedChoice>;
+type ProtectChoice =
+    fn(&ContextChallenge, &JsonValue, Option<&Rejected>) -> Option<ProtectedChoice>;
 type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
 type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<SourceNote>;
 type ProtectInput = fn(&Binding, Option<&JsonValue>) -> Vec<String>;
@@ -160,10 +161,12 @@ pub struct Rejected {
     pub held: Vec<String>,
 }
 
-/// The rejected operation choice still governs the call.
+/// The rejected choice still governs the call.
 pub struct ProtectedChoice {
     /// A challenge that asks only for replacements within this choice, when available.
     pub reask: Option<ContextChallenge>,
+    /// How a call carries the choice a context makes, such as `with key`.
+    pub with: fn(&JsonValue) -> String,
 }
 
 /// A kind's local explanation of one ended call. Only the provider interprets
@@ -1096,12 +1099,14 @@ impl Provider {
         self
     }
 
-    /// Decide whether the rejected choice the operation stored still governs the call.
+    /// Decide whether the rejected choice, stored for the operation or made in
+    /// this call, still governs it. `rejected` is none when the request
+    /// carried no credentials.
     pub fn protected_choice(
         &self,
         challenge: &ContextChallenge,
         choice: &JsonValue,
-        rejected: &Rejected,
+        rejected: Option<&Rejected>,
     ) -> Option<ProtectedChoice> {
         (self.protect_choice?)(challenge, choice, rejected)
     }

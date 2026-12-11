@@ -147,7 +147,7 @@ fn request_reports_mask_values_and_keep_query_names() {
     let report: Value = serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
     assert_eq!(
         report["diagnostic"]["request"],
-        "GET /read?since_timestamp_opt=<masked>&<masked>-name=plain"
+        "GET /read?since_timestamp_opt=<masked>&<masked>-name=<masked>"
     );
     assert_eq!(
         report["diagnostic"]["content"],
@@ -174,7 +174,10 @@ fn redirect_targets_mask_sent_values_in_paths_and_query_names() {
     let input = json!({"note":note}).to_string();
     for (location, masked) in [
         (format!("/landing/{note}"), "GET /landing/<masked>"),
-        (format!("/landing?{note}=1"), "GET /landing?<masked>=1"),
+        (
+            format!("/landing?{note}=x"),
+            "GET /landing?<masked>=<masked>",
+        ),
     ] {
         for format in ["text", "json"] {
             service.expect(
