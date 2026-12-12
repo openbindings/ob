@@ -2928,7 +2928,7 @@ impl Call<'_> {
         let mut error =
             Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, true)).hint(self.choice_replaces());
         error.details.push(format!(
-            "the stored {member} choice for this operation ({}) is not offered. Nothing was sent",
+            "the stored {member} choice for this operation ({}) cannot be used for this call. Nothing was sent",
             text::visible(label)
         ));
         error.frame.data = Some(ch.value().value().clone());

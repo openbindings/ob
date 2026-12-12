@@ -330,6 +330,40 @@ fn a_stored_anonymous_choice_is_not_replaced_after_a_rejection() {
 }
 
 #[test]
+fn preflight_explains_why_a_declared_bearer_choice_is_unusable() {
+    let j = Journey::new("a declared bearer scheme needs HTTPS", 0);
+    let mut spec = api(
+        "3.1.0",
+        "http://api.test",
+        json!({"/choose":{"get":empty("choose")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{
+        "b":{"type":"http","scheme":"bearer"},
+        "k":{"type":"apiKey","in":"header","name":"X-Key"}
+    }});
+    spec["paths"]["/choose"]["get"]["security"] = json!([{"b":[]},{"k":[]}]);
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "--operation", "choose", "-"],
+        Some(r#"{"security":["b"]}"#),
+        0,
+    );
+    let detail = r#"the stored security choice for this operation (["b"]) cannot be used for this call. Nothing was sent"#;
+    for format in ["text", "json"] {
+        let result = call(&j, "choose", &["--preflight", "-F", format], 3);
+        result.says(&["CONTEXT_REQUIRED", "requires HTTPS", "--operation choose -"]);
+        assert!(!result.err.contains("not offered"));
+        assert_eq!(result.json()["challenge"]["schema"]["title"], "k");
+        if format == "json" {
+            assert_eq!(diagnostic(&result)["details"][0], detail);
+        } else {
+            result.says(&[detail]);
+        }
+    }
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires loopback to verify that refused choices send nothing"]
 fn an_unoffered_operation_choice_stops_before_sending_a_stored_key() {
     let mut j = Journey::new("honor an operation choice before dispatch", 1);
