@@ -148,6 +148,14 @@ fn a_second_rejection_masks_the_first_attempts_credential() {
                 report["diagnostic"]["content"],
                 "rejected <masked> and <masked>"
             );
+            let changes = &report["diagnostic"]["credentialChanges"];
+            assert!(changes[0].as_str().unwrap().contains("bear replaces tag"));
+            assert!(
+                changes[1]
+                    .as_str()
+                    .unwrap()
+                    .contains("again with bear after HTTP 401")
+            );
             let frame: serde_json::Value =
                 serde_json::from_str(result.out.lines().last().unwrap()).unwrap();
             assert_eq!(frame["error"]["code"], "CONTEXT_REQUIRED");
@@ -553,8 +561,8 @@ fn context_and_schemes() {
         Some(r#"{"security":["tag"]}"#),
         0,
     );
-    call(&j, "public", &["--preflight"], 0)
-        .says(&["the stored security choice (tag) narrows to the anonymous alternative"]);
+    call(&j, "public", &["--preflight"], 3)
+        .says(&["stored security choice", "--operation public -"]);
     j.file("shared.json", shared.to_string());
     let refused = call(&j, "tag", &["--context", "@shared.json"], 3);
     refused.says(&["CONTEXT_REQUIRED"]);

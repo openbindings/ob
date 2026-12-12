@@ -44,7 +44,9 @@ HTTP status received. A deadline before the call may have no kind.
 
 On success, invoke may end standard error with a note giving
 formatVersion, binding and diagnostic. The diagnostic holds the kind's
-note and facts. Warnings, progress and hints before the report stay text.
+note and facts. On success or failure, diagnostic.credentialChanges lists
+changes to a stored security choice and requests sent again after a 401.
+Warnings, progress and hints before the report stay text.
 See command-error.json and invoke-note.json under schemas/reports/1/.
 
 -F text (the default) is for people and may change between versions.

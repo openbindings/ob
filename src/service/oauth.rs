@@ -452,17 +452,30 @@ fn token_response(
     body: Result<JsonValue>,
     form: &[(&str, &str)],
 ) -> Result<JsonValue> {
+    // Some issuers omit the type. An explicit type must be understood
+    // before either sign-in or renewal can use the access token.
     let failed = !status.is_success();
-    if failed
-        || body
-            .as_ref()
-            .is_ok_and(|value| value.get("error").is_some())
-    {
+    let error = body.as_ref().is_ok_and(|v| v.get("error").is_some());
+    let unsupported = !failed
+        && !error
+        && body.as_ref().is_ok_and(|v| {
+            v.get("token_type").is_some_and(|kind| {
+                !kind
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("Bearer"))
+            })
+        });
+    if failed || error || unsupported {
         let mut message = if failed {
             format!(
                 "the OAuth server at {} answered HTTP {}",
                 token.origin().ascii_serialization(),
                 status.as_u16()
+            )
+        } else if unsupported {
+            format!(
+                "the OAuth server at {} returned an unsupported token_type. ob accepts only Bearer",
+                token.origin().ascii_serialization()
             )
         } else {
             format!(
@@ -482,10 +495,15 @@ fn token_response(
                         .filter_map(field),
                 )
                 .collect();
-            for (name, bound) in [
-                ("error", crate::kinds::FIELD_SHOWN),
-                ("error_description", crate::kinds::CONTENT_SHOWN),
-            ] {
+            let fields: &[(&str, usize)] = if unsupported {
+                &[("token_type", crate::kinds::FIELD_SHOWN)]
+            } else {
+                &[
+                    ("error", crate::kinds::FIELD_SHOWN),
+                    ("error_description", crate::kinds::CONTENT_SHOWN),
+                ]
+            };
+            for &(name, bound) in fields {
                 if let Some(value) = field(name) {
                     let shown = crate::kinds::Exchange::masked_field(value, &secrets, bound);
                     let cut = shown.cut();
@@ -1250,4 +1268,37 @@ fn refused_exchanges_name_the_endpoint_and_leave_secrets_out_of_the_next_step() 
             .contains("tokenUrl at https://issuer.test returned no access_token")
     );
     assert!(error.hints[0].contains("--context @FILE"));
+}
+
+#[cfg(test)]
+#[test]
+fn only_bearer_or_an_omitted_type_can_supply_a_token() {
+    let url = Url::parse("https://issuer.test/token").unwrap();
+    let exchange = |kind: &str| {
+        let body = JsonValue::parse(format!(
+            r#"{{"access_token":"private-access","refresh_token":"private-renewal"{kind}}}"#
+        ))
+        .unwrap();
+        token_response(
+            &url,
+            reqwest::StatusCode::OK,
+            Ok(body),
+            &[("code", "private-code")],
+        )
+    };
+    for kind in ["", r#","token_type":"bEaReR""#] {
+        assert!(exchange(kind).is_ok());
+    }
+    for kind in [
+        r#""mac""#,
+        r#""DPoP""#,
+        "null",
+        "0",
+        r#""""#,
+        r#""private-access private-renewal private-code""#,
+    ] {
+        let err = exchange(&format!(r#","token_type":{kind}"#)).expect_err("unsupported type");
+        assert!(err.message.contains("unsupported token_type"));
+        assert!(!err.message.contains("private-"));
+    }
 }
