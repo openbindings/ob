@@ -533,7 +533,13 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         }
         let pulled = pull.additions.read_into(&plan.doc);
         for p in &mut pull.proposals {
-            p.find_affected(&plan.doc, graph, &row.key, &mut remaining)?;
+            p.find_affected(
+                &plan.doc,
+                original.document(),
+                graph,
+                &row.key,
+                &mut remaining,
+            )?;
             p.judge(&plan.doc, &pulled);
         }
     }
@@ -861,8 +867,8 @@ fn keep_problems(
                     && can_prune(report, document.document())
                 {
                     remedies.push(format!(
-                        "to remove unmatched bindings, run {}",
-                        hints.pull(" --prune")
+                        "to preview removal of all unmatched bindings of this source, run {}",
+                        hints.pull(" --dry-run --prune")
                     ));
                 }
                 KeepCause::MissingTarget { hints: remedies }
@@ -1108,12 +1114,6 @@ fn warn_pruned_fields(
         let Some(binding) = old.and_then(|bindings| bindings.get(key)) else {
             continue;
         };
-        let Some(operation) = binding.get("operation").and_then(JsonRef::as_str) else {
-            continue;
-        };
-        let Some(replacements) = added.get(operation) else {
-            continue;
-        };
         let fields: Vec<_> = binding
             .members()
             .into_iter()
@@ -1133,11 +1133,20 @@ fn warn_pruned_fields(
                 ("fields", "those fields")
             };
             let fields = text::series(&fields, "and");
-            let replacements = text::series(replacements, "and");
-            notes.warn(format!(
-                "pruning binding {} {verb} its authored {field} {fields}. Pull adds {replacements} for operation {} without carrying {those} over",
-                text::visible(key), text::visible(operation)
-            ));
+            let mut warning = format!(
+                "pruning binding {} {verb} its authored {field} {fields}",
+                text::visible(key)
+            );
+            if let Some(operation) = binding.get("operation").and_then(JsonRef::as_str)
+                && let Some(replacements) = added.get(operation)
+            {
+                let replacements = text::series(replacements, "and");
+                warning.push_str(&format!(
+                    ". Pull adds {replacements} for operation {} without carrying {those} over",
+                    text::visible(operation)
+                ));
+            }
+            notes.warn(warning);
         }
     }
 }

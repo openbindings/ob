@@ -17,6 +17,7 @@ pub(super) fn target(entry: &ExistingEntry) -> (&'static str, String) {
 
 pub(super) struct ProposalEdit {
     pub label: String,
+    pub retargeted: Vec<String>,
     pub writes: Vec<edit::Change>,
     pub uses: Vec<String>,
     /// Each operation the proposal changes, through its input or output or a
@@ -218,8 +219,7 @@ impl Risk {
         }
     }
 }
-/// An author's annotation that applying a proposal could not keep: the
-/// proposed schema has no schema object where it was written.
+/// An annotation or content declaration lost when applying a proposal.
 pub(super) struct Dropped {
     pub entry: String,
     pub pointer: String,
@@ -232,6 +232,7 @@ impl ProposalEdit {
         let label = format!("{map}/{key}");
         let mut p = Self {
             label: label.clone(),
+            retargeted: vec![],
             writes: vec![],
             uses: vec![],
             affected: vec![],
@@ -324,6 +325,7 @@ impl ProposalEdit {
     pub fn find_affected(
         &mut self,
         doc: &Document,
+        original: &Document,
         reach: &Reach,
         source: &str,
         remaining: &mut usize,
@@ -337,6 +339,39 @@ impl ProposalEdit {
             list.sort();
         }
         let written: Vec<&str> = self.writes.iter().map(|(path, _)| path.as_str()).collect();
+        // Equivalent schemas can still have distinct public identities. Only
+        // inspect references located by the SDK, never examples or map data.
+        for (path, value) in &self.writes {
+            let Some(sites) = reach.schema_sites.get(path) else {
+                continue;
+            };
+            for site in sites {
+                let held_name = |s: &&str| {
+                    s.starts_with("#/schemas/") && original.value().at(&s[1..]).is_some()
+                };
+                if let Some(old) = doc
+                    .value()
+                    .at(site)
+                    .and_then(JsonRef::as_str)
+                    .filter(held_name)
+                    && let Some(new) = value
+                        .as_ref()
+                        .and_then(|v| v.at(site.strip_prefix(path)?))
+                        .and_then(JsonRef::as_str)
+                        .filter(held_name)
+                    && old != new
+                {
+                    let detail = format!(
+                        "{} from {} to {}",
+                        text::visible(site),
+                        text::visible(old),
+                        text::visible(new)
+                    );
+                    reserve(remaining, size_of::<String>() + detail.len())?;
+                    self.retargeted.push(detail);
+                }
+            }
+        }
         for (operation, slots) in reach.operations(&written) {
             match self.affected.iter_mut().find(|a| a.operation == operation) {
                 Some(a) => merge(&mut a.slots, slots),
@@ -587,8 +622,18 @@ impl ProposalEdit {
                     .as_ref()
                     .and_then(|v| v.at(&at))
                     .filter(|_| kind == Place::Schema);
+                // Content declarations participate in comparison. Report
+                // losses, but never overwrite the proposal with the old value.
+                if is_content(&keyword)
+                    && place
+                        .and_then(|v| v.get(&keyword))
+                        .is_some_and(|v| v.to_owned().semantic_eq(&annotation) == Some(true))
+                {
+                    continue;
+                }
                 if let Some(place) = place.filter(|v| {
-                    v.members().is_some()
+                    !is_content(&keyword)
+                        && v.members().is_some()
                         && (keyword != "format" || format_fits(old_value.at(&at), *v))
                 }) {
                     let keep = place.get(&keyword);
@@ -794,6 +839,12 @@ pub(super) fn is_annotation(keyword: &str) -> bool {
                 | "discriminator"
         )
 }
+pub(super) fn is_content(keyword: &str) -> bool {
+    matches!(
+        keyword,
+        "contentEncoding" | "contentMediaType" | "contentSchema"
+    )
+}
 /// Where an annotation was written: a schema position, or one the SDK's
 /// inventory could not place, whose annotation is reported, never carried.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -819,7 +870,7 @@ fn annotations(schema: &Schema) -> Vec<(String, String, JsonValue, Place)> {
         if let Some(members) = node.members() {
             let here: Vec<_> = members
                 .filter_map(|m| Some((m.name.as_str()?, m.value)))
-                .filter(|(k, _)| is_annotation(k))
+                .filter(|(k, _)| is_annotation(k) || is_content(k))
                 .collect();
             let place = if here.is_empty() {
                 None
@@ -865,6 +916,8 @@ fn annotations(schema: &Schema) -> Vec<(String, String, JsonValue, Place)> {
 /// SDK's resolved references, by the entry its target lies in.
 #[derive(Default)]
 pub(super) struct Reach {
+    /// Resolved schema reference sites by operation slot or named schema.
+    schema_sites: HashMap<String, Vec<String>>,
     /// By the entry the target lies in (`/schemas/<key>`, `/operations/<key>`):
     /// the target and what refers to it.
     within: HashMap<String, Vec<(String, Referrer)>>,
@@ -915,6 +968,13 @@ impl Reach {
                 }
                 _ => continue,
             };
+            if target.starts_with("/schemas/") && site.ends_with("/$ref") {
+                reach
+                    .schema_sites
+                    .entry(referrer.pointer())
+                    .or_default()
+                    .push(site);
+            }
             match entry_of(&target).map(str::to_owned) {
                 Some(entry) => reach
                     .within
@@ -1188,6 +1248,7 @@ mod tests {
         let doc = Document::parse(r#"{"bindings":{"a":{"operation":"op"},"b":{"operation":"op"}},"dependencies":{"calls":{"operation":"op"}}}"#).unwrap();
         let mut proposal = ProposalEdit {
             label: "bindings/a".into(),
+            retargeted: vec![],
             writes: vec![],
             uses: vec![],
             affected: vec![Affected::new("op", vec!["input".into()])],
@@ -1200,7 +1261,7 @@ mod tests {
         let mut budget = size_of::<String>() + 1;
         let reach = Reach::default();
         let error = proposal
-            .find_affected(&doc, &reach, "s", &mut budget)
+            .find_affected(&doc, &doc, &reach, "s", &mut budget)
             .unwrap_err();
         assert_eq!(budget, 0);
         assert!(error.message.contains("combined pull report"));

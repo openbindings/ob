@@ -16,6 +16,10 @@ and is not kept.
 
 ### Added
 
+- The OpenAPI previews can run JSONata expressions for input, output and
+  failure. Kind validation and preflight check syntax. Some expressions
+  can still be declined or reach a limit when evaluated.
+
 - Invoke prints a reply that fails the operation's output schema, or whose check
   gives no verdict, unchanged with a warning, and the call goes on. `--frames`
   marks the value `unvalidated` with the check's code. Invoke used to withhold
@@ -247,6 +251,10 @@ and is not kept.
   on its own line, with no POSIX loop.
 
 ### Changed
+
+- OpenAPI pull shows possible renames and explains how to confirm a move.
+  A kept, unassessed mapping can need a new review when the service changes
+  the mapped schema. Existing observations can need one review on upgrade.
 
 - `ob validate` reads each OpenAPI source once, however many bindings use it. Validating the stable Microsoft Graph OBI, with 11,422 bindings, takes 1.5 seconds instead of 17.
 
@@ -575,6 +583,10 @@ and is not kept.
 
 ### Fixed
 
+- OpenAPI pull preserves established schema names for newly offered inputs
+  and outputs when the correspondence is unambiguous. An unrelated update
+  no longer makes a retained recursive schema look stale.
+
 - Invoke and preflight refuse a stored security choice the operation does
   not offer. A source-wide preference can still adapt. Invoke reports the
   change and any request sent again after a 401, including in JSON.
@@ -695,8 +707,6 @@ and is not kept.
 - Grouped omissions give the repair on its own line and label representative locations.
 
 - Deprecation notices follow the displayed binding rows. Named writes count the selected edits and what is left.
-
-- The hint to keep an expression binding explains that invoking it requires a member map.
 
 - Pull names the edit that can bring a document back within the fixed schema node limit.
 

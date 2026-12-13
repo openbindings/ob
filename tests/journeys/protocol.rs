@@ -116,13 +116,13 @@ fn selection_explains_why_no_binding_can_be_called() {
     );
     add(&j, &spec);
     let mut doc = j.obi();
-    doc["bindings"]["read.kiln"]["data"]["input"] = json!("$");
+    doc["bindings"]["read.kiln"]["data"]["input"] = json!("$ +");
     j.file(DOC, doc.to_string());
     let sole = call(&j, "read", &["--frames", "-Fjson"], 2);
     sole.says(&[
         "read has no binding this ob can invoke",
         "read.kiln",
-        "JSONata expression, which this implementation does not evaluate (OA31-043)",
+        "input is not a JSONata expression (OA31-024)",
         &format!("ob source pull {DOC} kiln --check"),
     ]);
     assert_eq!(sole.json()["error"]["code"], "ERR_BINDING_NOT_FOUND");
@@ -134,7 +134,7 @@ fn selection_explains_why_no_binding_can_be_called() {
     refused.says(&[
         "read has no binding this ob can invoke",
         "ERR_BINDING_NOT_FOUND",
-        "JSONata expression, which this implementation does not evaluate (OA31-043)",
+        "input is not a JSONata expression (OA31-024)",
         "this ob cannot invoke second, whose kind is example.unknown",
     ]);
     assert!(!refused.err.contains("using binding"));
@@ -158,7 +158,7 @@ fn selection_explains_why_no_binding_can_be_called() {
         for key in ["read.kiln", "second"] {
             assert!(report["details"].as_array().unwrap().iter().any(|line| {
                 let line = line.as_str().unwrap();
-                line.contains(key) && line.contains("JSONata expression, which this implementation does not evaluate (OA31-043)")
+                line.contains(key) && line.contains("input is not a JSONata expression (OA31-024)")
             }));
         }
         result.says(&[&format!("ob source pull {DOC} kiln --check")]);
@@ -210,9 +210,10 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
     doc["sources"]["unknown"] = json!({"kind":"example.unknown"});
     doc["bindings"]["foreign"] = json!({"operation":"read","source":"unknown"});
     doc["bindings"]["unusable"] = doc["bindings"]["read.kiln"].clone();
-    doc["bindings"]["unusable"]["data"]["input"] = json!("$");
+    doc["bindings"]["unusable"]["data"]["input"] = json!("$ +");
     doc["bindings"]["backup"] = doc["bindings"]["second.kiln"].clone();
     doc["bindings"]["backup"]["operation"] = json!("read");
+    doc["bindings"]["read.kiln"]["data"]["input"] = json!("{}");
     j.file(DOC, doc.to_string());
 
     let flags = [
@@ -231,7 +232,7 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
         result.says(&[
             "using binding read.kiln",
             "foreign, whose kind is example.unknown",
-            "cannot call unusable: The binding's input is a JSONata expression",
+            "unusable: The binding data is not valid: input is not a JSONata expression",
             "Correct binding data at /input.",
         ]);
         assert!(result.err.find("foreign").unwrap() < result.err.find("unusable").unwrap());
@@ -243,16 +244,22 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
         &["--binding", "backup", "--binding", "read.kiln"],
         0,
     );
+    // Both the expression and the ordinary binding participate in selection.
+    let choice = call(&j, "read", &["--preflight", "-Fjson"], 3);
+    let report: serde_json::Value =
+        serde_json::from_str(choice.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        report["candidates"],
+        json!(["backup", "read.kiln"]),
+        "{report}"
+    );
     let forecast = call(&j, "read", &[&flags[..], &["--preflight"]].concat(), 0);
     assert_eq!(forecast.json()["binding"], "read.kiln");
     for selector in [&flags[..4], &flags[2..4]] {
         let failed = call(&j, "read", &[selector, &["--frames", "-Fjson"]].concat(), 2);
         assert_eq!(failed.json()["error"]["code"], "ERR_BINDING_NOT_FOUND");
         assert!(failed.json().get("binding").is_none());
-        failed.says(&[
-            "unusable",
-            "JSONata expression, which this implementation does not evaluate (OA31-043)",
-        ]);
+        failed.says(&["unusable", "input is not a JSONata expression (OA31-024)"]);
         assert_eq!(failed.err.contains("example.unknown"), selector.len() == 4);
     }
     j.finish();
@@ -1400,9 +1407,9 @@ fn respond_to_a_call() {
     let input = json!({"label":MARK}).to_string();
     let mut doc = j.obi();
     doc["bindings"]["unsupported"] = doc["bindings"]["read.kiln"].clone();
-    doc["bindings"]["unsupported"]["data"]["input"] = json!("$");
+    doc["bindings"]["unsupported"]["data"]["input"] = json!("$ +");
     j.file(DOC, doc.to_string());
-    let selection = "using binding read.kiln; this ob cannot call unsupported: The binding's input is a JSONata expression";
+    let selection = "using binding read.kiln; this ob cannot invoke unsupported: The binding data is not valid: input is not a JSONata expression";
     let preflight = call(&j, "read", &["--preflight"], 0);
     preflight.says(&[selection]);
     service.expect(get(), json_reply(&json!({"level":1})));
@@ -1415,7 +1422,7 @@ fn respond_to_a_call() {
             "1 binding this ob can invoke",
             "select it with --binding",
             "unsupported",
-            "JSONata expression, which this implementation does not evaluate (OA31-043)",
+            "input is not a JSONata expression (OA31-024)",
         ]);
         choice.says(&["this ob can invoke through source kiln"]);
         let report: serde_json::Value =
@@ -1429,7 +1436,7 @@ fn respond_to_a_call() {
     }
     let other = call(&j, "read", &["--binding", "head.kiln", "-Fjson"], 2);
     other.says(&[
-        "JSONata expression, which this implementation does not evaluate (OA31-043)",
+        "input is not a JSONata expression (OA31-024)",
         "--binding read.kiln",
     ]);
     assert!(!other.err.contains("--binding unsupported"));
@@ -1463,7 +1470,7 @@ fn respond_to_a_call() {
     assert_eq!(error["candidates"], json!(["fallback"]));
     timed.says(&[
         "--binding fallback",
-        "JSONata expression, which this implementation does not evaluate (OA31-043)",
+        "input is not a JSONata expression (OA31-024)",
     ]);
     timed.says(&[
         "nothing took effect",

@@ -510,13 +510,13 @@ fn renamed_operation_alias() {
         );
         assert_eq!(hint.matches(command).count(), 1, "{hint}");
     };
-    let add_one = format!("ob source pull {DOC} kiln --add '<binding>' --prune");
-    check_hints(&report, &add_one);
+    let recheck = format!("ob source pull {DOC} kiln --check");
+    check_hints(&report, &recheck);
     assert!(!report.err.contains("target moved"), "{}", report.err);
-    check_hints(&pull(&["--keep=bindings/count.kiln"], 3), &add_one);
+    check_hints(&pull(&["--keep=bindings/count.kiln"], 3), &recheck);
     let apply = pull(&["--apply=bindings/count.kiln"], 2);
     apply.says(&["no proposal named", "edit the path and method"]);
-    check_hints(&apply, &add_one);
+    check_hints(&apply, &recheck);
     let data = &report.json()["sources"][0]["report"];
     assert_eq!(
         data["existing"][0]["details"]["renameCandidates"],
@@ -530,15 +530,15 @@ fn renamed_operation_alias() {
     // the new key must be freed before it can be claimed as an alias.
     let mut doc = j.obi();
     let selected = pull(&["--add", "reservedCount.kiln"], 0);
-    check_hints(&selected, &add_one);
-    selected.says(&["If it was added, point its bindings at"]);
+    check_hints(&selected, &recheck);
+    selected.says(&["Review any operation already added"]);
     j.file(DOC, doc.to_string());
     let written_report = pull(&[], 0);
-    check_hints(
-        &written_report,
-        &format!("ob source pull {DOC} kiln --prune"),
-    );
-    written_report.says(&["point its bindings at", "remove the chosen operation"]);
+    check_hints(&written_report, &recheck);
+    written_report.says(&[
+        "Review any operation already added",
+        "only if callers should use it",
+    ]);
     let mut written = j.obi();
     written["bindings"]["inventoryCount.kiln"]["operation"] = json!("stock");
     written["operations"]
@@ -636,7 +636,9 @@ fn a_moved_and_renamed_operation_gets_the_retarget_hint_before_the_prune_hint() 
     let retarget = format!(
         "if the target moved, edit the path and method in the data of bindings/readReservation.kiln to name its new target, keeping its input mapping and public operation, then run ob source pull {DOC} kiln --check"
     );
-    let prune = format!("ob source pull {DOC} kiln --prune removes the unmatched bindings");
+    let prune = format!(
+        "ob source pull {DOC} kiln --dry-run --prune previews removal of 1 unmatched binding"
+    );
     let one_then_prune = |report: &super::runner::Report, write: &str| {
         let hints: Vec<_> = (report.err.lines())
             .filter_map(|line| line.strip_prefix("hint: "))
@@ -685,10 +687,99 @@ fn a_moved_and_renamed_operation_gets_the_retarget_hint_before_the_prune_hint() 
     j.finish();
 }
 
-/// Retarget advice comes before every command that prunes, a rename hint's
-/// included, whichever source the hint is for.
 #[test]
-fn the_retarget_hint_comes_before_a_rename_hint_that_prunes() {
+fn rename_advice_preserves_other_bindings_and_previews_every_loss() {
+    let j = Journey::new("two possible renames and one removal", 0);
+    let get = |name, ty| output(name, JSON, json!({"type":ty}));
+    let mut spec = api(
+        "3.1.1",
+        "https://kiln.example",
+        json!({
+            "/one":{"get":get("one","string")},
+            "/two":{"get":get("two","integer")},
+            "/gone":{"get":empty("gone")}
+        }),
+    );
+    add(&j, &spec);
+    let mut before = j.obi();
+    for binding in before["bindings"].as_object_mut().unwrap().values_mut() {
+        binding["description"] = json!("Keep this");
+        binding["x-owner"] = json!("studio");
+    }
+    j.file(DOC, before.to_string());
+    spec["paths"] = json!({
+        "/first":{"get":get("first","string")},
+        "/second":{"get":get("second","integer")}
+    });
+    let preview = replace(&j, &spec, &["--dry-run", "--pull"]);
+    assert_eq!(j.obi(), before);
+    assert!(
+        preview.err.find("write the replacement first").unwrap()
+            < preview.err.find("may have renamed").unwrap(),
+        "{}",
+        preview.err
+    );
+    replace(&j, &spec, &[]);
+    let pull =
+        |args: &[&str], code| j.run(&[&["source", "pull", DOC, "kiln"][..], args].concat(), code);
+    let check = pull(&["--check", "-Fjson"], 1);
+    for report in [&preview, &check] {
+        report.says(&[
+            "bindings/one.kiln",
+            "bindings/two.kiln",
+            "all 3 unmatched bindings",
+        ]);
+        assert_eq!(report.err.matches("may have renamed").count(), 2);
+        for line in report.err.lines().filter(|l| l.contains("--prune")) {
+            assert!(
+                line.contains("--dry-run") && !line.contains("--add"),
+                "{line}"
+            );
+        }
+    }
+    let mut current = j.obi();
+    // Follow the in-place repair for one confirmed move. Rechecking
+    // leaves both the author's fields and the other bindings intact.
+    let mut repaired = current.clone();
+    repaired["bindings"]["one.kiln"]["data"]["path"] = json!("/first");
+    j.file(DOC, repaired.to_string());
+    let next = pull(&["--check"], 1);
+    next.says(&["all 2 unmatched bindings", "bindings/two.kiln"]);
+    assert_eq!(next.err.matches("may have renamed").count(), 1);
+    assert_eq!(j.obi(), repaired);
+
+    // The author can still request an explicit source-wide prune.
+    current["operations"]["one"]["aliases"] = json!(["first"]);
+    j.file(DOC, current.to_string());
+    for (flags, verb) in [(vec!["--dry-run"], "would discard"), (vec![], "discarded")] {
+        let result = pull(
+            &[&["--add", "first.kiln", "--prune", "-Fjson"][..], &flags].concat(),
+            0,
+        );
+        let report = result.json();
+        for key in ["one.kiln", "two.kiln", "gone.kiln"] {
+            let message =
+                format!("pruning binding {key} {verb} its authored fields description and x-owner");
+            result.says(&[&message]);
+            assert!(
+                report["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|w| w["message"].as_str().unwrap().starts_with(&message)),
+                "{report}"
+            );
+        }
+        if !flags.is_empty() {
+            assert_eq!(j.obi(), current);
+        }
+    }
+    j.finish();
+}
+
+/// Retarget advice comes before the prune preview, whichever source it is for.
+#[test]
+fn retarget_and_rename_hints_come_before_the_prune_preview() {
     let j = Journey::new("rename one operation and move another", 0);
     let reading = |id: &str, name: &str| {
         output(
@@ -715,6 +806,11 @@ fn the_retarget_hint_comes_before_a_rename_hint_that_prunes() {
         assert_eq!(moved.len(), retargets, "{}", report.err);
         report.says(&["the source may have renamed", "bindings/readReservation."]);
         assert!(moved.last() < prunes.first(), "{}", report.err);
+        assert!(
+            at("may have renamed").last() < prunes.first(),
+            "{}",
+            report.err
+        );
     };
     check(&replace(&j, &spec, &["--dry-run", "--pull"]), 1);
     replace(&j, &spec, &[]);

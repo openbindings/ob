@@ -969,7 +969,7 @@ mod tests {
                     Some(data) if data.view().get("input").is_some() => {
                         BindingCheck::Uncallable(Uncallable {
                             at: "/input",
-                            reason: "test.adaptation-unimplemented".into(),
+                            reason: "test.unsupported-profile".into(),
                             problem: None,
                         })
                     }
@@ -993,7 +993,7 @@ mod tests {
         assert_eq!(
             crate::output::lines(&checks.warnings),
             [
-                "warning: t.obi.json: binding op.s's data satisfies its kind's schema, but this ob cannot call it (test.adaptation-unimplemented)",
+                "warning: t.obi.json: binding op.s's data satisfies its kind's schema, but this ob cannot call it (test.unsupported-profile)",
                 "hint: use a supported binding mapping or choose another invoker"
             ]
         );
@@ -1010,7 +1010,7 @@ mod tests {
             (&warned[0]["message"], &warned[0]["location"]["pointer"]),
             (
                 &serde_json::json!(
-                    "the data satisfies its kind's schema, but this ob cannot call it (test.adaptation-unimplemented)"
+                    "the data satisfies its kind's schema, but this ob cannot call it (test.unsupported-profile)"
                 ),
                 &serde_json::json!("/bindings/op.s/data/input")
             )

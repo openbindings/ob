@@ -305,8 +305,8 @@ pub enum BindingCheck {
     /// read, such as a document its source references rather than embeds.
     NotChecked(Unchecked),
     /// The data satisfies the kind's schema, but this ob cannot call a
-    /// binding with it, such as one whose input is an expression it has no
-    /// evaluator for. The kind allows the data, and another implementation
+    /// binding with it, for example when the server uses an unsupported
+    /// protocol. The kind allows the data, and another implementation
     /// may call it, so it is a warning, which never changes the result.
     Uncallable(Uncallable),
 }

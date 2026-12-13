@@ -54,12 +54,13 @@ What pull writes, and what it leaves to you:
     sources, pull follows a renamed schema when the document's references
     identify it. It follows renamed path parameters and moves identified by
     operationId. An <entry> that is current is no change.
-  - Removals: a binding that nothing the source offers corresponds to any
-    more (unmatched) is listed and left; --prune removes it. ob never removes
-    an operation. The report names each operation left without a binding
-    (unboundOperations in JSON). A rename hint names the best match or lists
-    tied alternatives. An entry the kind could not judge is unassessed, with its
-    reason and left as it is, with no proposal and no second binding beside it.
+  - A rename hint suggests a match or lists tied alternatives. Confirm
+    the move before editing the binding's target to keep your work.
+    Run --check after editing. Preview removals with
+    --dry-run --prune. Even with --add, --prune removes every unmatched
+    binding of the selected sources. ob keeps operations and reports those
+    left unbound (unboundOperations in JSON). Entries the kind could not
+    judge stay unassessed, without a proposal or duplicate.
 
 Pruning requires an exhaustive pull that can read every operation an
 unmatched binding may have moved to: no omission is implementation-unsupported,
@@ -87,9 +88,9 @@ If the publisher's description of an output is wrong, edit the operation's
 output and use --keep=bindings/<key> or --keep=<key>. For an adapted named
 schema, use --keep=schemas/<key> for each source whose proposal you keep.
 The source's x-ob-pull has kept for bindings and keptSchemas for schemas.
-Repeat --keep or preview with --dry-run. Current entries need no record.
-For an unassessed entry, ob records the observation. A matching --check
-says "kept, not assessed". --keep exits 3 for a target confirmed missing in
+An observation match says "kept, not assessed". For OpenAPI maps, changed
+request or reply declarations or an older keep can reopen review.
+The --keep option exits 3 for a target confirmed missing in
 an exhaustive pull or a binding through which the kind refuses every call.
 Use --apply=bindings/<key> to take a repair. --keep exits 4 when it cannot
 trace the proposed schemas. An unmatched or missing entry, including an
@@ -97,7 +98,7 @@ unmatched entry in a partial pull, gives exit 2, as do invalid names and
 --keep with --check. Use --keep, --apply=<entry> or --add once per entry.
 
 Plain --apply leaves a kept entry in place even when its proposal changes.
-The report says left as kept and counts it in the closing line.
+Current entries need no record. Preview a keep with --dry-run.
 Use --apply=<entry> to take it and clear its record. A writing pull clears
 keeps of current entries, pruned bindings and entries a check warns about:
 missing entries, moved bindings and schemas absent from a complete pull.

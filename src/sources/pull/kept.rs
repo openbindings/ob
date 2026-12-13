@@ -148,6 +148,18 @@ impl Row<'_> {
         }
         let by_label: BTreeMap<_, _> = proposals.iter().map(|p| (p.label.as_str(), p)).collect();
         let mut offers = None;
+        let source_digest = std::cell::LazyCell::new(|| {
+            let source = self.data.as_ref().expect("review requires source data");
+            let digest = crate::service::proposal_digest(&BTreeMap::from([(
+                "source".into(),
+                source.clone(),
+            )]));
+            JsonValue::string(&digest).expect("ASCII digest")
+        });
+        let mut review = self
+            .provider
+            .zip(self.data.as_ref())
+            .map(|(provider, data)| provider.binding_review(data.view()));
         for e in report.existing().into_iter().flatten() {
             let (map, name) = proposal::target(&e);
             let (entry, requested) = match map {
@@ -197,10 +209,31 @@ impl Row<'_> {
             let Some(proposal) = e.proposal() else {
                 if e.status() == ExistingStatus::Unassessed && (requested || observed) {
                     let raw = e.value().value();
-                    let fields = ["status", "reasonCode", "message", "details", "references"]
-                        .into_iter()
-                        .filter_map(|field| Some((field.to_owned(), raw.get(field)?.to_owned())))
-                        .collect();
+                    let mut fields: BTreeMap<_, _> =
+                        ["status", "reasonCode", "message", "details", "references"]
+                            .into_iter()
+                            .filter_map(|field| {
+                                Some((field.to_owned(), raw.get(field)?.to_owned()))
+                            })
+                            .collect();
+                    if matches!(entry, Entry::Binding)
+                        && let Some(review) = review.as_mut()
+                        && let Some(binding) =
+                            full.value().get("bindings").and_then(|b| b.get(&name))
+                        && let Some(data) = binding.get("data")
+                        && let Some(evidence) = review(data)
+                    {
+                        fields.remove("message");
+                        if evidence.is_empty() {
+                            fields.insert("source".into(), (*source_digest).clone());
+                        } else {
+                            fields.extend(evidence);
+                        }
+                        fields.insert("binding".into(), data.to_owned());
+                        if let Some(op) = binding.get("operation") {
+                            fields.insert("operation".into(), op.to_owned());
+                        }
+                    }
                     let digest =
                         format!("{OBSERVATION}{}", crate::service::proposal_digest(&fields));
                     if requested {

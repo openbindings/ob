@@ -17,31 +17,17 @@ fn invoke_and_validate_keep_binding_rule_details() {
         ),
     );
     let original = j.obi();
-    for (member, value, rule, code, cause, status) in [
-        (
-            "media",
-            "image/*",
-            "OA31-024",
-            "binding-data-invalid",
-            "media is not a media type with no *",
-            1,
-        ),
+    let rule = "OA31-024";
+    let code = "openbindings.openapi.binding-data-invalid";
+    for (member, value, cause) in [
+        ("media", "image/*", "media is not a media type with no *"),
         (
             "input",
-            "$",
-            "OA31-043",
-            "adaptation-unimplemented",
-            "The binding's input is a JSONata expression",
-            0,
+            "false ? (1 +) : 2",
+            "input is not a JSONata expression",
         ),
-        (
-            "output",
-            "$",
-            "OA31-045",
-            "adaptation-unimplemented",
-            "The binding's output is a JSONata expression",
-            0,
-        ),
+        ("output", "(", "output is not a JSONata expression"),
+        ("failure", "$ +", "failure is not a JSONata expression"),
     ] {
         let mut doc = original.clone();
         doc["bindings"]["read.kiln"]["data"][member] = json!(value);
@@ -51,7 +37,7 @@ fn invoke_and_validate_keep_binding_rule_details() {
             let report: Value = serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
             assert_eq!(report["code"], "ERR_BINDING_NOT_FOUND");
             let problem = &report["problems"][0];
-            assert_eq!(problem["code"], format!("openbindings.openapi.{code}"));
+            assert_eq!(problem["code"], code);
             assert_eq!(
                 problem["location"]["pointer"],
                 format!("/bindings/read.kiln/data/{member}")
@@ -63,18 +49,16 @@ fn invoke_and_validate_keep_binding_rule_details() {
             result.says(&[rule, cause]);
         }
 
-        let text = j.run(&["validate", DOC, "--kinds"], status);
+        let text = j.run(&["validate", DOC, "--kinds"], 1);
         text.says(&[
             rule,
             cause,
             &format!("at /bindings/read.kiln/data/{member}"),
         ]);
-        let validation = j
-            .run(&["validate", DOC, "--kinds", "-Fjson"], status)
-            .json();
+        let validation = j.run(&["validate", DOC, "--kinds", "-Fjson"], 1).json();
         let entry = &validation["documents"][0]["kinds"][1];
-        let finding = &entry[if status == 0 { "warnings" } else { "problems" }][0];
-        assert_eq!(finding["code"], format!("openbindings.openapi.{code}"));
+        let finding = &entry["problems"][0];
+        assert_eq!(finding["code"], code);
         assert_eq!(
             finding["location"]["pointer"],
             format!("/bindings/read.kiln/data/{member}")
@@ -734,4 +718,123 @@ fn media_and_unsafe_retry_reports_match_the_published_schema() {
         );
     }
     j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket to verify the request count and body"]
+fn expressions_across_the_three_previews() {
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        let mut j = Journey::new(format!("expressions on {version}"), 1);
+        j.protect(&["synthetic-private-value"]);
+        let service = &j.servers[0];
+        let mut write = output("write", JSON, json!({"type":"object"}));
+        body(&mut write, JSON, json!({"type":"object"}));
+        add(
+            &j,
+            &api(version, &service.url, json!({"/write":{"post":write}})),
+        );
+        let mut doc = j.obi();
+        doc["operations"]["write"] = json!({"input":{"type":"object"},"output":{}});
+        let data = json!({"path":"/write", "method":"post",
+            "input":"{'body': {'nested': {'id': id}}}",
+            "output":"{'id': id, 'status': $status, 'epoch': $toMillis('0001-01-01Z')}",
+            "failure":"{'rejected': $status, 'wait': $headers.'retry-after'}"});
+        doc["bindings"]["write.kiln"]["data"] = data.clone();
+        j.file(DOC, doc.to_string());
+        validate(&j);
+        let input = r#"{"id":9007199254740993,"secret":"synthetic-private-value"}"#;
+        let wire = || {
+            Wire::new("POST", "/write", JSON).body(JSON, r#"{"nested":{"id":9007199254740993}}"#)
+        };
+        let invoke = |exit| call(&j, "write", &["--input", input, "-Fjson"], exit);
+        for (status, expected) in [
+            (
+                200,
+                json!({"id":9007199254740993_u64,"status":200, "epoch":978307200000_i64}),
+            ),
+            (429, json!({"rejected":429,"wait":"17"})),
+        ] {
+            service.expect(
+                wire(),
+                Reply::new(status, r#"{"id":9007199254740993}"#)
+                    .field("Content-Type", JSON)
+                    .field("Retry-After", "17"),
+            );
+            assert_eq!(invoke(0).json(), expected);
+        }
+        // The wrapper survives forwarding through a built-in. A repeated
+        // callable argument gets its own identity even for the same function.
+        doc["bindings"]["write.kiln"]["data"]["output"] = json!(
+            "($f:=function(){1};{'copy':($clone:=function($o){{'c':1}};{'a':1} ~> |$|{'b':2,'pos':($r:=/b*/;$r(a).start)}|),'same':$distinct($f)=$f,'wrapped':$contains((function(){$replace('abc','b',$distinct($string))})(),'async function')})"
+        );
+        j.file(DOC, doc.to_string());
+        service.expect(wire(), json_reply(&json!({})));
+        assert_eq!(
+            invoke(0).json(),
+            json!({"same":false,"wrapped":true,"copy":{"c":1,"b":2,"pos":0}})
+        );
+        for (expression, expected) in [("missing", ""), ("null", "null")] {
+            doc["bindings"]["write.kiln"]["data"]["output"] = json!(expression);
+            j.file(DOC, doc.to_string());
+            service.expect(wire(), json_reply(&json!({})));
+            assert_eq!(invoke(0).out.trim(), expected);
+        }
+        for (member, status, failure) in [
+            ("input", 0, "$error(secret)"),
+            ("output", 200, "$error(id)"),
+            ("failure", 500, "$error(id)"),
+        ] {
+            for (expr, reason) in [
+                (failure, "expression-failed"),
+                (
+                    "($o:={'a':1};$clone:=function($v){$v};$o ~> |$|{'b':2}|)",
+                    "expression-declined",
+                ),
+                (
+                    "($x:=1;$read:=function(){$x};[$x:=2,$read()][1])",
+                    "expression-declined",
+                ),
+                (
+                    "($down:=function($n){$n=0 ? 0 : $down($n - 1)};$down(10000000))",
+                    "expression-limit",
+                ),
+            ] {
+                doc["bindings"]["write.kiln"]["data"] = data.clone();
+                doc["bindings"]["write.kiln"]["data"][member] = json!(expr);
+                j.file(DOC, doc.to_string());
+                let ready = call(&j, "write", &["--preflight"], 0);
+                assert_eq!(ready.json()["binding"], "write.kiln");
+                if status != 0 {
+                    service.expect(
+                        wire(),
+                        Reply::new(status, r#"{"id":"synthetic-private-value"}"#)
+                            .field("Content-Type", JSON),
+                    );
+                }
+                let stopped = invoke(if status == 0 { 3 } else { 1 });
+                let report: Value =
+                    serde_json::from_str(stopped.err.lines().last().unwrap()).unwrap();
+                assert_eq!(
+                    report["diagnostic"]["reason"],
+                    format!("openbindings.openapi.{reason}"),
+                    "{report}"
+                );
+                assert_eq!(
+                    report["diagnostic"]["remedy"]["target"],
+                    format!("/{member}")
+                );
+                assert_eq!(
+                    report["code"],
+                    if status == 0 {
+                        "ERR_REFUSED"
+                    } else {
+                        "openbindings.openapi.response"
+                    },
+                    "{report}"
+                );
+                assert_eq!(report["mayHaveTakenEffect"], status != 0, "{report}");
+            }
+        }
+        j.finish();
+    }
 }

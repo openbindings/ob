@@ -2404,13 +2404,13 @@ fn replacement_preview_apply_hint_requires_the_replacement_first() {
         .err
         .lines()
         .find_map(|line| line.strip_prefix("hint: write the replacement first. Then ob "))
-        .and_then(|hint| hint.strip_suffix(" removes the unmatched bindings"))
+        .and_then(|hint| hint.strip_suffix(" previews removal of 1 unmatched binding"))
         .unwrap_or_else(|| panic!("{}", preview.err));
     j.run(&[&add[..], &["--pull"]].concat(), 0);
     let words = shlex::split(command).unwrap();
     j.run(&words.iter().map(String::as_str).collect::<Vec<_>>(), 0);
     let bindings = j.obi()["bindings"].as_object().unwrap().len();
-    assert_eq!(bindings, 1);
+    assert_eq!(bindings, 2);
     j.finish();
 }
 

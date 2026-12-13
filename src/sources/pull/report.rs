@@ -304,6 +304,20 @@ pub(super) fn render(
                 }
             }
             let has_bundle = explained.warning.is_some();
+            for (label, comparison) in &p.kept {
+                if matches!(comparison, Comparison::Observation(false))
+                    && let Some(name) = label.strip_prefix("bindings/")
+                    && let Some(operation) = doc
+                        .value()
+                        .get("bindings")
+                        .and_then(|b| b.get(name)?.get("operation")?.as_str())
+                {
+                    notes.warn(format!(
+                        "review operations/{} through {}. The observation differs from the one kept. Pull cannot assess this binding or verify its mapping",
+                        text::visible(operation), text::visible(label)
+                    ));
+                }
+            }
             warnings(
                 &mut notes,
                 row,
@@ -313,7 +327,11 @@ pub(super) fn render(
                 m,
                 selective,
             );
-            for hint in rename_hints(doc, row, p, m, mode, None) {
+            let renames = rename_hints(doc, row, p, m, mode, None);
+            if replacement_preview && !renames.is_empty() {
+                notes.hint("write the replacement first without --pull to review each possible rename before adding operations".into());
+            }
+            for hint in renames {
                 notes.hint(hint);
             }
             steps.collect(doc, row, p, m, mode, has_bundle);
@@ -378,29 +396,14 @@ pub(super) fn render(
                         {
                             return None;
                         }
-                        let expression = map == "bindings"
-                            && e.reason_code()
-                                .and_then(|code| {
-                                    row.explain(
-                                        SourceFinding::Check {
-                                            code: code.as_str()?,
-                                            message: e.message()?.as_str()?,
-                                            remedy: None,
-                                        },
-                                        &hints,
-                                    )
-                                    .unusable_binding
-                                })
-                                .is_some();
-                        Some((map, key, expression))
+                        Some((map, key))
                     })
                     .collect();
                 for map in ["bindings", "schemas"] {
-                    let mut names = unassessed.iter().filter(|(kind, _, _)| *kind == map);
-                    let Some((_, first, expression)) = names.next() else {
+                    let mut names = unassessed.iter().filter(|(kind, _)| *kind == map);
+                    let Some((_, first)) = names.next() else {
                         continue;
                     };
-                    let expression = *expression || names.clone().any(|(_, _, e)| *e);
                     let key = if names.next().is_some() {
                         "<key>"
                     } else {
@@ -413,13 +416,8 @@ pub(super) fn render(
                     } else {
                         "schema"
                     };
-                    let note = if expression {
-                        ". Keeping an expression binding leaves it uncallable in this ob. Replace the expression with a member map before invoking it"
-                    } else {
-                        ""
-                    };
                     notes.hint(format!(
-                        "after reviewing an unassessed {noun}, {command} records the pull's observation for later checks{note}"
+                        "after reviewing an unassessed {noun}, {command} records the pull's observation for later checks"
                     ));
                 }
             }
@@ -572,7 +570,6 @@ pub(super) fn rename_hints(
     {
         pull.push_str(&format!(" --prefix {}", text::shell(prefix)));
     }
-    let prunable = std::cell::LazyCell::new(|| can_prune(latest(p), doc));
     let offers = std::cell::LazyCell::new(|| {
         added(p)
             .into_iter()
@@ -652,7 +649,6 @@ pub(super) fn rename_hints(
             Some(rename_hint(
                 &pull,
                 mode.written().then_some(doc),
-                *prunable,
                 &key,
                 old,
                 &candidates,
@@ -662,75 +658,44 @@ pub(super) fn rename_hints(
         .collect()
 }
 
-/// A writing pull may have claimed some of the aliases. Give one choice and
-/// command for this unmatched binding, including when only some offers were taken.
+/// A candidate is evidence for review. Adding a replacement and pruning
+/// would discard this binding's edits and every other unmatched binding.
 fn rename_hint(
     pull: &str,
     written: Option<&Document>,
-    prunable: bool,
     key: &str,
     old: &str,
     candidates: &[(String, String)],
 ) -> String {
-    let has = |map, key: &str| {
-        written.is_some_and(|doc| doc.value().get(map).is_some_and(|m| m.get(key).is_some()))
-    };
     let old = json::quoted(old);
-    let (intro, edit, add) = if let [(new, binding)] = candidates {
-        let new_name = json::quoted(new);
-        let edit = if has("operations", new) {
-            format!("point its bindings at {old}, remove operation {new_name} and ")
-        } else {
-            String::new()
-        };
-        let add = (!has("bindings", binding)).then(|| text::shell(binding).into_owned());
-        (
-            format!(
-                "for bindings/{key}, the source may have renamed {old} to {new_name}. If so, in your editor"
-            ),
-            format!("{edit}add {new_name} to the aliases of {old}"),
-            add,
-        )
+    let mut hint = format!("for bindings/{key}, the source may have renamed {old} to ");
+    if let [(new, binding)] = candidates {
+        hint.push_str(&format!("{} (bindings/{binding}).", json::quoted(new)));
     } else {
         let (shown, more) = crate::output::shown_items(candidates);
-        let mut intro = format!(
-            "for bindings/{key}, the source may have renamed {old} to one of these operations:"
-        );
+        hint.push_str("one of these operations:");
         for (operation, binding) in shown {
-            intro.push_str(&format!(
+            hint.push_str(&format!(
                 "\n    {} (bindings/{binding})",
                 json::quoted(operation)
             ));
         }
         if more > 0 {
-            intro.push_str(&format!("\n    and {more} more"));
+            hint.push_str(&format!("\n    and {more} more"));
         }
-        intro.push_str("\n  Choose the matching operation.");
-        if candidates.iter().any(|(op, _)| has("operations", op)) {
-            intro.push_str(&format!(" If it was added, point its bindings at {old} and remove the chosen operation first."));
-        }
-        intro.push_str(" In your editor");
-        let add = candidates
+        hint.push_str("\n ");
+    }
+    if let Some(operations) = written.and_then(|doc| doc.value().get("operations"))
+        && candidates
             .iter()
-            .any(|(_, b)| !has("bindings", b))
-            .then(|| "'<binding>'".to_owned());
-        (
-            intro,
-            format!("add the chosen name to the aliases of {old}"),
-            add,
-        )
-    };
-    let when =
-        "once an exhaustive pull can read every operation an unmatched binding may have moved to";
-    let finish = match (prunable, add) {
-        (true, Some(binding)) => format!("{pull} --add {binding} --prune"),
-        (true, None) => format!("{pull} --prune"),
-        (false, None) => format!("{pull} --prune {when}"),
-        (false, Some(binding)) => format!("{pull} --add {binding} and, {when}, {pull} --prune"),
-    };
-    format!(
-        "{intro} {edit}, then run {finish}. An alias means others may rely on the operation. Plain --apply holds breaking or dangerous proposals that carry its input or output. Take one with --apply=<entry>."
-    )
+            .any(|(op, _)| operations.get(op).is_some())
+    {
+        hint.push_str(
+            " Review any operation already added and its callers before reusing its name.",
+        );
+    }
+    hint.push_str(&format!(" If you confirm a move, update the target in bindings/{key}/data to keep your edits. Add the new name to the aliases of {old} only if callers should use it and the name is free. Then run {pull} --check"));
+    hint
 }
 
 pub(super) fn stored_prefix<'a>(doc: &'a Document, key: &str) -> Option<&'a str> {
@@ -2006,6 +1971,7 @@ struct Steps {
     held_back: bool,
     proposals: Vec<String>,
     prune: Vec<String>,
+    prune_count: usize,
     compared: Vec<String>,
     passed: Vec<String>,
     repair_refresh: Vec<String>,
@@ -2261,8 +2227,10 @@ impl Steps {
         if left && !applying.contains(&"") {
             self.proposals.push(key.clone());
         }
-        if !flag(m, "prune") && unmatched(p).next().is_some() && can_prune(latest(p), doc) {
+        let remaining = unmatched(p).count();
+        if !flag(m, "prune") && remaining > 0 && can_prune(latest(p), doc) {
             self.prune.push(key.clone());
+            self.prune_count += remaining;
         }
         let contesting = p.proposals.iter().flat_map(|q| q.contested.iter().cloned());
         self.read.push((key, contesting.collect()));
@@ -2461,8 +2429,10 @@ impl Steps {
         }
         if !self.prune.is_empty() {
             notes.hint(format!(
-                "{first}{} removes the unmatched bindings",
-                command(&self.prune, "--prune")
+                "{first}{} previews removal of {}{}",
+                command(&self.prune, "--dry-run --prune"),
+                if self.prune_count > 1 { "all " } else { "" },
+                crate::documents::count(self.prune_count, "unmatched binding")
             ));
         }
         let compared = if self.passed.len() > 1 {
@@ -2848,6 +2818,17 @@ fn warnings(
         if let Some(contest) = contests.remove(&item.label) {
             notes.warn(contest.warning(&item.label));
         }
+        if !item.retargeted.is_empty() {
+            let verb = if dry || !p.applied.contains(&item.label) {
+                "would switch"
+            } else {
+                "switched"
+            };
+            notes.warn(alike(
+                format!("the proposal for {} {verb} schema references. Review which schema each operation should use", text::visible(&item.label)),
+                item.retargeted.clone(),
+            ));
+        }
         if !p.applied.contains(&item.label) {
             continue;
         }
@@ -2863,6 +2844,14 @@ fn warnings(
         }
     }
     for d in &p.dropped {
+        if proposal::is_content(&d.keyword) {
+            notes.warn(format!(
+                "the proposal for {} {} the {} at {}. Review the original value before relying on the new schema",
+                d.entry, if dry { "would remove or replace" } else { "removed or replaced" },
+                d.keyword, text::visible(&d.pointer)
+            ));
+            continue;
+        }
         notes.warn(
             Warning::new(format!(
                 "the proposal for {} has no place for the {} written at {}, so it {} kept",
