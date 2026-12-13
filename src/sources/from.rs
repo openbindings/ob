@@ -86,6 +86,11 @@ fn copied(m: &ArgMatches, from: &str) -> Result<Option<Source>> {
     {
         return Err(invalid());
     }
+    if m.contains_id("resource") {
+        return Err(Error::usage(
+            "--resource applies to a description, not a copied source",
+        ));
+    }
     if arg(m, "location").is_some() {
         return Err(Error::usage(
             "--location applies to a description; a copied source keeps its stored data",
@@ -171,7 +176,7 @@ pub(super) fn ingest(
     }
 
     let hints = Hints(m);
-    let local = if obi::is_url(from) {
+    let entry = if obi::is_url(from) {
         None
     } else {
         let limit = readers
@@ -181,6 +186,43 @@ pub(super) fn ingest(
             .unwrap_or_default();
         Some(local(from, limit)?)
     };
+    // The only paths opened here come from argv. Never use a description's
+    // reference as a path, even when it names a sibling of the entry.
+    let mut resources = Vec::new();
+    if let Some(files) = m.get_many::<String>("resource") {
+        let mut remaining = crate::document_limits::BYTES
+            .saturating_sub(entry.as_ref().map_or(0, |b| b.bytes.len()));
+        for file in files {
+            let (uri, path) = file
+                .split_once('=')
+                .filter(|(uri, path)| {
+                    !uri.is_empty()
+                        && !uri.contains(['?', '#', '@'])
+                        && !path.is_empty()
+                        && *path != "-"
+                        && !obi::is_url(path)
+                        && !path.starts_with("//")
+                        && !path.starts_with('\\')
+                })
+                .ok_or_else(|| Error::usage("--resource takes URI=FILE with a local file"))?;
+            if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+                return Err(Error::usage(format!(
+                    "--resource needs a regular local file: {}",
+                    text::name(path)
+                )));
+            }
+            let file = obi::open(path)
+                .map_err(|e| Error::from(crate::values::unreadable("--resource", path, &e)))?;
+            let mut bytes = Vec::new();
+            file.take(remaining as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| Error::from(crate::values::unreadable("--resource", path, &e)))?;
+            remaining = remaining.checked_sub(bytes.len()).ok_or_else(|| {
+                Error::usage("the description and its resources exceed the document byte limit")
+            })?;
+            resources.push((uri, bytes));
+        }
+    }
     let mut fetched = std::collections::HashMap::new();
     let mut first_error = None;
     let mut redirect = None;
@@ -194,7 +236,7 @@ pub(super) fn ingest(
             continue;
         }
         let policy = reader.retrieval();
-        let bytes = if let Some(bytes) = &local {
+        let bytes = if let Some(bytes) = &entry {
             bytes
         } else {
             match fetched
@@ -216,6 +258,7 @@ pub(super) fn ingest(
         let location = chosen.or(served);
         let input = DescriptionInput {
             from,
+            resources: &resources,
             shown: &shown,
             bytes: &bytes.bytes,
             size: bytes.size,
@@ -234,7 +277,7 @@ pub(super) fn ingest(
                 data,
                 mut warnings,
             })) => {
-                if local.is_some()
+                if entry.is_some()
                     && chosen.is_none()
                     && let Some(old_url) = prior
                         .filter(|source| {
@@ -468,6 +511,7 @@ mod tests {
         );
         let input = DescriptionInput {
             from: asked,
+            resources: &[],
             shown: asked,
             bytes: bytes.as_bytes(),
             size: None,

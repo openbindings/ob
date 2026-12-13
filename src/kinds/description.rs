@@ -19,6 +19,7 @@ pub trait DescriptionHints {
 
 pub struct DescriptionInput<'a> {
     pub from: &'a str,
+    pub resources: &'a [(&'a str, Vec<u8>)],
     pub shown: &'a str,
     pub bytes: &'a [u8],
     pub size: Option<u64>,

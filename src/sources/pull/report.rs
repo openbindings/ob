@@ -1128,6 +1128,9 @@ fn verdict_name(verdict: openbindings_schema_comparison::Verdict) -> &'static st
 /// refers to that the source does not hold.
 pub(super) fn completeness(report: &PullReport, through: &str, sentence: Option<&str>) -> String {
     let Some(l) = report.limitation() else {
+        if let Some(why) = sentence {
+            return format!("inventory read{through}: {}", text::visible(why));
+        }
         return format!("read in full{through}");
     };
     let message = word(l.message());

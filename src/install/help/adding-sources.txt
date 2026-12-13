@@ -34,9 +34,17 @@ servers are all relative in a source with no location, where calls ask
 for a base URL; and of files its Path Items come from, whose operations
 cannot be called. A pull can also report schemas it could not carry over
 because they refer to files the description does not hold. To supply the
-files in either case, bundle the OpenAPI description with its references
-and re-add it with --replace --pull. The description, checked source entry
-and resulting OBI share the document limits (ob help documents).
+files, give a bundle or name each reviewed file with --resource URI=FILE.
+The URI is absolute or relative to --location, without query, fragment,
+@ or =. FILE names a regular local file from your working directory.
+
+  ob source add api.obi.json s --from root.yaml \
+    --location https://api.example/spec/root.yaml --resource item.json=part.json
+
+Each reference resolves from its own file. Repeat these options on refresh.
+Pull and invoke use the embedded copy. Check omissions and warnings.
+The description, checked source entry and resulting OBI share the document
+limits (ob help documents).
 
 A kind's check may need context, such as a token to read a description
 behind sign-in. Stored context belongs to one exact source entry, its

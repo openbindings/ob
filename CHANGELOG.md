@@ -16,6 +16,10 @@ and is not kept.
 
 ### Added
 
+- With a local OpenAPI description, `ob source add` can embed supported
+  references supplied through `--resource URI=FILE`. Record the base URI
+  with `--location` and supply the files again when refreshing the source.
+
 - The OpenAPI previews can run JSONata expressions for input, output and
   failure. Kind validation and preflight check syntax. Some expressions
   can still be declined or reach a limit when evaluated.
