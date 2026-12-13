@@ -16,6 +16,10 @@ and is not kept.
 
 ### Added
 
+- OpenAPI 3.2 whole-query forms keep their field constraints through
+  pull and update. A shared field name must use a media type accepted
+  by both the query and the body.
+
 - With a local OpenAPI description, `ob source add` can embed supported
   references supplied through `--resource URI=FILE`. Record the base URI
   with `--location` and supply the files again when refreshing the source.
