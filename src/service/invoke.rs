@@ -38,6 +38,7 @@ struct Options<'a> {
     /// Ask nothing, even at a terminal (choice 79).
     no_input: bool,
     context_note_printed: Cell<bool>,
+    credential_changes: RefCell<Vec<String>>,
     timeout: Option<&'a str>,
 }
 
@@ -48,6 +49,15 @@ struct SelectedBinding {
 }
 
 impl<'a> Options<'a> {
+    fn report_changes(&self, diagnostic: &mut Option<serde_json::Map<String, serde_json::Value>>) {
+        let changes = self.credential_changes.take();
+        if !changes.is_empty() {
+            diagnostic
+                .get_or_insert_with(Default::default)
+                .insert("credentialChanges".into(), changes.into());
+        }
+    }
+
     fn new(m: &'a ArgMatches) -> Self {
         let many = |arg| {
             m.get_many::<String>(arg)
@@ -71,6 +81,7 @@ impl<'a> Options<'a> {
             yes: m.get_flag("yes"),
             no_input: m.get_flag("no-input"),
             context_note_printed: Cell::default(),
+            credential_changes: RefCell::default(),
             timeout: m.get_one::<String>("timeout").map(String::as_str),
         }
     }
@@ -265,6 +276,7 @@ pub(super) fn run(
             }
         })
         .map_err(|mut error| {
+            opts.report_changes(&mut error.report.diagnostic);
             error.frame.binding = opts.first_binding.take();
             error.frame.ended = opts.terminal_sent.get();
             if let Some(binding) = opts.selected_binding.take() {
@@ -1167,6 +1179,7 @@ async fn execute(
     let opts = call.opts;
     let initial_context = context.clone();
     let mut held = call.held(context.as_ref());
+    let mut rejected = false;
     // Preflight is advisory: the live call's challenge decides. Ask it first
     // only for --preflight, or at a terminal before streamed input is sent,
     // so what it predicts is acquired before the rest of the stream is read.
@@ -1253,6 +1266,11 @@ async fn execute(
             },
         )
         .await?;
+        // An answer can fail locally. Report a retry only after dispatch.
+        if rejected && let Some(note) = &explanation.retry_note {
+            call.say_change(text::visible(note).into_owned());
+            rejected = false;
+        }
         match outcome {
             None => {
                 for hint in &explanation.hints {
@@ -1262,22 +1280,13 @@ async fn execute(
                         text::visible(hint),
                     )?;
                 }
-                if opts.json
-                    && let Some(diagnostic) = explanation.success_note
-                {
-                    let line = serde_json::json!({
-                        "formatVersion": 1,
-                        "binding": call.binding.key(),
-                        "diagnostic": diagnostic,
-                    });
-                    let mut stderr = crate::output::stderr();
-                    call.warnings.print(&mut stderr)?;
-                    writeln!(stderr, "{line}")?;
-                } else {
+                let show_notes = !opts.json || explanation.success_note.is_none();
+                if show_notes {
                     for line in explanation.notes {
                         writeln!(crate::output::stderr(), "{}", text::visible(&line))?;
                     }
                 }
+                call.report_success(explanation.success_note)?;
                 return Ok(0);
             }
             Some(error) => {
@@ -1309,16 +1318,22 @@ async fn execute(
                     }
                 }
                 if !explanation.service_answered
-                    && let Some((missing, effective)) = challenge
-                        .as_ref()
-                        .and_then(|ch| call.stored_challenge(ch, context.as_ref(), control))
+                    && let Some(ch) = &challenge
                 {
-                    explanation = call.explain_challenge(&missing, Some(&effective));
-                    context = Some(effective);
-                    challenge = Some(missing);
+                    if let Some(error) = call.refused_choice(&held, ch, &explanation) {
+                        return Err(error);
+                    }
+                    if let Some((missing, effective)) =
+                        call.stored_challenge(ch, context.as_ref(), control)
+                    {
+                        explanation = call.explain_challenge(&missing, Some(&effective));
+                        context = Some(effective);
+                        challenge = Some(missing);
+                    }
                 }
                 if let Some(challenge) = challenge {
                     if explanation.request_rejected {
+                        rejected = true;
                         call.deadline.dispatches.rejected_last();
                         call.deadline
                             .reprompt_diagnostic
@@ -2795,6 +2810,16 @@ impl Call<'_> {
                 }
             };
             let mut challenge = prediction.challenge;
+            if let Some(ch) = &challenge
+                && held.choice.is_some()
+                && let Some(error) =
+                    self.refused_choice(held, ch, &self.explain_challenge(ch, context.as_ref()))
+            {
+                if self.opts.preflight {
+                    self.show_prediction(&prediction.binding, Some(ch))?;
+                }
+                return Err(error);
+            }
             if let Some((missing, effective)) = challenge
                 .as_ref()
                 .and_then(|ch| self.stored_challenge(ch, context.as_ref(), control))
@@ -2853,20 +2878,7 @@ impl Call<'_> {
                 }
             }
             if self.opts.preflight {
-                let raw = challenge
-                    .as_ref()
-                    .map(|c| c.value().value().text())
-                    .unwrap_or("null");
-                // Keep the exact challenge, compacting only when its whitespace would split the report.
-                let value = carrier(raw);
-                let answer = format!(
-                    "{{\"binding\":{},\"source\":{},\"challenge\":{value}}}\n",
-                    quoted(&prediction.binding),
-                    quoted(self.binding.source_key())
-                );
-                // A reader that went away leaves the answer's status.
-                let written = crate::output::result(answer, self.warnings);
-                crate::output::unless_gone(written).map_err(Error::output)?;
+                self.show_prediction(&prediction.binding, challenge.as_ref())?;
                 if let Some(ch) = &challenge {
                     let why = self.explain_challenge(ch, context.as_ref());
                     let refused = unchosen.is_some() || why.context_refused;
@@ -2880,11 +2892,90 @@ impl Call<'_> {
                     err.details.splice(0..0, unchosen);
                     return Err(err);
                 }
+                self.report_success(None)?;
                 return Ok(Some(0));
             }
             return Ok(None);
         }
     }
+
+    fn show_prediction(&self, binding: &str, challenge: Option<&ContextChallenge>) -> Result<()> {
+        let raw = challenge
+            .map(|c| c.value().value().text())
+            .unwrap_or("null");
+        // Keep the exact challenge, compacting only when its whitespace would split the report.
+        let value = carrier(raw);
+        let answer = format!(
+            "{{\"binding\":{},\"source\":{},\"challenge\":{value}}}\n",
+            quoted(binding),
+            quoted(self.binding.source_key())
+        );
+        // A reader that went away leaves the answer's status.
+        let written = crate::output::result(answer, self.warnings);
+        crate::output::unless_gone(written).map_err(Error::output)?;
+        Ok(())
+    }
+
+    /// Only a source-wide preference can be set aside before sending.
+    fn refused_choice(
+        &self,
+        held: &Held,
+        ch: &ContextChallenge,
+        why: &kinds::Explanation,
+    ) -> Option<Error> {
+        let (member, label) = why.unoffered_choice.as_ref()?;
+        held.choice.as_ref()?.value().value().get(member)?;
+        let mut error =
+            Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, true)).hint(self.choice_replaces());
+        error.details.push(format!(
+            "the stored {member} choice for this operation ({}) cannot be used for this call. Nothing was sent",
+            text::visible(label)
+        ));
+        error.frame.data = Some(ch.value().value().clone());
+        error.report.challenge = error.frame.data.clone();
+        error.report.context_rejected = true;
+        error.report.diagnostic = why.diagnostic.clone();
+        Some(error)
+    }
+
+    fn say_change(&self, message: String) {
+        if self.opts.json {
+            self.opts
+                .credential_changes
+                .borrow_mut()
+                .push(message.clone());
+        }
+        self.warnings.warn(message);
+    }
+
+    fn report_success(
+        &self,
+        mut diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<()> {
+        if !self.opts.json {
+            return Ok(());
+        }
+        if let Some(last) = self.opts.credential_changes.borrow().last() {
+            let fields = diagnostic.get_or_insert_with(Default::default);
+            fields
+                .entry("kind")
+                .or_insert_with(|| self.provider.kind().into());
+            fields.entry("note").or_insert_with(|| last.clone().into());
+        }
+        self.opts.report_changes(&mut diagnostic);
+        if let Some(diagnostic) = diagnostic {
+            let line = serde_json::json!({
+                "formatVersion": 1,
+                "binding": self.binding.key(),
+                "diagnostic": diagnostic,
+            });
+            let mut stderr = crate::output::stderr();
+            self.warnings.print(&mut stderr)?;
+            writeln!(stderr, "{line}")?;
+        }
+        Ok(())
+    }
+
     fn stored_challenge(
         &self,
         ch: &ContextChallenge,
@@ -3142,7 +3233,7 @@ impl Call<'_> {
         };
         if let Some(words) = words {
             said.set(true);
-            self.warnings.warn(format!(
+            self.say_change(format!(
                 "ob answered the challenge of {} from the context it holds: {}",
                 text::visible(self.binding.key()),
                 text::visible(&words)
@@ -3304,7 +3395,7 @@ impl Call<'_> {
         };
         let (given, choice) = match unasked {
             Unasked::Next(answer) => {
-                self.say_replaced(ch, context, &answer, rejected.is_some());
+                self.say_replaced(ch, context, &answer, rejection || rejected.is_some());
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {

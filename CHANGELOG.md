@@ -575,6 +575,12 @@ and is not kept.
 
 ### Fixed
 
+- Invoke and preflight refuse a stored security choice the operation does
+  not offer. A source-wide preference can still adapt. Invoke reports the
+  change and any request sent again after a 401, including in JSON.
+- Browser sign-in and renewal refuse unsupported OAuth token types. Bearer
+  works in any letter case. An omitted type still means Bearer.
+
 - What invoke says about a value that fails its schema masks every credential of the call, stored and `--context` ones included, in the problem's place and its message. Only a key given as input was masked there, so a service that repeated another key as a member name had it printed.
 
 - When a service rejects an anonymous request, ob keeps a choice of no credentials stored for that operation. It sends one request and returns the challenge with the command that replaces the choice. At a terminal it asks before using a stored credential in its place. A choice stored for the whole source still adapts to each operation.

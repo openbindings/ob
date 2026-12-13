@@ -206,6 +206,10 @@ pub struct Explanation {
     pub rejected: Option<Rejected>,
     /// The kind asked for a replacement for a value the context supplied.
     pub context_refused: bool,
+    /// A supplied choice this operation does not offer, and its public label.
+    pub unoffered_choice: Option<(&'static str, String)>,
+    /// What to say if this attempt dispatched a request after a rejection.
+    pub retry_note: Option<String>,
     /// Lines the kind reports alongside a result. Each is escaped for display.
     pub notes: Vec<String>,
     /// A successful outcome worth reporting with the kind's facts.

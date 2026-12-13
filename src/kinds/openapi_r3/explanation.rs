@@ -86,6 +86,20 @@ pub(super) fn explain<T: Transport>(
             }
             let unmapped = error.is_some_and(|e| e.code() == "openbindings.openapi.status");
             let mut explanation = exchange.explanation(error, unmapped, hints);
+            if let Some(hop) = exchange.hops.first().filter(|hop| hop.dispatched) {
+                let schemes: Vec<_> = hop
+                    .credentials
+                    .iter()
+                    .map(|c| super::public_scheme(&c.scheme, &mask))
+                    .collect();
+                let with = if schemes.is_empty() {
+                    "without credentials".into()
+                } else {
+                    format!("with {}", crate::text::series(&schemes, "and"))
+                };
+                explanation.retry_note =
+                    Some(format!("ob sent the request again {with} after HTTP 401"));
+            }
             if completed_without_output && let Some(note) = facts.empty_note.take() {
                 let sentence = exchange.status_line(note.sentence);
                 let mut fields = Map::from_iter([
@@ -223,6 +237,20 @@ pub(super) fn explain<T: Transport>(
             explanation
         }
     };
+    if let Some((_, label)) = &mut explained.unoffered_choice
+        && let Some(choice) = hints.and_then(CallHints::context).and_then(elected)
+    {
+        if choice.is_empty() {
+            *label = "no credentials".into();
+        } else if let Some(source) = hints
+            .and_then(CallHints::binding)
+            .and_then(|b| b.source().data())
+            && let Some(declared) = super::declared_schemes(source.view())
+            && choice.iter().all(|name| declared.contains(*name))
+        {
+            *label = election_names(choice.into_iter(), &mask);
+        }
+    }
     // The host's own sentences can also contain a credential.
     for line in explained
         .words
@@ -658,6 +686,7 @@ fn challenge_reason(
         }
     }
     if selected.is_some() && !offered {
+        explanation.unoffered_choice = Some(("security", "unrecognized alternative".into()));
         "security-not-offered"
     } else if satisfied > 1 {
         "security-choice"

@@ -5,21 +5,21 @@ reads descriptions nested at most 128 levels deep.
 
 Credentials
 
-ob invoke <obi> <operation> --preflight --no-input prints the schema of any
-challenge. Supply the object it describes. Under credentials, key values by
-origin and then by OpenAPI scheme name.
-The security array names one alternative's schemes. Source-wide choices
-adapt to each operation. If the service rejects a stored operation choice's
-credentials, ob asks again at a terminal if it can ask for those credentials
-alone. Otherwise it returns the challenge. ob uses an explicit --context
-choice whole and refuses it if the operation does not offer it.
+ob invoke <obi> <operation> --preflight --no-input shows any challenge.
+Key credentials by origin and then by OpenAPI scheme name. The security
+array names one alternative. A source-wide choice can adapt. After a 401,
+ob may send even a POST again with another stored key and reports the retry.
+ob keeps a security choice from --operation or --context and refuses it if
+the operation does not offer it. If the service rejects the chosen credentials,
+ob asks again at a terminal if it can ask for those credentials alone.
+Otherwise it returns the challenge.
 
 Bearer tokens, including OAuth 2.0 and OpenID Connect access tokens, travel
 over plain HTTP only to loopback hosts (localhost, 127.0.0.0/8 and ::1).
 API keys and Basic credentials can go over plain HTTP to any host.
-Browser sign-in requests the operation's declared scopes. ob never checks scopes
-on a token it already holds. When you store the access token, ob keeps a refresh
-token in the same record only from an HTTPS token endpoint. Plain HTTP keeps
+Browser sign-in requests declared scopes. ob never checks a token's scopes.
+Only Bearer (any case) or an omitted token_type is accepted. ob keeps a refresh
+token only from an HTTPS token endpoint. Plain HTTP keeps
 none, even on loopback. If the service rejects the access token, ob renews it
 once at the original endpoint and retries the call. Local removal leaves the
 provider's grant in effect.

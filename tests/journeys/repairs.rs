@@ -308,8 +308,130 @@ fn a_stored_anonymous_choice_is_not_replaced_after_a_rejection() {
     let mut shared = credentials.clone();
     shared["security"] = json!([]);
     store(&[], &shared);
-    refuse("GET");
-    accept("GET");
+    for (operation, method) in [("read", "GET"), ("write", "POST")] {
+        for args in [&[][..], &["-Fjson"][..]] {
+            refuse(method);
+            accept(method);
+            let result = call(&j, operation, args, 0);
+            let change = "auth replaces the anonymous alternative";
+            let retry = "sent the request again with auth after HTTP 401";
+            if args.is_empty() {
+                result.says(&[change, retry]);
+            } else {
+                let report = diagnostic(&result);
+                super::runner::check_report_schema(&report, "invoke-note.json");
+                let changes = &report["diagnostic"]["credentialChanges"];
+                assert!(changes[0].as_str().unwrap().contains(change));
+                assert!(changes[1].as_str().unwrap().contains(retry));
+            }
+        }
+    }
+    j.finish();
+}
+
+#[test]
+fn preflight_explains_why_a_declared_bearer_choice_is_unusable() {
+    let j = Journey::new("a declared bearer scheme needs HTTPS", 0);
+    let mut spec = api(
+        "3.1.0",
+        "http://api.test",
+        json!({"/choose":{"get":empty("choose")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{
+        "b":{"type":"http","scheme":"bearer"},
+        "k":{"type":"apiKey","in":"header","name":"X-Key"}
+    }});
+    spec["paths"]["/choose"]["get"]["security"] = json!([{"b":[]},{"k":[]}]);
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "--operation", "choose", "-"],
+        Some(r#"{"security":["b"]}"#),
+        0,
+    );
+    let detail = r#"the stored security choice for this operation (["b"]) cannot be used for this call. Nothing was sent"#;
+    for format in ["text", "json"] {
+        let result = call(&j, "choose", &["--preflight", "-F", format], 3);
+        result.says(&["CONTEXT_REQUIRED", "requires HTTPS", "--operation choose -"]);
+        assert!(!result.err.contains("not offered"));
+        assert_eq!(result.json()["challenge"]["schema"]["title"], "k");
+        if format == "json" {
+            assert_eq!(diagnostic(&result)["details"][0], detail);
+        } else {
+            result.says(&[detail]);
+        }
+    }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to verify that refused choices send nothing"]
+fn an_unoffered_operation_choice_stops_before_sending_a_stored_key() {
+    let mut j = Journey::new("honor an operation choice before dispatch", 1);
+    let key = "stored-test-credential";
+    j.protect(&[key]);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.0", &host.url, json!({"/items":{"get":empty("read")}}));
+    spec["components"] = json!({"securitySchemes":{
+        "auth":{"type":"apiKey","in":"header","name":"X-Example"},
+        "other":{"type":"http","scheme":"bearer"}
+    }});
+    spec["security"] = json!([{"auth":[]}]);
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"security":[],"credentials":{(&host.url):{"auth":key}}}).to_string()),
+        0,
+    );
+    let accept = || {
+        host.expect(
+            Wire::new("GET", "/items", "*/*").field("x-example", key),
+            Reply::new(204, ""),
+        )
+    };
+    for args in [&["--preflight", "-Fjson"][..], &["-Fjson"][..]] {
+        if args.len() == 1 {
+            accept();
+        }
+        let report = diagnostic(&call(&j, "read", args, 0));
+        let changes = report["diagnostic"]["credentialChanges"]
+            .as_array()
+            .unwrap();
+        assert_eq!(changes.len(), 1);
+        assert!(
+            changes[0]
+                .as_str()
+                .unwrap()
+                .contains("auth replaces the anonymous alternative")
+        );
+    }
+    let store = |choice: Value| {
+        j.input(
+            &["context", "set", DOC, "kiln", "--operation", "read", "-"],
+            Some(&json!({"security":choice}).to_string()),
+            0,
+        );
+    };
+    for (choice, name) in [
+        (json!([]), "no credentials"),
+        (json!(["other"]), "other"),
+        (json!([key]), "unrecognized alternative"),
+    ] {
+        store(choice);
+        for args in [&["--preflight", "-Fjson"][..], &["-Fjson"][..], &[][..]] {
+            let result = call(&j, "read", args, 3);
+            result.says(&[
+                "CONTEXT_REQUIRED",
+                "stored security choice",
+                name,
+                "--operation read -",
+            ]);
+            if args.len() == 2 {
+                assert!(result.json()["challenge"].is_object());
+            }
+        }
+    }
+    store(json!(["auth"]));
+    accept();
     call(&j, "read", &[], 0);
     j.finish();
 }

@@ -611,7 +611,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                 {
                     return None;
                 }
-                reelected(source, was, now, true)
+                reelected(source, was, now, true).or_else(|| reelected(source, was, now, false))
             }));
         registry.register(match base_url {
             true => provider.with_destination(BASE_URL, BASE_URL_AT),
