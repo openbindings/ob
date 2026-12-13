@@ -241,6 +241,17 @@ pub(super) fn explain(
             }
             let n = files.len();
             if n == 0 {
+                // An exhaustive inventory can still omit an operation whose
+                // response or other required declaration could not be read.
+                if report.exhaustive()
+                    && report.omitted().into_iter().flatten().any(|loss| {
+                        loss.reason_code().as_str()
+                            == Some("openbindings.openapi.operation-description-unavailable")
+                    })
+                {
+                    explained.sentence =
+                        Some("some operation declarations could not be read".into());
+                }
                 return explained;
             }
             let count = format!("{n} file{}", if n == 1 { "" } else { "s" });

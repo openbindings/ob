@@ -425,7 +425,12 @@ fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>, compare: bool) -> Str
                     format!(" --location {location}")
                 })
                 .unwrap_or_default();
-            format!(" --from {from}{location}")
+            let mut given = format!(" --from {from}{location}");
+            for file in m.get_many::<String>("resource").into_iter().flatten() {
+                given.push_str(" --resource ");
+                given.push_str(&text::shell(file));
+            }
+            given
         }
         _ => {
             let given = arg(m, "data").map(|given| match given {

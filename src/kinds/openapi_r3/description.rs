@@ -7,6 +7,8 @@
 //! redirects (OA31-018), or the one `--location` names. The kind is the one
 //! the description's edition selects. The kind's check then takes the data
 //! as `--data` gives it.
+mod split;
+
 use crate::{
     kinds::{
         DescriptionError as Error, DescriptionHints, DescriptionInput, DescriptionReader,
@@ -224,6 +226,11 @@ impl DescriptionReader for Reader {
             ))
             .hint("omit --kind: --from takes the kind from the description"));
         }
+        let description = if input.resources.is_empty() {
+            description
+        } else {
+            split::bundle(description, input, &options)?
+        };
         let data = data(&description, input.location)?;
         let key = input.key;
         let resources = References::read(&description);

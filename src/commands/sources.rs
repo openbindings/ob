@@ -72,6 +72,7 @@ pub(super) fn cmd_source_add() -> Command {
     .arg(text("data").value_name("value"))
     .arg(text("from").value_name("URL|FILE|-"))
     .arg(text("location").value_name("URI"))
+    .arg(repeated("resource").value_name("URI=FILE"))
     .arg(boolean("replace"))
     .arg(boolean("check"))
     .arg(boolean("quiet").short('q'))
@@ -94,9 +95,9 @@ ob source pull then brings in what the source offers.
 
 Use --from when a built-in kind can read the description. For example,
 the built-in kinds recognise OpenAPI {editions} descriptions in JSON
-or YAML and embed them under the matching kind. Bundle any definitions you
-need from other files into the OpenAPI description first. For these kinds,
---location sets the recorded location. For a URL, the default is the URL
+or YAML and embed them under the matching kind. For a local description,
+supply each referenced file with --resource and give the entry's URI with
+--location. Otherwise bundle it first. For a URL, the default is the URL
 that served the description after redirects.
 
 Use --kind and --data for other kinds, or answer the prompts at a terminal.
@@ -119,6 +120,9 @@ Options:
                                a stored source, in place of --data
       --location <URI>         The location to give the kind for a
                                description read by --from
+      --resource <URI=FILE>    Bundle an OpenAPI reference from a named
+                               local file (repeatable, with --from FILE
+                               and --location). No references are fetched.
       --replace                Replace a source already under <key>
       --check                  With --replace, write nothing; exit 1 if
                                the source would change. Conflicts with

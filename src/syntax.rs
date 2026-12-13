@@ -286,6 +286,12 @@ fn source_add(m: &ArgMatches) -> Result<(), String> {
     if from.is_some() && present(m, "data") {
         return Err("--from and --data both give the source's data; give one of them".into());
     }
+    if present(m, "resource")
+        && (from.is_none_or(|name| name == "-" || crate::obi::is_url(name))
+            || !present(m, "location"))
+    {
+        return Err("--resource needs a local --from FILE and its base URI as --location".into());
+    }
     let Some(location) = values(m, "location").first().copied() else {
         return Ok(());
     };
