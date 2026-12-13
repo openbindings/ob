@@ -74,9 +74,6 @@ pub(super) fn explain(
                 explained.hints.push(hints.check());
             }
             "openbindings.openapi.input-member-unplaced" => explained.hints.push(hints.check()),
-            "openbindings.openapi.adaptation-unimplemented" => {
-                explained.unusable_binding = Some(message.to_owned());
-            }
             "openbindings.openapi.document-retrieval-unimplemented" => {
                 if let Some(url) = url {
                     let public = text::public_url(url);

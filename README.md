@@ -4,6 +4,10 @@ This Rust build checks, compares, pulls into and invokes OpenBindings interface 
 
 ob does what needs OpenBindings, and you edit the file: ob has no command that adds, renames or removes a part of a document. Write a document in your editor, or change it from a script with `jq`, and `ob validate` checks the result, naming each reference left behind with its line and column. `ob help obi` shows the smallest operation, example, binding and dependency, and how to rename a part by hand.
 
+The three OpenAPI previews accept JSONata strings for `input`, `output` and `failure` alongside the existing maps. `ob validate --kinds` and `ob invoke --preflight` check syntax. They cannot predict evaluation over a particular input or response. If a response expression fails, the request has already been sent. Check its effect before retrying. Source pull leaves expression mappings unassessed for manual review.
+
+The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/23ad074a9b12be8ca51e91c0e72f620a87425371/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/23ad074a9b12be8ca51e91c0e72f620a87425371/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/23ad074a9b12be8ca51e91c0e72f620a87425371/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
+
 `ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full.
 
 ## Try the surface

@@ -41,7 +41,7 @@ similar = { version = "2.1.0", default-features = false, features = ["text"] }
 tempfile = "3.27.0"
 
 openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "1c0016ab9eb7d52d6a9a58e43ba6362942e0449b" }
-openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "1004ba8523b9756c35aa5f96119451bbe222184e" }
+openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "23ad074a9b12be8ca51e91c0e72f620a87425371" }
 # When re-pinning the client, recheck the response states used by rejected_gzip.
 dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "916842428ce18928e623054da64b7a8ed922c54d" }
 dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "916842428ce18928e623054da64b7a8ed922c54d" }
@@ -69,3 +69,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 # Paused time lets deadline tests run without waiting on the clock.
 tokio = { version = "1.54.1", features = ["test-util"] }
+
+# Exercise the full JSONata work limit within the journey timeout in debug builds.
+[profile.dev.package.wasmi]
+opt-level = 2

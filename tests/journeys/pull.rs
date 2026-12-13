@@ -496,9 +496,9 @@ fn required_inside_a_body() {
 
 #[test]
 #[ignore = "requires a loopback socket for a hand-mapped binding"]
-fn refuse_expression() {
+fn invoke_unassessed_expression() {
     let j = Journey::new(
-        "call through a renamed parameter and inspect an expression refusal",
+        "call through a renamed parameter and call through an expression",
         1,
     );
     let host = &j.servers[0];
@@ -533,14 +533,15 @@ fn refuse_expression() {
     doc["bindings"]["read.kiln"]["data"]["input"] =
         Value::String(r#"{"query":{"native":tray}}"#.into());
     j.file(DOC, doc.to_string());
-    call(&j, "read", &["--input", r#"{"tray":4}"#], 2).says(&[
-        "ERR_BINDING_NOT_FOUND",
-        "JSONata expression, which this implementation does not evaluate (OA31-043)",
-    ]);
+    host.expect(
+        Wire::new("GET", "/read?native=4", "*/*"),
+        Reply::new(204, ""),
+    );
+    call(&j, "read", &["--input", r#"{"tray":4}"#], 0);
     j.run(&["source", "pull", DOC, "kiln", "--check"], 4)
         .says(&[
             "--keep=bindings/read.kiln records the pull's observation for later checks",
-            "Keeping an expression binding leaves it uncallable in this ob. Replace the expression with a member map before invoking it",
+            "openbindings.openapi.input-not-mapped",
         ]);
     j.run(
         &["source", "pull", DOC, "kiln", "--keep=bindings/read.kiln"],
@@ -548,10 +549,150 @@ fn refuse_expression() {
     );
     j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
         .says(&["kept, not assessed"]);
-    call(&j, "read", &["--input", r#"{"tray":4}"#], 2).says(&[
-        "ERR_BINDING_NOT_FOUND",
-        "JSONata expression, which this implementation does not evaluate (OA31-043)",
-    ]);
+    host.expect(
+        Wire::new("GET", "/read?native=4", "*/*"),
+        Reply::new(204, ""),
+    );
+    call(&j, "read", &["--input", r#"{"tray":4}"#], 0);
+    j.finish();
+}
+
+#[test]
+fn review_a_proposal_that_switches_between_two_held_schema_names() {
+    let j = Journey::new("review a schema reference change", 0);
+    let mut spec = api(
+        "3.1.0",
+        "https://example.test",
+        json!({
+            "/price":{"get":output("read",JSON,json!({"type":"object","properties":{
+                "amount":{"$ref":"#/components/schemas/Money"}, "new":{"type":"string"}
+            }}))},
+            "/money":{"get":output("money",JSON,json!({"$ref":"#/components/schemas/Money"}))}
+        }),
+    );
+    spec["components"]["schemas"]["Money"] = json!({"type":"number"});
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["schemas"]["Price"] = doc["schemas"]["Money"].clone();
+    doc["operations"]["read"]["output"] =
+        json!({"type":"object","properties":{"amount":{"$ref":"#/schemas/Price"}}});
+    j.file(DOC, doc.to_string());
+    for extra in [
+        ["--check"].as_slice(),
+        &["--apply=bindings/read.kiln", "--dry-run"],
+        &["--apply=bindings/read.kiln"],
+    ] {
+        let check = extra.contains(&"--check");
+        let r = j
+            .run(
+                &[&["source", "pull", DOC, "kiln", "-Fjson"][..], extra].concat(),
+                i32::from(check),
+            )
+            .json();
+        let warnings = r["warnings"].to_string();
+        assert!(
+            warnings.contains("/operations/read/output/properties/amount/$ref")
+                && warnings.contains("#/schemas/Price")
+                && warnings.contains("#/schemas/Money"),
+            "{warnings}"
+        );
+        if check || extra.contains(&"--dry-run") {
+            assert_eq!(j.obi(), doc);
+        }
+    }
+    j.finish();
+}
+
+#[test]
+fn kept_transform_tracks_its_declared_replies_without_rewriting_the_public_operation() {
+    let j = Journey::new("review an adapted reply across source replacements", 0);
+    let mut spec = api(
+        "3.1.0",
+        "https://example.test",
+        json!({
+            "/items":{"get":output("read",JSON,json!({"$ref":"#/components/schemas/Item"}))}
+        }),
+    );
+    spec["components"]["schemas"]["Item"] = json!({"type":"object","properties":{
+        "name":{"type":"string"},"child":{"$ref":"#/components/schemas/Item"}
+    }});
+    spec["paths"]["/items"]["get"]["responses"]["404"] =
+        json!({"description":"absent","content":{(JSON):{"schema":{"type":"string"}}}});
+    spec["components"]["responses"]["Reply"] =
+        spec["paths"]["/items"]["get"]["responses"]["200"].take();
+    spec["paths"]["/items"]["get"]["responses"]["200"] =
+        json!({"$ref":"#/components/responses/Reply"});
+    add(&j, &spec);
+    let mut doc = j.obi();
+    doc["bindings"]["read.kiln"]["data"]["output"] = json!("$body.name");
+    doc["operations"]["read"]["output"] = json!({"type":"string"});
+    j.file(DOC, doc.to_string());
+    let pull = |arg: &str, code| j.run(&["source", "pull", DOC, "kiln", arg, "-Fjson"], code);
+    let replace = |spec: &Value, extra: &[&str]| {
+        j.file("next.json", spec.to_string());
+        j.run(
+            &[
+                &[
+                    "source",
+                    "add",
+                    DOC,
+                    "kiln",
+                    "--from",
+                    "next.json",
+                    "--replace",
+                    "-Fjson",
+                ][..],
+                extra,
+            ]
+            .concat(),
+            0,
+        )
+    };
+    pull("--keep=bindings/read.kiln", 0);
+    spec["paths"]["/other"] = json!({"get":empty("other")});
+    spec["components"]["responses"]["Reply"]["description"] = json!("reworded");
+    spec["components"]["schemas"]["Item"]["description"] = json!("reworded");
+    replace(&spec, &[]);
+    assert_eq!(
+        pull("--check", 0).json()["sources"][0]["kept"][0]["matches"],
+        true
+    );
+    let before = j.obi();
+    spec["components"]["schemas"]["Item"]["properties"]["name"] = json!({"type":"integer"});
+    let preview = replace(&spec, &["--pull", "--dry-run"]).json();
+    assert_eq!(j.obi(), before);
+    assert_eq!(preview["pull"]["sources"][0]["kept"][0]["matches"], false);
+    replace(&spec, &[]);
+    let checked = pull("--check", 1).json();
+    assert!(checked["warnings"].as_array().unwrap().iter().any(|item| {
+        item["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("operations/read through bindings/read.kiln"))
+    }));
+    let source = &checked["sources"][0];
+    assert_eq!(source["kept"][0]["matches"], false);
+    assert!(
+        source["report"]["existing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["binding"] == "read.kiln"
+                && row["status"] == "unassessed"
+                && row.get("proposal").is_none())
+    );
+    pull("--keep=bindings/read.kiln", 0);
+    pull("--check", 0);
+    let after = j.obi();
+    assert_eq!(doc["bindings"], after["bindings"]);
+    assert_eq!(doc["operations"], after["operations"]);
+    let mut edited = after;
+    edited["bindings"]["read.kiln"]["data"]["output"] = json!("$body.child.name");
+    j.file(DOC, edited.to_string());
+    assert_eq!(
+        pull("--check", 1).json()["sources"][0]["kept"][0]["matches"],
+        false
+    );
+    assert_eq!(j.obi(), edited);
     j.finish();
 }
 
@@ -1570,7 +1711,7 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
         .says(&[
             "edit the path and method in the data of bindings/getItem.kiln",
             &format!("ob source pull {DOC} kiln --check"),
-            &format!("ob source pull {DOC} kiln --prune"),
+            &format!("ob source pull {DOC} kiln --dry-run --prune"),
         ]);
     assert_eq!(doc, j.obi());
     let checked = j.run(&["source", "pull", DOC, "kiln", "--check"], 1);

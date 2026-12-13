@@ -73,8 +73,8 @@ fn a_replacement_locates_unusable_binding_data_and_gives_the_kind_remedy() {
         ),
         (
             "output",
-            "$",
-            "The binding's output is a JSONata expression, which this implementation does not evaluate (OA31-045).",
+            "$ +",
+            "output is not a JSONata expression (OA31-024)",
         ),
     ] {
         let mut doc = held.clone();
@@ -362,6 +362,91 @@ fn context_given_to_replace_does_not_supply_a_future_call() {
 }
 
 #[test]
+fn kept_input_body_reopens_review_when_its_unassessed_schema_changes() {
+    // OpenAPI refusal replay 133 (wildcard) and 136 (selected part media).
+    for multipart in [false, true] {
+        let s = Session::new();
+        let (content, mut data, changed) = if multipart {
+            (
+                json!({"multipart/form-data":{
+                    "encoding":{"photo":{"contentType":"text/plain, image/png"}},
+                    "schema":{"type":"object","properties":{"photo":{"type":"string"}}}
+                }}),
+                json!({"media":"multipart/form-data","partMedia":{"photo":"image/png"}}),
+                "/multipart~1form-data/schema/properties/photo/type",
+            )
+        } else {
+            (
+                json!({"*/*":{"schema":{"type":"string"}},"application/json":{"schema":{"type":"object"}}}),
+                json!({"media":"multipart/mixed"}),
+                "/*~1*/schema/type",
+            )
+        };
+        data["method"] = json!("post");
+        data["path"] = json!("/x");
+        data["input"] = json!({"body":"*"});
+        let mut api = description(
+            "3.1.2",
+            json!({"/x":{"post":{
+                "operationId":"action","requestBody":{"content":content},
+                "responses":{"204":{"description":"empty"}}
+            }}}),
+        );
+        if multipart {
+            api["paths"]["/x"]["post"]["requestBody"]["required"] = json!(true);
+        }
+        let doc = json!({"openbindings":"0.2.0","operations":{"target":{}},
+            "bindings":{"target":{"operation":"target","source":"api","data":data}},
+            "sources":{"api":{"kind":KIND,"data":{"document":api}}}});
+        s.put_json("doc", &doc);
+        let pull = |flag, code| {
+            let r = s
+                .ob(&["source", "pull", "doc", "api", flag, "-Fjson"])
+                .code(code);
+            serde_json::from_str::<Value>(&r.stdout).unwrap()
+        };
+        let keep = "--keep=bindings/target";
+        pull(keep, 0);
+        assert_eq!(pull("--check", 0)["sources"][0]["kept"][0]["matches"], true);
+        let before = s.json("doc");
+        *api["paths"]["/x"]["post"]["requestBody"]["content"]
+            .pointer_mut(changed)
+            .unwrap() = json!("integer");
+        s.put_json("next.json", &api);
+        let add = [
+            "source",
+            "add",
+            "doc",
+            "api",
+            "--from",
+            "next.json",
+            "--replace",
+        ];
+        s.ob(&[&add[..], &["--check"]].concat()).code(1);
+        assert_eq!(s.json("doc"), before);
+        s.ob(&add).code(0);
+        let checked = pull("--check", 1);
+        let source = &checked["sources"][0];
+        let entry = &source["report"]["existing"][0];
+        assert_eq!(entry["status"], "unassessed");
+        assert!(entry.get("proposal").is_none());
+        assert_eq!(source["kept"][0]["matches"], false);
+        pull("--apply", 0);
+        pull("--check", 1);
+        pull(keep, 0);
+        let accepted = s.json("doc");
+        assert_eq!(accepted["operations"], doc["operations"]);
+        assert_eq!(accepted["bindings"], doc["bindings"]);
+        assert_eq!(
+            pull("--check", 0)["sources"][0]["kept"][0]["note"],
+            "kept, not assessed"
+        );
+        pull(keep, 0);
+        assert_eq!(s.json("doc"), accepted);
+    }
+}
+
+#[test]
 fn keep_an_unassessed_failure_output_until_a_judged_member_changes() {
     let s = Session::new();
     let responses = json!({"200":{"description":"ok","content":{"application/json":{"schema":{"type":"array"}}}},
@@ -391,6 +476,14 @@ fn keep_an_unassessed_failure_output_until_a_judged_member_changes() {
     );
     pull(&["--prune"]).code(0);
     let mut changed = s.json("doc");
+    for status in ["200", "404"] {
+        let mut drift = changed.clone();
+        drift["sources"]["api"]["data"]["document"]["paths"]["/list"]["get"]["responses"][status]
+            ["content"]["application/json"]["schema"] = json!({"type":"integer"});
+        s.put_json("doc", &drift);
+        pull(&["--check"]).code(1);
+        assert_eq!(s.json("doc"), drift);
+    }
     changed["sources"]["api"]["data"]["document"]["paths"]["/list"]["get"]["parameters"] =
         json!([{"name":"page","in":"query","required":true,"schema":{"type":"integer"}}]);
     s.put_json("doc", &changed);

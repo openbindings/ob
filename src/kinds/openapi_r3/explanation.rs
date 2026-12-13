@@ -7,8 +7,8 @@ use crate::kinds::{
 use openbindings::{Document, JsonRef, JsonValue};
 use openbindings_context::ContextChallenge;
 use openbindings_openapi::{
-    Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, ResponseDiagnostics, Transport,
-    diagnostics::Code,
+    Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, ResponseDiagnostics, ResponseReason,
+    Transport, diagnostics::Code,
 };
 use serde_json::{Map, json};
 use std::{collections::BTreeSet, error::Error, ops::Range};
@@ -78,7 +78,16 @@ pub(super) fn explain<T: Transport>(
                     reason: (!invalid_body)
                         .then(|| diagnostic_message(diagnostic, &mask, CONTENT_SHOWN)),
                     retry_after: response.retry_after(),
-                    content: response.content(),
+                    // The response is the expression's input. Do not repeat it in
+                    // diagnostics, even when evaluation failed after dispatch.
+                    content: match diagnostic.response_reason() {
+                        Some(
+                            ResponseReason::ExpressionFailed
+                            | ResponseReason::ExpressionLimit
+                            | ResponseReason::ExpressionDeclined,
+                        ) => None,
+                        _ => response.content(),
+                    },
                     proxy,
                     credentials: Some("/credentials"),
                 })
@@ -198,8 +207,10 @@ pub(super) fn explain<T: Transport>(
             };
             let binding = hints.and_then(CallHints::binding);
             explanation.output_adapted = binding.and_then(|b| b.data()).is_some_and(|data| {
-                data.get("output")
-                    .is_some_and(|output| output.members().is_some())
+                data.get("output").is_some()
+                    || data
+                        .get("failure")
+                        .is_some_and(|failure| failure.as_str().is_some())
             });
             let data = binding.and_then(|b| b.source().data());
             let location = data.as_ref().and_then(|d| d.get("location")?.as_str());

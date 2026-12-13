@@ -48,7 +48,7 @@ pub(super) fn invocation_rule<T: 'static>(
         let Ok(Preflight::Refused(refusal)) = api.preflight_details(&request, &control) else {
             return Checked(BindingCheck::Met);
         };
-        if let Some(check) = binding_data_check(document, binding, &refusal) {
+        if let Some(check) = binding_data_check(&refusal) {
             return Checked(check);
         }
         if refusal.code() == "target-absent"
@@ -187,37 +187,23 @@ fn refusal_problem(refusal: &openbindings_openapi::Refusal, message: String) -> 
     }
 }
 
-fn binding_data_check(
-    document: &ConformantDocument,
-    key: &str,
-    refusal: &openbindings_openapi::Refusal,
-) -> Option<BindingCheck> {
+fn binding_data_check(refusal: &openbindings_openapi::Refusal) -> Option<BindingCheck> {
     let code = refusal.code();
-    if !matches!(code, "binding-data-invalid" | "adaptation-unimplemented") {
+    let remedy = refusal.remedy();
+    if remedy.kind() != "bindingData" {
         return None;
     }
-    let remedy = refusal.remedy();
-    let at = if remedy.kind() == "bindingData" {
-        remedy.target()
-    } else if code == "adaptation-unimplemented" {
-        // When several expressions share a remedy, locate the binding data.
-        let data = document.binding(key)?.data()?;
-        let mut expressions = ["/input", "/output", "/failure"]
-            .into_iter()
-            .filter(|pointer| data.view().at(pointer).and_then(JsonRef::as_str).is_some());
-        match (expressions.next(), expressions.next()) {
-            (Some(pointer), None) => pointer,
-            _ => "",
+    let summary = match code {
+        "binding-data-invalid" => {
+            "the binding data breaks an OpenAPI kind rule (binding-data-invalid)"
         }
-    } else {
-        return None;
+        // A syntax check can run out of resources or decline a valid expression.
+        // Keep these distinct from malformed data. Runtime errors bypass preflight.
+        "expression-limit" | "expression-declined" | "expression-failed" => code,
+        _ => return None,
     };
+    let at = remedy.target();
     let message = refusal.message().unwrap_or(code);
-    let summary = if code == "binding-data-invalid" {
-        "the binding data breaks an OpenAPI kind rule (binding-data-invalid)"
-    } else {
-        code
-    };
     let problem = BindingProblem {
         at: "",
         message: summary.into(),
@@ -232,7 +218,7 @@ fn binding_data_check(
             },
         }),
     };
-    Some(if code == "adaptation-unimplemented" {
+    Some(if code != "binding-data-invalid" {
         BindingCheck::Uncallable(Uncallable {
             at: "",
             reason: code.into(),
@@ -345,7 +331,7 @@ impl Checks {
             return BindingCheck::Met;
         };
         let code = refusal.code();
-        if let Some(check) = binding_data_check(document, key, &refusal) {
+        if let Some(check) = binding_data_check(&refusal) {
             return check;
         }
         let problem = |at, message| {

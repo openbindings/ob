@@ -494,6 +494,8 @@
 {"name": "bundle-close-reference", "args": ["bundle", "doc.obi", "http://127.0.0.1:19940/405", "--dry-run"], "files": {"doc.obi": "invoke-external-ref/ext.obi"}}
 {"name": "invoke-binding-range", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "invoke-binding-range/doc.obi"}}
 {"name": "validate-binding-range", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "invoke-binding-range/doc.obi"}}
+{"name": "invoke-expression-limit", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "invoke-expression-limit/doc.obi"}}
+{"name": "invoke-expression-declined", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "invoke-expression-declined/doc.obi"}}
 {"name": "invoke-output-expression", "args": ["invoke", "doc.obi", "read", "--no-input"], "files": {"doc.obi": "invoke-output-expression/doc.obi"}}
 {"name": "invoke-explicit-output-expression", "args": ["invoke", "doc.obi", "read", "--no-input", "--binding", "read.api"], "files": {"doc.obi": "invoke-output-expression/doc.obi"}}
 {"name": "validate-output-expression", "args": ["validate", "doc.obi", "--kinds"], "files": {"doc.obi": "invoke-output-expression/doc.obi"}}

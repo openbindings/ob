@@ -497,9 +497,6 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
         "/bindings/unmatchedResponseMedia/data/responseMedia",
         "matches no content key for a 2xx response (OA31-105)",
         "/bindings/unusableMap/data/input",
-        "/bindings/inputExpr/data/input",
-        "/bindings/outputExpr/data/output",
-        "/bindings/failureExpr/data/failure",
         "server-url-unusable",
         "request-media-excluded",
         "openbindings.openapi.missing-source-data",
@@ -508,6 +505,12 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
         "the native HTTP request: path, query, header, cookie and body",
     ] {
         assert!(report.contains(text), "missing {text}: {report}");
+    }
+    for name in ["input", "output", "failure"] {
+        assert!(
+            !report.contains(&format!("/bindings/{name}Expr/data/{name}")),
+            "{report}"
+        );
     }
     let validation_notes = notes(&output);
     let pulls: Vec<_> = validation_notes
@@ -1949,7 +1952,7 @@ fn prune_keeps_the_binding_of_an_operation_the_pull_could_not_read() {
             let report = &report["sources"][0]["report"];
             assert_eq!(report["existing"][0]["status"], "unmatched", "{report}");
             assert_eq!(report["omitted"][0]["status"], status, "{report}");
-            assert_eq!(notes(&check).contains("--prune removes"), !kept);
+            assert_eq!(notes(&check).contains("--dry-run --prune previews"), !kept);
             let prune = work.run(
                 &["source", "pull", "doc.obi", "--prune"],
                 if kept { 3 } else { 0 },

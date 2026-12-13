@@ -28,6 +28,7 @@ type Result<T> = std::result::Result<T, Error>;
 pub(super) struct Reader;
 
 mod kept_server;
+mod review;
 
 impl crate::kinds::Provider {
     /// Options to add to a file refresh command for this source's description.
