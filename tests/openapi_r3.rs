@@ -1883,6 +1883,44 @@ fn a_missing_target_refuses_keep_even_when_pull_cannot_repair_the_binding() {
 }
 
 #[test]
+fn applying_with_no_safe_repair_keeps_the_authors_map_and_check_still_fails() {
+    let work = Work::new();
+    let mut read = get();
+    read["parameters"] = json!([
+        {"in":"query","name":"shelf","schema":{"type":"integer"}}
+    ]);
+    let mut doc = document(
+        KIND_31,
+        json!({"document":api("3.1.0", "http://127.0.0.1", json!({"/read":{"get":read}}))}),
+        json!({"path":"/read", "method":"get", "input":{"query":{"native":"tray"}}}),
+    );
+    doc["operations"]["read"]["input"] =
+        json!({"type":"object","properties":{"tray":{"type":"integer"}}});
+    let before = doc.to_string();
+    work.file("doc.obi", &before);
+    let pull = |mode, code| work.run(&["source", "pull", "doc.obi", "api", mode], code);
+    for mode in ["--check", "--apply", "--check"] {
+        let check = mode == "--check";
+        let result = pull(mode, if check { 1 } else { 0 });
+        let report = if check {
+            &result.stdout
+        } else {
+            &result.stderr
+        };
+        let text = std::str::from_utf8(report).unwrap();
+        assert!(
+            text.contains("unusable") && text.contains("bindings/read.http"),
+            "{text}"
+        );
+        assert!(
+            text.contains("openbindings.openapi.binding-repair-unavailable"),
+            "{text}"
+        );
+        assert_eq!(work.read("doc.obi"), before);
+    }
+}
+
+#[test]
 fn operation_and_schema_collisions_hint_at_prefix_in_both_modes() {
     let work = Work::new();
     let origin = "http://127.0.0.1";
