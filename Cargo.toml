@@ -41,7 +41,7 @@ similar = { version = "2.1.0", default-features = false, features = ["text"] }
 tempfile = "3.27.0"
 
 openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "1c0016ab9eb7d52d6a9a58e43ba6362942e0449b" }
-openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "1be76c6818375eb638157f801f050e5dd9473a75" }
+openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "27b7a54e78a08273c53331abdd1712d6dd9d6840" }
 # When re-pinning the client, recheck the response states used by rejected_gzip.
 dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "916842428ce18928e623054da64b7a8ed922c54d" }
 dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "916842428ce18928e623054da64b7a8ed922c54d" }
