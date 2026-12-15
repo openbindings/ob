@@ -48,8 +48,8 @@ def value(key):
         data = deepcopy(recipe["value"])
     if "nest" in recipe:
         data = data.replace("@opens@", "[" * recipe["nest"]).replace("@closes@", "]" * recipe["nest"])
-    if "bad_keys" in recipe:
-        data["operations"] = {"bad/" + str(i): {} for i in range(recipe["bad_keys"])}
+    if "bad_operations" in recipe:
+        data["operations"] = {"op" + str(i): {"bad": 1} for i in range(recipe["bad_operations"])}
     return data
 
 

@@ -6,15 +6,17 @@ ob does what needs OpenBindings, and you edit the file: ob has no command that a
 
 The three OpenAPI previews accept JSONata strings for `input`, `output` and `failure` alongside the existing maps. `ob validate --kinds` and `ob invoke --preflight` check syntax. They cannot predict evaluation over a particular input or response. If a response expression fails, the request has already been sent. Check its effect before retrying. Source pull leaves expression mappings unassessed for manual review.
 
-The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/e79736ca19fa8de7117e96839afa008570837312/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/e79736ca19fa8de7117e96839afa008570837312/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/e79736ca19fa8de7117e96839afa008570837312/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
+The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/f6837b7e78f9d9c5421604b469a17e82162a45a0/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/f6837b7e78f9d9c5421604b469a17e82162a45a0/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/f6837b7e78f9d9c5421604b469a17e82162a45a0/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
 
 `ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full.
 
-For native object references, nonempty literal names and repeated aliases
-on a single operation, use `ob validate file.json --native-draft`.
-This selects [draft revision `2f53fad8`](https://github.com/openbindings/spec/tree/2f53fad8b3cb9907483afe3b88fd910a32d845ba).
-See `ob help native` for resource registration and supported commands.
-The default validator keeps the earlier rules reported by `ob --version`.
+Ordinary validation and `--native-draft` use the same
+[0.2 rules](https://github.com/openbindings/spec/tree/7f9d9b6980325d4ad90e7696ff857af7a2d15cf2).
+Names can be any nonempty string. An identifier can repeat on one operation.
+Local reference fragments need no flags. Use `ob validate file.json --native-draft -F json`
+for completeness, contradictions and reference chains or to register external
+resources. An unavailable resource can leave validation undetermined (exit 4).
+See `ob help native` for registration and command limits.
 
 ## Try the surface
 

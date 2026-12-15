@@ -47,28 +47,25 @@ impl Side {
         operand: Operand,
     ) -> Result<Self> {
         let arg = arg(args, side);
-        if crate::native::enabled(args) {
+        let (doc, name) = if crate::native::enabled(args) {
             let doc = crate::native::proof(args, arg, side != "obi")
                 .map_err(|e| Error::Draft(side, Box::new(e)))?;
-            if edit && doc.uses_native_references() {
-                return Err(Error::Draft(
-                    side,
-                    Box::new(crate::native::unsupported(format!(
-                        "merge cannot preserve the native reference owners of {}, nothing written",
-                        obi::label(arg)
-                    ))),
-                ));
-            }
-            return Ok(Self::new(
-                doc,
-                obi::name(arg).into(),
-                arg.into(),
-                operand.placeholder,
+            (doc, obi::name(arg).into())
+        } else {
+            let loaded = read(reader, arg)?;
+            let doc = proof(&loaded, arg, edit, operand)?;
+            (doc, loaded.name)
+        };
+        if edit && doc.uses_native_references() {
+            return Err(Error::Draft(
+                side,
+                Box::new(crate::native::unsupported(format!(
+                    "merge cannot preserve the native reference owners of {}, nothing written",
+                    obi::label(arg)
+                ))),
             ));
         }
-        let loaded = read(reader, arg)?;
-        let doc = proof(&loaded, arg, edit, operand)?;
-        Ok(Self::new(doc, loaded.name, arg.into(), operand.placeholder))
+        Ok(Self::new(doc, name, arg.into(), operand.placeholder))
     }
     /// The pointer a `$ref` at `site` reaches in this document, when the
     /// SDK locates it statically (no dynamic scope, no other resource).
@@ -466,7 +463,7 @@ pub(super) fn interface(
         &limits(),
     )
     .map_err(|e| {
-        if required.doc.is_native_draft()
+        if (required.doc.is_native_draft() || provided.doc.is_native_draft())
             && e.kind() == sdk::ComparisonFailureKind::UnsupportedCapability
         {
             let (side, doc) = if e.side() == Some(sdk::ComparisonSide::Required) {

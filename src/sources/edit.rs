@@ -145,8 +145,8 @@ pub(super) fn finish(
     if changed {
         let guard = crate::documents::Guard::named(command);
         let (checked, conformant) = if crate::native::enabled(m) {
-            // Both snapshots must conform. Do not apply pinned grammar to a
-            // draft edit, or weaken the example and context safeguards.
+            // Explicit resource mode requires two conformant by-value snapshots.
+            // Ordinary source add can also repair incomplete documents.
             let old =
                 super::pull::draft_value(loaded.validation.document().expect("admitted draft"))?;
             let new = super::pull::draft_value(&plan.doc)?;

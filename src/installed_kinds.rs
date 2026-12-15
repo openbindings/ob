@@ -59,8 +59,18 @@ pub(crate) fn survey(
 }
 /// The kinds the sources of a document name, each once: what a command
 /// over the document consults, for [registry_for_kinds].
-pub(crate) fn source_kinds(document: openbindings::JsonRef<'_>) -> Vec<String> {
-    kinds_of(document, &[])
+pub(crate) fn source_kinds(document: &openbindings::ConformantDocument) -> Vec<String> {
+    // A source occurrence can be a reference. Consult the same terminal
+    // that the descriptor check will see, even for local fragments.
+    let mut kinds: Vec<_> = document
+        .sources()
+        .into_iter()
+        .flatten()
+        .map(|source| source.kind().to_owned())
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
 }
 /// The kinds of the sources `keys` names, or, given none, of every source.
 pub(crate) fn kinds_of(document: openbindings::JsonRef<'_>, keys: &[&str]) -> Vec<String> {

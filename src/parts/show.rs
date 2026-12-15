@@ -42,6 +42,14 @@ pub(super) fn run(parts: &Parts<'_>, part: &str, json: bool, warnings: &Warnings
     if json {
         return stored(parts, v, warnings);
     }
+    if v.get("$ref").is_some() {
+        writeln!(
+            crate::output::stdout(),
+            "{map}/{}   authored reference (no proof available)",
+            text::visible(&key)
+        )?;
+        return Ok(());
+    }
     if parts.unreadable(map, &key, v) {
         writeln!(
             crate::output::stdout(),

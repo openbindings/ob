@@ -1,9 +1,9 @@
-Native reference draft at 2f53fad8b3cb9907483afe3b88fd910a32d845ba
+Native references at 7f9d9b6980325d4ad90e7696ff857af7a2d15cf2
 
-Use --native-draft to assess a local file or standard input against the
-working draft (OBI-01 through OBI-16). Without it ob uses the pinned
-rules. A fragment needs no file. External references are unavailable
-unless you explicitly register their exact absolute URI without a fragment.
+All validation uses the same 0.2 rules (OBI-01 through OBI-16).
+Use --native-draft on a local file or standard input for detailed evidence
+or to register resources. A fragment needs no file. External references are
+unavailable unless you register their exact absolute URI without a fragment.
 
   ob validate tasks.json --native-draft
   ob validate tasks.json --native-draft --native-file 'urn:ops?v=1' ops.json
@@ -30,7 +30,7 @@ It does not support --at or --kinds.
 For values and examples only, repeat --schema-file URI FILE to supply
 JSON Schema resources independently (up to 256 files and 32 MiB).
 
-Draft names are nonempty strings, compared exactly. A repeated alias or
+Names are nonempty strings, compared exactly. A repeated alias or
 a key used as its own alias is allowed. Different operations cannot share
 an identifier. Dependencies and bindings still use keys.
 

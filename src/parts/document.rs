@@ -31,7 +31,7 @@ impl<'a> Parts<'a> {
             .validation
             .document()
             .filter(|d| {
-                report.evidence.get("OBI-01") == Some(&Evidence::Met)
+                report.evidence.get("OBI-01") != Some(&Evidence::Violated)
                     && d.value().kind() == JsonKind::Object
             })
             .ok_or_else(|| findings::unreadable(loaded, &text::hint_document(argument)))?;

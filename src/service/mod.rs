@@ -439,14 +439,7 @@ fn rules(validation: &DocumentValidation) -> String {
         Conformance::NonConformant => Evidence::Violated,
         _ => Evidence::Inconclusive,
     };
-    validation
-        .report()
-        .evidence
-        .iter()
-        .filter(|(_, v)| **v == evidence)
-        .map(|(k, _)| *k)
-        .collect::<Vec<_>>()
-        .join(", ")
+    crate::findings::reasons(validation.report(), evidence)
 }
 fn carrier(raw: &str) -> std::borrow::Cow<'_, str> {
     if raw.contains(['\n', '\r']) {

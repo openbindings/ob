@@ -151,7 +151,6 @@ fn reachable(refs: &[Reference], root: String) -> Vec<String> {
 /// whether each possible site is a schema before resolving anything there.
 /// Each environment here contains one physical source and built-in schemas.
 fn check_embedding(schema: &openbindings::Schema) -> Result<()> {
-    use openbindings::{ExternalSchemas, NeverCancelled, ResolutionFailureKind};
     let owner = text::visible(schema.native_uri().unwrap_or("<consumer>"));
     let refused = || {
         Error::new(
@@ -163,79 +162,16 @@ fn check_embedding(schema: &openbindings::Schema) -> Result<()> {
             ),
         )
     };
-    let limits = crate::document_limits::preparation();
-    let env = schema
-        .environment(&ExternalSchemas::default(), &limits, &NeverCancelled)
-        .map_err(|_| refused())?;
-    let first = env.root();
-    let mut seen = BTreeSet::from([first.value().location().byte_offset]);
-    let mut pending = vec![first];
     let mut remaining = openbindings::native_draft::Limits::default().max_work_bytes;
-    while let Some(root) = pending.pop() {
-        let value = root.value();
-        remaining = remaining
-            .checked_sub(value.bytes().len())
-            .ok_or_else(refused)?;
-        let mut scan = vec![value.view()];
-        while let Some(v) = scan.pop() {
-            if let Some(items) = v.elements() {
-                scan.extend(items);
-            }
-            let Some(members) = v.members() else { continue };
-            for member in members {
-                scan.push(member.value);
-                if !matches!(member.name.as_str(), Some("$ref" | "$dynamicRef")) {
-                    continue;
-                }
-                let Some(reference) = member.value.as_str() else {
-                    continue;
-                };
-                let at = v.location().pointer.ok_or_else(refused)?;
-                remaining = remaining
-                    .checked_sub(at.as_str().ok_or_else(refused)?.len())
-                    .ok_or_else(refused)?;
-                let node = if &at == root.pointer() {
-                    root.clone()
-                } else {
-                    let relative = at
-                        .as_str()
-                        .and_then(|p| p.strip_prefix(root.pointer().as_str()?))
-                        .ok_or_else(refused)?;
-                    match root.subschema_at(&relative.parse().map_err(|_| refused())?) {
-                        Ok(node) => node,
-                        Err(e) if matches!(e.kind, ResolutionFailureKind::NotSchemaLocation) => {
-                            continue;
-                        }
-                        Err(_) => return Err(refused()),
-                    }
-                };
-                match env.resolve(&node, reference) {
-                    Ok(target) => {
-                        // Built-ins are complete. Queue each physical target only
-                        // once, even for recursive or heavily shared schemas.
-                        if target.schema.origin().retrieval_uri.is_none()
-                            && seen.insert(target.schema.value().location().byte_offset)
-                        {
-                            pending.push(target.schema);
-                        }
-                    }
-                    Err(e) => {
-                        return Err(match e.kind {
-                            ResolutionFailureKind::ResourceUnavailable { uri } => Error::new(
-                                3,
-                                "ERR_EXTERNAL_SCHEMA",
-                                format!(
-                                    "schema at {owner}#{} needs {}, nothing sent",
-                                    text::at(&at),
-                                    text::resource_url(&uri)
-                                ),
-                            ),
-                            _ => refused(),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
+    crate::schema::inspect_embedding(schema, &mut remaining, refused, |at, uri, _, _| {
+        Err(Error::new(
+            3,
+            "ERR_EXTERNAL_SCHEMA",
+            format!(
+                "schema at {owner}#{} needs {}, nothing sent",
+                text::at(at),
+                text::resource_url(uri)
+            ),
+        ))
+    })
 }

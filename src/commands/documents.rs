@@ -176,7 +176,7 @@ const PAGE_VALIDATE: &str = r####"Check a document, values, or examples
 Usage: ob validate [options] <obi>...
 
 Check each document against the rules of OpenBindings 0.2, OBI-01 to
-OBI-14, and, once it conforms, with --kinds its sources' and bindings'
+OBI-16, and, once it conforms, with --kinds its sources' and bindings'
 data against their kinds' schemas and with --examples its examples; or,
 with --operation and --input or --output, check values against an
 operation's input and output schemas.
@@ -188,9 +188,9 @@ Document results:
   conformance undetermined    some rule could not be decided and none failed
 
 Findings share a line when only their rule differs, naming the rules
-(OBI-01 to OBI-14). The last line gives the result and the rules ob used:
+(OBI-01 to OBI-16). The last line gives the result and the rules ob used:
 
-  tasks.obi.json: conformant (OpenBindings 0.2.0, revision 0a4a37e)
+  tasks.obi.json: conformant (OpenBindings 0.2.0, revision 7f9d9b6)
 
 Use --kinds --examples together to check both. Use --operation with
 --examples for one operation's examples, or with --input or --output

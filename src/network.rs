@@ -1215,6 +1215,14 @@ where
         DiscoveryOutcome::NonConformant { validation }
         | DiscoveryOutcome::Undetermined { validation } => Ok(validation),
         DiscoveryOutcome::VersionRefused { refusal } => Err(refusal),
+        DiscoveryOutcome::UnsupportedNativeReferences => {
+            return Err(after(fail(
+                Unread::NotReadable,
+                format!(
+                    "cannot read {place}: HTTP discovery does not support OBIs with native references"
+                ),
+            )));
+        }
         DiscoveryOutcome::Absent => {
             // R1's sentence, then what was asked and what it answered, so the
             // reader can tell a missing OBI from a wrong origin.

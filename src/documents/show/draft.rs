@@ -10,7 +10,23 @@ use openbindings::native_draft::Entry;
 pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let path = arg(m, "obi");
     let proof = native::proof(m, path, false)?;
+    show(m, warnings, proof)
+}
+
+// Reuse the admitted proof. Ordinary validation can now resolve local
+// references too, including when the input came from stdin or a direct URL.
+pub(super) fn show(
+    m: &ArgMatches,
+    warnings: &Warnings,
+    proof: ConformantDocument,
+) -> Result<Status> {
+    let path = arg(m, "obi");
     let raw = arg(m, "format") == "json";
+    let label = if native::enabled(m) {
+        "native draft"
+    } else {
+        "native references"
+    };
     let Some(part) = m.get_one::<String>("part") else {
         if raw {
             output::result(proof.as_bytes(), warnings)?;
@@ -18,8 +34,11 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             let mut out = output::stdout();
             writeln!(
                 out,
-                "{} (native draft)",
-                text::name(proof.name().unwrap_or(path))
+                "{} ({label})",
+                proof
+                    .name()
+                    .map(text::name)
+                    .unwrap_or_else(|| obi::label(path))
             )?;
             for op in proof.operations() {
                 let aliases = op.aliases().into_iter().flatten().collect::<Vec<_>>();
@@ -126,7 +145,7 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         json::draft_report(fields, warnings)?;
     } else {
         let mut out = output::stdout();
-        writeln!(out, "{map}/{} (native draft)", text::visible(&key))?;
+        writeln!(out, "{map}/{} ({label})", text::visible(&key))?;
         for line in chains.lines {
             writeln!(out, "{}", text::visible(&line))?
         }

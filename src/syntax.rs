@@ -106,11 +106,7 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
         && let Some(prefix) = values(m, "prefix").first()
     {
         if !openbindings::is_valid_name(prefix) {
-            return usage(if on(m, "native-draft") {
-                "--prefix must follow the generator naming convention"
-            } else {
-                "--prefix takes a nonempty OpenBindings name (OBI-04)"
-            });
+            return usage("--prefix takes a nonempty OpenBindings name (OBI-04)");
         }
         if id == SourceAdd && !on(m, "pull") {
             return usage("--prefix needs --pull on ob source add");
@@ -237,7 +233,7 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 let schema = entry.strip_prefix("schemas/");
                 let key =
                     schema.unwrap_or_else(|| entry.strip_prefix("bindings/").unwrap_or(entry));
-                if key.is_empty() || (!on(m, "native-draft") && !openbindings::is_valid_name(key)) {
+                if !openbindings::is_valid_name(key) {
                     return usage(
                         "--keep takes a binding key (with or without bindings/) or schemas/<key>",
                     );

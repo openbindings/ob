@@ -273,7 +273,9 @@ pub(crate) fn require_version(input: &Loaded, argument: &str, consequence: &str)
 fn readable<'a>(input: &'a Loaded, path: &str) -> Result<&'a Document> {
     if let Some(doc) = input.validation.document()
         && doc.value().view().kind() == JsonKind::Object
-        && input.validation.report().evidence["OBI-01"] == Evidence::Met
+        // Missing native resources can leave OBI-01 incomplete even
+        // when the admitted consumer has no encoding violations.
+        && input.validation.report().evidence["OBI-01"] != Evidence::Violated
     {
         return Ok(doc);
     }

@@ -179,7 +179,7 @@ fn leaf(
     }
     // Extend the generated pages and the tree together, including completion.
     let mut rows = String::from(
-        "      --native-draft         Use the local draft (see 'ob help native')
+        "      --native-draft         Resources and reports (see 'ob help native')
       --native-file <uri> <file>  Register exact bytes (repeatable)
       --native-absent <uri>  Confirm absence (repeatable)
 ",

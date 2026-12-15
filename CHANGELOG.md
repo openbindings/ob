@@ -260,6 +260,14 @@ and is not kept.
 
 ### Changed
 
+- Ordinary validation now uses the same 16 OpenBindings rules as
+  `--native-draft`. Nonempty names and repeated aliases for a single
+  operation are valid. Local fragments work by default. Missing resources
+  can leave validation undetermined (exit 4). Use `--native-draft` for
+  explicit registrations and detailed reports. Format 1 keeps its shape.
+- HTTP discovery, source edits and merges refuse unsupported native
+  references instead of treating the authored occurrences as direct values.
+
 - OpenAPI pull shows possible renames and explains how to confirm a move.
   A kept, unassessed mapping can need a new review when the service changes
   the mapped schema. Existing observations can need one review on upgrade.

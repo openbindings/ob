@@ -21,7 +21,7 @@ interface in five maps:
 
 The document also carries its own name, interface-version label and
 description. Conformance (ob validate) is about the document's shape and
-its cross-references, rules OBI-01 to OBI-14; whether a binding's claim
+its cross-references, rules OBI-01 to OBI-16; whether a binding's claim
 is true, or an example's, is outside it. What a source's or a binding's
 data means is its kind's definition, which ob never interprets: it shows
 the kind's schemas and records what the kind returns.
@@ -133,7 +133,7 @@ own maps, as in the document. The part's original values and reference
 spellings are kept, with its enclosing indentation removed.
 
 An unknown part gets exit 2 and a suggestion when a name is close. An
-ambiguous operation alias gets exit 3 and lists the matches. In the draft,
-use operations/<key> for names containing /. See ob help native.
+ambiguous operation alias gets exit 3 and lists the matches.
+Use operations/<key> for names containing /. See ob help native.
 Use the full map and key to name a proposal in ob source pull --apply.
 For the rules behind the fields, see 'ob help interfaces'.

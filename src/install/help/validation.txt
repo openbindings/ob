@@ -7,6 +7,11 @@ Checking documents, the default. The result for each document is one of:
   conformance undetermined    no rule is violated, but some rule could
                               not be decided
 
+Ordinary JSON reports keep format 1 and include all 16 rules. For a local
+file or standard input, --native-draft -F json also reports incomplete
+assessments, contradictions and reference chains in a separate format.
+See ob help native for resource options.
+
 Each finding is one line on standard output:
 
   <document>:<line>:<column>: <rule>: <message> (at <pointer>)
@@ -15,7 +20,7 @@ Each finding is one line on standard output:
 findings of several documents stay apart; line and column count from 1,
 the column in characters, and <pointer> is a JSON Pointer to the place
 in the document. Findings that differ only in their rule, as past an
-admission limit, share one line naming the rules (OBI-01 to OBI-14);
+admission limit, share one line naming the rules (OBI-01 to OBI-16);
 JSON gives it under its first rule. Malformed JSON within the read
 limits is non-conformant (OBI-01). A document that declares
 another line, or a prerelease, is refused, not judged: see

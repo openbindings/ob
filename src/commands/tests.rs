@@ -862,7 +862,7 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(compatibility.contains("detail (the text's words)"));
     assert!(compatibility.contains("breaks the callers of <shared-contract> served by <obi>"));
     assert!(compatibility.contains("input-incompatible"));
-    assert!(page_text(&["validate"]).contains("naming the rules\n(OBI-01 to OBI-14)"));
+    assert!(page_text(&["validate"]).contains("naming the rules\n(OBI-01 to OBI-16)"));
 }
 
 /// The pages describe what the round-four service seat changed: an error

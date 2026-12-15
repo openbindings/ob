@@ -1000,7 +1000,7 @@ fn a_uri_the_document_does_not_reference_lists_those_it_does() {
         )
     );
     // A document that breaks a rule gets no ob validate list: every one.
-    let (message, lines) = refused(&document("o o", 21), "t.json", "https://test/other.json");
+    let (message, lines) = refused(&document("", 21), "t.json", "https://test/other.json");
     assert_eq!(message, format!("{not}; it references 21 external schemas"));
     assert_eq!(lines.len(), 22);
     assert_eq!(lines[20], "  https://test/s20.json");

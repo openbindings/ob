@@ -28,7 +28,7 @@ Arguments:
                        --dependency, the document that declares it
 
 Options:
-      --native-draft         Use the local draft (see 'ob help native')
+      --native-draft         Resources and reports (see 'ob help native')
       --native-file <uri> <file>  Register exact bytes (repeatable)
       --native-absent <uri>  Confirm absence (repeatable)
       --other-native-file <uri> <file>  Register for operand two

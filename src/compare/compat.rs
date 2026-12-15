@@ -358,7 +358,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             dep.as_ref(),
             answer,
         );
-        if provided.doc.is_native_draft() {
+        if crate::native::enabled(args) {
             crate::json::draft_report(members, warnings)
         } else {
             report::write(members, warnings)
@@ -382,7 +382,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         Err(error) if crate::output::gone(&error) => return Ok(status),
         shown => shown?,
     }
-    if provided.doc.is_native_draft() {
+    if crate::native::enabled(args) {
         return Ok(status);
     }
     let mut err = crate::output::stderr();

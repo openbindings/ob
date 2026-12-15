@@ -631,6 +631,30 @@ pub(crate) fn execute(
     }
 }
 
+// source add can repair an invalid document. Without a proof, check
+// authored native positions only. Schema and opaque data refs are unrelated.
+fn has_reference_site(root: JsonRef<'_>) -> bool {
+    ["sources", "bindings", "dependencies", "operations"]
+        .iter()
+        .any(|map| {
+            entries(root, map).any(|(_, entry)| {
+                entry.get("$ref").is_some()
+                    || (*map == "operations"
+                        && entries(entry, "examples")
+                            .any(|(_, example)| example.get("$ref").is_some()))
+            })
+        })
+}
+
+fn require_by_value(references: bool) -> Result<()> {
+    if references {
+        return Err(crate::native::unsupported(
+            "source commands cannot assign edits across native references. No provider was asked and nothing was written.".into(),
+        ).into());
+    }
+    Ok(())
+}
+
 fn dispatch(
     id: CommandId,
     m: &ArgMatches,
@@ -647,11 +671,7 @@ fn dispatch(
     }
     let loaded = if crate::native::enabled(m) {
         let proof = crate::native::proof(m, arg, false)?;
-        if proof.uses_native_references() {
-            let message = "source pull cannot assign edits across native references. \
-                           No provider was asked and nothing was written.";
-            return Err(crate::native::unsupported(message.into()).into());
-        }
+        require_by_value(proof.uses_native_references())?;
         // Feed the existing by-value edit guards exactly the admitted bytes.
         obi::Versioned::from_bytes(proof.as_bytes().to_vec()).loaded(arg)
     } else {
@@ -683,6 +703,15 @@ fn dispatch(
         }
         problem
     })?;
+    if !crate::native::enabled(m) {
+        if let Some(proof) = loaded.validation.conformant() {
+            require_by_value(proof.uses_native_references())?;
+        } else if id == SourceAdd
+            && let Some(doc) = loaded.validation.document()
+        {
+            require_by_value(has_reference_site(doc.value().view()))?;
+        }
+    }
     if id == SourcePull
         && !crate::native::enabled(m)
         && let Some(refusal) = unpulled(&loaded, arg)

@@ -300,7 +300,7 @@ fn a_description_given_as_source_data_gets_the_route_that_embeds_it() {
     let api = r#"{"openapi":"3.1.0","info":{}}"#;
     work.file("the api.json", api);
     work.file("ctx", "{}");
-    // The key breaks the name grammar only in a document that meets it.
+    // Spaces are legal in both operation and source keys.
     let doc = r#"{"openbindings":"0.2.0","operations":{"x y":{}}}"#;
     work.file("doc", doc);
     let route = |output: Output| {

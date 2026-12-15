@@ -296,7 +296,7 @@ fn j12_j13_init_formats_the_new_document_and_requires_force_to_replace() {
     );
     d.run(&["validate", "billing.obi.json"], "").expect(
         0,
-        "billing.obi.json: conformant (OpenBindings 0.2.0, revision 0a4a37e)\n",
+        "billing.obi.json: conformant (OpenBindings 0.2.0, revision 7f9d9b6)\n",
         "",
     );
     let edited = d.get("billing.obi.json");
@@ -1367,6 +1367,26 @@ fn show_reads_discovery_and_direct_urls_distinguishes_404_and_follows_redirects(
         assert!(req.contains("accept: application/vnd.openbindings+json, application/json\r\n"));
         assert!(req.contains("accept-encoding: identity\r\n"));
     }
+    // A local reference is valid in a file, but cannot cross the
+    // discovery boundary. No response bytes are exposed as a proof.
+    let referenced = r##"{"openbindings":"0.2.0","operations":{"o":{"$ref":"#/x-o"}},"x-o":{}}"##;
+    let (origin, request) = server(200, referenced, "");
+    let r = d.run(&["show", &origin, "-F", "json"], "");
+    r.code(2);
+    assert!(r.out().is_empty());
+    assert!(
+        r.err()
+            .contains("HTTP discovery does not support OBIs with native references"),
+        "{}",
+        r.err()
+    );
+    request.join().unwrap();
+    let (origin, request) = server(200, referenced, "");
+    let r = d.run(&["show", &format!("{origin}/demo.json?ticket=private")], "");
+    r.code(0);
+    assert!(r.out().contains("operations/o"));
+    assert!(!r.out().contains("private") && !r.err().contains("private"));
+    request.join().unwrap();
     // ob asks for identity encoding and refuses a body coded anyway.
     let (origin, request) = server(200, MIN, "Content-Encoding: gzip\r\n");
     d.run(&["show", &format!("{origin}/file"), "-F", "json"], "").expect(
@@ -2217,7 +2237,7 @@ fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
         assert_eq!(
             r.err(),
             format!(
-                "error: cannot read big.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  big.obi.json:1:{}: OBI-01 to OBI-14: the document exceeds the admission limit of 3,000,000 JSON values\nhint: ob help documents gives the limits\n",
+                "error: cannot read big.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  big.obi.json:1:{}: OBI-01 to OBI-16: the document exceeds the admission limit of 3,000,000 JSON values\nhint: ob help documents gives the limits\n",
                 values.len() + 32
             ),
             "{args:?}"

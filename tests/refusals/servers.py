@@ -326,7 +326,7 @@ class Fixture(BaseHTTPRequestHandler):
                 if mode == 'contradiction':
                     data['report']['existing'] = [{'binding': 'missing', 'status': 'current'}]
                 if mode == 'guard':
-                    data['additions'] = {'schemas': {'bad/key': {}}}
+                    data['additions'] = {'schemas': {'': {}}}
             if mode == 'fail':
                 status = 500
         self.reply(status, json.dumps(data).encode())
