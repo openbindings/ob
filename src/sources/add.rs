@@ -16,11 +16,20 @@ pub(super) fn run(
     warnings: &Warnings,
 ) -> Result<Status> {
     let key = one(m, "key");
-    grammar(loaded, key)?;
+    if crate::native::enabled(m) {
+        if key.is_empty() {
+            return Err(Error::usage("a source name must be nonempty"));
+        }
+    } else {
+        grammar(loaded, key)?;
+    }
     let pull = flag(m, "pull");
     // --pull pulls only from a document that conforms, as ob source pull
     // does, and is refused before anything is read or run.
-    if pull && let Some(refusal) = unpulled(loaded, one(m, "obi")) {
+    if pull
+        && !crate::native::enabled(m)
+        && let Some(refusal) = unpulled(loaded, one(m, "obi"))
+    {
         return Err(refusal);
     }
     // A built-in reader identifies the kind before ob asks for its provider.
@@ -988,7 +997,11 @@ fn unbound(
     key: &str,
     provider: &Provider,
 ) -> Option<Warning> {
-    let doc = written.validate().ok()?.conformant()?;
+    let doc = if crate::native::enabled(m) {
+        super::pull::draft_value(written).ok()?
+    } else {
+        written.validate().ok()?.conformant()?
+    };
     let dry = preview(m);
     let location = written
         .value()

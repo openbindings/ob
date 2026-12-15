@@ -28,6 +28,11 @@ Arguments:
                        --dependency, the document that declares it
 
 Options:
+      --native-draft         Use the local draft (see 'ob help native')
+      --native-file <uri> <file>  Register exact bytes (repeatable)
+      --native-absent <uri>  Confirm absence (repeatable)
+      --other-native-file <uri> <file>  Register for operand two
+      --other-native-absent <uri>  Confirm absence for operand two
       --operation <name>   Check only this operation of the shared
                            contract, by key or alias (repeatable)
       --check-as <how>     Check an operation with neither bindings nor

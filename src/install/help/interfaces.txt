@@ -61,6 +61,10 @@ ERR_OPERATION_NOT_FOUND. A kind may define codes of its own, such as
 openbindings.openapi.status. Every error: line ends with the code of its
 failure, where it has one.
 
+With --native-draft, ERR_NATIVE_CONFIG and ERR_SCHEMA_CONFIG identify
+registration errors. ERR_UNSUPPORTED_NATIVE_REFERENCES means the
+operation cannot preserve the proof or the ownership of an edit.
+
 The specification's sections, for the words the pages use:
 
   operations, keys, aliases, published names, examples   5.1

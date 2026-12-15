@@ -5,8 +5,9 @@ under the OB-2020-12 profile. Pass at most one document as standard input.
 
 A shared contract is a set of operations published for others to adopt,
 such as another OBI. Its operations' keys and aliases are published names:
-an operation of <obi> that carries one, as its key or as an alias, claims
-to correspond to the operation it names. The report's published name is
+a shared name identifies a candidate. Passing the contract asks ob to
+compare shapes. A compatible result alone establishes neither common
+behavior nor adoption. The report's published name is
 the one that identified the operation: <obi>'s key when it is one of them,
 otherwise the alias it carries. If several of <obi>'s operations carry
 names of one operation, ob checks and lists each. Operations that carry
@@ -38,7 +39,7 @@ any <obi>: compatible (4 compatible; 1 slot not compared; 3 have no binding).
 
 Any OBI can serve as the shared contract. To check a new version of a
 document, compare the new with the old: ob compat new.obi.json old.obi.json.
-An operation renamed with its old key kept as an alias still corresponds,
+An operation renamed with its old key kept as an alias still matches,
 and a row names each published name it no longer carries, such as a dropped
 alias. When the new document has no bindings or dependencies, ob checks both
 ways by default. As realized, it checks whether the new version serves existing

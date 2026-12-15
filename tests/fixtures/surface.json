@@ -65,6 +65,51 @@
       ],
       "flags": [
         {
+          "name": "native-draft",
+          "short": null,
+          "takesValue": false,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "native-file",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "native-absent",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "effective",
+          "short": null,
+          "takesValue": false,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "part-json",
+          "short": null,
+          "takesValue": false,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": null
+        },
+        {
           "name": "format",
           "short": "F",
           "takesValue": true,
@@ -93,6 +138,42 @@
         }
       ],
       "flags": [
+        {
+          "name": "native-draft",
+          "short": null,
+          "takesValue": false,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "native-file",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "native-absent",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "schema-file",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
         {
           "name": "operation",
           "short": null,
@@ -192,6 +273,51 @@
       ],
       "flags": [
         {
+          "name": "native-draft",
+          "short": null,
+          "takesValue": false,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "native-file",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "native-absent",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "other-native-file",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "other-native-absent",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
           "name": "operation",
           "short": null,
           "takesValue": true,
@@ -262,6 +388,51 @@
         }
       ],
       "flags": [
+        {
+          "name": "native-draft",
+          "short": null,
+          "takesValue": false,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "native-file",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "native-absent",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "other-native-file",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "other-native-absent",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
         {
           "name": "operation",
           "short": null,
@@ -463,6 +634,33 @@
           ],
           "flags": [
             {
+              "name": "native-draft",
+              "short": null,
+              "takesValue": false,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "native-file",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": true,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "native-absent",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": true,
+              "required": false,
+              "default": null
+            },
+            {
               "name": "kind",
               "short": null,
               "takesValue": true,
@@ -624,6 +822,33 @@
           ],
           "flags": [
             {
+              "name": "native-draft",
+              "short": null,
+              "takesValue": false,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "native-file",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": true,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "native-absent",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": true,
+              "required": false,
+              "default": null
+            },
+            {
               "name": "apply",
               "short": null,
               "takesValue": true,
@@ -750,6 +975,33 @@
         }
       ],
       "flags": [
+        {
+          "name": "native-draft",
+          "short": null,
+          "takesValue": false,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "native-file",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "native-absent",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
         {
           "name": "input",
           "short": null,

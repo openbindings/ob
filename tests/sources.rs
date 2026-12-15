@@ -1211,3 +1211,64 @@ fn a_partial_pull_counts_the_files_and_gives_one_bundle_hint() {
 
 #[path = "support/source_check.rs"]
 mod source_check;
+
+#[test]
+fn draft_refresh_preserves_an_escaped_schema_key_and_its_neighbors() {
+    let s = Session::new();
+    let api = |item: Value| {
+        let get = |id: &str| {
+            json!({"get":{"operationId":id,"responses":{
+                "200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Item"}}}}
+            }}})
+        };
+        json!({"document":{"openapi":"3.1.0","info":{"title":"Stock","version":"1"},"servers":[{"url":"https://example.invalid"}],
+            "paths":{"/a":get("readA"),"/b":get("readB")},
+            "components":{"schemas":{"Item":{"type":"object","properties":item}}}}}).to_string()
+    };
+    s.put("draft", BASE);
+    let add = [
+        "source",
+        "add",
+        "draft",
+        "api",
+        "--native-draft",
+        "--kind",
+        KIND,
+        "--data",
+        "-",
+    ];
+    s.ob_in(
+        &[&add[..], &["--pull"]].concat(),
+        &api(json!({"id":{"type":"string"}})),
+    )
+    .code(0);
+    let mut doc = s.json("draft");
+    let name = "stock/~%2F";
+    let ops = doc["operations"]
+        .to_string()
+        .replace("#/schemas/Item", "#/schemas/stock~1~0%252F");
+    assert!(ops.contains("stock~1~0"));
+    doc["operations"] = serde_json::from_str(&ops).unwrap();
+    let schemas = doc["schemas"].as_object_mut().unwrap();
+    let original = schemas.remove("Item").unwrap();
+    schemas.insert(name.into(), original);
+    schemas.insert("stock~1~0%252F".into(), json!(false));
+    s.put_json("draft", &doc);
+    s.ob_in(
+        &[&add[..], &["--replace"]].concat(),
+        &api(json!({"id":{"type":"string"},"bay":{"type":"string"}})),
+    )
+    .code(0);
+    let pull = ["source", "pull", "draft", "api", "--native-draft"];
+    s.ob(&[&pull[..], &["--apply=schemas/stock/~%2F"]].concat())
+        .code(0);
+    let after = s.json("draft");
+    assert_eq!(after["operations"], doc["operations"]);
+    assert_eq!(after["schemas"]["stock~1~0%252F"], false);
+    assert_eq!(
+        after["schemas"][name]["properties"]["bay"]["type"],
+        "string"
+    );
+    assert!(after["schemas"].get("Item").is_none());
+    s.ob(&[&pull[..], &["--check"]].concat()).code(0);
+}

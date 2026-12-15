@@ -49,6 +49,7 @@ Help topics:
   exit-codes       What each exit status means
   output           Text and JSON output
   interfaces       The specification and interfaces ob follows
+  native           Local native reference draft and resource files
   validation       Findings, value checks and validation reports
   compatibility    How ob matches operations and compares their schemas
   merging          Conflicts, references and reports when copying operations

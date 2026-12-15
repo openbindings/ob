@@ -411,10 +411,14 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
     let mut remaining = PullLimits::default().max_relationship_allocation_bytes;
     let mut rows = Vec::new();
     let mut status = Status::Done;
-    let original = loaded
-        .validation
-        .conformant()
-        .ok_or_else(|| Error::refuse("source pull requires a conformant document"))?;
+    let original = if crate::native::enabled(m) {
+        draft_value(&doc)?
+    } else {
+        loaded
+            .validation
+            .conformant()
+            .ok_or_else(|| Error::refuse("source pull requires a conformant document"))?
+    };
     let mut proof = original.clone();
     let rt = runtime()?;
     let command = Command {
@@ -426,7 +430,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
     let check = flag(m, "check");
     for key in keys {
         let source = entry(&doc, m, key)?;
-        let stored = prefix(source, key)?;
+        let stored = prefix(source, key, crate::native::enabled(m))?;
         let requested = arg(m, "prefix");
         let kind = source
             .get("kind")
@@ -462,7 +466,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
                     }
                     pulled.additions.apply(&mut plan)?;
                     if row.prefix_changed || pulled.additions.counts(false) != [0, 0, 0] {
-                        proof = conformant(&plan.doc)?;
+                        proof = selected_proof(&plan.doc, command.m)?;
                     }
                 }
                 row.pulled = Some(pulled);
@@ -689,7 +693,7 @@ fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>>
 }
 const PULL_SETTINGS: &str = "x-ob-pull";
 
-fn prefix<'a>(source: JsonRef<'a>, key: &str) -> Result<Option<&'a str>> {
+fn prefix<'a>(source: JsonRef<'a>, key: &str, draft: bool) -> Result<Option<&'a str>> {
     let Some(settings) = source.get(PULL_SETTINGS) else {
         return Ok(None);
     };
@@ -708,9 +712,11 @@ fn prefix<'a>(source: JsonRef<'a>, key: &str) -> Result<Option<&'a str>> {
         .filter(|s| openbindings::is_valid_name(s))
         .map(Some)
         .ok_or_else(|| {
-            Error::usage(format!(
-                "{path}/prefix must be a string containing a nonempty OpenBindings name (OBI-04)"
-            ))
+            if draft {
+                Error::usage(format!("{path}/prefix must follow the generator naming convention"))
+            } else {
+                Error::usage(format!("{path}/prefix must be a string containing a nonempty OpenBindings name (OBI-04)"))
+            }
         })
 }
 
@@ -1000,7 +1006,7 @@ fn differing(report: &PullReport, full: &Document) -> Vec<Option<Differs>> {
             let key = entry
                 .strip_prefix("operations/")
                 .filter(|key| o.status() == OmittedStatus::Conflict && !key.contains('/'))?;
-            let operation = full.value().at(&label("operations", key))?;
+            let operation = full.value().at(&format!("/operations/{key}"))?;
             let offered = o.offered()?;
             let slots = ["input", "output"]
                 .into_iter()
@@ -1021,14 +1027,8 @@ fn differing(report: &PullReport, full: &Document) -> Vec<Option<Differs>> {
 /// The label of what a conflict touches, as a pointer: `schemas/<key>`,
 /// `operations/<key>` or `operations/<key>/input|output`.
 fn conflict_pointer(label: &str) -> Option<String> {
-    let (map, rest) = label.split_once('/')?;
-    if map == "operations"
-        && let Some((key, slot)) = rest.rsplit_once('/')
-        && matches!(slot, "input" | "output")
-    {
-        return Some(format!("/operations/{}/{slot}", segment(key)));
-    }
-    Some(format!("/{map}/{}", segment(rest)))
+    // These labels are validated by the SDK and already escape each token.
+    Some(format!("/{label}"))
 }
 /// Whether a proposal writes what a conflict touches, or within it.
 fn resolves(conflict: &OmittedEntry, proposal: &ProposalEdit) -> bool {
@@ -1074,7 +1074,7 @@ fn repull(
         if !waited {
             continue;
         }
-        let proof = conformant(&plan.doc)?;
+        let proof = selected_proof(&plan.doc, command.m)?;
         let observed = command
             .observe(&row.kind, &row.key, &proof, Run::Again(p.used.as_ref()))
             .map_err(Skip::error)?;
@@ -1189,6 +1189,28 @@ fn pull_request(doc: &ConformantDocument, key: &str, prefix: Option<&str>) -> Re
         None => Ok(request),
     }
 }
+pub(super) fn draft_value(doc: &Document) -> Result<ConformantDocument> {
+    let proof = doc
+        .assess_native_draft(Vec::new(), Default::default())
+        .ok()
+        .and_then(|a| a.conformant())
+        .ok_or_else(|| Error::refuse("source pull requires a conformant by-value draft"))?;
+    if proof.uses_native_references() {
+        return Err(Error::refuse(
+            "source pull cannot edit through native references",
+        ));
+    }
+    Ok(proof)
+}
+
+fn selected_proof(doc: &Document, m: &ArgMatches) -> Result<ConformantDocument> {
+    if crate::native::enabled(m) {
+        draft_value(doc)
+    } else {
+        conformant(doc)
+    }
+}
+
 fn conformant(doc: &Document) -> Result<ConformantDocument> {
     let checked = doc.validate().map_err(|e| {
         Error::refuse(format!(
@@ -1307,7 +1329,10 @@ impl Command<'_> {
         } else {
             None
         };
-        let prefix = arg(m, "prefix").or(prefix(source.value(), key).map_err(unreadable)?);
+        let prefix =
+            arg(m, "prefix")
+                .or(prefix(source.value(), key, crate::native::enabled(self.m))
+                    .map_err(unreadable)?);
         let request = pull_request(doc, key, prefix).map_err(unreadable)?;
         let mut acquired = None;
         loop {
@@ -1967,7 +1992,10 @@ impl<'a> SourceBindings<'a> {
                 Some((operation, "input" | "output")) => operation,
                 _ => rest,
             };
-            if self.operations.contains(operation) {
+            if self
+                .operations
+                .contains(operation.replace("~1", "/").replace("~0", "~").as_str())
+            {
                 return true;
             }
         }

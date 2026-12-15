@@ -229,6 +229,7 @@ impl ProposalEdit {
     pub fn new(entry: &ExistingEntry, doc: &Document) -> Option<Self> {
         let proposal = entry.proposal()?;
         let (map, key) = target(entry);
+        let pointer = label(map, &key);
         let label = format!("{map}/{key}");
         let mut p = Self {
             label: label.clone(),
@@ -245,14 +246,13 @@ impl ProposalEdit {
         match proposal {
             Proposal::Schema(s) => {
                 let schema = s.schema();
-                let changes =
-                    describe::schema(doc.value().at(&format!("/{label}")), Some(schema.view()));
+                let changes = describe::schema(doc.value().at(&pointer), Some(schema.view()));
                 p.carries = if changes.is_empty() {
                     "proposes a new schema".into()
                 } else {
                     changes.join(", ")
                 };
-                p.writes.push((format!("/{label}"), Some(schema)));
+                p.writes.push((pointer, Some(schema)));
             }
             Proposal::Source(s) => {
                 let data = s.data();
@@ -262,10 +262,10 @@ impl ProposalEdit {
                     "removes the source data"
                 }
                 .into();
-                p.writes.push((format!("/{label}/data"), data));
+                p.writes.push((format!("{pointer}/data"), data));
             }
             Proposal::Binding(b) => {
-                let operation = doc.value().at(&format!("/{label}/operation"))?.as_str()?;
+                let operation = doc.value().at(&format!("{pointer}/operation"))?.as_str()?;
                 let removes: Vec<_> = b.remove().into_iter().flatten().map(word).collect();
                 let mut slots = Vec::new();
                 let mut removed = Vec::new();
@@ -284,7 +284,7 @@ impl ProposalEdit {
                         } else {
                             "removes the binding data".to_owned()
                         });
-                        format!("/{label}/data")
+                        format!("{pointer}/data")
                     } else {
                         slots.push(field.to_string());
                         let path = format!("/operations/{}/{field}", segment(operation));
@@ -425,8 +425,12 @@ impl ProposalEdit {
                 .value()
                 .at(&format!("{}/aliases", label("operations", &a.operation)))
                 .and_then(JsonRef::elements);
+            // Count only additional identifiers, preserving first-seen order.
+            let mut seen = HashSet::new();
             for alias in aliases.into_iter().flatten().filter_map(JsonRef::as_str) {
-                named(&mut a.aliases, alias)?;
+                if alias != a.operation && seen.insert(alias) {
+                    named(&mut a.aliases, alias)?;
+                }
             }
             if !bound {
                 reserve(remaining, source.len())?;

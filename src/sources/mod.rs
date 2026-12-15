@@ -645,7 +645,19 @@ fn dispatch(
     if obi::is_url(arg) {
         return Err(Error::usage("the document to change must be a path or -").hint(syntax(id)));
     }
-    let loaded = document::read(arg).map_err(|mut problem| {
+    let loaded = if crate::native::enabled(m) {
+        let proof = crate::native::proof(m, arg, false)?;
+        if proof.uses_native_references() {
+            let message = "source pull cannot assign edits across native references. \
+                           No provider was asked and nothing was written.";
+            return Err(crate::native::unsupported(message.into()).into());
+        }
+        // Feed the existing by-value edit guards exactly the admitted bytes.
+        obi::Versioned::from_bytes(proof.as_bytes().to_vec()).loaded(arg)
+    } else {
+        document::read(arg)
+    }
+    .map_err(|mut problem| {
         if id == SourceAdd
             && problem
                 .unread
@@ -672,6 +684,7 @@ fn dispatch(
         problem
     })?;
     if id == SourcePull
+        && !crate::native::enabled(m)
         && let Some(refusal) = unpulled(&loaded, arg)
     {
         return Err(refusal);
@@ -798,7 +811,7 @@ fn entry<'a>(doc: &'a Document, m: &ArgMatches, key: &str) -> Result<JsonRef<'a>
             let name = text::visible(obi::name(one(m, "obi")));
             let message = format!("no source named {} in {name}", json::quoted(key));
             // --apply takes an entry only after =, so one typed as the next
-            // word is read as a source's key, which holds no / (OBI-04).
+            // word may have been mistaken for an absent source key.
             let entry = key
                 .split_once('/')
                 .is_some_and(|(map, _)| matches!(map, "bindings" | "schemas" | "sources"));

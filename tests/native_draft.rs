@@ -1,0 +1,577 @@
+//! Real command boundaries, with only named local inputs and isolated state.
+use serde_json::Value;
+use std::{
+    fs,
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+const URI: &str = "https://example.test/ops?a=b=c&x=%2F";
+const ROOT: &str = r#"{"openbindings":"0.2.0","operations":{"run":{"$ref":"https://example.test/ops?a=b=c&x=%2F#/op","x-note":1}}}"#;
+const GOOD: &str = r##"{"op":{"aliases":["old"],"input":{"$ref":"#/op/output"},"output":{"type":"integer"},"examples":{"bad":{"$ref":"#/sample"}}},"sample":{"input":1.25}}"##;
+
+struct Case(TempDir);
+impl Case {
+    fn new(root: &str) -> Self {
+        let case = Self(tempfile::tempdir().unwrap());
+        case.put("root", root);
+        case.put("a=b", GOOD);
+        case
+    }
+    fn put(&self, path: &str, bytes: impl AsRef<[u8]>) {
+        fs::write(self.0.path().join(path), bytes).unwrap()
+    }
+    fn run(&self, code: i32, args: &[&str]) -> Output {
+        let out = Command::new(env!("CARGO_BIN_EXE_ob"))
+            .args(args)
+            .current_dir(self.0.path())
+            .env("OB_CONFIG_DIR", self.0.path().join("empty"))
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        out
+    }
+    fn validate(&self, code: i32, args: &[&str]) -> Value {
+        let out = self.run(
+            code,
+            &[&["validate", "root", "--native-draft", "-Fjson"], args].concat(),
+        );
+        let mut report = serde_json::from_slice::<Value>(&out.stdout).unwrap();
+        assert_eq!(report["authority"], "native-draft");
+        assert_eq!(
+            report["revision"],
+            openbindings::native_draft::SPEC_REVISION
+        );
+        assert!(report.get("formatVersion").is_none());
+        report["documents"][0].take()
+    }
+}
+
+#[test]
+fn identical_bytes_distinguish_absence_omission_change_and_configuration() {
+    let case = Case::new(ROOT);
+    case.run(1, &["validate", "root"]);
+    case.run(2, &["validate", "root", "--native-file", URI, "a=b"]);
+    let text = case.run(4, &["validate", "root", "--native-draft"]);
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("unavailable") && text.contains(URI));
+    assert!(!text.contains("contradiction"));
+    let missing = case.validate(4, &[]);
+    assert_eq!(missing["conclusion"], "undetermined");
+    assert_eq!(missing["complete"], false);
+    assert_eq!(missing["chains"][0]["stop"], "incomplete");
+    assert_eq!(
+        missing["chains"][0]["sites"][0]["ref"],
+        format!("{URI}#/op")
+    );
+    assert_eq!(
+        case.validate(1, &["--native-absent", URI])["conclusion"],
+        "non-conformant"
+    );
+    case.validate(
+        4,
+        &[
+            "--native-file",
+            "https://example.test/ops?a=b=c&x=%2f",
+            "a=b",
+        ],
+    );
+    let files = ["--native-file", URI, "a=b"];
+    let ok = case.validate(0, &files);
+    assert_eq!(ok["authority"], "native-draft");
+    assert_eq!(ok["chains"][0]["sites"][1]["uri"], URI);
+    assert_eq!(
+        ok["chains"][1]["sites"][1]["location"]["pointer"],
+        "/sample"
+    );
+    assert_eq!(ok["rules"].as_object().unwrap().len(), 16);
+    for bytes in [b"".as_slice(), b"null", b"{}", b"{", b"{\"op\":1}", b"\xff"] {
+        case.put("a=b", bytes);
+        case.validate(1, &files);
+    }
+    case.put("a=b", r#"{"op":{"aliases":["run"]}}"#);
+    case.validate(0, &files);
+    case.put("a=b", r#"{"op":{"aliases":[""]}}"#);
+    let bad = case.validate(1, &files);
+    assert!(
+        bad["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["uri"] == URI)
+    );
+    let human = case.run(
+        1,
+        &[
+            "validate",
+            "root",
+            "--native-draft",
+            "--native-file",
+            URI,
+            "a=b",
+        ],
+    );
+    assert!(
+        String::from_utf8(human.stdout)
+            .unwrap()
+            .contains(&format!("{URI}#/op"))
+    );
+    for flags in [
+        vec!["--native-file", URI, "missing"],
+        vec!["--native-absent", "local"],
+        vec!["--native-absent", "urn:test#"],
+        vec!["--native-file", URI, "a=b", "--native-absent", URI],
+    ] {
+        assert_eq!(case.validate(2, &flags)["conclusion"], "not-checked");
+    }
+    case.put("root", r#"{"openbindings":"0.3.0","operations":{}}"#);
+    assert_eq!(
+        case.validate(3, &[])["error"]["code"],
+        "ERR_UNSUPPORTED_VERSION"
+    );
+}
+
+#[test]
+fn limits_are_gaps_and_local_contradictions_win() {
+    let case = Case::new(ROOT);
+    let huge = fs::File::create(case.0.path().join("large")).unwrap();
+    huge.set_len(32 << 20).unwrap();
+    let limited = [
+        "--native-file",
+        URI,
+        "a=b",
+        "--native-file",
+        "urn:unused",
+        "large",
+    ];
+    let a = case.validate(4, &limited);
+    assert!(
+        a["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "resource-limit")
+    );
+    let mut args = vec!["--native-file", "urn:unread", "missing"];
+    for _ in 0..256 {
+        args.extend(["--native-absent", "bad"])
+    }
+    case.validate(4, &args);
+    case.put(
+        "root",
+        r##"{"openbindings":"0.2.0","operations":{"go":{"$ref":"#/x-go"}},"x-go":{}}"##,
+    );
+    case.validate(0, &limited);
+    case.validate(0, &[]);
+    case.put("root",r#"{"openbindings":"0.2.0","operations":{},"sources":{"api":{"kind":"demo"}},"bindings":{"use":{"$ref":"urn:unknown"}}}"#);
+    let a = case.validate(1, &[]);
+    assert_eq!(a["contradiction"], true);
+    assert_eq!(a["complete"], false);
+    assert!(
+        a["rules"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|v| v != "violated")
+    );
+}
+
+#[test]
+fn typed_examples_and_values_use_physical_schema_environments() {
+    let case = Case::new(ROOT);
+    let a = case.validate(1, &["--native-file", URI, "a=b", "--examples"]);
+    let ex = &a["examples"][0];
+    assert_eq!(ex["valueOrigin"]["uri"], URI);
+    assert_eq!(ex["valueOrigin"]["location"]["pointer"], "/sample/input");
+    assert_eq!(ex["schemaOrigin"]["location"]["pointer"], "/op/input");
+    case.validate(
+        0,
+        &[
+            "--native-file",
+            URI,
+            "a=b",
+            "--operation",
+            "old",
+            "--input",
+            "-123",
+        ],
+    );
+    case.put("a=b", r#"{"op":{"input":{"$ref":"urn:other"}}}"#);
+    case.put("schema", "true");
+    let mut args = vec![
+        "--native-file",
+        URI,
+        "a=b",
+        "--operation",
+        "run",
+        "--input",
+        "123",
+    ];
+    args.extend(["--native-file", "urn:other", "schema"]);
+    assert_eq!(
+        case.validate(4, &args)["results"][0]["outcome"],
+        "no-verdict"
+    );
+    args.extend(["--schema-file", "urn:other", "schema"]);
+    case.validate(0, &args);
+    case.validate(
+        4,
+        &[
+            "--schema-file",
+            URI,
+            "schema",
+            "--operation",
+            "run",
+            "--input",
+            "123",
+        ],
+    );
+}
+
+#[test]
+fn inspect_preserves_raw_tokens_and_reports_the_terminal_separately() {
+    let case = Case::new(ROOT);
+    case.put("root", format!(" {ROOT}\n\n"));
+    let mut args = vec![
+        "show",
+        "--native-draft",
+        "--native-file",
+        URI,
+        "a=b",
+        "root",
+        "-Fjson",
+    ];
+    assert_eq!(case.run(0, &args).stdout, format!(" {ROOT}\n\n").as_bytes());
+    args.push("old");
+    let occurrence = case.run(0, &args);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&occurrence.stdout).unwrap()["x-note"],
+        1
+    );
+    args.push("--effective");
+    let a = serde_json::from_slice::<Value>(&case.run(0, &args).stdout).unwrap();
+    assert_eq!(a["key"], "run");
+    assert_eq!(a["authored"]["x-note"], 1);
+    assert!(a["selected"].get("x-note").is_none());
+    assert_eq!(a["selected"]["aliases"][0], "old");
+    assert_eq!(a["chains"][0]["sites"][1]["uri"], URI);
+    case.run(4, &["show", "root", "--native-draft"]);
+}
+
+#[test]
+fn comparison_sides_are_independent_and_operation_hops_refuse_before_matching() {
+    let case = Case::new(
+        r#"{"openbindings":"0.2.0","operations":{"go":{}},"sources":{"api":{"$ref":"urn:x"}},"bindings":{"b":{"operation":"go","source":"api"}}}"#,
+    );
+    case.put(
+        "other",
+        r#"{"openbindings":"0.2.0","operations":{"go":{}},"dependencies":{"d":{"$ref":"urn:x"}}}"#,
+    );
+    case.put("s", r#"{"kind":"k"}"#);
+    case.put("d", r#"{"operation":"go","kinds":["k"]}"#);
+    let mut args = vec![
+        "compat",
+        "root",
+        "other",
+        "--dependency",
+        "d",
+        "-Fjson",
+        "--native-draft",
+        "--native-file",
+        "urn:x",
+        "s",
+    ];
+    let report = |code, args: &[&str]| {
+        serde_json::from_slice::<Value>(&case.run(code, args).stdout).unwrap()
+    };
+    assert_eq!(report(4, &args)["side"], "shared-contract");
+    args.extend(["--other-native-file", "urn:x", "d"]);
+    assert_eq!(report(0, &args)["authority"], "native-draft");
+    case.put("s", r#"{"kind":"other"}"#);
+    case.run(1, &args);
+    case.put("other", ROOT);
+    let a = report(
+        3,
+        &[
+            "compat",
+            "root",
+            "other",
+            "-Fjson",
+            "--native-draft",
+            "--native-file",
+            "urn:x",
+            "s",
+            "--other-native-file",
+            URI,
+            "a=b",
+        ],
+    );
+    assert_eq!(a["side"], "shared-contract");
+    assert_eq!(a["error"]["code"], "ERR_UNSUPPORTED_NATIVE_REFERENCES");
+}
+
+#[test]
+fn no_edit_of_either_owner_or_provider_work_on_unsupported_hops() {
+    let case = Case::new(ROOT);
+    let local = r#"{"openbindings":"0.2.0","operations":{"local":{}}}"#;
+    case.put("local", local);
+    for args in [
+        vec![
+            "merge",
+            "root",
+            "local",
+            "--native-file",
+            URI,
+            "a=b",
+            "--theirs",
+        ],
+        vec![
+            "merge",
+            "local",
+            "root",
+            "--other-native-file",
+            URI,
+            "a=b",
+            "--ours",
+        ],
+        vec!["source", "pull", "root", "--native-file", URI, "a=b"],
+    ] {
+        let out = case.run(
+            3,
+            &[args.as_slice(), &["--native-draft", "-Fjson"]].concat(),
+        );
+        assert!(
+            String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("ERR_UNSUPPORTED_NATIVE_REFERENCES")
+        );
+        for (name, bytes) in [("root", ROOT), ("local", local), ("a=b", GOOD)] {
+            assert_eq!(
+                fs::read(case.0.path().join(name)).unwrap(),
+                bytes.as_bytes()
+            );
+        }
+    }
+    case.put("root",r##"{"openbindings":"0.2.0","operations":{"run":{"examples":{"e":{"$ref":"#/x-e"}}}},"x-e":{}}"##);
+    case.run(
+        3,
+        &["source", "pull", "root", "--native-draft", "--dry-run"],
+    );
+    case.put("root", r#"{"openbindings":"0.2.0","operations":{}}"#);
+    case.run(
+        0,
+        &[
+            "merge",
+            "root",
+            "local",
+            "--native-draft",
+            "--native-file",
+            URI,
+            "a=b",
+            "--dry-run",
+        ],
+    );
+}
+
+const CALL: &str = r#"{"openbindings":"0.2.0","operations":{"run":{"$ref":"urn:library#/op"}},"sources":{"api":{"$ref":"urn:library#/source"}},"bindings":{"b":{"$ref":"urn:library#/binding"}}}"#;
+const LIBRARY: &str = r##"{
+  "op":{"aliases":["old"],"input":{"$ref":"#/op/output"},"output":{"type":"object","examples":[{"$ref":"urn:literal"}]}},
+  "source":{"kind":"local.openapi-3.1.r3","data":{"document":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"servers":[{"url":"https://never.invalid"}],"paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}}},
+  "binding":{"operation":"run","source":"api","data":{"path":"/x","method":"get"}}
+}"##;
+
+fn error(output: Output) -> Value {
+    serde_json::from_str(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn local_preflight_keeps_the_proof_and_refuses_unsupported_transfer() {
+    let case = Case::new(CALL);
+    case.put("lib", LIBRARY);
+    let mut args = vec![
+        "invoke",
+        "root",
+        "old",
+        "--native-draft",
+        "--preflight",
+        "-Fjson",
+        "--no-input",
+    ];
+    let a = error(case.run(4, &args));
+    assert_eq!(a["code"], "ERR_DOCUMENT_UNDETERMINED");
+    args.extend(["--native-file", "urn:library", "lib", "--input", "{}"]);
+    let answer = case.run(0, &args);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer.stdout).unwrap()["binding"],
+        "b"
+    );
+    *args.last_mut().unwrap() = "42";
+    let a = error(case.run(3, &args));
+    assert_eq!(a["code"], "ERR_OPERATION_VALIDATION_FAILED");
+    assert_eq!(a["mayHaveTakenEffect"], false);
+    *args.last_mut().unwrap() = "{}";
+    case.put(
+        "lib",
+        LIBRARY.replace("local.openapi-3.1.r3", "requires.delegate"),
+    );
+    args.extend(["--context", "@must-not-read"]);
+    let a = error(case.run(3, &args));
+    assert_eq!(a["code"], "ERR_UNSUPPORTED_NATIVE_REFERENCES");
+    assert_eq!(a["mayHaveTakenEffect"], false);
+    assert!(!case.0.path().join("empty").exists());
+    case.put("lib", LIBRARY.replace("#/op/output", "urn:external"));
+    let a = error(case.run(3, &args));
+    assert_eq!(a["code"], "ERR_EXTERNAL_SCHEMA");
+    assert!(
+        a["message"]
+            .as_str()
+            .unwrap()
+            .contains("urn:library#/op/input")
+    );
+    assert_eq!(a["mayHaveTakenEffect"], false);
+}
+
+#[test]
+fn a_built_in_schema_address_is_just_an_exact_key_for_native_lookup() {
+    const META: &str = "https://json-schema.org/draft/2020-12/schema";
+    let case = Case::new(
+        r#"{"openbindings":"0.2.0","operations":{"go":{}},"sources":{"api":{"kind":"demo"}},"bindings":{"b":{"$ref":"https://json-schema.org/draft/2020-12/schema"}}}"#,
+    );
+    case.put("binding", r#"{"operation":"go","source":"api"}"#);
+    case.validate(4, &[]);
+    case.validate(1, &["--native-absent", META]);
+    case.validate(0, &["--native-file", META, "binding"]);
+}
+
+#[test]
+fn shared_terminals_retain_each_use_and_nested_example_owner() {
+    let case = Case::new(
+        r#"{
+        "openbindings":"0.2.0",
+        "operations":{"one":{"$ref":"urn:ops#/op"},"two":{"$ref":"urn:ops#/op"}}
+    }"#,
+    );
+    case.put(
+        "ops",
+        r#"{"op":{"input":{"type":"integer"},"examples":{"e":{"$ref":"urn:values#/v"}}}}"#,
+    );
+    case.put("values", r#"{"v":{"input":42}}"#);
+    let flags = ["--native-file", "urn:ops", "ops", "--examples"];
+    let partial = case.validate(4, &flags);
+    for i in [1, 3] {
+        assert_eq!(partial["chains"][i]["sites"][0]["uri"], "urn:ops");
+        assert_eq!(partial["chains"][i]["stop"], "incomplete");
+    }
+    let full = case.validate(
+        0,
+        &[&flags[..], &["--native-file", "urn:values", "values"]].concat(),
+    );
+    let examples = full["examples"].as_array().unwrap();
+    assert_eq!(examples.len(), 2);
+    for (i, key) in ["one", "two"].iter().enumerate() {
+        assert_eq!(examples[i]["operation"], *key);
+        assert_eq!(examples[i]["valueOrigin"]["uri"], "urn:values");
+        assert_eq!(examples[i]["schemaOrigin"]["uri"], "urn:ops");
+        assert_eq!(
+            full["chains"][2 * i]["sites"][0]["location"]["pointer"],
+            format!("/operations/{key}")
+        );
+    }
+}
+
+#[test]
+fn explicit_selector_round_trips_control_characters_and_slashes() {
+    let case = Case::new(
+        r#"{"openbindings":"0.2.0","operations":{"a":{},"a/input":{"aliases":["a/input","x","x"]},"a\u0000b":{},"a~1b":{},"a%2Fb":{},"$ref":{},"-flag":{}}}"#,
+    );
+    for key in ["a/input", "a\0b", "a~1b", "a%2Fb", "$ref", "-flag"] {
+        let part = serde_json::to_string(&format!("operations/{key}")).unwrap();
+        let out = case.run(
+            0,
+            &[
+                "show",
+                "root",
+                "--native-draft",
+                "--part-json",
+                &part,
+                "--effective",
+                "-Fjson",
+            ],
+        );
+        let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(row["key"], key);
+    }
+    case.run(
+        2,
+        &["show", "root", "--native-draft", "--part-json", "null"],
+    );
+}
+
+#[test]
+fn matching_shapes_with_different_descriptions_require_a_merge_choice() {
+    let original = r#"{"openbindings":"0.2.0","operations":{"send":{"description":"Send mail","input":true}}}"#;
+    let case = Case::new(original);
+    case.put("other", original.replace("Send mail", "Transfer funds"));
+    case.run(0, &["compat", "root", "other"]);
+    let conflict = case.run(3, &["merge", "root", "other", "--native-draft"]);
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("descriptions differ"));
+    assert_eq!(
+        fs::read_to_string(case.0.path().join("root")).unwrap(),
+        original
+    );
+    case.run(0, &["merge", "root", "other", "--native-draft", "--ours"]);
+    case.run(0, &["merge", "root", "other", "--native-draft", "--theirs"]);
+    assert!(
+        fs::read_to_string(case.0.path().join("root"))
+            .unwrap()
+            .contains("Transfer funds")
+    );
+}
+
+#[test]
+fn draft_apply_edits_one_slot_and_repulls_without_rewriting_names() {
+    let original = r#"{"openbindings":"0.2.0","operations":{"a":{"input":true},"a/input":{"aliases":["a/input","send","send"],"input":{"type":"object","properties":{},"additionalProperties":false}},"a~1input":{},"a%2Finput":{},"送信":{},"e\u0301":{},"é":{},"\u0000":{}},"sources":{"api":{"kind":"local.openapi-3.1.r3","data":{"document":{"openapi":"3.1.0","info":{"title":"Service","version":"1"},"servers":[{"url":"https://example.invalid"}],"paths":{"/0":{"get":{"operationId":"send","parameters":[{"name":"id","in":"query","schema":{"type":"string"}}],"responses":{"204":{"description":"Done"}}}},"/8":{"get":{"operationId":"fresh","responses":{"204":{"description":"Done"}}}}}}}}},"bindings":{"b/key":{"operation":"a/input","source":"api","data":{"path":"/0","method":"get","input":{}}}}}"#;
+    let case = Case::new(original);
+    let pull = ["source", "pull", "root", "api", "--native-draft", "-Fjson"];
+    case.run(0, &pull);
+    let held = case.run(0, &[&pull[..], &["--keep=bindings/b/key"]].concat());
+    let kept: Value = serde_json::from_slice(&held.stdout).unwrap();
+    assert_eq!(kept["applied"], true);
+    let saved: Value =
+        serde_json::from_slice(&fs::read(case.0.path().join("root")).unwrap()).unwrap();
+    assert!(
+        saved["sources"]["api"]["x-ob-pull"]["kept"]["b/key"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    let result = case.run(0, &[&pull[..], &["--apply=bindings/b/key"]].concat());
+    let patch: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(patch["patch"][0]["path"], "/bindings/b~1key/data");
+    assert_eq!(patch["patch"][1]["path"], "/operations/a~1input/input");
+    let after = fs::read(case.0.path().join("root")).unwrap();
+    let mut actual: Value = serde_json::from_slice(&after).unwrap();
+    let expected: Value = serde_json::from_str(original).unwrap();
+    assert!(actual["operations"]["fresh"].is_object());
+    assert_eq!(
+        actual["operations"]["a/input"]["input"]["properties"]["id"]["type"],
+        "string"
+    );
+    actual["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fresh");
+    actual["operations"]["a/input"]["input"] = expected["operations"]["a/input"]["input"].clone();
+    assert_eq!(actual["operations"], expected["operations"]);
+    case.run(0, &[&pull[..], &["--check"]].concat());
+    case.run(0, &pull);
+    assert_eq!(after, fs::read(case.0.path().join("root")).unwrap());
+}

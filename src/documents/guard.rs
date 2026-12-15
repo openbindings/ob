@@ -284,7 +284,7 @@ impl<'a> Guard<'a> {
 
     /// The warnings for examples the edit makes fail; `name` is the edited
     /// document as a finding names it, where each problem is located.
-    fn examples(
+    pub(crate) fn examples(
         &self,
         old: &ConformantDocument,
         (new, name): (&ConformantDocument, &str),

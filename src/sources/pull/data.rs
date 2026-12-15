@@ -67,7 +67,8 @@ pub(super) fn warn(
 /// none.
 fn entries(p: &Pulled) -> impl Iterator<Item = &str> {
     let proposed = p.proposals.iter().filter(|q| {
-        let data = format!("/{}/data", q.label);
+        let (map, key) = q.label.split_once('/').expect("proposal label");
+        let data = format!("{}/data", label(map, key));
         p.applied.contains(&q.label) && q.writes.iter().any(|(path, _)| *path == data)
     });
     let added = std::iter::once(&p.additions).chain(p.after.iter().map(|a| &a.additions));

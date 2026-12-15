@@ -122,6 +122,8 @@ fn takes(arg: &clap::Arg) -> Takes {
 struct Block {
     depth: usize,
     separate: Vec<String>,
+    /// Two-word registrations take an identifier followed by a file.
+    registrations: Vec<String>,
     positionals: Vec<Takes>,
     repeats: bool,
     at_files: BTreeMap<String, bool>,
@@ -171,7 +173,11 @@ fn blocks(command: &Command) -> BTreeMap<String, Block> {
                     block.at_files.insert(name.clone(), always);
                 }
             }
-            block.separate.extend(names);
+            if arg.get_num_args().is_some_and(|n| n.min_values() == 2) {
+                block.registrations.extend(names);
+            } else {
+                block.separate.extend(names);
+            }
         }
         for child in command.get_subcommands() {
             let name = child.get_name();
@@ -198,7 +204,7 @@ const BASH_HELPERS: &str = r#"# The index, from 0, of the positional argument th
 # the option, = and the value (COMP_WORDBREAKS), is the option's: -1 when
 # it is the word being completed.
 _ob_positional() {
-    local takes=" $2 " i n=0 skip=0 rest=0 w
+    local takes=" $2 " pairs=" $3 " i n=0 skip=0 rest=0 file=0 w
     if [[ ${COMP_WORDS[COMP_CWORD]} == -?*=* ]] ||
         [[ ${COMP_WORDS[COMP_CWORD]} == = && ${COMP_WORDS[COMP_CWORD-1]} == -?* ]] ||
         [[ ${COMP_WORDS[COMP_CWORD-1]} == = && ${COMP_WORDS[COMP_CWORD-2]} == -?* ]]; then
@@ -212,9 +218,12 @@ _ob_positional() {
         elif [[ $w == = && ${COMP_WORDS[i-1]} == -?* ]]; then
             skip=1
         elif ((skip)); then
-            skip=0
+            skip=$((skip - 1))
         elif [[ $w == -- ]]; then
             rest=1
+        elif [[ $pairs == *" $w "* ]]; then
+            skip=2
+            file=$((i + 2))
         elif [[ $takes == *" $w "* ]]; then
             skip=1
         elif [[ $w == -?* ]]; then
@@ -223,7 +232,11 @@ _ob_positional() {
             n=$((n + 1))
         fi
     done
-    echo "$n"
+    if ((file && file == COMP_CWORD)); then
+        echo -2
+    else
+        echo "$n"
+    fi
 }
 # Sets _ob_word to file name $1, which compgen gave for the word being
 # completed, as the word to insert, as compopt -o filenames has readline
@@ -484,10 +497,14 @@ fn positional_files(block: &Block) -> String {
         return String::new();
     }
     let mut lines = format!(
-        "            local n\n            n=$(_ob_positional {} \"{}\")\n",
+        "            local n\n            n=$(_ob_positional {} \"{}\" \"{}\")\n",
         block.depth,
-        block.separate.join(" ")
+        block.separate.join(" "),
+        block.registrations.join(" ")
     );
+    if !block.registrations.is_empty() {
+        lines.push_str("            if (( n == -2 )); then\n                _ob_files\n                return 0\n            fi\n");
+    }
     for (i, words) in fixed {
         lines.push_str(&format!(
             "            if (( {} )); then\n                \
@@ -550,6 +567,8 @@ fn zsh(script: &str) -> String {
                 Some(rest) if !rest.starts_with(':') => format!("'*:{rest}"),
                 _ => line.to_owned(),
             };
+            // clap repeats the first placeholder for a two-word option.
+            let line = line.replace("]:uri::uri:'", "]:uri::file:_files'");
             at_files(&line).unwrap_or(line)
         })
         .collect()

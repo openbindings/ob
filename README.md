@@ -6,9 +6,15 @@ ob does what needs OpenBindings, and you edit the file: ob has no command that a
 
 The three OpenAPI previews accept JSONata strings for `input`, `output` and `failure` alongside the existing maps. `ob validate --kinds` and `ob invoke --preflight` check syntax. They cannot predict evaluation over a particular input or response. If a response expression fails, the request has already been sent. Check its effect before retrying. Source pull leaves expression mappings unassessed for manual review.
 
-The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/22a4e1c784928f63a82cf7579f955773681b2d4a/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/22a4e1c784928f63a82cf7579f955773681b2d4a/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/22a4e1c784928f63a82cf7579f955773681b2d4a/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
+The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/e79736ca19fa8de7117e96839afa008570837312/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/e79736ca19fa8de7117e96839afa008570837312/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/e79736ca19fa8de7117e96839afa008570837312/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
 
 `ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full.
+
+For native object references, nonempty literal names and repeated aliases
+on a single operation, use `ob validate file.json --native-draft`.
+This selects [draft revision `2f53fad8`](https://github.com/openbindings/spec/tree/2f53fad8b3cb9907483afe3b88fd910a32d845ba).
+See `ob help native` for resource registration and supported commands.
+The default validator keeps the earlier rules reported by `ob --version`.
 
 ## Try the surface
 

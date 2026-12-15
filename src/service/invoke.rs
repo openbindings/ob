@@ -22,6 +22,8 @@ use std::{
 };
 
 struct Options<'a> {
+    draft: Option<&'a ArgMatches>,
+    native_hops: Cell<bool>,
     doc: &'a str,
     operation: &'a str,
     bindings: Vec<String>,
@@ -67,6 +69,8 @@ impl<'a> Options<'a> {
                 .collect()
         };
         Self {
+            draft: crate::native::enabled(m).then_some(m),
+            native_hops: Cell::new(false),
             doc: arg(m, "obi"),
             operation: arg(m, "operation"),
             bindings: many("binding"),
@@ -89,7 +93,7 @@ impl<'a> Options<'a> {
     /// never. What a question would supply is otherwise refused, as where
     /// standard input is not a terminal.
     fn may_ask(&self) -> bool {
-        !self.no_input && prompt::interactive()
+        !self.native_hops.get() && !self.no_input && prompt::interactive()
     }
     fn context_note<'s>(&self, note: Option<&'s String>) -> Option<&'s String> {
         note.filter(|_| !self.context_note_printed.replace(true))
@@ -328,7 +332,12 @@ async fn call(
 ) -> Result<u8> {
     // A deadline that passes now is a document ob could not read in time.
     deadline.reading.set(true);
-    let proof = conformant(opts.doc, deadline, warnings).await;
+    let proof = if let Some(args) = opts.draft {
+        let args = args.clone();
+        read_on_worker(move || Ok(crate::native::proof(&args, arg(&args, "obi"), false)?)).await
+    } else {
+        conformant(opts.doc, deadline, warnings).await
+    };
     let mut proof = match proof {
         Err(error)
             if error
@@ -343,6 +352,7 @@ async fn call(
         other => other?,
     };
     deadline.reading.set(false);
+    opts.native_hops.set(proof.uses_native_references());
     // A source replacement can win between reading the document and
     // looking up its context. Reselect and check the inputs against the
     // document read with the kept record before opening the call.
@@ -358,7 +368,11 @@ async fn call(
             .collect();
         wanted.sort();
         wanted.dedup();
-        let registry = Rc::new(kinds(wanted).await?);
+        let registry = Rc::new(if proof.uses_native_references() {
+            local_registry(&op, &bindings, opts)?
+        } else {
+            kinds(wanted).await?
+        });
         let invoker = DefaultOperationInvoker::new(
             registry.as_ref(),
             DefaultEvaluator::new(),
@@ -456,6 +470,34 @@ async fn call(
     }
 }
 
+// Never ask delegates to advertise, encode an opening, or look up stored
+// context for a proof whose owners the voluntary protocol cannot carry.
+fn local_registry(op: &Operation, bindings: &[Binding], opts: &Options<'_>) -> Result<Registry> {
+    let registry = crate::installed_kinds::builtins();
+    let named = named_bindings(&registry, op, bindings, opts)?;
+    for b in bindings
+        .iter()
+        .filter(|b| named.is_empty() || named.iter().any(|key| key == b.key()))
+    {
+        if !registry
+            .for_invoke(b.source().kind())
+            .is_some_and(Provider::preflight_sends_nothing)
+        {
+            let key = text::visible(b.key());
+            let message = format!(
+                "binding {key} needs a provider that cannot receive this native snapshot, nothing sent"
+            );
+            return Err(crate::native::unsupported(message).into());
+        }
+    }
+    if !crate::install::resolve::built_in_invocation_is_known() {
+        let message = "provider selection may require delegation, which cannot carry native \
+                       references, nothing sent";
+        return Err(crate::native::unsupported(message.into()).into());
+    }
+    Ok(registry)
+}
+
 fn identify(
     opts: &Options<'_>,
     proof: &ConformantDocument,
@@ -491,6 +533,9 @@ fn identify(
     let op = match validate::identified(proof, opts.operation, opts.doc) {
         Ok(operation) => operation,
         Err(problem) => {
+            if proof.uses_native_references() {
+                return Err(problem.into());
+            }
             let mut e = Error::from(problem);
             let lookup = kinds::openapi_operation_lookup(proof, opts.operation, control);
             let split = !lookup.split.is_empty();
@@ -596,8 +641,9 @@ fn consumers(op: &Operation) -> Vec<String> {
         .and_then(|deps| deps.members())
         .into_iter()
         .flatten()
-        .filter(|m| m.value.get("operation").and_then(|o| o.as_str()) == Some(op.key()))
-        .filter_map(|m| m.name.as_str().map(|key| text::visible(key).into_owned()))
+        .filter_map(|m| op.document().dependency(m.name.as_str()?))
+        .filter(|d| d.operation_key() == op.key())
+        .map(|d| text::visible(d.key()).into_owned())
         .collect()
 }
 /// The operation's bindings in document order (STYLE S12), as ob show lists
@@ -612,8 +658,8 @@ fn ordered_bindings(op: &Operation) -> Vec<Binding> {
         .and_then(|bindings| bindings.members())
         .into_iter()
         .flatten()
-        .filter(|m| m.value.get("operation").and_then(|o| o.as_str()) == Some(op.key()))
         .filter_map(|m| op.document().binding(m.name.as_str()?))
+        .filter(|b| b.operation_key() == op.key())
         .collect()
 }
 /// The operations an error lists, in the one form every name that identifies
@@ -1011,7 +1057,7 @@ impl<'a> StartingContext<'a> {
                         self.inputs = read;
                     }
                     Some(self.supplied(arg).await?.clone())
-                } else if self.opts.doc != "-" {
+                } else if self.opts.doc != "-" && !binding.document().uses_native_references() {
                     let key = store::Key::from_source(self.opts.doc, &binding.source())?;
                     match self.lookup(&key).await? {
                         store::Lookup::Found(found) => {
@@ -1435,6 +1481,14 @@ async fn empty_input(opts: &Options<'_>, op: &Operation) -> Error {
 /// schema: the operation's view, or, where the input is only a reference to
 /// a schema of the document, that schema's.
 fn input_hint(opts: &Options<'_>, op: &Operation) -> Option<String> {
+    if op.document().uses_native_references() {
+        let schema = op.input()?;
+        return Some(format!(
+            "check the input against {}#{} using ob validate --native-draft and the same registrations",
+            text::visible(schema.native_uri().unwrap_or("<consumer>")),
+            text::at(&schema.location().pointer)
+        ));
+    }
     let input = op.input()?.json();
     let mut members = input.view().members().into_iter().flatten();
     let named = members
@@ -2513,7 +2567,10 @@ impl Call<'_> {
         }
     }
     fn key(&self) -> Result<Option<store::Key>> {
-        if self.opts.doc == "-" || self.provider.origin() != "built-in" {
+        if self.opts.doc == "-"
+            || self.provider.origin() != "built-in"
+            || self.binding.document().uses_native_references()
+        {
             return Ok(None);
         }
         store::Key::from_source(self.opts.doc, &self.binding.source()).map(Some)
@@ -2828,7 +2885,9 @@ impl Call<'_> {
                 challenge = Some(missing);
             }
             let mut unchosen = None;
-            if let Some(ch) = &challenge {
+            if let Some(ch) = &challenge
+                && !self.opts.native_hops.get()
+            {
                 // What ob holds answers it, so the binding is asked again
                 // with that, as the call would be (panel-ob ruling 3); or a
                 // person answers it.
@@ -3048,7 +3107,9 @@ impl Call<'_> {
             _ if let Some(given) = self.one_call() => {
                 format!("the schema above describes the object to supply; correct {given}")
             }
-            _ if self.opts.doc == "-" => "supply it for one call with --context @FILE".into(),
+            _ if self.opts.doc == "-" || self.opts.native_hops.get() => {
+                "supply it for one call with --context @FILE".into()
+            }
             _ if self.choice_only(ch) => format!(
                 "{}. For one call, supply it with --context @FILE",
                 self.choice_hint()
@@ -3343,6 +3404,14 @@ impl Call<'_> {
         explanation: &kinds::Explanation,
         held: &mut Held,
     ) -> Result<Context> {
+        if self.opts.native_hops.get() {
+            return Err(
+                Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, context.is_some())).hint(
+                    "use --context @FILE for a separate call with the same registrations"
+                        .to_owned(),
+                ),
+            );
+        }
         let rejection = explanation.request_rejected;
         let refused = explanation.context_refused || explanation.rejected.is_some();
         let protected = held

@@ -5,6 +5,15 @@ use openbindings_source_pull::BindingProposal;
 use std::collections::btree_map::Entry;
 
 type Values = BTreeMap<String, JsonValue>;
+
+/// Entry-only labels carry a literal suffix. Convert once at the boundary
+/// with the graph, whose nodes are JSON Pointer paths without the first /.
+fn entry_location(raw: &str) -> String {
+    let Some((map, key)) = raw.split_once('/') else {
+        return raw.to_owned();
+    };
+    format!("{map}/{}", segment(key))
+}
 type Evidence<T> = std::result::Result<T, Error>;
 
 /// Each reference site and destination is grouped by the schema it belongs
@@ -93,7 +102,7 @@ impl Offers {
                     ExistingStatus::Current | ExistingStatus::Stale
                 )
             {
-                let label = format!("schemas/{name}");
+                let label = format!("schemas/{}", segment(&name));
                 let mut why = format!("{label} is {}", row.status().as_str());
                 if let Some(message) = row.message() {
                     why.push_str(&format!(": {}", word(message)));
@@ -149,7 +158,7 @@ impl Offers {
         let added_bindings = report
             .added()
             .map(|r| {
-                let op = format!("operations/{}", word(r.operation()));
+                let op = format!("operations/{}", segment(&word(r.operation())));
                 let mut needs = if r.reused() {
                     ["input", "output"]
                         .into_iter()
@@ -159,8 +168,13 @@ impl Offers {
                 } else {
                     vec![op]
                 };
-                needs.extend(r.uses().into_iter().flatten().map(word));
-                (format!("bindings/{}", word(r.binding())), needs)
+                needs.extend(
+                    r.uses()
+                        .into_iter()
+                        .flatten()
+                        .map(|v| entry_location(&word(v))),
+                );
+                (format!("bindings/{}", segment(&word(r.binding()))), needs)
             })
             .collect();
         Ok(Self {
@@ -180,7 +194,7 @@ impl Offers {
     ) -> Evidence<Values> {
         // The proposal names the additions its data needs. The existing row
         // names references from held data, which we follow unless it is removed.
-        let mut roots = proposal.uses.clone();
+        let mut roots: Vec<_> = proposal.uses.iter().map(|v| entry_location(v)).collect();
         let removes_data = binding
             .remove()
             .into_iter()
@@ -222,7 +236,7 @@ impl Offers {
         self.collect(
             &self.doc,
             &self.edges,
-            vec![label.to_owned()],
+            vec![entry_location(label)],
             &BTreeSet::new(),
         )
     }

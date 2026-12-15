@@ -276,7 +276,8 @@ impl Additions {
             if !self.chosen.contains(id) || !self.staged.insert(id.clone()) {
                 continue;
             }
-            let pointer = format!("/{id}");
+            let (map, key) = id.split_once('/').expect("addition has a map and a key");
+            let pointer = label(map, key);
             if let Some(old) = plan.doc.value().at(&pointer) {
                 if old.to_owned().semantic_eq(v) != Some(true) {
                     return Err(Error::refuse(format!(
@@ -514,7 +515,7 @@ fn prefixed_add(
 }
 
 /// The added bindings --add names, by key or by the label the report shows
-/// (`bindings/<key>`); a binding key holds no `/` (OBI-04).
+/// (`bindings/<key>`). The explicit form protects keys starting with `bindings/`.
 pub(super) fn added_names(m: &ArgMatches) -> Vec<&str> {
     many(m, "add")
         .into_iter()
