@@ -41,10 +41,31 @@ impl Side {
     }
     pub(super) fn load(
         reader: &mut obi::Reader<'_>,
-        arg: &str,
+        args: &ArgMatches,
+        side: &'static str,
         edit: bool,
         operand: Operand,
     ) -> Result<Self> {
+        let arg = arg(args, side);
+        if crate::native::enabled(args) {
+            let doc = crate::native::proof(args, arg, side != "obi")
+                .map_err(|e| Error::Draft(side, Box::new(e)))?;
+            if edit && doc.uses_native_references() {
+                return Err(Error::Draft(
+                    side,
+                    Box::new(crate::native::unsupported(format!(
+                        "merge cannot preserve the native reference owners of {}, nothing written",
+                        obi::label(arg)
+                    ))),
+                ));
+            }
+            return Ok(Self::new(
+                doc,
+                obi::name(arg).into(),
+                arg.into(),
+                operand.placeholder,
+            ));
+        }
         let loaded = read(reader, arg)?;
         let doc = proof(&loaded, arg, edit, operand)?;
         Ok(Self::new(doc, loaded.name, arg.into(), operand.placeholder))
@@ -444,7 +465,25 @@ pub(super) fn interface(
         },
         &limits(),
     )
-    .map_err(|e| interface_failure(&e, &required.name, &provided.name))?;
+    .map_err(|e| {
+        if required.doc.is_native_draft()
+            && e.kind() == sdk::ComparisonFailureKind::UnsupportedCapability
+        {
+            let (side, doc) = if e.side() == Some(sdk::ComparisonSide::Required) {
+                ("shared-contract", required)
+            } else {
+                ("obi", provided)
+            };
+            return Error::Draft(
+                side,
+                Box::new(crate::native::unsupported(format!(
+                    "compat cannot compare multiple operation schema environments in {}",
+                    text::name(&doc.name)
+                ))),
+            );
+        }
+        interface_failure(&e, &required.name, &provided.name)
+    })?;
     let mut rows = Vec::<Row>::new();
     for checked in answer.operations() {
         let (key, provided_key) = (checked.required(), checked.provided());

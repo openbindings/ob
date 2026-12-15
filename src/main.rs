@@ -16,6 +16,7 @@ use openbindings_cli::{document_limits, kinds};
 mod kind_commands;
 mod kind_data;
 mod names;
+mod native;
 mod network;
 #[cfg(all(unix, test))]
 #[path = "../tests/support/oauth_renewal.rs"]

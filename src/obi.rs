@@ -243,7 +243,7 @@ pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
     Ok(Versioned::from_bytes(local_bytes(argument)?))
 }
 
-fn local_bytes(argument: &str) -> Result<Vec<u8>, Problem> {
+pub(crate) fn local_bytes(argument: &str) -> Result<Vec<u8>, Problem> {
     if argument == "-" {
         admitted(io::stdin().lock())
     } else {

@@ -19,6 +19,7 @@ pub(crate) fn page_summary(command: &Command) -> String {
 use clap::{Arg, ArgAction, Command, ValueHint};
 
 const TOPICS: &[(&str, &str)] = &[
+    ("native", include_str!("../install/help/native.txt")),
     ("obi", include_str!("../install/help/obi.txt")),
     ("documents", include_str!("../install/help/documents.txt")),
     ("exit-codes", include_str!("../install/help/exit-codes.txt")),
@@ -167,7 +168,68 @@ fn leaf(
     text: &'static str,
     usage: &'static str,
 ) -> Command {
-    page(name, summary, text, usage)
+    let command = page(name, summary, text, usage);
+    if !usage.starts_with("ob source add ")
+        && !matches!(
+            name,
+            "validate" | "show" | "compat" | "merge" | "pull" | "invoke"
+        )
+    {
+        return command;
+    }
+    // Extend the generated pages and the tree together, including completion.
+    let mut rows = String::from(
+        "      --native-draft         Use the local draft (see 'ob help native')
+      --native-file <uri> <file>  Register exact bytes (repeatable)
+      --native-absent <uri>  Confirm absence (repeatable)
+",
+    );
+    let files = |name| {
+        repeated(name)
+            .num_args(2)
+            .value_names(["uri", "file"])
+            .requires("native-draft")
+    };
+    let absent = |name| repeated(name).value_name("uri").requires("native-draft");
+    let mut command = command
+        .arg(boolean("native-draft"))
+        .arg(files("native-file"))
+        .arg(absent("native-absent"));
+    if name == "show" {
+        rows.push_str("      --effective            Include selection and chain with -F json\n");
+        rows.push_str("      --part-json            Read <part> as a JSON string\n");
+        command = command.arg(boolean("part-json").requires_all(["native-draft", "part"]));
+        command = command.arg(boolean("effective").requires_all(["native-draft", "part"]));
+    }
+    if name == "validate" {
+        rows.push_str(
+            "      --schema-file <uri> <file>  Supply an external JSON Schema for values\n",
+        );
+        command = command.arg(files("schema-file"));
+    }
+    if matches!(name, "compat" | "merge") {
+        rows.push_str(
+            "      --other-native-file <uri> <file>  Register for operand two
+      --other-native-absent <uri>  Confirm absence for operand two
+",
+        );
+        command = command
+            .arg(files("other-native-file"))
+            .arg(absent("other-native-absent"));
+    }
+    // Keep both source pages under the help line limit.
+    let page = editions(text).replace(
+        "needs, named by its added binding's key\n                               (repeatable)",
+        "needs (repeatable by added binding key)",
+    );
+    let page = if usage.starts_with("ob source add ") {
+        page.replace("The exact kind; asked at a terminal when\n                               omitted", "Exact kind, prompted at a terminal if omitted")
+            .replace("Pull what the source offers in the same\n                               write", "Pull the source in the same write")
+            .replace("With --check, print nothing; answer\n                               through the exit status", "With --check, return only the exit status")
+    } else {
+        page
+    };
+    command.override_help(page.replacen("\nOptions:\n", &format!("\nOptions:\n{rows}"), 1))
 }
 
 fn group(

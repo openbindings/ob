@@ -28,6 +28,11 @@ Arguments:
   <from>    The document to copy from: a path, -, or a URL
 
 Options:
+      --native-draft         Use the local draft (see 'ob help native')
+      --native-file <uri> <file>  Register exact bytes (repeatable)
+      --native-absent <uri>  Confirm absence (repeatable)
+      --other-native-file <uri> <file>  Register for operand two
+      --other-native-absent <uri>  Confirm absence for operand two
       --operation <name>   Merge only this operation of <from>, named by
                            key or alias (repeatable)
       --no-bindings        Bring in no bindings or sources

@@ -31,6 +31,10 @@ Arguments:
               --operation, one document
 
 Options:
+      --native-draft         Use the local draft (see 'ob help native')
+      --native-file <uri> <file>  Register exact bytes (repeatable)
+      --native-absent <uri>  Confirm absence (repeatable)
+      --schema-file <uri> <file>  Supply an external JSON Schema for values
       --operation <name>     The operation whose values or examples to
                              check, by key or alias
       --input <value>        An input value to check: JSON, @FILE, or -

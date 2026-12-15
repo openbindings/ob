@@ -1,9 +1,13 @@
+mod draft;
 use super::*;
 use crate::output;
 use openbindings::{Conformance, ConformantDocument, JsonRef};
 use std::{collections::HashMap, io::IsTerminal};
 
 pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
+    if crate::native::enabled(m) {
+        return draft::run(m, warnings);
+    }
     let path = arg(m, "obi");
     let part = m.get_one::<String>("part");
     let source = if obi::is_url(path) {

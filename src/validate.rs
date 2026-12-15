@@ -1,6 +1,7 @@
 //! `ob validate` (help/documents.md): each document against the rules, values
 //! against an operation's schemas, or a document's examples.
 mod at;
+mod draft;
 mod kind_checks;
 use crate::{
     exit::Status,
@@ -26,11 +27,18 @@ pub(crate) fn run(matches: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
         .is_some_and(|f| f == "json");
     let mut output = Output {
         quiet,
-        report: (!quiet && json).then(json::Documents::default),
+        report: (!quiet && json).then(|| json::Documents::new(crate::native::enabled(matches))),
         warnings,
         gone: std::cell::Cell::new(false),
     };
     let documents = strings(matches, "obi");
+    if crate::native::enabled(matches) {
+        let status = draft::run(matches, &documents, &mut output)?;
+        if let Some(report) = output.report {
+            report.finish(warnings)?
+        }
+        return Ok(status.code());
+    }
     let mut reader = Reader::new(warnings);
     let mut status = Status::Done;
     let operation = matches.get_one::<String>("operation");

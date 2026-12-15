@@ -143,8 +143,19 @@ pub(super) fn finish(
     let mut found = Vec::new();
     let mut advisory = Output::default();
     if changed {
-        let (checked, conformant) =
-            crate::documents::Guard::named(command).check_validated(loaded, &plan.doc)?;
+        let guard = crate::documents::Guard::named(command);
+        let (checked, conformant) = if crate::native::enabled(m) {
+            // Both snapshots must conform. Do not apply pinned grammar to a
+            // draft edit, or weaken the example and context safeguards.
+            let old =
+                super::pull::draft_value(loaded.validation.document().expect("admitted draft"))?;
+            let new = super::pull::draft_value(&plan.doc)?;
+            let mut warnings = Vec::new();
+            guard.examples(&old, (&new, &text::name(&loaded.name)), &mut warnings);
+            (warnings, Some(new))
+        } else {
+            guard.check_validated(loaded, &plan.doc)?
+        };
         if flag(m, "quiet") {
             return Ok(());
         }

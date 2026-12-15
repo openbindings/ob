@@ -57,6 +57,12 @@ fn edits_document(id: CommandId) -> bool {
 pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Result<(), String> {
     use CommandId::*;
     let usage = |message: &str| Err(message.to_owned());
+    if on(m, "native-draft") && id == Validate && (present(m, "at") || on(m, "kinds")) {
+        return usage("--native-draft cannot be combined with --at or --kinds");
+    }
+    if present(m, "schema-file") && !on(m, "examples") && !present(m, "operation") {
+        return usage("--schema-file needs --examples or an operation value check");
+    }
     // Count input sources, not arbitrary '-' strings (a description, operation
     // name, or output path does not consume stdin).
     let mut stdin = 0;
@@ -100,7 +106,11 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
         && let Some(prefix) = values(m, "prefix").first()
     {
         if !openbindings::is_valid_name(prefix) {
-            return usage("--prefix takes a nonempty OpenBindings name (OBI-04)");
+            return usage(if on(m, "native-draft") {
+                "--prefix must follow the generator naming convention"
+            } else {
+                "--prefix takes a nonempty OpenBindings name (OBI-04)"
+            });
         }
         if id == SourceAdd && !on(m, "pull") {
             return usage("--prefix needs --pull on ob source add");
@@ -227,7 +237,7 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 let schema = entry.strip_prefix("schemas/");
                 let key =
                     schema.unwrap_or_else(|| entry.strip_prefix("bindings/").unwrap_or(entry));
-                if !openbindings::is_valid_name(key) {
+                if key.is_empty() || (!on(m, "native-draft") && !openbindings::is_valid_name(key)) {
                     return usage(
                         "--keep takes a binding key (with or without bindings/) or schemas/<key>",
                     );
@@ -635,23 +645,28 @@ const DOCUMENT_ARGUMENTS: [&str; 5] = ["obi", "shared-contract", "from", "patch"
 fn positional_words<S: AsRef<str>>(leaf: &Command, words: &[S], skip: usize) -> Vec<usize> {
     let mut found = Vec::new();
     let mut named = 0;
-    let mut value_next = false;
+    let mut value_next = 0usize;
     let mut rest = false;
     for (at, word) in words.iter().map(AsRef::as_ref).enumerate() {
         if rest {
             found.push(at);
-        } else if value_next {
-            value_next = false;
+        } else if value_next > 0 {
+            value_next -= 1;
         } else if word == "--" {
             rest = true;
         } else if let Some(name) = word.strip_prefix("--") {
-            value_next = !name.contains('=') && long_takes_value(leaf, name);
+            value_next = leaf
+                .get_arguments()
+                .find(|a| a.get_long() == Some(name) && needs_value(a))
+                .map_or(0, |a| a.get_num_args().map_or(1, |n| n.min_values()));
         } else if word.len() > 1 && word.starts_with('-') {
-            value_next = word.len() == 2
-                && word[1..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| short_takes_value(leaf, c));
+            value_next = usize::from(
+                word.len() == 2
+                    && word[1..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| short_takes_value(leaf, c)),
+            );
         } else if named < skip {
             named += 1;
         } else {

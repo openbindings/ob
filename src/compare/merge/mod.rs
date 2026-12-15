@@ -431,7 +431,8 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let mut reader = obi::Reader::new(warnings);
     let ours = Side::load(
         &mut reader,
-        path,
+        args,
+        "obi",
         true,
         Operand {
             placeholder: "<obi>",
@@ -440,7 +441,8 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     )?;
     let from = Side::load(
         &mut reader,
-        arg(args, "from"),
+        args,
+        "from",
         true,
         Operand {
             placeholder: "<from>",
@@ -925,6 +927,10 @@ impl Merge<'_> {
         if row.verdict != Verdict::Compatible || row.not_compared.iter().any(|n| n.by_provided) {
             return Ok(false);
         }
+        // Schema comparison cannot decide between two different descriptions.
+        if self.from.doc.is_native_draft() && descriptions_differ(incoming, local) {
+            return Ok(false);
+        }
         let has_bindings = self.bindings && !incoming.bindings().is_empty();
         let kept_out = if has_bindings {
             self.unbindable(incoming, local, row, affected)
@@ -1103,6 +1109,9 @@ impl Merge<'_> {
                     .map(NotCompared::line)
                     .chain(row.lines(self.from, self.ours))
                     .collect();
+                if self.from.doc.is_native_draft() && descriptions_differ(incoming, local) {
+                    conflict.details.push("the descriptions differ. Check that both operations describe the same capability".into());
+                }
                 conflict.hints = row
                     .hints
                     .iter()
@@ -1373,6 +1382,10 @@ impl Merge<'_> {
         Ok(())
     }
 }
+fn descriptions_differ(incoming: &Operation, local: &Operation) -> bool {
+    matches!((incoming.description(), local.description()), (Some(a), Some(b)) if a != b)
+}
+
 /// The identifiers of `incoming`, its key then its aliases, that `local` has
 /// neither as its key nor among its aliases: those --theirs adds to it
 /// (choices 38, 77).
@@ -1381,7 +1394,7 @@ fn gained(incoming: &Operation, local: &Operation) -> Vec<String> {
     known.insert(local.key());
     std::iter::once(incoming.key())
         .chain(incoming.aliases().into_iter().flatten())
-        .filter(|name| !known.contains(name))
+        .filter(|name| known.insert(*name))
         .map(str::to_owned)
         .collect()
 }
@@ -1393,6 +1406,14 @@ fn attached(binding: &Binding, key: &str) -> Result<JsonValue> {
     edit::with_field(binding.value(), "operation", crate::json::quoted(key))
 }
 fn guard(path: &str, incoming: &Side, doc: &Document) -> Result<ConformantDocument> {
+    if incoming.doc.is_native_draft() {
+        return doc
+            .assess_native_draft(Vec::new(), Default::default())
+            .ok()
+            .and_then(|a| a.conformant())
+            .filter(|proof| !proof.uses_native_references())
+            .ok_or_else(|| refused("the merge requires a conformant by-value draft"));
+    }
     let validation = doc
         .validate()
         .map_err(|_| refused("the result declares an unsupported version"))?;

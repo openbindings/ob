@@ -528,10 +528,14 @@ pub(crate) struct Side(Option<Result<PreparedSchema<DefaultValidator>, Preparati
 
 impl Side {
     fn new(schema: Option<Schema>) -> Self {
+        Self::with_resources(schema, &ExternalSchemas::default())
+    }
+
+    pub(crate) fn with_resources(schema: Option<Schema>, resources: &ExternalSchemas) -> Self {
         Self(schema.map(|schema| {
             schema.prepare_with_control(
                 &DefaultEvaluator::new(),
-                &ExternalSchemas::default(),
+                resources,
                 &crate::document_limits::preparation(),
                 &openbindings::NeverCancelled,
             )
@@ -778,6 +782,9 @@ impl Branches<'_> {
         output: &Pointer,
         problem: &ValueProblem,
     ) -> Option<(Option<&str>, &str)> {
+        if self.document.uses_native_references() {
+            return None;
+        }
         let instance = problem.instance.as_str()?;
         // A false additionalProperties reports the extra member's pointer,
         // but it is the containing object's shape that the rule rejects.
@@ -1263,10 +1270,8 @@ pub(crate) fn scalar_hint(outcome: &Outcome, side: &str, operation: &str) -> Opt
 /// The text the problem's schema location points into: the document, unless
 /// the schema came from an external resource, which ob does not hold.
 fn schemas<'a>(problem: &ValueProblem, document: &'a ConformantDocument) -> Option<JsonRef<'a>> {
-    problem
-        .schema
-        .retrieval_uri
-        .is_none()
+    // Diagnostic pointers may be relative to a different physical owner.
+    (!document.uses_native_references() && problem.schema.retrieval_uri.is_none())
         .then(|| document.document().value().view())
 }
 
@@ -1495,7 +1500,8 @@ fn no_verdict(detail: &NoVerdict, document: &ConformantDocument) -> Outcome {
         .location
         .as_ref()
         .filter(|at| {
-            at.retrieval_uri.is_none()
+            !document.uses_native_references()
+                && at.retrieval_uri.is_none()
                 && at
                     .pointer
                     .as_str()

@@ -110,7 +110,7 @@ Changing a source's key, kind or data detaches its stored context. Editing
 its description or pull settings keeps that context available
 (ob context --help). To claim a shared
 contract's operation for one of yours, add the contract's name to your
-operation's aliases; ob compat checks the claim.
+operation's aliases; ob compat checks schema compatibility.
 
 What ob show includes
 
@@ -133,7 +133,7 @@ own maps, as in the document. The part's original values and reference
 spellings are kept, with its enclosing indentation removed.
 
 An unknown part gets exit 2 and a suggestion when a name is close. An
-ambiguous operation alias gets exit 3 and lists the matches. Keys
-cannot contain /, so a bare alias or key stays distinct from <map>/<key>.
+ambiguous operation alias gets exit 3 and lists the matches. In the draft,
+use operations/<key> for names containing /. See ob help native.
 Use the full map and key to name a proposal in ob source pull --apply.
 For the rules behind the fields, see 'ob help interfaces'.

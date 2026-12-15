@@ -87,7 +87,13 @@ pub(super) fn report(
     io: &mut Output,
     registry: &Registry,
 ) -> Result<()> {
-    let before = loaded.validation.conformant();
+    let before = if crate::native::enabled(m) {
+        Some(super::pull::draft_value(
+            loaded.validation.document().expect("admitted draft"),
+        )?)
+    } else {
+        loaded.validation.conformant()
+    };
     let replaced: HashSet<_> = result
         .forgotten
         .iter()

@@ -272,24 +272,50 @@ fn indent(text: &mut String, depth: usize) {
     }
 }
 
-/// One format-1 report on stdout, keeping only the current document entry.
+const FORMAT_ONE: &str = "{\n  \"formatVersion\": 1";
+fn native_header() -> &'static str {
+    static HEADER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HEADER.get_or_init(|| {
+        format!(
+            "{{\n  \"authority\": \"native-draft\",\n  \"revision\": \"{}\"",
+            openbindings::native_draft::SPEC_REVISION
+        )
+    })
+}
+
+/// One report on stdout, keeping only the current document entry.
 #[derive(Default)]
 pub(crate) struct Documents {
+    draft: bool,
     started: bool,
     disconnected: bool,
 }
 
 impl Documents {
+    pub(crate) fn new(draft: bool) -> Self {
+        Self {
+            draft,
+            ..Self::default()
+        }
+    }
+
+    fn header(&self) -> &'static str {
+        if self.draft {
+            native_header()
+        } else {
+            FORMAT_ONE
+        }
+    }
+
     pub(crate) fn entry(&mut self, entry: Json, warnings: &Warnings) -> io::Result<()> {
         if self.disconnected {
             return Ok(());
         }
-        let prefix = if self.started {
-            ",\n"
+        let mut text = if self.started {
+            ",\n    ".to_owned()
         } else {
-            "{\n  \"formatVersion\": 1,\n  \"documents\": [\n"
+            format!("{},\n  \"documents\": [\n    ", self.header())
         };
-        let mut text = format!("{prefix}    ");
         entry.render(&mut text, 2);
         self.started = true;
         let mut out = stdout();
@@ -315,11 +341,10 @@ impl Documents {
             return Ok(());
         }
         let mut end = if self.started {
-            "\n  ]"
+            "\n  ]".to_owned()
         } else {
-            "{\n  \"formatVersion\": 1,\n  \"documents\": []"
-        }
-        .to_owned();
+            format!("{},\n  \"documents\": []", self.header())
+        };
         end.push_str(&closing(warnings));
         crate::output::unless_gone(stdout().write_all(end.as_bytes()))
     }
@@ -374,7 +399,21 @@ pub(crate) fn report(
     members: Members,
     warnings: &Warnings,
 ) -> io::Result<()> {
-    let mut text = String::from("{\n  \"formatVersion\": 1");
+    write_report(out, FORMAT_ONE, members, warnings)
+}
+
+/// Draft-only fields do not belong to the closed format-1 report schemas.
+pub(crate) fn draft_report(members: Members, warnings: &Warnings) -> io::Result<()> {
+    write_report(&mut stdout(), native_header(), members, warnings)
+}
+
+fn write_report(
+    out: &mut impl Write,
+    header: &str,
+    members: Members,
+    warnings: &Warnings,
+) -> io::Result<()> {
+    let mut text = header.to_owned();
     for (name, value) in &members {
         text.push_str(",\n  ");
         text.push_str(&quoted(name));

@@ -151,7 +151,8 @@ impl Entry {
                     },
                 );
             }
-        } else if result.row.provided.is_none()
+        } else if !doc.doc.is_native_draft()
+            && result.row.provided.is_none()
             && arg(args, "obi") != "-"
             && !obi::is_url(arg(args, "obi"))
         {
@@ -293,10 +294,11 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         placeholder,
         consequence: "it cannot be compared",
     };
-    let provided = Side::load(&mut reader, arg(args, "obi"), false, compared("<obi>"))?;
+    let provided = Side::load(&mut reader, args, "obi", false, compared("<obi>"))?;
     let required = Side::load(
         &mut reader,
-        arg(args, "shared-contract"),
+        args,
+        "shared-contract",
         false,
         compared("<shared-contract>"),
     )?;
@@ -356,7 +358,11 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             dep.as_ref(),
             answer,
         );
-        report::write(members, warnings)
+        if provided.doc.is_native_draft() {
+            crate::json::draft_report(members, warnings)
+        } else {
+            report::write(members, warnings)
+        }
     } else {
         show(
             &provided,
@@ -375,6 +381,9 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         // A reader that went away leaves the comparison's answer.
         Err(error) if crate::output::gone(&error) => return Ok(status),
         shown => shown?,
+    }
+    if provided.doc.is_native_draft() {
+        return Ok(status);
     }
     let mut err = crate::output::stderr();
     missing_hints(&mut err, &entries)?;

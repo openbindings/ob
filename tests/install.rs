@@ -4304,7 +4304,22 @@ fn completion_offers_only_what_each_word_can_be() {
             // A positional's fixed values only at its place (e2e4-ci step 1).
             ("ob completion zsh ''", ""),
             ("ob source ''", "add pull"),
-            ("ob show -", "--format --help -F -h"),
+            (
+                "ob show -",
+                "--effective --format --help --native-absent --native-draft --native-file --part-json -F -h",
+            ),
+            (
+                "ob show x.json --native-draft --native-file urn:x ''",
+                files,
+            ),
+            (
+                "ob show --native-draft --native-file urn:x ctx.json ''",
+                files,
+            ),
+            (
+                "ob show x.json --native-draft --native-file urn:x ctx.json ''",
+                "",
+            ),
         ] {
             calls.push_str(&format!(
                 "COMP_WORDS=({line}); COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1)); COMPREPLY=(); \
@@ -4327,6 +4342,7 @@ fn completion_offers_only_what_each_word_can_be() {
         assert!(run.status.success(), "{}", text(&run.stdout));
     }
     let zsh = script("zsh");
+    assert!(zsh.contains("]:uri::file:_files'") && !zsh.contains("]:uri::uri:'"));
     assert!(
         !zsh.contains("_urls"),
         "zsh offers file:, ftp:// and gopher://"
