@@ -230,12 +230,19 @@ pub(super) fn run(
             let mut work = Box::pin(INVOKE_DEADLINE.scope(
                 deadline.clone(),
                 kinds::observe_call(
-                    opts.may_ask(), None, call(&opts, &deadline, kinds, &control, warnings),
+                    opts.may_ask(), None, async {
+                        let result = call(&opts, &deadline, kinds, &control, warnings).await;
+                        // Include synchronous errors. Never replace a published terminal answer.
+                        if !opts.terminal_sent.get() {
+                            deadline.checkpoint().await;
+                        }
+                        result
+                    },
                 ),
             ));
             // The losing call future is dropped before an interruption reads its dispatch evidence.
             tokio::select! { biased;
-                signal = cancellation_signal() => {
+                signal = cancellation_signal(&deadline) => {
                     let status = signal?;
                     control.cancel();
                     drop(work);
@@ -302,24 +309,51 @@ pub(super) fn run(
             error
         })
 }
-async fn cancellation_signal() -> io::Result<u8> {
+async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        async fn caught(kind: SignalKind, status: u8) -> io::Result<u8> {
+        struct Hook(signal_hook_registry::SigId);
+        impl Drop for Hook {
+            fn drop(&mut self) {
+                signal_hook_registry::unregister(self.0);
+            }
+        }
+        async fn caught(deadline: &Deadline, kind: SignalKind, status: u8) -> io::Result<u8> {
             if crate::signals::default_action(kind.as_raw_value()).is_none() {
                 return std::future::pending().await;
             }
-            signal(kind)?.recv().await;
+            let mut listener = signal(kind)?;
+            // Tokio wakes the supervisor when the reactor runs again. Record
+            // the signal immediately, even while the call monopolizes a poll.
+            let pending = deadline.signal_pending.clone();
+            // SAFETY: the handler performs only a lock-free atomic store.
+            let _hook = Hook(unsafe {
+                signal_hook_registry::register(kind.as_raw_value(), move || {
+                    pending.store(true, std::sync::atomic::Ordering::Relaxed);
+                })?
+            });
+            listener.recv().await;
             Ok(status)
         }
         tokio::select! {
-            status = caught(SignalKind::interrupt(), 130) => status,
-            status = caught(SignalKind::terminate(), 143) => status,
-            status = caught(SignalKind::hangup(), 129) => status,
+            status = caught(deadline, SignalKind::interrupt(), 130) => status,
+            status = caught(deadline, SignalKind::terminate(), 143) => status,
+            status = caught(deadline, SignalKind::hangup(), 129) => status,
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // Windows broadcasts directly. Keep a second listener for checks
+        // during a poll so they never consume the supervisor's wakeup.
+        let mut listener = tokio::signal::windows::ctrl_c()?;
+        deadline
+            .ctrl_c
+            .replace(Some(tokio::signal::windows::ctrl_c()?));
+        listener.recv().await;
+        Ok(130)
+    }
+    #[cfg(not(any(unix, windows)))]
     tokio::signal::ctrl_c().await.map(|()| 130)
 }
 
@@ -351,6 +385,7 @@ async fn call(
         }
         other => other?,
     };
+    deadline.checkpoint().await;
     deadline.reading.set(false);
     opts.native_hops.set(proof.uses_native_references());
     // A source replacement can win between reading the document and
@@ -440,8 +475,8 @@ async fn call(
         if !opts.preflight {
             call.confirm(control).await?;
         }
-        if opts.context.is_none() {
-            call.lookup_key = call.key()?;
+        if opts.context.is_none() && call.provider.origin() == "built-in" {
+            call.lookup_key = context.key_for_lookup(&call.binding).await?;
         }
         let stored = if let Some(key) = &call.lookup_key {
             match context.lookup(key).await {
@@ -777,11 +812,43 @@ pub(super) fn lock_time_left() -> Result<Option<Duration>> {
         .try_with(|deadline| {
             let left = deadline.remaining();
             if left == Some(Duration::ZERO) {
+                // Preserve the phase when the supervisor checks this synchronous error.
+                deadline.waiting_for_lock.set(true);
                 return Err(context_locked(deadline, ""));
             }
             Ok(left)
         })
         .unwrap_or(Ok(None))
+}
+
+#[cfg(test)]
+pub(crate) fn expire_invocation() {
+    INVOKE_DEADLINE.with(|deadline| {
+        deadline.end.set(Some(Instant::now()));
+        deadline.changed.notify_waiters();
+    });
+}
+
+/// Poll synchronous setup under an expired invocation, without letting the
+/// outer supervisor win before the code under test gets a turn.
+#[cfg(test)]
+pub(super) async fn poll_expired(work: impl Future) {
+    let deadline = Rc::new(Deadline::new(Some(Duration::ZERO)));
+    deadline.reading.set(true);
+    deadline.read_status.set(Some(302));
+    tokio::select! { biased;
+        _ = INVOKE_DEADLINE.scope(deadline.clone(), work) => panic!("accepted late result"),
+        _ = std::future::ready(()) => {}
+    }
+    assert_eq!(deadline.read_status.get(), Some(302));
+}
+
+/// Every built-in HTTP hop, including a redirect, enters through this gate.
+/// Transports used by other commands have no invocation supervisor.
+pub(crate) async fn invocation_checkpoint() {
+    if let Ok(deadline) = INVOKE_DEADLINE.try_with(Rc::clone) {
+        deadline.checkpoint().await;
+    }
 }
 
 /// Whether the caller supplied a deadline with --timeout.
@@ -803,6 +870,10 @@ pub(crate) fn document_read_status(status: Option<u16>) {
 /// stops while ob waits for a person at the terminal: the deadline is for
 /// the call, not for typing an answer.
 struct Deadline {
+    #[cfg(unix)]
+    signal_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(windows)]
+    ctrl_c: RefCell<Option<tokio::signal::windows::CtrlC>>,
     duration: Option<Duration>,
     end: Cell<Option<Instant>>,
     holds: Cell<usize>,
@@ -900,6 +971,10 @@ impl Deadline {
 
     fn new(duration: Option<Duration>) -> Self {
         Self {
+            #[cfg(unix)]
+            signal_pending: Default::default(),
+            #[cfg(windows)]
+            ctrl_c: Default::default(),
             duration,
             end: Cell::new(duration.map(|d| Instant::now() + d)),
             holds: Cell::new(0),
@@ -921,12 +996,33 @@ impl Deadline {
             .get()
             .map(|end| end.saturating_duration_since(Instant::now()))
     }
+    /// A single poll can include a whole transform and its result. If a
+    /// signal or deadline intervened, let the outer select cancel and drop
+    /// this future, retaining its dispatch evidence and the signal's status.
+    async fn checkpoint(&self) {
+        #[cfg(unix)]
+        let signalled = self
+            .signal_pending
+            .load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(windows)]
+        let signalled = self.ctrl_c.borrow_mut().as_mut().is_some_and(|signal| {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            signal.poll_recv(&mut cx).is_ready()
+        });
+        #[cfg(not(any(unix, windows)))]
+        let signalled = false;
+        if signalled || self.holds.get() == 0 && self.remaining() == Some(Duration::ZERO) {
+            std::future::pending::<()>().await;
+        }
+    }
+
     async fn passed(&self) {
         loop {
             let changed = self.changed.notified();
             match self.end.get() {
                 None => std::future::pending::<()>().await,
                 Some(_) if self.holds.get() > 0 => changed.await,
+                Some(end) if end <= Instant::now() => return,
                 Some(end) => tokio::select! {
                     _ = tokio::time::sleep_until(end.into()) => return,
                     _ = changed => {}
@@ -1005,6 +1101,35 @@ impl<'a> StartingContext<'a> {
         Ok(self.supplied.as_ref().expect("context was read"))
     }
 
+    /// Never let withheld context look like an empty store, either when
+    /// deciding whether to skip a candidate or when starting the chosen call.
+    /// Explicit one-call context bypasses both lookups.
+    async fn key_for_lookup(&self, binding: &Binding) -> Result<Option<store::Key>> {
+        let doc = self.opts.doc;
+        if doc == "-" {
+            return Ok(None);
+        }
+        if !binding.document().uses_native_references() {
+            return store::Key::from_source(doc, &binding.source()).map(Some);
+        }
+        const HINT: &str = "choose one --binding and supply the intended server with \
+                            --context @FILE for this call. Use an empty object to accept \
+                            the binding's defaults";
+        let source = binding.source_key();
+        if store::Store::has_marker_for_call(doc, source, &self.deadline.waiting_for_lock)
+            .await
+            .map_err(|error| error.hint(HINT))?
+        {
+            let message = format!(
+                "native references prevent ob from using saved context for source {}. \
+                 The destination is uncertain, nothing sent",
+                text::visible(source)
+            );
+            return Err(crate::native::unsupported(message).hint(HINT.into()).into());
+        }
+        Ok(None)
+    }
+
     async fn lookup(&mut self, key: &store::Key) -> SelectionResult<&store::Lookup> {
         Ok(match self.stored.entry(key.source.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
@@ -1057,8 +1182,7 @@ impl<'a> StartingContext<'a> {
                         self.inputs = read;
                     }
                     Some(self.supplied(arg).await?.clone())
-                } else if self.opts.doc != "-" && !binding.document().uses_native_references() {
-                    let key = store::Key::from_source(self.opts.doc, &binding.source())?;
+                } else if let Some(key) = self.key_for_lookup(binding).await? {
                     match self.lookup(&key).await? {
                         store::Lookup::Found(found) => {
                             Some(found.for_operation(binding.operation_key())?)
@@ -2827,6 +2951,7 @@ impl Call<'_> {
                 .preflight(request, control.clone())
                 .map_err(|e| Error::usage(e.to_string()))?;
             let prediction = crate::install::answer::run(answer, pending).await;
+            self.deadline.checkpoint().await;
             let prediction = match prediction {
                 Ok(value) => value,
                 Err(e)
@@ -2873,7 +2998,7 @@ impl Call<'_> {
                     self.refused_choice(held, ch, &self.explain_challenge(ch, context.as_ref()))
             {
                 if self.opts.preflight {
-                    self.show_prediction(&prediction.binding, Some(ch))?;
+                    self.show_prediction(&prediction.binding, Some(ch)).await?;
                 }
                 return Err(error);
             }
@@ -2937,7 +3062,8 @@ impl Call<'_> {
                 }
             }
             if self.opts.preflight {
-                self.show_prediction(&prediction.binding, challenge.as_ref())?;
+                self.show_prediction(&prediction.binding, challenge.as_ref())
+                    .await?;
                 if let Some(ch) = &challenge {
                     let why = self.explain_challenge(ch, context.as_ref());
                     let refused = unchosen.is_some() || why.context_refused;
@@ -2958,7 +3084,11 @@ impl Call<'_> {
         }
     }
 
-    fn show_prediction(&self, binding: &str, challenge: Option<&ContextChallenge>) -> Result<()> {
+    async fn show_prediction(
+        &self,
+        binding: &str,
+        challenge: Option<&ContextChallenge>,
+    ) -> Result<()> {
         let raw = challenge
             .map(|c| c.value().value().text())
             .unwrap_or("null");
@@ -2969,8 +3099,10 @@ impl Call<'_> {
             quoted(binding),
             quoted(self.binding.source_key())
         );
+        self.deadline.checkpoint().await;
         // A reader that went away leaves the answer's status.
         let written = crate::output::result(answer, self.warnings);
+        self.opts.terminal_sent.set(true);
         crate::output::unless_gone(written).map_err(Error::output)?;
         Ok(())
     }
@@ -3357,6 +3489,7 @@ impl Call<'_> {
                 .is_none()
                 .then_some(next)
         };
+        self.deadline.checkpoint().await;
         let Some((retry, next)) = store
             .renew(key, &eligible, sent, original, self.warnings, answer)
             .await?
@@ -4396,6 +4529,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 continue;
             }
         };
+        advice.call.deadline.checkpoint().await;
         let (binding, event) =
             event.map_or((None, None), |frame| (frame.binding, Some(frame.event)));
         let binding = || binding_member(opts.first_binding.take().and(binding.clone()).as_deref());
@@ -4406,9 +4540,10 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     OutputEvent::Output(value) => (value, None),
                     _ => unreachable!("matched above"),
                 };
+                let value = text::compact(v.text());
+                advice.call.deadline.checkpoint().await;
                 outputs += 1;
                 advice.call.deadline.emitted.set(true);
-                let value = text::compact(v.text());
                 let line = if frames {
                     let why = failure.as_ref().map_or_else(String::new, |failure| {
                         format!(",\"unvalidated\":\"{}\"", failure.code())
@@ -4656,6 +4791,19 @@ fn listed<'a>(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_late_document_hop_keeps_the_previous_response_status() {
+        let client = crate::network::Client::default();
+        for url in ["http://127.0.0.1:0/doc", "http://127.0.0.1:0/"] {
+            poll_expired(crate::network::document(
+                &client,
+                url,
+                Duration::from_secs(1),
+            ))
+            .await;
+        }
+    }
+
     #[test]
     fn a_retry_challenge_discards_only_a_rejected_credential() {
         let mut why = kinds::Explanation::default();
@@ -4682,6 +4830,7 @@ mod tests {
                 let sent = kinds::dispatch_started("fixture", &request, false, None, || true);
                 sent(true);
                 let error = lock_time_left().unwrap_err();
+                assert!(deadline.waiting_for_lock.get());
                 assert_eq!(error.code, "ERR_CONTEXT_LOCKED");
                 assert_eq!(error.status, 1);
                 assert!(error.message.ends_with(TAKEN_EFFECT));

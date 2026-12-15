@@ -1203,6 +1203,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "shlex",
+ "signal-hook-registry",
  "similar",
  "tempfile",
  "tokio",

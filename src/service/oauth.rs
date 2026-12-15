@@ -119,7 +119,9 @@ impl Server {
                 text::public_url(url.as_str())
             );
             let value = within(&url, client, async |client| {
-                let response = client.get(url.clone()).send().await.map_err(|why| {
+                let request = client.get(url.clone());
+                invocation_checkpoint().await;
+                let response = request.send().await.map_err(|why| {
                     refused(&format!(
                         "cannot read OAuth server metadata at {}: {}",
                         text::public_url(url.as_str()),
@@ -426,18 +428,15 @@ async fn exchange(
     form: &[(&str, &str)],
 ) -> Result<Tokens> {
     let response = within(token, client, async |client| {
-        let response = client
-            .post(token.clone())
-            .form(form)
-            .send()
-            .await
-            .map_err(|error| {
-                refused(&format!(
-                    "cannot reach tokenUrl at {}: {}",
-                    token.origin().ascii_serialization(),
-                    crate::network::transport(error).message
-                ))
-            })?;
+        let request = client.post(token.clone()).form(form);
+        invocation_checkpoint().await;
+        let response = request.send().await.map_err(|error| {
+            refused(&format!(
+                "cannot reach tokenUrl at {}: {}",
+                token.origin().ascii_serialization(),
+                crate::network::transport(error).message
+            ))
+        })?;
         let status = response.status();
         let body = read_response_json(response).await;
         token_response(token, status, body, form)

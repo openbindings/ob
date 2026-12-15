@@ -615,15 +615,12 @@ impl Store {
         if create {
             private_dir(&self.dir)?;
         }
-        if !create && !self.dir.try_exists().map_err(failed(&self.dir, READ))? {
-            return Ok(None);
-        }
-        check_private(
-            &fs::symlink_metadata(&self.dir).map_err(failed(&self.dir, access))?,
-            Part::Named(&self.dir),
-            &self.dir,
-            true,
-        )?;
+        let metadata = match fs::symlink_metadata(&self.dir) {
+            Ok(metadata) => metadata,
+            Err(e) if !create && e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(failed(&self.dir, access)(e)),
+        };
+        check_private(&metadata, Part::Named(&self.dir), &self.dir, true)?;
         let mut options = OpenOptions::new();
         options.create(true).read(true).write(true);
         #[cfg(unix)]
@@ -829,12 +826,9 @@ impl Store {
         self.lookup_locked(key)
     }
 
-    /// Read stored context for an invocation. Only actual lock contention
-    /// starts the progress timer and counts as waiting for the lock.
-    pub(super) async fn lookup_for_call(
-        key: Key,
-        waiting: &std::cell::Cell<bool>,
-    ) -> Result<CallLookup> {
+    /// Both invocation lookups wait for writers with the same deadline and
+    /// progress notice. No store directory means no records.
+    async fn lock_for_call(waiting: &std::cell::Cell<bool>) -> Result<Option<(Self, File)>> {
         let (store, file) = read_on_worker(|| {
             let store = Self::configured()?;
             let file = store.lock_file(false)?;
@@ -842,7 +836,7 @@ impl Store {
         })
         .await?;
         let Some(file) = file else {
-            return Ok(CallLookup::Current(Lookup::Absent));
+            return Ok(None);
         };
         let lock = match file.try_lock() {
             Ok(()) => file,
@@ -865,6 +859,40 @@ impl Store {
                 waiting.set(false);
                 result?
             }
+        };
+        Ok(Some((store, lock)))
+    }
+
+    /// Check only the directory entry. Any entry, including a dangling
+    /// symlink, might represent withheld context. Never open a record or
+    /// contact a credential backend for a proof that cannot use it.
+    pub(super) async fn has_marker_for_call(
+        path: &str,
+        source: &str,
+        waiting: &std::cell::Cell<bool>,
+    ) -> Result<bool> {
+        let id = record_id(&document_name(path)?, source);
+        let Some((store, lock)) = Self::lock_for_call(waiting).await? else {
+            return Ok(false);
+        };
+        read_on_worker(move || {
+            let _lock = lock;
+            let path = store.dir.join(id);
+            match fs::symlink_metadata(&path) {
+                Ok(_) => Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(failed(&path, READ)(e)),
+            }
+        })
+        .await
+    }
+
+    pub(super) async fn lookup_for_call(
+        key: Key,
+        waiting: &std::cell::Cell<bool>,
+    ) -> Result<CallLookup> {
+        let Some((store, lock)) = Self::lock_for_call(waiting).await? else {
+            return Ok(CallLookup::Current(Lookup::Absent));
         };
         read_on_worker(move || {
             let _lock = lock;
@@ -1058,6 +1086,9 @@ impl Store {
             };
             return Ok(Some((retry, next)));
         }
+        // The synchronous lock, read and identity checks may have spanned
+        // an interruption. Leave an unclaimed token in its original record.
+        invocation_checkpoint().await;
         let renewal = record
             .renewals
             .remove(place)
@@ -2163,6 +2194,34 @@ mod records {
                 assert!(fs::metadata(&path).unwrap().len() <= limit);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn expiry_before_a_renewal_claim_preserves_the_original_record() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let key = Key::new("https://document.example/doc", "api", "k", None)
+            .ok()
+            .unwrap();
+        let sent = context(r#"{"access":"first"}"#);
+        let acquired = AcquiredRenewals::from([("/access".into(), Some(Renewal::fixture()))]);
+        store
+            .merge(&key, &sent, &[], None, &acquired)
+            .ok()
+            .flatten()
+            .unwrap();
+        let file = store.dir.join(record_id(&key.document, &key.source));
+        let before = fs::read(&file).unwrap();
+        invoke::poll_expired(store.renew(
+            &key,
+            &["/access".into()],
+            &sent,
+            &sent,
+            &Warnings::default(),
+            async |_, _| None,
+        ))
+        .await;
+        assert!(fs::read(file).unwrap() == before);
     }
 
     #[test]

@@ -2969,7 +2969,7 @@ fn unsupplied(doc: &Value) -> String {
     let server = &doc["sources"]["http"]["data"]["document"]["servers"][0]["url"];
     format!(
         "the API it is reached through needs context, which ob never sends a delegate: Supply \
-         the credentials of one of the operation's security alternatives for {}. \
+         the credentials of one security alternative for {}. \
          (CONTEXT_REQUIRED)\n",
         server.as_str().unwrap()
     )

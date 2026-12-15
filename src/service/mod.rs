@@ -9,7 +9,11 @@ pub(crate) use entry::proposal_digest;
 mod fetch;
 mod input;
 mod invoke;
-pub(crate) use invoke::{ContextNeed, confirm_call, has_deadline, refresh_preflight};
+#[cfg(test)]
+pub(crate) use invoke::expire_invocation;
+pub(crate) use invoke::{
+    ContextNeed, confirm_call, has_deadline, invocation_checkpoint, refresh_preflight,
+};
 mod oauth;
 use oauth::Renewal;
 pub(crate) mod prompt;

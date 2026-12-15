@@ -264,6 +264,10 @@ impl BindingInvoker for Fixture {
         }
         let mode = behavior(&r);
         let outcome = match mode.as_str() {
+            "expire-preflight" => {
+                crate::service::expire_invocation();
+                Ok(None)
+            }
             "preflight-error" => Err(InvocationError::execution_failed()),
             "preflight-cancelled" => Err(InvocationError::cancelled()),
             "preflight-refused" => Err(InvocationError::refused()),
@@ -333,6 +337,31 @@ impl BindingInvoker for Fixture {
                         ));
                     };
                     io.send(output(&count.to_string())).await?;
+                }
+                "expire-before-dispatch" => {
+                    crate::service::expire_invocation();
+                    crate::service::invocation_checkpoint().await;
+                    panic!("late transport dispatch");
+                }
+                "expire-refusal" => {
+                    crate::service::expire_invocation();
+                    return Err(InvocationError::refused());
+                }
+                "expire-complete" | "expire-output" => {
+                    dispatch();
+                    crate::service::expire_invocation();
+                    if mode == "expire-output" {
+                        io.send(output("1")).await?;
+                    }
+                }
+                #[cfg(unix)]
+                "interrupt-complete" | "interrupt-output" => {
+                    dispatch();
+                    // SAFETY: only the isolated fixture process receives this signal.
+                    assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+                    if mode == "interrupt-output" {
+                        io.send(output("1")).await?;
+                    }
                 }
                 "wait-before-dispatch" => std::future::pending::<()>().await,
                 "wait" => {

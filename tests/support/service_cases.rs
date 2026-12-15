@@ -1144,6 +1144,44 @@ fn duplex_output_arrives_while_the_input_pipe_is_still_open() {
     );
 }
 
+// Each fixture interrupts its own synchronous poll without yielding first.
+#[test]
+fn interruption_wins_before_publication_in_the_same_poll() {
+    let d = Dir::new();
+    for (mode, status, effect) in [
+        ("expire-before-dispatch", 2, false),
+        ("expire-refusal", 2, false),
+        ("expire-complete", 1, true),
+        ("expire-output", 1, true),
+        ("expire-preflight", 4, false),
+        #[cfg(unix)]
+        ("interrupt-complete", 130, true),
+        #[cfg(unix)]
+        ("interrupt-output", 130, true),
+    ] {
+        d.echo(mode, "fixture.echo", "");
+        let preflight = mode == "expire-preflight";
+        let flag = if preflight { "--preflight" } else { "--frames" };
+        let run = d.run(
+            &["invoke", "echo", "echo", flag, "-Fjson", "--timeout", "10s"],
+            "",
+        );
+        assert_eq!(run.code, status, "{mode}: {}", run.err);
+        let report: serde_json::Value =
+            serde_json::from_str(run.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "ERR_CANCELLED", "{mode}");
+        assert_eq!(report["mayHaveTakenEffect"], effect, "{mode}");
+        if preflight {
+            assert!(run.out.is_empty());
+        } else {
+            let frame: serde_json::Value = serde_json::from_str(&run.out).unwrap();
+            assert_eq!(frame["kind"], "error");
+            assert_eq!(frame["binding"], "b");
+            assert_eq!(frame["error"]["code"], "ERR_CANCELLED");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
