@@ -575,3 +575,190 @@ fn draft_apply_edits_one_slot_and_repulls_without_rewriting_names() {
     case.run(0, &pull);
     assert_eq!(after, fs::read(case.0.path().join("root")).unwrap());
 }
+
+fn local_call(server: &str) -> (Case, Value) {
+    let mut library: Value = serde_json::from_str(LIBRARY).unwrap();
+    library["source"]["data"]["document"]["servers"][0]["url"] = server.into();
+    let doc = serde_json::json!({
+        "openbindings":"0.2.0", "operations":{"run":{}},
+        "sources":{"api":library["source"]}, "bindings":{"b":library["binding"]},
+        "x-op":{}
+    });
+    let case = Case::new(&doc.to_string());
+    case.put(
+        "override",
+        r#"{"server":{"baseUrl":"https://chosen.invalid"}}"#,
+    );
+    case.put("defaults", "{}");
+    case.run(0, &["context", "set", "root", "api", "@override"]);
+    (case, doc)
+}
+
+const PREFLIGHT: &[&str] = &[
+    "invoke",
+    "root",
+    "run",
+    "--native-draft",
+    "--preflight",
+    "--no-input",
+    "-Fjson",
+];
+
+fn withheld(case: &Case, args: &[&str]) {
+    let report = error(case.run(3, &[PREFLIGHT, args].concat()));
+    assert_eq!(
+        report["code"], "ERR_UNSUPPORTED_NATIVE_REFERENCES",
+        "{report}"
+    );
+    assert_eq!(report["mayHaveTakenEffect"], false);
+    assert!(report.get("challenge").is_none());
+    assert!(report.to_string().contains("--context @FILE"), "{report}");
+}
+
+#[test]
+fn native_hops_cannot_silently_replace_a_saved_destination() {
+    let (case, mut doc) = local_call("https://declared.invalid");
+    case.run(0, PREFLIGHT);
+    doc["operations"]["extra"] = serde_json::json!({"$ref":"#/x-op"});
+    case.put("root", doc.to_string());
+    for args in [&[][..], &["--binding", "b"], &["--binding", "api"]] {
+        withheld(&case, args);
+    }
+    for file in ["@override", "@defaults"] {
+        case.run(0, &[PREFLIGHT, &["--context", file]].concat());
+    }
+
+    // The same source key can be reached through different owners, even with
+    // identical consumer bytes. A record for the local entry grants no access.
+    let registration = ["--native-file", "urn:lib", "lib"];
+    let mut lib = serde_json::json!({"op":{}, "source":doc["sources"]["api"]});
+    case.put("lib", lib.to_string());
+    doc["operations"]["extra"] = serde_json::json!({"$ref":"urn:lib#/op"});
+    case.put("root", doc.to_string());
+    withheld(&case, &registration);
+    doc["operations"].as_object_mut().unwrap().remove("extra");
+    doc["sources"]["api"] = serde_json::json!({"$ref":"urn:lib#/source"});
+    case.put("root", doc.to_string());
+    withheld(&case, &registration);
+    lib["source"]["data"]["document"]["servers"][0]["url"] = "https://changed.invalid".into();
+    case.put("lib", lib.to_string());
+    withheld(&case, &registration);
+    case.run(
+        0,
+        &[PREFLIGHT, &registration, &["--context", "@defaults"]].concat(),
+    );
+}
+
+#[test]
+fn unavailable_context_cannot_disqualify_an_earlier_candidate() {
+    let (case, mut doc) = local_call("http://");
+    doc["sources"]["other"] = doc["sources"]["api"].clone();
+    doc["sources"]["other"]["data"]["document"]["servers"][0]["url"] =
+        "https://other.invalid".into();
+    doc["bindings"]["b2"] = doc["bindings"]["b"].clone();
+    doc["bindings"]["b2"]["source"] = "other".into();
+    let ordered = ["--binding", "b", "--binding", "b2"];
+    let selected = |args: &[&str]| {
+        let out = case.run(0, &[PREFLIGHT, args].concat());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["binding"].clone()
+    };
+    case.put("root", doc.to_string());
+    assert_eq!(selected(&ordered), "b");
+    assert_eq!(
+        error(case.run(3, PREFLIGHT))["code"],
+        "ERR_BINDING_SELECTION_REQUIRED"
+    );
+    doc["operations"]["extra"] = serde_json::json!({"$ref":"#/x-op"});
+    case.put("root", doc.to_string());
+    withheld(&case, &[]);
+    withheld(&case, &ordered);
+    assert_eq!(selected(&["--binding", "b2", "--binding", "b"]), "b2");
+    assert_eq!(
+        selected(&[ordered.as_slice(), &["--context", "@override"]].concat()),
+        "b"
+    );
+    assert_eq!(
+        selected(&[ordered.as_slice(), &["--context", "@defaults"]].concat()),
+        "b2"
+    );
+
+    // Both bindings share a source but only the second is a reference.
+    doc["operations"].as_object_mut().unwrap().remove("extra");
+    doc["x-binding"] = doc["bindings"]["b"].clone();
+    doc["bindings"]["b2"] = serde_json::json!({"$ref":"#/x-binding"});
+    case.put("root", doc.to_string());
+    withheld(&case, &ordered);
+    withheld(&case, &["--binding", "b2"]);
+}
+
+#[test]
+fn even_a_damaged_marker_blocks_defaults_without_reading_it() {
+    let (case, mut doc) = local_call("https://declared.invalid");
+    doc["x-op"] = doc["operations"]["run"].clone();
+    doc["operations"]["run"] = serde_json::json!({"$ref":"#/x-op"});
+    case.put("root", doc.to_string());
+    let dir = case.0.path().join("empty/contexts");
+    let marker = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().len() == 64)
+        .unwrap();
+    fs::write(&marker, "invalid marker").unwrap();
+    withheld(&case, &[]);
+    fs::remove_file(&marker).unwrap();
+    case.run(0, PREFLIGHT);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("missing", &marker).unwrap();
+        withheld(&case, &[]);
+        fs::remove_file(&marker).unwrap();
+    }
+    fs::remove_file(dir.join(".lock")).unwrap();
+    fs::create_dir(dir.join(".lock")).unwrap();
+    let report = error(case.run(2, PREFLIGHT));
+    assert_eq!(report["mayHaveTakenEffect"], false);
+    assert!(report["message"].as_str().unwrap().contains("cannot read"));
+    case.run(0, &[PREFLIGHT, &["--context", "@defaults"]].concat());
+}
+
+#[cfg(unix)]
+#[test]
+fn native_marker_check_observes_a_writer_under_the_store_lock() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let (case, mut doc) = local_call("https://declared.invalid");
+    doc["operations"]["extra"] = serde_json::json!({"$ref":"#/x-op"});
+    case.put("root", doc.to_string());
+    let dir = case.0.path().join("empty/contexts");
+    let lock = fs::File::open(dir.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    let marker = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().len() == 64)
+        .unwrap();
+    let pending = dir.join("pending");
+    fs::rename(&marker, &pending).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
+        .args(PREFLIGHT)
+        .args(["--timeout", "10s"])
+        .current_dir(case.0.path())
+        .env("OB_CONFIG_DIR", case.0.path().join("empty"))
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
+    assert_eq!(
+        errors.next().unwrap().unwrap(),
+        "waiting for the context store lock"
+    );
+    fs::rename(pending, marker).unwrap();
+    drop(lock);
+    let report = serde_json::from_str::<Value>(&errors.last().unwrap().unwrap()).unwrap();
+    assert_eq!(report["code"], "ERR_UNSUPPORTED_NATIVE_REFERENCES");
+    assert_eq!(report["mayHaveTakenEffect"], false);
+    assert_eq!(child.wait().unwrap().code(), Some(3));
+}

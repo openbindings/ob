@@ -138,6 +138,7 @@ impl Native {
         builder: ClientBuilder,
         report: TransportReport,
     ) -> Outcome {
+        service::invocation_checkpoint().await;
         let url = Url::parse(request.target()).expect("the adapter prepared a canonical URL");
         let origin = url.origin().ascii_serialization();
         noted(&request, &url, route.as_ref().ok());
@@ -174,6 +175,8 @@ impl Native {
         let started = std::time::Instant::now();
         let (outcome, dispatched) = match client {
             Ok(client) => {
+                // Client construction and redirect consent can take time.
+                service::invocation_checkpoint().await;
                 // The dispatch record shares the handle so it outlives this future
                 // when the call's deadline or a signal drops the send.
                 let progress = Rc::new(RefCell::new(SendProgress::default()));

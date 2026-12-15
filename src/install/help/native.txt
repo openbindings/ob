@@ -69,6 +69,9 @@ invoke can keep the proof in process with a built-in provider. Use
 --preflight to check selection and input without sending a call. With
 native hops, choose a built-in binding explicitly if other bindings
 would require delegation. A higher-priority delegate or unknown provider
-selection blocks transfer. No stored context or interactive challenge
-replay is available for native hops. Use --context @FILE for one call.
+selection blocks transfer. Native hops disable stored context and
+interactive challenge replay. If a source may have stored context, ob
+stops before assuming defaults or skipping a binding that could use it.
+Choose one --binding and supply --context @FILE for this call. An empty
+object accepts the binding's defaults.
 By-value proofs retain ordinary provider selection.

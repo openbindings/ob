@@ -1339,7 +1339,6 @@ async fn request(
     accept: Option<&'static str>,
     description: bool,
 ) -> Result<HttpResponse<Body>, HopError> {
-    crate::service::document_read_status(None);
     let (client, route) = client
         .for_url(&url)
         .map_err(|cause| RequestError::new(ErrorKind::Other, cause))?;
@@ -1354,6 +1353,9 @@ async fn request(
     if let Some(accept) = accept {
         request = request.header(reqwest::header::ACCEPT, accept);
     }
+    // Preserve the previous hop's status until this one can start.
+    crate::service::invocation_checkpoint().await;
+    crate::service::document_read_status(None);
     let response = request.send().await.map_err(|error| {
         if let Route::Proxy(proxy) = &route
             && let Some(failure) = unreached(proxy, &error)

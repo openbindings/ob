@@ -58,6 +58,8 @@ getrandom = "0.4"
 openbindings-internal-json = { git = "https://github.com/openbindings/sdk", rev = "0ca70e3fde3a8390dbff2557621c073997d6371e" }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
+# Observe a signal during a synchronous poll, using Tokio's own registry.
+signal-hook-registry = "1.4.8"
 rustix = { version = "1.1.6", features = ["termios", "fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
