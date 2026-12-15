@@ -4,6 +4,8 @@
 mod bundle;
 mod display;
 mod edit;
+mod embedding;
+pub(crate) use embedding::inspect_embedding;
 mod guard;
 mod inventory;
 pub(crate) mod resource;
@@ -240,6 +242,20 @@ fn embed(args: &ArgMatches, warnings: &Warnings) -> Result<()> {
             .hint("ob bundle --help shows the syntax"));
     }
     let loaded = obi::local(path)?.loaded(path)?;
+    // Bundling into the consumer cannot repair the independent schema
+    // environment of an adopted operation. Refuse before doing any I/O.
+    if let Some(doc) = loaded.validation.document()
+        && doc
+            .value()
+            .get("operations")
+            .and_then(|m| m.members())
+            .is_some_and(|mut ops| ops.any(|op| op.value.get("$ref").is_some()))
+    {
+        return Err(Error::refused(
+            "cannot bundle schemas across native operation references, nothing written",
+        )
+        .hint("bundle the operation schemas at their original owner"));
+    }
     let doc = readable(&loaded, path)?;
     crate::documents::require_version(&loaded, path, "nothing was written")?;
     let uris = args

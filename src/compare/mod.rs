@@ -66,7 +66,9 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches, warnings: &Warnings) -> io::
         Ok(status) => Ok(status.code()),
         Err(Error::Io(error)) => Err(error),
         Err(Error::Draft(side, problem)) => {
-            if arg(args, "format") == "json" && !(id == CommandId::Compat && args.get_flag("quiet"))
+            if crate::native::enabled(args)
+                && arg(args, "format") == "json"
+                && !(id == CommandId::Compat && args.get_flag("quiet"))
             {
                 use crate::json::Json;
                 crate::json::draft_report(
@@ -109,15 +111,7 @@ impl From<crate::error::Error> for Error {
 }
 
 fn rules(loaded: &obi::Loaded, evidence: Evidence) -> String {
-    loaded
-        .validation
-        .report()
-        .evidence
-        .iter()
-        .filter(|(_, state)| **state == evidence)
-        .map(|(rule, _)| *rule)
-        .collect::<Vec<_>>()
-        .join(", ")
+    findings::reasons(loaded.validation.report(), evidence)
 }
 /// How a command names one of its document arguments: the placeholder a
 /// copyable command shows for standard input (STYLE S6), and what cannot be

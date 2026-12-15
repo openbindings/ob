@@ -233,7 +233,7 @@ fn check_loaded(
     let mut summaries = Vec::new();
     let mut checks = None;
     if wanted.kinds {
-        let kinds = crate::installed_kinds::source_kinds(document.value());
+        let kinds = crate::installed_kinds::source_kinds(&document);
         let registry =
             match crate::installed_kinds::registry_for_kinds(None, &kinds, output.warnings) {
                 Ok(registry) => registry,
@@ -291,7 +291,7 @@ fn check_loaded(
             None
         }
     };
-    let external = external_schemas(&document, loaded);
+    let external = external_schemas(&document, loaded, output.warnings);
     warn_about_external_schemas(argument, loaded, &external, output)?;
     output.entry(|| {
         let mut entry = document_entry(argument, loaded, &[]);
@@ -337,7 +337,36 @@ fn check_rules(
     if let Some(hint) = loaded.limit_hint() {
         output.note("hint", &hint)?;
     }
-    let count = findings::runs(&shown).count();
+    if !report.observations.is_empty() {
+        for observation in &report.observations {
+            let status = if observation.status == Evidence::Inconclusive {
+                "incomplete"
+            } else {
+                "contradiction"
+            };
+            let place = observation.location.as_ref().map(|at| loaded.place(at));
+            let position = place
+                .as_ref()
+                .map_or_else(String::new, |at| format!(":{}:{}", at.line, at.column));
+            let pointer = place
+                .as_ref()
+                .and_then(|at| at.pointer.as_ref())
+                .map_or_else(String::new, |p| format!(" (at {})", text::at(p)));
+            output.line(&format!(
+                "{}{position}: {status} [{}] {}{pointer}",
+                text::name(&loaded.name),
+                observation.code,
+                observation.message
+            ))?;
+        }
+        if loaded.within.is_none() && !obi::is_url(argument) {
+            output.note(
+                "hint",
+                "use --native-draft -F json for reference chains and assessment details",
+            )?;
+        }
+    }
+    let count = findings::runs(&shown).count() + report.observations.len();
     output.line(&result(&loaded.shown(), report, count, wanted.skipped()))?;
     // The route adds the whole file as a source, so an OBI inside one gets
     // none.
@@ -438,7 +467,11 @@ pub(crate) fn external(reference: &openbindings::Reference) -> Option<External<'
 
 /// The external schemas a conformant document references, each once, in
 /// the order of its first reference.
-fn external_schemas(document: &ConformantDocument, loaded: &Loaded) -> Vec<ExternalSchema> {
+fn external_schemas(
+    document: &ConformantDocument,
+    loaded: &Loaded,
+    warnings: &Warnings,
+) -> Vec<ExternalSchema> {
     let openbindings::ReferenceReport::Complete { references } = document
         .document()
         .references_with_limits(crate::document_limits::references())
@@ -453,7 +486,59 @@ fn external_schemas(document: &ConformantDocument, loaded: &Loaded) -> Vec<Exter
             Some((found.resource.to_owned(), found.uri, loaded.place(&at)))
         })
         .collect();
+    if document.uses_native_references() {
+        use std::collections::HashSet;
+        let mut seen = HashSet::new();
+        let mut retained = crate::document_limits::references().max_report_bytes;
+        let mut remaining = openbindings::native_draft::Limits::default().max_work_bytes;
+        let mut incomplete = false;
+        for op in document.operations() {
+            if !document
+                .native_chain(openbindings::native_draft::Entry::Operation(op.key()))
+                .is_some_and(|path| path.sites().len() > 1)
+            {
+                continue;
+            }
+            for slot in [op.input(), op.output()].into_iter().flatten() {
+                if !seen.insert(slot.json().location().byte_offset) {
+                    continue;
+                }
+                let answer = crate::schema::inspect_embedding(
+                    &slot,
+                    &mut remaining,
+                    || (),
+                    |_, resource, spelling, value| {
+                        let fragment = spelling.find('#').map_or("", |at| &spelling[at..]);
+                        let location = value.location();
+                        let pointer_bytes = location
+                            .pointer
+                            .as_ref()
+                            .and_then(|p| p.as_str())
+                            .ok_or(())?
+                            .len();
+                        retained = retained
+                            .checked_sub(resource.len() * 2 + fragment.len() + pointer_bytes)
+                            .ok_or(())?;
+                        sites.push((
+                            resource.to_owned(),
+                            format!("{resource}{fragment}"),
+                            loaded.place(&location),
+                        ));
+                        Ok(())
+                    },
+                );
+                incomplete |= answer.is_err();
+            }
+        }
+        if incomplete {
+            warnings.warn(Warning::new(format!(
+                "{}: could not inspect every referenced operation schema",
+                loaded.shown()
+            )));
+        }
+    }
     sites.sort_by_key(|(_, _, at)| at.offset);
+    sites.dedup_by(|a, b| a.2.offset == b.2.offset && a.0 == b.0 && a.1 == b.1);
     let mut schemas: Vec<ExternalSchema> = Vec::new();
     for (resource, uri, at) in sites {
         match schemas.iter_mut().find(|s| s.resource == resource) {
@@ -491,6 +576,19 @@ fn warn_about_external_schemas(
     }
     if loaded.within.is_some() {
         return Ok(());
+    }
+    if !schemas.is_empty()
+        && loaded.validation.conformant().is_some_and(|doc| {
+            doc.operations().iter().any(|op| {
+                doc.native_chain(openbindings::native_draft::Entry::Operation(op.key()))
+                    .is_some_and(|path| path.sites().len() > 1)
+            })
+        })
+    {
+        return output.note(
+            "hint",
+            "inspect referenced operation schemas at their original owner before bundling",
+        );
     }
     let pronoun = match schemas.len() {
         0 => return Ok(()),
@@ -773,21 +871,12 @@ fn require_conformant(
             Evidence::Inconclusive,
         ),
     };
-    let rules: Vec<_> = report
-        .evidence
-        .iter()
-        .filter(|(_, status)| **status == named)
-        .map(|(rule, _)| *rule)
-        .collect();
-    let mut problem = Problem::new(
-        status,
-        code,
-        format!("{state} ({}), so {what}", rules.join(", ")),
-    )
-    .hint(format!(
-        "ob validate {} lists the findings",
-        operand(argument, "<obi>")
-    ));
+    let rules = findings::reasons(report, named);
+    let mut problem =
+        Problem::new(status, code, format!("{state} ({rules}), so {what}")).hint(format!(
+            "ob validate {} lists the findings",
+            operand(argument, "<obi>")
+        ));
     problem.details = crate::findings::first(loaded);
     problem.hints.extend(loaded.limit_hint());
     Err(problem)

@@ -430,7 +430,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
     let check = flag(m, "check");
     for key in keys {
         let source = entry(&doc, m, key)?;
-        let stored = prefix(source, key, crate::native::enabled(m))?;
+        let stored = prefix(source, key)?;
         let requested = arg(m, "prefix");
         let kind = source
             .get("kind")
@@ -693,7 +693,7 @@ fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>>
 }
 const PULL_SETTINGS: &str = "x-ob-pull";
 
-fn prefix<'a>(source: JsonRef<'a>, key: &str, draft: bool) -> Result<Option<&'a str>> {
+fn prefix<'a>(source: JsonRef<'a>, key: &str) -> Result<Option<&'a str>> {
     let Some(settings) = source.get(PULL_SETTINGS) else {
         return Ok(None);
     };
@@ -712,11 +712,9 @@ fn prefix<'a>(source: JsonRef<'a>, key: &str, draft: bool) -> Result<Option<&'a 
         .filter(|s| openbindings::is_valid_name(s))
         .map(Some)
         .ok_or_else(|| {
-            if draft {
-                Error::usage(format!("{path}/prefix must follow the generator naming convention"))
-            } else {
-                Error::usage(format!("{path}/prefix must be a string containing a nonempty OpenBindings name (OBI-04)"))
-            }
+            Error::usage(format!(
+                "{path}/prefix must be a string containing a nonempty OpenBindings name (OBI-04)"
+            ))
         })
 }
 
@@ -1329,10 +1327,7 @@ impl Command<'_> {
         } else {
             None
         };
-        let prefix =
-            arg(m, "prefix")
-                .or(prefix(source.value(), key, crate::native::enabled(self.m))
-                    .map_err(unreadable)?);
+        let prefix = arg(m, "prefix").or(prefix(source.value(), key).map_err(unreadable)?);
         let request = pull_request(doc, key, prefix).map_err(unreadable)?;
         let mut acquired = None;
         loop {

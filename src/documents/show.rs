@@ -33,6 +33,14 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     if let Some(warning) = diagnosis(&input, path) {
         warnings.warn(warning);
     }
+    // The literal part renderer would mistake a reference object for an
+    // operation with no fields. Keep raw whole-document reads byte exact.
+    if (!raw || part.is_some())
+        && let Some(proof) = input.validation.conformant()
+        && proof.uses_native_references()
+    {
+        return draft::show(m, warnings, proof);
+    }
     if let Some(part) = part {
         crate::parts::show(&input, path, part, raw, warnings)?;
     } else if raw {

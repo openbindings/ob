@@ -189,7 +189,7 @@ fn grammar(loaded: &Loaded, key: &str) -> Result<()> {
         "{} breaks the name grammar (OBI-04); nothing was written",
         json::quoted(key)
     ))
-    .hint("a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens"))
+    .hint("supply a nonempty source key"))
 }
 /// A checked entry, the description an author wrote for the entry it
 /// replaces, kept in place of the kind's, and the provider that checked it,

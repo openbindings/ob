@@ -4762,11 +4762,8 @@ fn every_report_of_a_source_command_carries_its_warnings() {
     assert_eq!(applied[0], guard);
     assert_eq!(applied[1..], own("changed", "wrote"));
     // The guard's: a further violation of a rule the document already breaks.
-    s.put(
-        "doc",
-        r#"{"openbindings":"0.2.0","operations":{},"sources":{"a/b":{"kind":"k"}}}"#,
-    );
-    let add = ["add", "doc", "c/d", "--kind", "test@1", "--data", "{}"];
+    s.put("doc", r#"{"openbindings":"0.2.0","operations":{"":{}}}"#);
+    let add = ["add", "doc", "", "--kind", "test@1", "--data", "{}"];
     let rules: Vec<_> = found(&add, 0)
         .iter()
         .map(|w| w.split(": ").nth(1).unwrap().to_owned())
@@ -5652,35 +5649,30 @@ fn a_source_key_that_breaks_the_name_grammar_is_refused_first() {
     // fetch, and any check that executes.
     let s = Session::new();
     s.put("doc", EMPTY);
-    let refusal = "error: \"http api\" breaks the name grammar (OBI-04); nothing was written\nhint: a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens\n";
+    let refusal = "error: \"\" breaks the name grammar (OBI-04); nothing was written\nhint: supply a nonempty source key\n";
     for args in [
         vec!["--kind", "nope@1"],
         vec!["--kind", "test@1", "--data", r#"{"fail":"asked"}"#],
         vec!["--kind", "exec@1", "--data", "null"],
         vec!["--kind", "test@1", "--data", "null", "--dry-run"],
     ] {
-        let mut command = vec!["add", "doc", "http api"];
+        let mut command = vec!["add", "doc", ""];
         command.extend(args);
         assert_eq!(s.cmd(&command).code(3).stderr, refusal);
     }
     assert_eq!(s.text("doc"), EMPTY);
     // Where the document already breaks OBI-04, it is written, with the
     // guard's warning (R3).
-    s.put(
-        "doc",
-        r#"{"openbindings":"0.2.0","operations":{"an op":{}}}"#,
-    );
+    s.put("doc", r#"{"openbindings":"0.2.0","operations":{"":{}}}"#);
     let r = s
-        .cmd(&[
-            "add", "doc", "http api", "--kind", "test@1", "--data", "null",
-        ])
+        .cmd(&["add", "doc", "", "--kind", "test@1", "--data", "null"])
         .code(0);
     assert!(
         r.stderr.contains("\nwarning: doc:") && r.stderr.contains(": OBI-04: "),
         "{}",
         r.stderr
     );
-    assert!(s.doc()["sources"]["http api"].is_object());
+    assert!(s.doc()["sources"][""].is_object());
 }
 
 #[cfg(unix)]

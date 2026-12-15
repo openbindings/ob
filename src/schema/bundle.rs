@@ -489,7 +489,8 @@ fn unique_key(doc: &Document, uri: &str) -> Named {
     if base.is_empty() {
         base.push_str("schema");
     }
-    if !openbindings::is_valid_name(&base) {
+    // Preserve the bundle generator's spelling independently of OBI-04.
+    if base.starts_with(['-', '.']) {
         base.insert_str(0, "schema-");
     }
     let keys: Vec<&str> = doc

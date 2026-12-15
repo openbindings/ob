@@ -1092,14 +1092,28 @@ fn a_source_prefix_survives_replacement_and_applies_to_new_operations() {
 fn a_bad_pull_prefix_names_its_origin_and_leaves_the_document_alone() {
     let s = Session::new();
     s.put("doc", BASE);
-    for flag in ["", "billing/"] {
-        let before = s.text("doc");
-        let r = s
-            .ob(&["source", "pull", "doc", "x", "--prefix", flag])
-            .code(2);
-        assert!(r.stderr.contains("--prefix"), "{}", r.stderr);
-        assert_eq!(s.text("doc"), before);
-    }
+    let before = s.text("doc");
+    let r = s
+        .ob(&["source", "pull", "doc", "x", "--prefix", ""])
+        .code(2);
+    assert!(r.stderr.contains("--prefix"), "{}", r.stderr);
+    assert_eq!(s.text("doc"), before);
+
+    // The kind has its own naming convention. A slash in an OBI key
+    // is legal, while this generator declines a slash in a prefix.
+    s.put("api.json", V1);
+    let r = s
+        .ob(&[
+            "source", "add", "doc", "http api", "--from", "api.json", "--pull", "--prefix",
+            "billing/",
+        ])
+        .code(2);
+    assert!(
+        r.stderr.contains("openbindings.openapi.key-prefix-invalid"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(s.text("doc"), before);
     // A prefix belongs to one source, so a pull of every source cannot set it.
     let before = s.text("doc");
     let r = s
@@ -1115,7 +1129,7 @@ fn a_bad_pull_prefix_names_its_origin_and_leaves_the_document_alone() {
     for (member, at) in [
         (json!(false), "/sources/x/x-ob-pull"),
         (json!({"prefix":7}), "/sources/x/x-ob-pull/prefix"),
-        (json!({"prefix":"bad key"}), "/sources/x/x-ob-pull/prefix"),
+        (json!({"prefix":""}), "/sources/x/x-ob-pull/prefix"),
     ] {
         let mut doc: Value = serde_json::from_str(BASE).unwrap();
         doc["sources"]["x"] = json!({"kind":KIND,"x-ob-pull":member});

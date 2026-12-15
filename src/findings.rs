@@ -129,6 +129,21 @@ impl Within {
     }
 }
 
+/// A joint contradiction can prove nonconformance even when no single
+/// rule can be selected as the one that must fail.
+pub(crate) fn reasons(report: &openbindings::ValidationReport, evidence: Evidence) -> String {
+    let mut rules: Vec<_> = report
+        .evidence
+        .iter()
+        .filter(|(_, state)| **state == evidence)
+        .map(|(rule, _)| *rule)
+        .collect();
+    if evidence == Evidence::Violated && report.contradiction {
+        rules.push("joint contradiction");
+    }
+    rules.join(", ")
+}
+
 impl Loaded {
     /// A location in the document as ob shows it: in the file it was read
     /// from, for one selected inside it.
@@ -284,7 +299,7 @@ pub(crate) fn run_message<'a>(run: &'a [Shown<'a>]) -> std::borrow::Cow<'a, str>
 }
 
 /// The lines for a document's findings, with the hint each carries: one line
-/// for each run, naming each of its rules once, `OBI-01 to OBI-14` for
+/// for each run, naming each of its rules once, `OBI-01 to OBI-16` for
 /// consecutive rules.
 pub(crate) fn lines<'a>(shown: &'a [Shown<'a>], document: &str) -> Vec<(String, Option<&'a str>)> {
     runs(shown)

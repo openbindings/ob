@@ -51,7 +51,7 @@ impl Case {
 #[test]
 fn identical_bytes_distinguish_absence_omission_change_and_configuration() {
     let case = Case::new(ROOT);
-    case.run(1, &["validate", "root"]);
+    case.run(4, &["validate", "root"]);
     case.run(2, &["validate", "root", "--native-file", URI, "a=b"]);
     let text = case.run(4, &["validate", "root", "--native-draft"]);
     let text = String::from_utf8(text.stdout).unwrap();
@@ -309,6 +309,68 @@ fn comparison_sides_are_independent_and_operation_hops_refuse_before_matching() 
     );
     assert_eq!(a["side"], "shared-contract");
     assert_eq!(a["error"]["code"], "ERR_UNSUPPORTED_NATIVE_REFERENCES");
+}
+
+#[test]
+fn default_reader_checks_local_hops_without_giving_edit_or_transfer_authority() {
+    let root = r##"{"openbindings":"0.2.0","operations":{"run":{"$ref":"#/x-op"}},"x-op":{"aliases":["run","run"],"input":{"type":"integer"}}}"##;
+    let case = Case::new(root);
+    case.put(
+        "other",
+        r#"{"openbindings":"0.2.0","operations":{"add":{}}}"#,
+    );
+    case.put("wrapper", format!(r#"{{"obi":{root}}}"#));
+    let report: Value = serde_json::from_slice(
+        &case
+            .run(0, &["validate", "wrapper", "--at", "/obi", "-Fjson"])
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(report["formatVersion"], 1);
+    assert_eq!(
+        report["documents"][0]["rules"],
+        case.validate(0, &[])["rules"]
+    );
+    case.run(
+        0,
+        &["validate", "root", "--operation", "run", "--input", "1"],
+    );
+    case.run(
+        1,
+        &["validate", "root", "--operation", "run", "--input", "true"],
+    );
+    for args in [
+        &["merge", "root", "other", "--ours"][..],
+        &["merge", "other", "root", "--theirs"],
+        &["source", "pull", "root", "--dry-run"],
+        &["source", "add", "root", "s", "--kind", "never"],
+    ] {
+        let out = case.run(3, &[args, &["-Fjson"]].concat());
+        assert!(
+            String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("ERR_UNSUPPORTED_NATIVE_REFERENCES")
+        );
+    }
+    assert_eq!(
+        fs::read(case.0.path().join("root")).unwrap(),
+        root.as_bytes()
+    );
+}
+
+#[test]
+fn an_unresolved_source_is_not_replaced_or_dispatched() {
+    let root = r#"{"openbindings":"0.2.0","operations":{},"sources":{"s":{"$ref":"urn:s"}}}"#;
+    let case = Case::new(root);
+    let out = case.run(
+        3,
+        &["source", "add", "root", "s", "--kind", "never", "-Fjson"],
+    );
+    assert_eq!(error(out)["code"], "ERR_UNSUPPORTED_NATIVE_REFERENCES");
+    assert_eq!(
+        fs::read(case.0.path().join("root")).unwrap(),
+        root.as_bytes()
+    );
 }
 
 #[test]
@@ -761,4 +823,131 @@ fn native_marker_check_observes_a_writer_under_the_store_lock() {
     assert_eq!(report["code"], "ERR_UNSUPPORTED_NATIVE_REFERENCES");
     assert_eq!(report["mayHaveTakenEffect"], false);
     assert_eq!(child.wait().unwrap().code(), Some(3));
+}
+
+#[test]
+fn ordinary_reports_keep_their_format_and_locate_referenced_kind_data() {
+    let case = Case::new(
+        r##"{"openbindings":"0.2.0","operations":{"go":{}},"sources":{"s":{"$ref":"#/x-src"}},"x-src":{"kind":"local.openapi-3.1.r3","data":false}}"##,
+    );
+    let report = |code, args: &[&str]| {
+        let result = case.run(code, args);
+        let data: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(data["formatVersion"], 1);
+        assert!(data.get("authority").is_none());
+        data
+    };
+    let document = report(1, &["validate", "root", "--kinds", "-Fjson"]);
+    let check = &document["documents"][0]["kinds"][0];
+    assert_eq!(check["key"], "s");
+    assert_eq!(check["outcome"], "fails");
+    assert_eq!(check["problems"][0]["location"]["pointer"], "/x-src/data");
+    report(0, &["compat", "root", "root", "-Fjson"]);
+}
+
+#[test]
+fn ordinary_preflight_respects_saved_context_when_an_unrelated_entry_uses_a_reference() {
+    let (case, mut doc) = local_call("https://declared.invalid");
+    let args = [
+        "invoke",
+        "root",
+        "run",
+        "--preflight",
+        "--no-input",
+        "-Fjson",
+    ];
+    case.run(0, &args);
+    doc["operations"]["extra"] = serde_json::json!({"$ref":"#/x-op"});
+    case.put("root", doc.to_string());
+    let report = error(case.run(3, &args));
+    assert_eq!(report["code"], "ERR_UNSUPPORTED_NATIVE_REFERENCES");
+    assert_eq!(report["mayHaveTakenEffect"], false);
+    case.run(
+        0,
+        &[&args[..], &["--binding", "b", "--context", "@override"]].concat(),
+    );
+}
+
+#[test]
+fn ordinary_show_uses_terminal_values_but_json_keeps_the_authored_reference() {
+    let case = Case::new(
+        r##"{"openbindings":"0.2.0","operations":{"op":{"$ref":"#/x-op"}},"x-op":{"aliases":["alias"],"input":false},"sources":{"s":{"kind":"demo"}},"bindings":{"b":{"$ref":"#/x-b"}},"x-b":{"operation":"op","source":"s"}}"##,
+    );
+    let text = String::from_utf8(case.run(0, &["show", "root", "alias"]).stdout).unwrap();
+    assert!(
+        text.contains(r#""input":false"#) && text.contains(r#"["b"]"#),
+        "{text}"
+    );
+    let raw = case.run(0, &["show", "root", "alias", "-Fjson"]);
+    assert_eq!(
+        String::from_utf8(raw.stdout).unwrap().trim(),
+        r##"{"$ref":"#/x-op"}"##
+    );
+}
+
+#[test]
+fn consumer_bytes_remain_readable_when_a_native_resource_is_unavailable() {
+    let case = Case::new(ROOT);
+    let out = case.run(0, &["show", "root", "-Fjson"]);
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), ROOT);
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("undetermined")
+    );
+    case.run(4, &["validate", "root"]);
+    let bad =
+        Case::new(r#"{"openbindings":"0.2.0","operations":{"op":{"$ref":"urn:op"}},"x":1,"x":1}"#);
+    bad.run(2, &["show", "root", "-Fjson"]);
+}
+
+#[test]
+fn an_adopted_operation_has_its_own_schema_inventory() {
+    let root = r##"{"openbindings":"0.2.0","operations":{"op":{"$ref":"#/x-op"},"copy":{"$ref":"#/x-op"}},"x-op":{"input":{"$ref":"urn:other","examples":[{"$ref":"urn:opaque"}]}}}"##;
+    let case = Case::new(root);
+    let out = case.run(0, &["validate", "root", "-Fjson"]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let schemas = report["documents"][0]["externalSchemas"]
+        .as_array()
+        .unwrap();
+    assert_eq!(schemas.len(), 1);
+    assert_eq!(schemas[0]["uri"], "urn:other");
+    assert_eq!(schemas[0]["references"].as_array().unwrap().len(), 1);
+    assert_eq!(schemas[0]["references"][0]["pointer"], "/x-op/input/$ref");
+    assert!(
+        !String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("ob bundle root")
+    );
+    let out = case.run(3, &["bundle", "root"]);
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("original owner")
+    );
+    assert_eq!(
+        fs::read(case.0.path().join("root")).unwrap(),
+        root.as_bytes()
+    );
+}
+
+#[test]
+fn ordinary_contradictions_explain_the_verdict_at_physical_coordinates() {
+    let root = r#"{"openbindings":"0.2.0","operations":{},"sources":{"api":{"kind":"demo"}},"bindings":{"use":{"$ref":"urn:unknown"}}}"#;
+    let case = Case::new(root);
+    case.put("wrapped", format!("{{\"obi\":\n{root}}}"));
+    let out = case.run(1, &["validate", "wrapped", "--at", "/obi"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("wrapped:2:")
+            && text.contains("/obi/bindings/use")
+            && text.contains("2 findings"),
+        "{text}"
+    );
+    let out = case.run(3, &["compat", "root", "root"]);
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("joint contradiction")
+    );
 }
