@@ -379,7 +379,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "dynamic-openapi-client"
 version = "0.0.0"
-source = "git+https://github.com/openbindings/openapi-client?rev=4e69f8abdd0423a13c5aa58994947fb9efc4c01e#4e69f8abdd0423a13c5aa58994947fb9efc4c01e"
+source = "git+https://github.com/openbindings/openapi-client?rev=134e1da47dfb667def3f9a4d18045da55ebc3c43#134e1da47dfb667def3f9a4d18045da55ebc3c43"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -395,7 +395,7 @@ dependencies = [
 [[package]]
 name = "dynamic-openapi-client-reqwest"
 version = "0.0.0"
-source = "git+https://github.com/openbindings/openapi-client?rev=4e69f8abdd0423a13c5aa58994947fb9efc4c01e#4e69f8abdd0423a13c5aa58994947fb9efc4c01e"
+source = "git+https://github.com/openbindings/openapi-client?rev=134e1da47dfb667def3f9a4d18045da55ebc3c43#134e1da47dfb667def3f9a4d18045da55ebc3c43"
 dependencies = [
  "bytes",
  "dynamic-openapi-client",
@@ -1296,7 +1296,7 @@ dependencies = [
 [[package]]
 name = "openbindings-jsonata"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=9a5d834f5eb08dad2134b50cff883de926a58dbb#9a5d834f5eb08dad2134b50cff883de926a58dbb"
+source = "git+https://github.com/openbindings/openapi?rev=78d4172b019a07ca2547d48166efb80e0b99d2d7#78d4172b019a07ca2547d48166efb80e0b99d2d7"
 dependencies = [
  "openbindings",
  "wasmi",
@@ -1315,7 +1315,7 @@ dependencies = [
 [[package]]
 name = "openbindings-openapi"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=9a5d834f5eb08dad2134b50cff883de926a58dbb#9a5d834f5eb08dad2134b50cff883de926a58dbb"
+source = "git+https://github.com/openbindings/openapi?rev=78d4172b019a07ca2547d48166efb80e0b99d2d7#78d4172b019a07ca2547d48166efb80e0b99d2d7"
 dependencies = [
  "base64 0.23.1",
  "dynamic-openapi-client",
@@ -1330,6 +1330,7 @@ dependencies = [
  "openbindings-kind-description",
  "openbindings-schema-comparison",
  "openbindings-source-pull",
+ "oxilangtag",
  "serde",
  "serde_json",
  "url",
@@ -1367,6 +1368,15 @@ name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
+
+[[package]]
+name = "oxilangtag"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d3b4eb570abd4a1dcb062c31fd37b832264d9dc7292c3e69acfe926c87b063f"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "parking_lot"

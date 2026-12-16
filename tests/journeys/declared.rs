@@ -248,6 +248,85 @@ fn openapi_32_sends_a_whole_query_form() {
     j.finish();
 }
 
+fn json_query(server: &str) -> Value {
+    let mut read = empty("read");
+    read["parameters"] = json!([{"name":"filters","in":"querystring","content":{
+        "application/json":{"schema":{"type":["object","null"],"properties":{"id":{"type":"integer"}}}}
+    }}]);
+    api("3.2.1", server, json!({"/read":{"get":read}}))
+}
+
+#[test]
+#[ignore = "requires loopback to check the exact OpenAPI 3.2 JSON query"]
+fn openapi_32_json_query_preserves_numbers_null_and_absence() {
+    let j = Journey::new("send one JSON value as the whole query", 1);
+    let service = &j.servers[0];
+    let (operation, _) = pull(&j, json_query(&service.url), &["filters"]);
+    for (input, target) in [
+        (
+            r#"{"filters":{"id":9007199254740993}}"#,
+            "/read?%7B%22id%22%3A9007199254740993%7D",
+        ),
+        (r#"{"filters":null}"#, "/read?null"),
+        ("{}", "/read"),
+    ] {
+        service.expect(Wire::new("GET", target, "*/*"), Reply::new(204, ""));
+        call(&j, &operation, &["--input", input], 0);
+    }
+    call(
+        &j,
+        &operation,
+        &["--input", r#"{"filters":{"id":"bad"}}"#],
+        3,
+    )
+    .says(&["/filters/id", "integer"]);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to verify the OpenAPI 3.2 JSON query excludes query credentials"]
+fn openapi_32_json_query_never_prompts_for_or_replaces_an_unusable_key() {
+    const KEY: &str = "test-json-query-key";
+    for alternate in [false, true] {
+        let mut j = Journey::new("respect a query credential election", 1);
+        j.protect(&[KEY]);
+        let service = &j.servers[0];
+        let mut api = json_query(&service.url);
+        api["components"]["securitySchemes"] = json!({
+            "queryKey":{"type":"apiKey","in":"query","name":"token"},
+            "headerKey":{"type":"apiKey","in":"header","name":"X-Key"}
+        });
+        api["security"] = if alternate {
+            json!([{"queryKey":[]},{"headerKey":[]}])
+        } else {
+            json!([{"queryKey":[]}])
+        };
+        let (operation, _) = pull(&j, api, &["filters"]);
+        let mut args = vec!["--input", r#"{"filters":null}"#, "-Fjson"];
+        if alternate {
+            let ctx =
+                json!({"security":["queryKey"],"credentials":{(&service.url):{"headerKey":KEY}}});
+            j.file("chosen.json", ctx.to_string());
+            args.extend(["--context", "@chosen.json"]);
+        }
+        let refused = call(&j, &operation, &args, 3);
+        let report: Value = serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+        if alternate {
+            assert_eq!(report["code"], "CONTEXT_REQUIRED");
+            assert_eq!(
+                report["challenge"]["schema"]["properties"]["security"]["items"]["enum"],
+                json!(["headerKey"])
+            );
+        } else {
+            assert_eq!(report["code"], "ERR_REFUSED");
+            assert!(report.get("challenge").is_none());
+            call(&j, &operation, &["--input", "{}", "-Fjson"], 3)
+                .says(&["CONTEXT_REQUIRED", "queryKey"]);
+        }
+        j.finish();
+    }
+}
+
 #[test]
 #[ignore = "requires loopback to send additional HTTP methods"]
 fn openapi_32_pulls_and_sends_additional_methods_as_written() {
