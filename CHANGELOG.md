@@ -16,6 +16,17 @@ and is not kept.
 
 ### Added
 
+- OpenAPI 3.2 accepts a single JSON value as the whole query. A supplied
+  value, including null, excludes fixed query pairs and query API keys.
+  An unusable explicit credential choice requires reselection or refusal.
+  Omit an optional value to leave the query available.
+- OpenAPI 3.2 reads complete JSON Lines, NDJSON and JSON text sequences
+  as one ordered array within the response limits. Empty sequences yield
+  `[]`. Invalid records fail the whole response. Delivery stays buffered.
+  Requests can send modeled Link headers and bodies, and a named multipart
+  field can contain a URL form or positional `multipart/mixed` parts with
+  explicit media types. Deeper nesting and top-level positional requests
+  remain unsupported.
 - OpenAPI 3.2 whole-query forms keep their field constraints through
   pull and update. A shared field name must use a media type accepted
   by both the query and the body.
