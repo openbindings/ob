@@ -260,6 +260,16 @@ and is not kept.
 
 ### Changed
 
+- The OpenAPI previews now interpret typed empty responses by media type.
+  Empty text and binary data give `""`. Empty JSON fails decoding even if
+  the operation declares no output schema. An empty 3.2 JSON text sequence
+  gives `[]`. A binding can use `"output": "()"` to discard a readable
+  success. The CLI skips the missing-content note for discarded typed values.
+- Form inspection follows supported declared dialects across OpenAPI versions.
+  Unsupported interpretations and ambiguous anchors affect the operations
+  that depend on them. OpenAPI 3.2 paths preserve parameter names containing
+  `?` or `#`.
+
 - Ordinary validation now uses the same 16 OpenBindings rules as
   `--native-draft`. Nonempty names and repeated aliases for a single
   operation are valid. Local fragments work by default. Missing resources

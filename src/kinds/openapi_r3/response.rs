@@ -236,6 +236,10 @@ fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<EmptyNote>
     if request.method().as_str() == "HEAD"
         || !(200..300).contains(&status)
         || !outcome.raw()?.is_empty()
+        // A binding may deliberately discard a typed empty representation.
+        // Only statuses that prohibit content ignore the media type.
+        || (!matches!(status, 204 | 205)
+            && outcome.headers()?.iter().any(|h| h.name().eq_ignore_ascii_case("content-type")))
     {
         return None;
     }

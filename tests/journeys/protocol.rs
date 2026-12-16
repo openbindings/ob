@@ -1392,7 +1392,7 @@ fn respond_to_a_call() {
         Reply::new(200, "").field("Content-Type", "text/plain"),
     );
     let empty = call(&j, "export", &[], 0);
-    assert!(empty.out.is_empty());
+    assert_eq!(empty.json(), json!(""));
     let big = "a".repeat(4 * 1024 * 1024 + 1);
     service.expect(
         text(),
@@ -2266,6 +2266,16 @@ fn only_an_unexpected_empty_success_gets_a_note() {
             Wire::new(method, path, JSON),
             Reply::new(status, "").field("Content-Type", JSON),
         );
+        if method != "HEAD" && status != 204 {
+            let failed = call(&j, id, &["--frames", "-Fjson"], 1);
+            assert!(
+                failed.out.contains("openbindings.openapi.response"),
+                "{}",
+                failed.out
+            );
+            assert!(!failed.err.contains("returned no content"));
+            continue;
+        }
         let json_run = call(&j, id, &["--frames", "-Fjson"], 0);
         assert_eq!(json_run.out, result.out);
         if let Some(words) = expected {
@@ -2294,11 +2304,8 @@ fn only_an_unexpected_empty_success_gets_a_note() {
     let mut doc = j.obi();
     doc["bindings"]["read.kiln"]["data"]["output"] = json!({"header":{"x-trace":"trace"}});
     j.file(DOC, doc.to_string());
-    for bytes in ["", r#"{"ignored":true}"#] {
-        host.expect(
-            Wire::new("GET", "/read", JSON),
-            Reply::new(200, bytes).field("Content-Type", JSON),
-        );
+    for reply in [Reply::new(200, ""), json_reply(&json!({"ignored":true}))] {
+        host.expect(Wire::new("GET", "/read", JSON), reply);
         let report = call(&j, "read", &[], 0);
         assert_eq!(report.json(), json!({}));
         assert!(!report.err.contains("returned no content"));
@@ -2577,13 +2584,13 @@ fn empty_gzip_labelled_200() {
             .field("Content-Type", JSON)
     };
     host.expect(wire(), empty(200));
-    call(&j, "read", &[], 0).says(&["status 200 returned no content"]);
+    call(&j, "read", &[], 1).says(&["openbindings.openapi.response"]);
 
     let mut doc = j.obi();
     doc["bindings"]["read.kiln"]["data"]["failure"] = json!(["404"]);
     j.file(DOC, doc.to_string());
     host.expect(wire(), empty(404));
-    assert!(call(&j, "read", &[], 0).out.is_empty());
+    call(&j, "read", &[], 1).says(&["openbindings.openapi.response"]);
 
     host.expect(wire(), empty(503));
     let report = call(&j, "read", &["-Fjson"], 1);
@@ -2850,5 +2857,43 @@ fn nested_query_and_form_fields_use_the_choices_from_pull() {
         host.expect(wire, Reply::new(204, ""));
         call(&j, "write", &["--input", &input.to_string()], 0);
     }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to distinguish a typed empty value from a discarded result"]
+fn empty_text_can_be_retained_or_discarded() {
+    let j = Journey::new("adapt an empty text response", 1);
+    let host = &j.servers[0];
+    let text = "text/plain";
+    add(
+        &j,
+        &api(
+            "3.1.2",
+            &host.url,
+            json!({"/read":{"get":output("read",text,json!({"type":"string"}))}}),
+        ),
+    );
+    let reply = || {
+        host.expect(
+            Wire::new("GET", "/read", text),
+            Reply::new(200, "").field("Content-Type", text),
+        )
+    };
+    reply();
+    assert_eq!(call(&j, "read", &[], 0).json(), json!(""));
+    let mut doc = j.obi();
+    doc["operations"]["read"]["output"] = json!(false);
+    doc["bindings"]["read.kiln"]["data"]["output"] = json!("()");
+    j.file(DOC, doc.to_string());
+    reply();
+    let discarded = call(&j, "read", &["--frames"], 0);
+    assert!(discarded.out.contains(r#""kind":"complete""#));
+    assert!(!discarded.out.contains(r#""kind":"output""#));
+    assert!(
+        !discarded.err.contains("returned no content"),
+        "{}",
+        discarded.err
+    );
     j.finish();
 }
