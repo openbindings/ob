@@ -30,6 +30,8 @@ class Server(http.server.BaseHTTPRequestHandler):
             if status in (429, 503):
                 headers["Retry-After"] = "5"
         elif route == "/empty-500":
+            status, headers, body = 500, {}, b""
+        elif route == "/typed-empty-500":
             status, body = 500, b""
         elif route == "/credential-echo" and self.headers.get("X-Key") == "hdr secret/Value9":
             status = 503
@@ -87,6 +89,8 @@ class Server(http.server.BaseHTTPRequestHandler):
             headers["Content-Type"] = "text/html"
             body = b"<html><title>Example</title></html>"
         elif route == "/empty":
+            headers, body = {}, b""
+        elif route == "/typed-empty":
             body = b""
         elif route == "/wrong-type":
             body = b"123"
