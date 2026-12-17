@@ -3461,7 +3461,12 @@ fn from_reads_a_description_by_url_as_the_kinds_retrieve_one() {
             "/first" => Reply::new(302, vec![]).field("Location", "/second"),
             "/second" => Reply::new(307, vec![]).field("Location", "/specs/final.yaml#ignored"),
             "/specs/final.yaml" => Reply::new(200, yaml.clone()),
+            // Both a complete document under a partial status and a
+            // 10-byte range must stop at the HTTP status check.
             "/partial" => Reply::new(206, yaml.clone()),
+            "/fragment" => Reply::new(206, br#"{"openapi""#.to_vec())
+                .field("Content-Range", "bytes 0-9/100")
+                .field("Content-Type", "application/json"),
             "/empty" => Reply::new(204, vec![]),
             "/coded" => Reply::new(200, yaml.clone()).field("Content-Encoding", "br"),
             "/private.json" => Reply::new(401, vec![]).field("WWW-Authenticate", "Bearer"),
@@ -3479,6 +3484,18 @@ fn from_reads_a_description_by_url_as_the_kinds_retrieve_one() {
         );
         (output, request)
     };
+
+    // Naming a location does not authorize a fetch during invocation.
+    // Even a working URL only gets read on explicit source ingestion.
+    let location = document(
+        KIND_31,
+        json!({"location": url("/openapi.yaml")}),
+        json!({"path":"/tasks","method":"get"}),
+    );
+    work.file("location.json", location.to_string());
+    let refused = work.run(&["invoke", "location.json", "read"], 3);
+    assert!(notes(&refused).contains("document-retrieval-unimplemented"));
+    server.empty();
 
     // YAML and JSON, each with the URL that served it as its location.
     let (output, request) = add("yaml", "/openapi.yaml", 0);
@@ -3525,6 +3542,10 @@ fn from_reads_a_description_by_url_as_the_kinds_retrieve_one() {
     for (path, said) in [
         (
             "/partial",
+            "answered HTTP 206; ob reads a description only from a complete 200 response",
+        ),
+        (
+            "/fragment",
             "answered HTTP 206; ob reads a description only from a complete 200 response",
         ),
         (
