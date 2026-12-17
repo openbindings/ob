@@ -703,6 +703,30 @@ fn native_hops_cannot_silently_replace_a_saved_destination() {
 }
 
 #[test]
+fn an_exact_binding_name_wins_over_a_source_even_with_native_references() {
+    let (case, mut doc) = local_call("https://declared.invalid");
+    doc["sources"]["other"] = doc["sources"]["api"].clone();
+    doc["bindings"]["second"] = doc["bindings"]["b"].clone();
+    doc["bindings"]["api"] = doc["bindings"]["b"].clone();
+    doc["bindings"]["api"]["source"] = "other".into();
+    // The source named api has two bindings. The binding named api uses other.
+    for native in [false, true] {
+        if native {
+            doc["operations"]["extra"] = serde_json::json!({"$ref":"#/x-op"});
+        }
+        case.put("root", doc.to_string());
+        for name in ["api", "other"] {
+            let out = case.run(
+                0,
+                &[PREFLIGHT, &["--binding", name, "--context", "@defaults"]].concat(),
+            );
+            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["binding"], "api");
+        }
+    }
+}
+
+#[test]
 fn unavailable_context_cannot_disqualify_an_earlier_candidate() {
     let (case, mut doc) = local_call("http://");
     doc["sources"]["other"] = doc["sources"]["api"].clone();
