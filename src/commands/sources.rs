@@ -214,8 +214,8 @@ they need and the bindings naming the source. Changes wait as proposals for
 --apply, and bindings the source no longer offers for --prune.
 
 With no source key, a plain pull writes additions from every source it can
-pull. Use --add to take a named addition or --apply=<entry> to take a
-named proposal.
+pull. Use --add for a named addition or --apply=<entry> for one proposal.
+Use --apply=<entry> for breaking or unverified output changes.
 
   stale        the source still offers the entry but would change it
   unmatched    the source no longer offers a match for the entry

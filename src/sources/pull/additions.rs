@@ -4,6 +4,7 @@ use super::*;
 use openbindings::{Edit, ReferenceReport, ReferenceResolution};
 use std::collections::{BTreeSet, HashMap};
 
+#[derive(Clone)]
 pub(super) struct Additions {
     values: Vec<(String, JsonValue)>,
     edges: HashMap<String, Vec<String>>,
@@ -152,7 +153,7 @@ impl Additions {
         // pull offers only for a proposal comes with the proposal (for_proposal).
         // A check traces it too, so its report names what a pull would add.
         let traced = match references(full) {
-            Ok(traced) => traced,
+            Ok(traced) => traced.located,
             // Too large to trace: every addition, as a pull without names applies.
             Err(_) if take_all && !after => {
                 s.chosen.extend(s.values.iter().map(|(k, _)| k.clone()));
@@ -345,6 +346,7 @@ fn needed(full: &Document, writes: Vec<edit::Change>) -> Result<Vec<String>> {
     let mut scratch = Plan::new(full);
     scratch.batch(writes)?;
     Ok(references(&scratch.doc)?
+        .located
         .into_iter()
         .filter(|(site, _)| schemas.iter().any(|p| site.starts_with(p)))
         .filter_map(|(_, target)| part(&target))
@@ -526,7 +528,13 @@ fn part(pointer: &str) -> Option<String> {
     let mut parts = pointer.strip_prefix('/')?.split('/');
     Some(format!("{}/{}", parts.next()?, parts.next()?))
 }
-pub(super) fn references(doc: &Document) -> Result<Vec<(String, String)>> {
+#[derive(Default)]
+pub(super) struct References {
+    pub located: Vec<(String, String)>,
+    pub unresolved: bool,
+}
+
+pub(super) fn references(doc: &Document) -> Result<References> {
     let references = match doc.references_with_limits(crate::document_limits::references()) {
         ReferenceReport::Complete { references } => references,
         ReferenceReport::Incomplete { limitation, .. } => {
@@ -547,18 +555,17 @@ pub(super) fn references(doc: &Document) -> Result<Vec<(String, String)>> {
             return Err(error);
         }
     };
-    Ok(references
-        .into_iter()
-        .filter_map(|r| {
-            let ReferenceResolution::Located { target, .. } = r.resolution else {
-                return None;
-            };
-            Some((
-                r.location.pointer.as_str()?.into(),
-                target.pointer.as_str()?.into(),
-            ))
-        })
-        .collect())
+    let mut report = References::default();
+    for r in references {
+        let ReferenceResolution::Located { target, .. } = r.resolution else {
+            report.unresolved = true;
+            continue;
+        };
+        if let (Some(site), Some(to)) = (r.location.pointer.as_str(), target.pointer.as_str()) {
+            report.located.push((site.into(), to.into()));
+        }
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

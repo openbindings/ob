@@ -3575,3 +3575,129 @@ fn from_reads_a_description_by_url_as_the_kinds_retrieve_one() {
     assert_eq!(work.read("doc.obi.json"), before);
     server.empty();
 }
+
+#[test]
+fn breaking_output_needs_its_own_apply_even_without_visible_callers() {
+    for through_schema in [false, true] {
+        let work = Work::new();
+        let schema = json!({"type":"array","items":{"type":"integer"}});
+        let reference = json!({"$ref":"#/components/schemas/Items"});
+        let body = if through_schema {
+            reference
+        } else {
+            schema.clone()
+        };
+        let mut source = api(
+            "3.1.1",
+            "https://service.example",
+            json!({
+                "/read":{"get":{"operationId":"read","responses":{"200":{"description":"List",
+                "content":{"application/json":{"schema":body}}}}}}
+            }),
+        );
+        source["components"] = json!({"schemas":{"Items":schema}});
+        work.file("service.json", source.to_string());
+        work.run(&["init", "doc.obi", "--name", "Trial"], 0);
+        work.run(
+            &[
+                "source",
+                "add",
+                "doc.obi",
+                "api",
+                "--from",
+                "service.json",
+                "--pull",
+            ],
+            0,
+        );
+        let mut held: Value = serde_json::from_str(&work.read("doc.obi")).unwrap();
+        let (pointer, entry) = if through_schema {
+            ("/schemas/Items", "schemas/Items")
+        } else {
+            ("/operations/read/output", "bindings/read.api")
+        };
+        held.pointer_mut(pointer).unwrap()["minItems"] = json!(2);
+        let before = held.to_string();
+        work.file("doc.obi", &before);
+        let pull = |args: &[&str], status| {
+            work.run(
+                &[&["source", "pull", "doc.obi", "api"][..], args].concat(),
+                status,
+            )
+        };
+        let named = format!("--apply={entry}");
+        let check = pull(&["--check"], 1);
+        assert!(notes(&check).contains(&named), "{}", notes(&check));
+        for args in [
+            &["--apply", "--dry-run"][..],
+            &["--apply"],
+            &["--apply", "-F", "json"],
+        ] {
+            pull(args, 0);
+            assert_eq!(work.read("doc.obi"), before);
+        }
+        pull(&["--apply", &named], 0);
+        let after: Value = serde_json::from_str(&work.read("doc.obi")).unwrap();
+        assert_eq!(after.pointer(pointer), Some(&schema));
+        pull(&["--check"], 0);
+    }
+}
+
+#[test]
+fn an_indeterminate_output_explains_the_lost_guarantee_and_waits_for_review() {
+    let w = Work::new();
+    let source = api(
+        "3.1.1",
+        "https://service.example",
+        json!({"/read":{"get":{"operationId":"read",
+      "responses":{"200":{"description":"List","content":{"application/json":{"schema":{"type":"array","items":{"type":"integer"}}}}}}}}}),
+    );
+    w.file("service.json", source.to_string());
+    w.run(&["init", "doc.obi", "--name", "Demo"], 0);
+    w.run(
+        &[
+            "source",
+            "add",
+            "doc.obi",
+            "api",
+            "--from",
+            "service.json",
+            "--pull",
+        ],
+        0,
+    );
+    let original = w.read("doc.obi");
+    let mut doc: Value = serde_json::from_str(&original).unwrap();
+    doc["operations"]["read"]["output"]["uniqueItems"] = json!(true);
+    w.file("doc.obi", doc.to_string());
+    let pull = |args: &[&str], code| {
+        w.run(
+            &[&["source", "pull", "doc.obi", "api"][..], args].concat(),
+            code,
+        )
+    };
+    let check = pull(&["--check"], 1);
+    let message = String::from_utf8(check.stdout.clone()).unwrap();
+    for term in [
+        "uniqueItems",
+        "output compatibility is indeterminate",
+        "duplicate items",
+    ] {
+        assert!(message.contains(term), "{message}");
+    }
+    assert!(!message.contains("incompatible"), "{message}");
+    assert!(notes(&check).contains("--apply=bindings/read.api"));
+    let bulk = pull(&["--apply", "-F", "json"], 0);
+    let report: Value = serde_json::from_slice(&bulk.stdout).unwrap();
+    assert_eq!(
+        report["sources"][0]["compatibility"][0]["verdict"],
+        "indeterminate"
+    );
+    assert_eq!(w.read("doc.obi"), doc.to_string());
+    pull(&["--apply=bindings/read.api"], 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&w.read("doc.obi")).unwrap(),
+        serde_json::from_str::<Value>(&original).unwrap()
+    );
+    pull(&["--check"], 0);
+}

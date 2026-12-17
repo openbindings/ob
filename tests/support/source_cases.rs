@@ -4907,7 +4907,7 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_the_source_does_not_b
         .code(0);
     assert_eq!(
         r.stderr,
-        "httpApi   test@1   read in full\n  stale       schemas/Token: type string becomes object (proposal, dangerous; compat: incompatible with the current exchange and signIn; exchange has no binding through httpApi)\n  current     bindings/b\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc httpApi --apply=schemas/Token applies this dangerous change to exchange\n"
+        "httpApi   test@1   read in full\n  stale       schemas/Token: type string becomes object (proposal, dangerous; compat: incompatible with the current exchange and signIn; exchange has no binding through httpApi)\n  current     bindings/b\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc httpApi --apply=schemas/Token applies this dangerous change to exchange, signIn\n"
     );
     assert_eq!(
         r.json()["sources"][0]["affected"],
@@ -4939,9 +4939,7 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_the_source_does_not_b
         r.stderr
     );
     assert_eq!(s.doc()["schemas"]["Token"], json!({"type":"object"}));
-    // A non-breaking proposal ob's own comparison does not decide is applied,
-    // as it is on any operation, though the JSON still says the source does
-    // not bind exchange.
+    // A non-breaking label cannot override an indeterminate output comparison.
     let mut undecided = doc("non-breaking");
     undecided["sources"]["httpApi"]["data"]["result"]["report"]["existing"][0]["proposal"]["schema"] =
         json!({"type":"string","pattern":"^t"});
@@ -4949,10 +4947,17 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_the_source_does_not_b
     let r = s
         .cmd(&["pull", "doc", "httpApi", "--apply", "-F", "json"])
         .code(0);
-    assert_eq!(
-        r.stderr,
-        "httpApi   test@1   read in full\n  applied     schemas/Token: adds pattern (non-breaking)\n  current     bindings/b\napplied 1 proposal\n"
+    assert!(
+        r.stderr
+            .contains("output compatibility is indeterminate for exchange and signIn"),
+        "{}",
+        r.stderr
     );
+    assert!(r.stderr.contains("--apply=schemas/Token"));
+    assert_eq!(s.doc()["schemas"]["Token"], json!({"type":"string"}));
+    s.cmd(&["pull", "doc", "httpApi", "--apply=schemas/Token"])
+        .code(0);
+    assert_eq!(s.doc()["schemas"]["Token"]["pattern"], "^t");
     assert_eq!(r.json()["sources"][0]["affected"][0]["bound"], false);
 }
 
@@ -4981,7 +4986,7 @@ fn a_proposal_changes_every_operation_that_reaches_what_it_writes() {
     let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  stale       bindings/complete.s: complete's input: type integer becomes object (proposal, breaking; compat: incompatible with the current complete, audit and queue; queue is consumed by worker and has no binding through s)\n  current     bindings/audit.s\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/complete.s applies this breaking change to queue\n"
+        "s   test@1   read in full\n  stale       bindings/complete.s: complete's input: type integer becomes object (proposal, breaking; compat: incompatible with the current complete, audit and queue; queue is consumed by worker and has no binding through s)\n  current     bindings/audit.s\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/complete.s applies this breaking change to audit, queue\n"
     );
     assert_eq!(
         s.doc()["operations"]["complete"]["input"],
@@ -4991,7 +4996,7 @@ fn a_proposal_changes_every_operation_that_reaches_what_it_writes() {
         .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
         .code(1)
         .json();
-    // audit is bound through s, the source's own view, so nothing relies on it.
+    // audit's output needs explicit acceptance even without visible dependents.
     assert_eq!(
         j["sources"][0]["affected"],
         json!([
@@ -5051,8 +5056,7 @@ fn a_proposal_changes_every_operation_that_reaches_what_it_writes() {
 /// incompatible with an operation others rely on waits for --apply=<entry>,
 /// whatever the kind calls it, and so does the removal of its input or
 /// output, which the comparison gives no verdict on. The row and the closing
-/// line say so, the kind's class stays, and an operation others do not rely
-/// on takes the kind's word.
+/// line say so. An unshared input alone retains the earlier bulk behavior.
 #[test]
 fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_says() {
     let s = Session::new();
@@ -5192,6 +5196,13 @@ fn an_offered_binding_counts_as_bound_only_in_the_writing_plan() {
         .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
         .code(0);
     assert_eq!(r.json()["sources"][0]["affected"], affected);
+    // The new binding is present. This cannot authorize the incompatible output.
+    assert_eq!(s.doc()["bindings"]["exchange.s"]["operation"], "exchange");
+    assert_eq!(s.doc()["schemas"]["Token"], json!({"type":"string"}));
+    assert!(r.stderr.contains("--apply=schemas/Token"));
+    s.put("doc", &doc.to_string());
+    s.cmd(&["pull", "doc", "s", "--apply", "--apply=schemas/Token"])
+        .code(0);
     assert_eq!(s.doc()["schemas"]["Token"], json!({"type":"object"}));
 }
 
@@ -5752,7 +5763,25 @@ fn an_apply_warns_of_each_schema_it_leaves_with_no_references() {
         r.stdout
     );
     // After the closing line, once a schema, in document order.
-    let r = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
+    // Three output references have indeterminate comparisons. Verify
+    // the full warnings only when all three proposals are accepted.
+    let bulk = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
+    assert!(bulk.stderr.contains("3 proposals left for --apply=<entry>"));
+    assert!(
+        !bulk
+            .stderr
+            .contains("schemas/Several would have no references left")
+    );
+    let all = [
+        "pull",
+        "doc",
+        "s",
+        "--apply",
+        "--apply=bindings/p1",
+        "--apply=bindings/p2",
+        "--apply=bindings/p4",
+    ];
+    let r = s.cmd(&[&all[..], &["--dry-run"]].concat()).code(0);
     let closing = "would add 2 schemas; would apply 6 proposals";
     assert!(
         r.stderr.ends_with(&format!(
@@ -5767,17 +5796,14 @@ fn an_apply_warns_of_each_schema_it_leaves_with_no_references() {
         .cmd(&["pull", "doc", "s", "--apply=bindings/b", "--dry-run"])
         .code(0);
     assert!(!r.stderr.contains("references left"), "{}", r.stderr);
-    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    let r = s.cmd(&all).code(0);
     assert!(
         r.stderr.ends_with(&warnings("has", "as applied")),
         "{}",
         r.stderr
     );
     put();
-    let j = s
-        .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
-        .code(0)
-        .json();
+    let j = s.cmd(&[&all[..], &["-F", "json"]].concat()).code(0).json();
     let messages: String = j["warnings"]
         .as_array()
         .unwrap()
@@ -6170,4 +6196,504 @@ fn kept_replacement_data_follows_declared_uses_and_held_references() {
     removed["schemas"]["Existing"] = json!({"type":"integer"});
     s.put("doc", &removed.to_string());
     assert_eq!(check(0), true);
+}
+
+#[test]
+fn an_unshared_output_uses_its_own_verdict_and_the_atomic_proposal_class() {
+    let s = Session::new();
+    for (class, proposal, held) in [
+        ("non-breaking", json!({"output":{"type":"integer"}}), true),
+        ("non-breaking", json!({"remove":["output"]}), true),
+        (
+            "dangerous",
+            json!({"input":{"type":"integer"},"output":{"type":"string","maxLength":5}}),
+            false,
+        ),
+        (
+            "non-breaking",
+            json!({"output":{"type":"string","maxLength":5}}),
+            false,
+        ),
+        ("breaking", json!({"input":{"type":"integer"}}), false),
+        (
+            "breaking",
+            json!({"input":{"type":"integer"},"output":{"type":"string","maxLength":5}}),
+            true,
+        ),
+    ] {
+        let doc = json!({"openbindings":"0.2.0",
+            "operations":{"op":{"input":{"type":"string"},"output":{"type":"string"}}},
+            "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":{
+            "added":[],"exhaustive":true,"existing":[{"binding":"b","status":"stale","change":class,"proposal":proposal}]}}}}},
+            "bindings":{"b":{"source":"s","operation":"op"}}});
+        s.put("doc", &doc.to_string());
+        let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+        assert_eq!(s.doc() == doc, held, "{class} {proposal} {}", r.stderr);
+        if held {
+            assert!(r.stderr.contains("--apply=bindings/b"), "{}", r.stderr);
+            s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
+            assert_ne!(s.doc()["operations"], doc["operations"]);
+        }
+    }
+}
+
+#[test]
+fn bulk_apply_must_check_the_combination_of_a_retarget_and_a_schema_change() {
+    let s = Session::new();
+    let binding = json!({"binding":"b","status":"stale","change":"non-breaking",
+                         "proposal":{"output":{"$ref":"#/schemas/S"}}});
+    let schema = json!({"schema":"S","status":"stale","change":"non-breaking",
+                        "proposal":{"schema":{"type":"integer"}}});
+    for entries in [json!([binding, schema]), json!([schema, binding])] {
+        let doc = json!({"openbindings":"0.2.0",
+            "operations":{"read":{"input":{"$ref":"#/schemas/S"},"output":{"type":"string"}}},
+            "schemas":{"S":{"type":"string"}},
+            "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":{
+                "added":[],"exhaustive":true,"existing":entries}}}}},
+            "bindings":{"b":{"source":"s","operation":"read"}}});
+        s.put("doc", &doc.to_string());
+        let check = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+        assert!(
+            check
+                .stdout
+                .contains("resulting output compatibility for read is incompatible"),
+            "{} {}",
+            check.stdout,
+            check.stderr
+        );
+        assert!(
+            check.stderr.contains("--apply=schemas/S"),
+            "{}",
+            check.stderr
+        );
+        assert_eq!(s.doc(), doc);
+        let r = s
+            .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
+            .code(0);
+        assert_eq!(s.doc(), doc, "{} {}", r.stdout, r.stderr);
+        assert!(r.stderr.contains("--apply=bindings/b"), "{}", r.stderr);
+        assert!(r.stderr.contains("--apply=schemas/S"), "{}", r.stderr);
+        let report = r.json();
+        let review = report["sources"][0]["jointReview"].as_array().unwrap();
+        assert_eq!(review.len(), 2);
+        for name in ["bindings/b", "schemas/S"] {
+            assert!(
+                review.contains(&json!({"entry":name,"operation":"read","reason":"incompatible"}))
+            );
+        }
+        s.cmd(&[
+            "pull",
+            "doc",
+            "s",
+            "--apply=bindings/b",
+            "--apply=schemas/S",
+        ])
+        .code(0);
+        assert_eq!(
+            s.doc()["operations"]["read"]["output"],
+            binding["proposal"]["output"]
+        );
+        assert_eq!(s.doc()["schemas"]["S"], schema["proposal"]["schema"]);
+    }
+}
+
+#[test]
+fn combined_checks_keep_safe_edits_and_require_acceptance_of_each_contributor() {
+    let s = Session::new();
+    let retarget = json!({"binding":"b","status":"stale","change":"non-breaking",
+                          "proposal":{"output":{"$ref":"#/schemas/S"}}});
+    let other = json!({"binding":"c","status":"stale","change":"non-breaking",
+                      "proposal":{"output":{"type":"integer"}}});
+    let hold = json!({"type":"string","pattern":"^t"});
+    let ok = json!({"type":"string","maxLength":5});
+    for (new, verdict) in [(hold, "indeterminate"), (ok, "compatible")] {
+        let update = json!({"schema":"S","status":"stale","change":"non-breaking","proposal":{"schema":new}});
+        let doc = json!({"openbindings":"0.2.0",
+            "operations":{"read":{"input":{"$ref":"#/schemas/S"},"output":{"type":"string"}},"other":{"output":{"type":"number"}}},
+            "schemas":{"S":{"type":"string"}},
+            "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":{
+                "added":[],"exhaustive":true,"existing":[retarget,update,other]}}}}},
+            "bindings":{"b":{"source":"s","operation":"read"},"c":{"source":"s","operation":"other"}}});
+        for named in ["", "bindings/b", "schemas/S"] {
+            s.put("doc", &doc.to_string());
+            let mut args = vec!["pull", "doc", "s", "--apply"];
+            let flag = format!("--apply={named}");
+            if !named.is_empty() {
+                args.push(&flag);
+            }
+            let mut preview = args.clone();
+            preview.push("--dry-run");
+            let preview = s.cmd(&preview).code(0);
+            assert_eq!(s.doc(), doc);
+            let result = s.cmd(&args).code(0);
+            let after = s.doc();
+            assert_eq!(
+                after["operations"]["other"]["output"], other["proposal"]["output"],
+                "{}",
+                result.stderr
+            );
+            for (key, path) in [
+                ("bindings/b", "/operations/read/output"),
+                ("schemas/S", "/schemas/S"),
+            ] {
+                let applied = verdict == "compatible" || named == key;
+                assert_eq!(
+                    doc.pointer(path) != after.pointer(path),
+                    applied,
+                    "{key} {}",
+                    result.stderr
+                );
+                if !applied {
+                    for response in [&result, &preview] {
+                        assert!(
+                            response.stderr.contains(&format!("--apply={key}")),
+                            "{}",
+                            response.stderr
+                        );
+                        assert!(
+                            response.stderr.contains(
+                                "resulting output compatibility for read is indeterminate"
+                            ),
+                            "{}",
+                            response.stderr
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_breaking_schema_becoming_output_relevant_must_be_named() {
+    let s = Session::new();
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"read":{"input":{"$ref":"#/schemas/S"},"output":{"type":"string"}}},
+        "schemas":{"S":{"type":"string"}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":{
+            "added":[],"exhaustive":true,"existing":[
+              {"binding":"b","status":"stale","change":"non-breaking","proposal":{"output":{"$ref":"#/schemas/S"}}},
+              {"schema":"S","status":"stale","change":"breaking","proposal":{"schema":{"type":"string","maxLength":10}}}
+            ]}}}}},
+        "bindings":{"b":{"source":"s","operation":"read"}}});
+    s.put("doc", &doc.to_string());
+    let bulk = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert_eq!(
+        s.doc()["operations"]["read"]["output"],
+        json!({"$ref":"#/schemas/S"})
+    );
+    assert_eq!(s.doc()["schemas"], doc["schemas"]);
+    assert!(bulk.stderr.contains("--apply=schemas/S"), "{}", bulk.stderr);
+    s.put("doc", &doc.to_string());
+    s.cmd(&["pull", "doc", "s", "--apply", "--apply=schemas/S"])
+        .code(0);
+    assert_eq!(s.doc()["schemas"]["S"]["maxLength"], 10);
+    assert_eq!(
+        s.doc()["operations"]["read"]["output"],
+        json!({"$ref":"#/schemas/S"})
+    );
+}
+
+#[test]
+fn changing_the_selected_set_may_expose_another_unsafe_reference_path() {
+    let s = Session::new();
+    let schema = |key: &str, value: Value| {
+        json!({
+            "schema":key,"status":"stale","change":"non-breaking","proposal":{"schema":value}
+        })
+    };
+    let mut entries = vec![
+        json!({"binding":"b","status":"current"}),
+        schema("X", json!({"$ref":"#/schemas/M"})),
+        schema("M", json!({"type":"integer"})),
+        schema("Y", json!({"$ref":"#/schemas/Z"})),
+        schema("Z", json!({"type":"integer"})),
+    ];
+    for _ in 0..2 {
+        let doc = json!({
+            "openbindings":"0.2.0",
+            "operations":{"op":{"input":{"allOf":[{"$ref":"#/schemas/M"},{"$ref":"#/schemas/Z"}]},"output":{"$ref":"#/schemas/X"}}},
+            "schemas":{"X":{"$ref":"#/schemas/Y"},"Y":{"type":"string"},"M":{"type":"string"},"Z":{"type":"string"}},
+            "bindings":{"b":{"source":"s","operation":"op"}},
+            "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"existing":entries,"exhaustive":true}}}}}
+        });
+        s.put("doc", &doc.to_string());
+        let reply = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+        assert_eq!(s.doc(), doc, "{} {}", reply.stdout, reply.stderr);
+        for key in ["X", "Y", "M", "Z"] {
+            assert!(
+                reply.stderr.contains(&format!("--apply=schemas/{key}")),
+                "{} {}",
+                reply.stdout,
+                reply.stderr
+            );
+        }
+        entries.reverse();
+    }
+}
+
+#[test]
+fn identical_output_writes_cannot_bypass_another_sources_breaking_classification() {
+    let s = Session::new();
+    let source = |binding: &str, change: &str| {
+        json!({"kind":"test@1","data":{"result":{
+            "additions":{},"report":{"added":[],"exhaustive":true,"existing":[
+                {"binding":binding,"status":"current"},
+                {"schema":"Item","status":"stale","change":change,"proposal":{"schema":{"type":"integer"}}}
+            ]}
+        }}})
+    };
+    for classes in [
+        ["breaking", "non-breaking"],
+        ["non-breaking", "breaking"],
+        ["non-breaking", "non-breaking"],
+    ] {
+        let doc = json!({
+            "openbindings":"0.2.0","operations":{"op":{"output":{"$ref":"#/schemas/Item"}}},
+            "schemas":{"Item":{"type":"number"}},
+            "sources":{"a":source("ba",classes[0]),"z":source("bz",classes[1])},
+            "bindings":{"ba":{"source":"a","operation":"op"},"bz":{"source":"z","operation":"op"}}
+        });
+        s.put("doc", &doc.to_string());
+        let result = s.cmd(&["pull", "doc", "--apply"]).code(0);
+        if classes.contains(&"breaking") {
+            assert_eq!(s.doc(), doc, "{} {}", result.stdout, result.stderr);
+            assert!(
+                result.stderr.contains("--apply=schemas/Item"),
+                "{}",
+                result.stderr
+            );
+            s.cmd(&["pull", "doc", "--apply=schemas/Item"]).code(0);
+        }
+        assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"integer"}));
+    }
+}
+
+#[test]
+fn a_new_schema_identity_can_change_an_existing_output_without_writing_it() {
+    let s = Session::new();
+    let uri = "https://example.invalid/K";
+    for (output, input, hold) in [
+        (
+            json!({"$ref":uri}),
+            json!({"$id":uri,"type":"integer"}),
+            true,
+        ),
+        (
+            json!({"$ref":"#/schemas/N"}),
+            json!({"$id":uri,"type":"integer"}),
+            true,
+        ),
+        (json!({"$ref":uri}), json!({"type":"integer"}), false),
+        (
+            json!({"$ref":uri}),
+            json!({"$id":"https://example.invalid/J","type":"integer"}),
+            false,
+        ),
+    ] {
+        let doc = json!({"openbindings":"0.2.0",
+            "operations":{"read":{"input":{"type":"string"},"output":output}},
+            "schemas":{"N":{"$ref":uri}},
+            "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":{
+                "added":[],"exhaustive":true,"existing":[{"binding":"b","status":"stale",
+                    "change":"non-breaking","proposal":{"input":input}}]}}}}},
+            "bindings":{"b":{"source":"s","operation":"read"}}});
+        s.put("doc", &doc.to_string());
+        let preview = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+        assert_eq!(s.doc(), doc);
+        let bulk = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+        assert_eq!(s.doc() == doc, hold, "{}", bulk.stderr);
+        if hold {
+            assert!(
+                preview
+                    .stdout
+                    .contains("resulting output compatibility for read is indeterminate"),
+                "{}",
+                preview.stdout
+            );
+            assert!(
+                bulk.stderr.contains("--apply=bindings/b"),
+                "{}",
+                bulk.stderr
+            );
+            s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
+        }
+        assert_eq!(s.doc()["operations"]["read"]["input"], input);
+    }
+}
+#[test]
+fn retargeting_an_output_preserves_all_sources_classifications_of_the_same_write() {
+    let s = Session::new();
+    for classes in [
+        ["breaking", "non-breaking"],
+        ["non-breaking", "breaking"],
+        ["non-breaking", "non-breaking"],
+    ] {
+        let schema = |class: &str| {
+            json!({
+                "schema":"S","status":"stale","change":class,"proposal":{"schema":{"type":"number"}}
+            })
+        };
+        let doc = json!({
+            "openbindings":"0.2.0",
+            "operations":{"read":{"input":{"$ref":"#/schemas/S"},"output":{"type":"number"}},
+                          "other":{"input":{"$ref":"#/schemas/S"}}},
+            "schemas":{"S":{"type":"integer"}},
+            "bindings":{"b":{"source":"a","operation":"read"},"c":{"source":"z","operation":"other"}},
+            "sources":{
+                "a":{"kind":"test@1","data":{"result":{"additions":{},"report":{"exhaustive":true,"added":[],"existing":[
+                    {"binding":"b","status":"stale","change":"non-breaking","proposal":{"output":{"$ref":"#/schemas/S"}}},
+                    schema(classes[0])
+                ]}}}},
+                "z":{"kind":"test@1","data":{"result":{"additions":{},"report":{"exhaustive":true,"added":[],"existing":[
+                    {"binding":"c","status":"current"},schema(classes[1])
+                ]}}}}
+            }
+        });
+        for order in [["a", "z"], ["z", "a"]] {
+            for extra in [None, Some("--apply=bindings/b"), Some("--apply=schemas/S")] {
+                let mut args = vec!["pull", "doc", order[0], order[1], "--apply"];
+                args.extend(extra);
+                s.put("doc", &doc.to_string());
+                let held = classes.contains(&"breaking") && extra != Some("--apply=schemas/S");
+                let result = s.cmd(&args).code(0);
+                assert_eq!(
+                    s.doc()["schemas"]["S"]["type"],
+                    if held { "integer" } else { "number" },
+                    "{classes:?} {args:?} {}",
+                    result.stderr
+                );
+                assert_eq!(
+                    s.doc()["operations"]["read"]["output"],
+                    json!({"$ref":"#/schemas/S"})
+                );
+                s.put("doc", &doc.to_string());
+                args.push("--dry-run");
+                let dry = s.cmd(&args).code(0);
+                assert_eq!(s.doc(), doc);
+                if held {
+                    assert!(dry.stderr.contains("--apply=schemas/S"), "{}", dry.stderr);
+                    assert!(!dry.stderr.lines().any(|line|line.contains("would apply") && line.contains("schemas/S:")),"{}",dry.stderr);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn suggested_bulk_command_must_keep_the_source_reporting_a_breaking_output() {
+    let s = Session::new();
+    let schema = |class: &str| {
+        json!({
+            "schema":"S","status":"stale","change":class,"proposal":{"schema":{"type":"integer"}}
+        })
+    };
+    let doc = json!({
+        "openbindings":"0.2.0",
+        "operations":{"read":{"output":{"$ref":"#/schemas/S"}},"other":{"output":{"$ref":"#/schemas/S"}},"safe":{"input":{"type":"integer"}}},
+        "schemas":{"S":{"type":"number"}},
+        "bindings":{"b":{"source":"a","operation":"read"},"c":{"source":"z","operation":"other"},"d":{"source":"z","operation":"safe"}},
+        "sources":{
+            "independent":{"kind":"test@1","data":{"result":{
+                "additions":{"operations":{"new":{}},"bindings":{"new":{"source":"independent","operation":"new"}}},
+                "report":{"exhaustive":true,"added":[{"binding":"new","operation":"new"}],"existing":[]}
+            }}},
+            "a":{"kind":"test@1","data":{"result":{"additions":{},"report":{"exhaustive":true,"added":[],"existing":[
+                {"binding":"b","status":"current"},schema("breaking")
+            ]}}}},
+            "z":{"kind":"test@1","data":{"result":{"additions":{},"report":{"exhaustive":true,"added":[],"existing":[
+                {"binding":"c","status":"current"},schema("non-breaking"),
+                {"binding":"d","status":"stale","change":"non-breaking","proposal":{"input":{"type":"number"}}}
+            ]}}}}
+        }
+    });
+    s.put("doc", &doc.to_string());
+    let check = s.cmd(&["pull", "doc", "--check"]).code(1);
+    assert_eq!(s.doc(), doc);
+    let command = check
+        .stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("hint: ob source "))
+        .find_map(|line| line.split_once(" --apply ").map(|(cmd, _)| cmd))
+        .unwrap_or_else(|| panic!("missing bulk hint: {}", check.stderr));
+    let mut args: Vec<_> = command.split_ascii_whitespace().collect();
+    args.push("--apply");
+    let run = s.cmd(&args).code(0);
+    assert_eq!(
+        s.doc()["bindings"],
+        doc["bindings"],
+        "{} {}",
+        check.stderr,
+        run.stderr
+    );
+    assert_eq!(
+        s.doc()["schemas"],
+        doc["schemas"],
+        "{} {}",
+        check.stderr,
+        run.stderr
+    );
+    assert_eq!(
+        s.doc()["operations"]["safe"]["input"],
+        json!({"type":"number"})
+    );
+}
+
+#[test]
+fn joint_hold_names_a_schema_first_reached_by_the_proposed_output() {
+    let s = Session::new();
+    let doc = json!({
+        "openbindings":"0.2.0",
+        "operations":{"read":{"output":{"type":"number"}}},
+        "schemas":{"S":{"type":"number"}},
+        "bindings":{"b":{"source":"a","operation":"read"}},
+        "sources":{"a":{"kind":"test@1","data":{"result":{"additions":{},"report":{"exhaustive":true,"added":[],"existing":[
+            {"binding":"b","status":"stale","change":"non-breaking","proposal":{"output":{"$ref":"#/schemas/S"}}},
+            {"schema":"S","status":"stale","change":"non-breaking","proposal":{"schema":{"type":"string"}}}
+        ]}}}}}
+    });
+    s.put("doc", &doc.to_string());
+    for (args, code) in [
+        (vec!["--check"], 1),
+        (vec!["--apply", "--dry-run"], 0),
+        (vec!["--apply"], 0),
+    ] {
+        let result = s.cmd(&[&["pull", "doc"][..], &args].concat()).code(code);
+        assert_eq!(s.doc(), doc);
+        for entry in ["bindings/b", "schemas/S"] {
+            assert!(
+                result.stderr.contains(&format!("--apply={entry}")),
+                "{}",
+                result.stderr
+            );
+        }
+    }
+}
+
+#[test]
+fn one_mixed_proposal_must_respect_a_breaking_peer_on_a_new_output_reference() {
+    let s = Session::new();
+    let doc = json!({
+        "openbindings":"0.2.0",
+        "operations":{"read":{"input":{"type":"integer"},"output":{"type":"number"}}},
+        "bindings":{"b":{"source":"a","operation":"read"},"c":{"source":"z","operation":"read"}},
+        "sources":{
+            "a":{"kind":"test@1","data":{"result":{"additions":{},"report":{"exhaustive":true,"added":[],"existing":[
+                {"binding":"b","status":"stale","change":"breaking","proposal":{"input":{"type":"number"}}}
+            ]}}}},
+            "z":{"kind":"test@1","data":{"result":{"additions":{},"report":{"exhaustive":true,"added":[],"existing":[
+                {"binding":"c","status":"stale","change":"non-breaking","proposal":{"input":{"type":"number"},"output":{"$ref":"#/operations/read/input"}}}
+            ]}}}}
+        }
+    });
+    s.put("doc", &doc.to_string());
+    let result = s.cmd(&["pull", "doc", "--apply"]).code(0);
+    assert_eq!(s.doc(), doc, "{}", result.stderr);
+    assert!(
+        result.stderr.contains("--apply=bindings/c"),
+        "{}",
+        result.stderr
+    );
+    s.cmd(&["pull", "doc", "--apply=bindings/c"]).code(0);
+    assert_eq!(s.doc()["operations"]["read"]["input"]["type"], "number");
 }

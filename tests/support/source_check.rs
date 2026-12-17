@@ -1143,8 +1143,23 @@ fn a_kept_binding_follows_the_proposed_schema_name() {
         let schema = entries.iter().find(|row| row["schema"] == "S").unwrap();
         assert_eq!(schema["proposal"]["schema"], json!({"type":t}));
         let note = pair_pull(&s, &["--check"]).code(1);
-        assert!(note.stderr.contains("ob source pull doc api --apply applies the other proposals, --apply=<entry> the named ones"), "{}", note.stderr);
-        pair_pull(&s, &["--apply", "--apply=bindings/A.api"]).code(0);
+        let names = [
+            "--apply=bindings/A.api",
+            "--apply=bindings/B.api",
+            "--apply=schemas/S",
+        ];
+        for name in names {
+            assert!(
+                note.stderr
+                    .contains(&format!("ob source pull doc api {name}")),
+                "{}",
+                note.stderr
+            );
+        }
+        pair_pull(&s, &["--apply"]).code(0);
+        assert_eq!(s.json("doc")["operations"], competing["operations"]);
+        assert_eq!(s.json("doc")["schemas"], competing["schemas"]);
+        pair_pull(&s, &names).code(0);
         let after = s.json("doc");
         assert_eq!(after["schemas"]["S"], json!({"type":t,"title":"First"}));
         assert_eq!(after["schemas"]["Other"], competing["schemas"]["Other"]);
