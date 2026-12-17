@@ -52,9 +52,9 @@ fn cannot_register(job: &str, reason: impl std::fmt::Display) -> Problem {
 /// ([Delegate::route]): none of a kind ob invokes built in, two that
 /// nothing chooses between, or one whose kind's calls execute; or, for
 /// invokeBinding, which exchanges a stream of frames (an open frame, then
-/// input frames and a close), a binding whose built-in kind carries one
-/// value each way per call, so even a call with no input is two values too
-/// many for it (choice 74). Registering calls nothing: this reads the OBI
+/// input frames and a close), a binding whose built-in kind takes one input
+/// value per call, so even a call with no input is two values too many for
+/// it (choice 74). Registering calls nothing: this reads the OBI
 /// and ob's own built-in support. One operation's reason is the error's
 /// sentence; two are each a detail line under a sentence that counts them,
 /// whatever each reason is. A route failure has a next step, hinted once
@@ -81,13 +81,20 @@ pub(super) async fn callable(
                 reasons.push(cause.why(&subject));
             }
             Ok(binding)
-                if op == INVOKE_BINDING && builtins.carries_one_value(binding.source().kind()) =>
+                if op == INVOKE_BINDING && builtins.carries_one_input(binding.source().kind()) =>
             {
+                let source = binding.source();
+                let kind = source.kind();
+                let carries = if builtins.carries_one_value(kind) {
+                    "carries one value each way per call"
+                } else {
+                    "takes one input value per call"
+                };
                 reasons.push(format!(
                     "{subject} exchanges a stream of frames, but the binding ob would call it \
-                     through, {}, uses {}, which carries one value each way per call",
+                     through, {}, uses {}, which {carries}",
                     visible(binding.key()),
-                    visible(binding.source().kind())
+                    visible(kind)
                 ));
             }
             Ok(_) => (),

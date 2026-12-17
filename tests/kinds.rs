@@ -4,7 +4,7 @@ use openbindings_kind_description::{
     CancellationToken, DescribeKindRequest, KindDescriptorExt, KindError,
 };
 use openbindings_openapi::{
-    Cancellation, KIND_30, KIND_31, KIND_32, Outcome, transport::PreparedRequest,
+    Cancellation, KIND_30, KIND_31, KIND_32, KIND_32_R4, Outcome, transport::PreparedRequest,
 };
 use serde_json::{Value, json};
 use std::process::{Command, Output};
@@ -17,6 +17,7 @@ const LIST: &str = "KIND                   SUPPORTS               PROVIDER
 local.openapi-3.2.r3   check, pull, invoke    built in (preview)
 local.openapi-3.1.r3   check, pull, invoke    built in (preview)
 local.openapi-3.0.r3   check, pull, invoke    built in (preview)
+local.openapi-3.2.r4   check, pull, invoke    built in (preview)
 ";
 const DESCRIPTION: &str = include_str!("fixtures/kinds/tasks.openapi.json");
 
@@ -70,11 +71,11 @@ fn j27_description_and_j29_builtin_table() {
         ("example.mcp@1", ""),
         (
             "Local.openapi-3.1.r3",
-            "hint: did you mean local.openapi-3.1.r3?\nhint: did you mean local.openapi-3.2.r3?\nhint: did you mean local.openapi-3.0.r3?\n",
+            "hint: did you mean local.openapi-3.1.r3?\nhint: did you mean local.openapi-3.2.r3?\nhint: did you mean local.openapi-3.0.r3?\nhint: did you mean local.openapi-3.2.r4?\n",
         ),
         (
             "openapi",
-            "hint: did you mean local.openapi-3.2.r3?\nhint: did you mean local.openapi-3.1.r3?\nhint: did you mean local.openapi-3.0.r3?\n",
+            "hint: did you mean local.openapi-3.2.r3?\nhint: did you mean local.openapi-3.1.r3?\nhint: did you mean local.openapi-3.0.r3?\nhint: did you mean local.openapi-3.2.r4?\n",
         ),
     ] {
         // A definite no is the report, with no error line (S1, S13).
@@ -366,18 +367,18 @@ fn parser_and_help_cover_the_published_surface() {
 
 #[test]
 fn the_builtin_kinds_say_they_are_previews_and_a_definite_no_is_a_report() {
-    for kind in [KIND_32, KIND_31, KIND_30] {
+    for kind in [KIND_32, KIND_31, KIND_30, KIND_32_R4] {
         let description = out(&["kind", kind]);
         assert!(description.starts_with(&format!("{kind} (built in, preview)\n")));
         let report: Value = serde_json::from_str(&out(&["kind", kind, "-F", "json"])).unwrap();
         assert_eq!(report["preview"], true);
     }
     // The list marks them as their descriptions do, in text and in JSON.
-    assert_eq!(out(&["kind"]).matches("   built in (preview)\n").count(), 3);
+    assert_eq!(out(&["kind"]).matches("   built in (preview)\n").count(), 4);
     let list: Value = serde_json::from_str(&out(&["kind", "-F", "json"])).unwrap();
-    assert_eq!(list["kinds"][0]["preview"], true);
-    assert_eq!(list["kinds"][1]["preview"], true);
-    assert_eq!(list["kinds"][2]["preview"], true);
+    for row in 0..4 {
+        assert_eq!(list["kinds"][row]["preview"], true);
+    }
     // A definite no carries its fact in JSON too, as validate's does, and
     // no jobs, since there is nothing to choose.
     let result = ob(&["kind", "example.grpc@1", "-F", "json"]);
@@ -475,6 +476,7 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
             row(KIND_32, support),
             row(KIND_31, support),
             row(KIND_30, support),
+            row(KIND_32_R4, support),
         ],"unasked":[],"warnings":[]})
     );
 }
@@ -484,7 +486,7 @@ async fn public_role_boundary_is_lazy_and_cancellable() {
     let r = kinds::registry_with_openapi(unsent);
     let p = r.get(KIND).unwrap();
     assert_eq!(p.origin(), "built-in");
-    assert_eq!(r.iter().len(), 3);
+    assert_eq!(r.iter().len(), 4);
     assert!(p.invoker().is_some());
     let control = CancellationToken::new();
     control.cancel();

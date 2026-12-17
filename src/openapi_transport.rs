@@ -11,7 +11,7 @@ use crate::{
 };
 use dynamic_openapi_client_reqwest::{Client, ClientBuilder, SendProgress, advanced};
 use openbindings_openapi::{
-    Cancellation, Diagnostic, Outcome, Transport, TransportReport,
+    Cancellation, Diagnostic, Header, Outcome, Transport, TransportReport,
     diagnostics::{Code, DiagnosticReason, LimitKind},
     transport::{BodyState, DispatchEvidence, HeaderDelivery, PreparedRequest, Provenance},
 };
@@ -136,7 +136,7 @@ impl Native {
         route: Result<Route, String>,
         limits: RequestLimits,
         builder: ClientBuilder,
-        report: TransportReport,
+        mut report: TransportReport,
     ) -> Outcome {
         service::invocation_checkpoint().await;
         let url = Url::parse(request.target()).expect("the adapter prepared a canonical URL");
@@ -204,7 +204,8 @@ impl Native {
                     });
                     flag
                 });
-                let outcome = execute_tracked(&client, &request, cancellation, &progress).await;
+                let outcome =
+                    execute_tracked(&client, &request, cancellation, &progress, &mut report).await;
                 if deadline_cancelled.is_some_and(|flag| flag.get()) {
                     // The pinned client checks cancellation while waiting for
                     // headers, reading the body and decoding it. Finish only
@@ -243,9 +244,29 @@ async fn execute_tracked(
     request: &PreparedRequest,
     cancellation: Cancellation,
     progress: &RefCell<SendProgress>,
+    report: &mut TransportReport,
 ) -> Outcome {
     let mut progress = progress.borrow_mut();
-    advanced::execute_tracked(client, request, cancellation, &mut progress).await
+    let mut observer = Reported(report);
+    advanced::execute_tracked_observed(client, request, cancellation, &mut progress, &mut observer)
+        .await
+}
+
+/// The adapter's report for one exchange, offered what the client reads:
+/// the diagnostic prefix it keeps, chosen once the headers are complete,
+/// and each admitted chunk before the next read. The client holds the
+/// call's deadline and cancellation over each wait. When the report keeps
+/// a prefix, the outcome carries that prefix alone, never as a whole body.
+struct Reported<'a>(&'a mut TransportReport);
+
+impl advanced::ResponseObserver for Reported<'_> {
+    fn retain_prefix(&mut self, status: u16, headers: &[Header]) -> Option<usize> {
+        self.0.retain_prefix(status, headers)
+    }
+
+    async fn chunk(&mut self, status: u16, headers: &[Header], bytes: &[u8]) -> bool {
+        self.0.chunk(status, headers, bytes).await
+    }
 }
 
 impl Transport for Native {
@@ -281,7 +302,9 @@ const CREDENTIALS: &str = "/credentials";
 /// With gzip enabled, the pinned client tries to decode a complete, nonempty
 /// response if every coding is gzip or x-gzip. In that case it returns the
 /// original wire body only when the decoder rejects it. A read or decode that
-/// is interrupted or reaches a limit has a different body state.
+/// is interrupted or reaches a limit has a different body state. A response
+/// observed with a prefix has no raw body: a decoder that rejects it fails
+/// the body instead, with the client's own label.
 fn rejected_gzip(request: &PreparedRequest, outcome: &Outcome) -> bool {
     if request.method().as_str() == "HEAD"
         || matches!(outcome.status(), Some(204 | 304))
@@ -1068,5 +1091,265 @@ mod tests {
             .as_deref(),
             Some(r#"content: {"field":"lang=<masked>"}"#)
         );
+    }
+
+    /// A body the adapter kept only a prefix of is never read as whole,
+    /// even when it completed and the prefix is valid JSON: it has no raw
+    /// body, so ob claims no decoder rejection, and only the client's
+    /// typed reason names the body limit a cut stream reached.
+    #[tokio::test]
+    async fn a_prefix_kept_for_diagnostics_is_never_read_as_a_whole_body() {
+        use BodyState::{Complete, Truncated};
+        use dynamic_openapi_client::transport::{StreamEvidence, StreamLimit};
+        let s = Duration::from_secs;
+        let limits = RequestLimits {
+            connect: s(10),
+            total: Some(s(30)),
+        };
+        for (coding, offered, prefix, state, provenance, limit, bound) in [
+            (None, 1, &b"7"[..], Complete, Provenance::Wire, None, None),
+            (
+                Some("gzip"),
+                4,
+                &b"7"[..],
+                Complete,
+                Provenance::Decoded,
+                None,
+                None,
+            ),
+            (
+                None,
+                4,
+                &b"7\n"[..],
+                Truncated,
+                Provenance::Wire,
+                Some(StreamLimit::Wire),
+                Some(Bound::Body(4)),
+            ),
+            (
+                Some("gzip"),
+                4,
+                &b"7"[..],
+                Truncated,
+                Provenance::HostDelivered,
+                Some(StreamLimit::Decoded),
+                Some(Bound::Body(4)),
+            ),
+        ] {
+            let request = read(4);
+            let outcome = request
+                .clone()
+                .invoke(
+                    Cancellation::default(),
+                    &HostCapabilities::programmable(),
+                    move |_, _| async move {
+                        let mut headers = vec![Header::new("content-type", "application/jsonl")];
+                        headers.extend(coding.map(|c| Header::new("content-encoding", c)));
+                        let mut response =
+                            ResponseInput::new(200, headers, Arc::from(prefix), state, provenance);
+                        response.stream = Some(StreamEvidence { offered, limit });
+                        response.header_delivery = HeaderDelivery::Complete;
+                        TransportResult {
+                            upload: UploadState::Unknown,
+                            response: Some(response),
+                            error_detail: None,
+                        }
+                    },
+                )
+                .await;
+            assert!(outcome.raw().is_none(), "{outcome:?}");
+            assert!(outcome.body_json().is_err(), "{outcome:?}");
+            assert_eq!(
+                outcome.stream_prefix().map(|kept| kept.to_vec()),
+                Some(prefix.to_vec()),
+                "{outcome:?}"
+            );
+            assert!(!rejected_gzip(&request, &outcome), "{outcome:?}");
+            assert_eq!(limits.reached(&outcome, s(0)), bound, "{outcome:?}");
+        }
+    }
+
+    /// An OBI whose binding `b` lists records from `origin` through a
+    /// source of `kind`, mapping each value it gets with `$sum(n)`.
+    fn records(kind: &str, origin: &str) -> openbindings::ConformantDocument {
+        let document = serde_json::json!({
+            "openbindings":"0.2.0", "operations":{"list":{}},
+            "bindings":{"b":{"operation":"list","source":"s",
+                "data":{"method":"get","path":"/items","output":"$sum(n)"}}},
+            "sources":{"s":{"kind":kind,"data":{"document":{
+                "openapi":"3.2.0","info":{"title":"Records","version":"1"},
+                "servers":[{"url":origin}],
+                "paths":{"/items":{"get":{"responses":{"200":{"description":"records",
+                    "content":{"application/jsonl":{"itemSchema":{
+                        "type":"object","properties":{"n":{"type":"integer"}}}}}}}}}}
+            }}}}
+        });
+        openbindings::validate_document(document.to_string())
+            .unwrap()
+            .conformant()
+            .unwrap()
+    }
+
+    /// Answer one request on `listener` with status 200, `fields`, and
+    /// each part in chunked transfer coding, each after its gate opens.
+    async fn answer(
+        listener: tokio::net::TcpListener,
+        fields: &str,
+        parts: Vec<(Option<tokio::sync::oneshot::Receiver<()>>, Vec<u8>)>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            let mut buffer = [0; 1024];
+            let n = stream.read(&mut buffer).await.unwrap();
+            assert_ne!(n, 0, "the request ended before its head did");
+            request.extend_from_slice(&buffer[..n]);
+        }
+        let head = format!(
+            "HTTP/1.1 200 OK\r\n{fields}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        for (gate, part) in parts {
+            if let Some(gate) = gate {
+                // A closed gate means the caller is done: stop writing.
+                if gate.await.is_err() {
+                    return;
+                }
+            }
+            stream
+                .write_all(format!("{:x}\r\n", part.len()).as_bytes())
+                .await
+                .unwrap();
+            stream.write_all(&part).await.unwrap();
+            stream.write_all(b"\r\n").await.unwrap();
+            stream.flush().await.unwrap();
+        }
+        stream.write_all(b"0\r\n\r\n").await.unwrap();
+    }
+
+    /// Each value binding `b` of [records] answers through ob's own
+    /// transport, compact as ob invoke prints it. `first` hears of the
+    /// first value as it arrives. The call must complete.
+    async fn outputs(
+        kind: &str,
+        origin: &str,
+        mut first: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Vec<String> {
+        use openbindings_invocation::{
+            BindingInvokerExt, BindingRequest, CancellationToken, OutputEvent,
+        };
+        let document = records(kind, origin);
+        Exchange::observe(false, async move {
+            let registry = crate::kinds::registry_with_openapi(Native::default());
+            let provider = registry.for_invoke(kind).unwrap();
+            let invocation = (provider.invoker().unwrap())
+                .invoke(BindingRequest::new(document, "b"), CancellationToken::new())
+                .unwrap();
+            let (mut input, mut output) = invocation.split();
+            input.close();
+            let mut values = Vec::new();
+            loop {
+                match output.next().await {
+                    Some(OutputEvent::Output(value)) => {
+                        values.push(crate::text::compact(value.text()));
+                        if let Some(first) = first.take() {
+                            first.send(()).unwrap();
+                        }
+                    }
+                    Some(OutputEvent::Complete) => return values,
+                    Some(OutputEvent::Error(error)) => {
+                        panic!("{kind}: {} after {values:?}", error.code())
+                    }
+                    Some(_) => {}
+                    None => panic!("{kind}: no terminal event after {values:?}"),
+                }
+            }
+        })
+        .await
+    }
+
+    /// Serve `parts` as the records of one call through `kind`.
+    async fn served(kind: &str, fields: &str, parts: Vec<Vec<u8>>) -> Vec<String> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let parts = parts.into_iter().map(|part| (None, part)).collect();
+        let (_, values) = tokio::join!(
+            answer(listener, fields, parts),
+            outputs(kind, &origin, None)
+        );
+        values
+    }
+
+    const JSONL: &str = "Content-Type: application/jsonl\r\n";
+
+    /// The first record's output reaches ob before the body ends: the
+    /// server holds back the second record, and the end, until ob has the
+    /// first value. A transport that waited for the end would never get it.
+    #[tokio::test]
+    #[ignore = "requires a loopback listener"]
+    async fn a_record_kind_delivers_its_first_output_before_the_body_ends() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (first, gate) = tokio::sync::oneshot::channel();
+        let parts = vec![
+            (None, b"{\"n\":2}\n".to_vec()),
+            (Some(gate), b"{\"n\":5}\n".to_vec()),
+        ];
+        let call = async {
+            tokio::join!(
+                answer(listener, JSONL, parts),
+                outputs(openbindings_openapi::KIND_32_R4, &origin, Some(first)),
+            )
+        };
+        let (_, values) = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("the first output waited for the end of the body");
+        assert_eq!(values, ["2", "5"]);
+    }
+
+    /// $sum(n) maps each record under the record kind, 2 and then 5, where
+    /// the 3.2 r3 kind maps the whole sequence once, to 7. An empty body
+    /// answers no value under either: no record under the record kind, and
+    /// an undefined sum of no records under r3. Records split across chunks
+    /// and a gzip coding, removed as the body arrives, change none of it.
+    #[tokio::test]
+    #[ignore = "requires a loopback listener"]
+    async fn the_record_kind_maps_each_record_and_r3_the_whole_sequence() {
+        use openbindings_openapi::{KIND_32, KIND_32_R4};
+        use std::io::Write;
+        let body = b"{\"n\":2}\n{\"n\":5}\n";
+        let split = vec![
+            body[..3].to_vec(),
+            body[3..11].to_vec(),
+            body[11..].to_vec(),
+        ];
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(body).unwrap();
+        let gzip = gzip.finish().unwrap();
+        let gzipped = vec![
+            gzip[..gzip.len() / 2].to_vec(),
+            gzip[gzip.len() / 2..].to_vec(),
+        ];
+        let coded = &format!("{JSONL}Content-Encoding: gzip\r\n");
+        for (kind, expected) in [(KIND_32_R4, &["2", "5"][..]), (KIND_32, &["7"][..])] {
+            assert_eq!(
+                served(kind, JSONL, vec![body.to_vec()]).await,
+                expected,
+                "{kind}"
+            );
+            assert_eq!(
+                served(kind, JSONL, split.clone()).await,
+                expected,
+                "{kind}: split"
+            );
+            assert_eq!(
+                served(kind, coded, gzipped.clone()).await,
+                expected,
+                "{kind}: gzip"
+            );
+            let none: &[&str] = &[];
+            assert_eq!(served(kind, JSONL, vec![]).await, none, "{kind}: empty");
+        }
     }
 }

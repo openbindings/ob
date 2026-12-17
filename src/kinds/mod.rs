@@ -276,6 +276,13 @@ impl Registry {
             .any(|p| p.kind() == kind && p.origin() == "built-in" && p.one_value_per_call())
     }
 
+    /// Whether ob's built-in support for `kind` takes one input value per
+    /// call, whatever it answers with. False for a kind ob cannot judge.
+    pub fn carries_one_input(&self, kind: &str) -> bool {
+        self.iter()
+            .any(|p| p.kind() == kind && p.origin() == "built-in" && p.one_input_per_call())
+    }
+
     fn answered(&self, p: &Provider) -> bool {
         !self.unasked.iter().any(|(id, _)| id == p.origin())
     }

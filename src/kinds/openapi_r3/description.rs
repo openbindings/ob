@@ -217,15 +217,37 @@ impl DescriptionReader for Reader {
         if root.get("openapi").is_none() && root.get("swagger").is_none() {
             return Ok(None);
         }
-        let kind = kind(what, &description)?;
-        if let Some(named) = input.named.filter(|named| *named != kind) {
-            return Err(Error::usage(format!(
-                "{what} is an OpenAPI {} description, which {kind} reads, not {}",
-                text::visible(&description.version().unwrap_or_default()),
-                text::visible(named)
-            ))
-            .hint("omit --kind: --from takes the kind from the description"));
-        }
+        let selected = kind(what, &description)?;
+        let edition = super::known(selected).map(|(edition, _)| edition);
+        // The supported kind spelled `kind`, if it reads this edition.
+        let reading = |kind: &str| {
+            super::known(kind)
+                .filter(|(reads, _)| Some(reads) == edition.as_ref())
+                .map(|(_, kind)| kind)
+        };
+        let version = description.version().unwrap_or_default();
+        let version = text::visible(&version);
+        let kind = match (input.named, input.kept) {
+            (Some(named), _) => reading(named).ok_or_else(|| {
+                Error::usage(format!(
+                    "{what} is an OpenAPI {version} description, which {selected} reads, not {}",
+                    text::visible(named)
+                ))
+                .hint("omit --kind: --from takes the kind from the description")
+            })?,
+            // Only an exact --kind moves a source to or from such a kind.
+            (None, Some(kept)) if super::exact_only(kept) => reading(kept).ok_or_else(|| {
+                let key = text::visible(input.key);
+                Error::refuse(format!(
+                    "{what} is an OpenAPI {version} description, which {} does not read, and source {key} keeps its kind unless --kind names another; nothing was written",
+                    text::visible(kept)
+                ))
+                .hint(format!(
+                    "review every binding on source {key}, then give --kind {selected} to change its kind deliberately"
+                ))
+            })?,
+            _ => selected,
+        };
         let description = if input.resources.is_empty() {
             description
         } else {

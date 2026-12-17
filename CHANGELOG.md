@@ -16,11 +16,12 @@ and is not kept.
 
 ### Added
 
+- `local.openapi-3.2.r4`, a preview kind chosen only by its exact name, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. Each record's body value is a one-element array. A complete `application/json` array is still one value, and failure mappings still see a non-2xx response's complete representation. `local.openapi-3.2.r3` is unchanged and stays the kind a 3.2 description selects. Refresh, pull and apply keep the kind a source names. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
 - OpenAPI 3.2 accepts a single JSON value as the whole query. A supplied
   value, including null, excludes fixed query pairs and query API keys.
   An unusable explicit credential choice requires reselection or refusal.
   Omit an optional value to leave the query available.
-- OpenAPI 3.2 reads complete JSON Lines, NDJSON and JSON text sequences
+- `local.openapi-3.2.r3` reads complete JSON Lines, NDJSON and JSON text sequences
   as one ordered array within the response limits. Empty sequences yield
   `[]`. Invalid records fail the whole response. Delivery stays buffered.
   Requests can send modeled Link headers and bodies, and a named multipart

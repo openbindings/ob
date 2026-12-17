@@ -29,6 +29,10 @@ pub struct DescriptionInput<'a> {
     pub redirected: Option<&'a str>,
     pub key: &'a str,
     pub named: Option<&'a str>,
+    /// The kind of the stored source this input replaces, if any. A reader
+    /// keeps it, when --kind names none, rather than move the source to or
+    /// from a kind that only its exact name selects.
+    pub kept: Option<&'a str>,
     pub dry_run: bool,
     pub hints: &'a dyn DescriptionHints,
 }

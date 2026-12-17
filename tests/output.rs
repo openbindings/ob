@@ -631,7 +631,12 @@ fn a_message_on_standard_error_is_written_at_once() {
     starts(&["delegate", "add", "one.obi.json"], hinted);
     starts(
         &["kind", "local.openapi-3.1.r4"],
-        &[&["hint: "], &["hint: "], &["hint: "]],
+        &[
+            &["hint: did you mean local.openapi-3.1.r3?"],
+            &["hint: did you mean local.openapi-3.2.r4?"],
+            &["hint: did you mean local.openapi-3.2.r3?"],
+            &["hint: did you mean local.openapi-3.0.r3?"],
+        ],
     );
     // An error's details, as many lines as it has, and its hints.
     let no_binding = ["invoke", "s.obi.json", "list", "--binding", "wat"];

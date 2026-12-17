@@ -3,8 +3,20 @@ The built-in OpenAPI kinds
 These kinds call HTTP APIs described in OpenAPI {editions}. The client
 reads descriptions nested at most 128 levels deep.
 
-Credentials
+local.openapi-3.2.r4 reads OpenAPI 3.2 descriptions as local.openapi-3.2.r3
+does, except that it answers a successful 2xx NDJSON, JSON Lines or JSON text
+sequence response (+json-seq included) with one value per record as it arrives.
+Each record's body value is a one-element array holding it. Unmapped output
+and an identity mapping give that shape, even when the record is an array. An
+output mapping can suppress a record. A malformed record or mapping error
+after a value ends the call unsuccessfully, and earlier values remain. An empty
+sequence gives none. A complete application/json array is unchanged. The failure
+member, map or JSONata, still sees a non-2xx response's complete representation.
+ob never chooses r4. A source has it only when --kind names it or you edit its
+kind. Refresh, pull and apply keep the kind a source names. Review every binding
+on a source before you move it to or from r4.
 
+Credentials
 ob invoke <obi> <operation> --preflight --no-input shows any challenge. Key
 credentials by origin, then by OpenAPI scheme name. The security array names
 one alternative. A source-wide choice can adapt. After a 401, ob may resend
@@ -12,7 +24,6 @@ even a POST with another stored key and reports it. ob keeps a security choice
 from --operation or --context and refuses it if the operation does not offer
 it. If the service rejects the chosen credentials, ob asks again at a terminal
 if it can ask for those credentials alone. Otherwise it returns the challenge.
-
 In OpenAPI 3.2, if a scheme the operation offers needs a resource ob lacks,
 supply it or set security to the exact keys of a fully resolved alternative
 with unambiguous scopes or roles. While the resource is missing, credentials
@@ -32,14 +43,13 @@ sign-in requests declared scopes. ob never checks a token's scopes. Only Bearer
 from an HTTPS token endpoint. Plain HTTP keeps none, even on loopback. If the
 service rejects the access token, ob renews it once at the original endpoint
 and retries the call. Local removal leaves the provider's grant in effect.
-
 After successful browser sign-in, ob remembers the public OAuth client ID
 under oauth-client-ids in its per-user config, beside delegate registrations.
 OB_CONFIG_DIR sets the config directory. ob offers the ID on the next sign-in
 for the exact authorization endpoint and the same token server origin.
 Press Enter to accept it or type another. ob context remove leaves these IDs.
 
-For bearerAuth at https://api.example.com, replace example-token below:
+For bearerAuth at https://api.example.com, replace example-token below.
   {"security":["bearerAuth"],"credentials":{
     "https://api.example.com":{"bearerAuth":"example-token"}}}
 Store it with ob context set <obi> <source> @FILE, or pass --context @FILE
@@ -48,30 +58,25 @@ context list shows the OpenAPI scheme names, server and variable values. Server
 URLs omit userinfo, query and fragment. Credential values are always masked.
 
 Server choice
-
 When the operation offers several servers, set server.url to the URL of
 the chosen server as written in the description. With one server, ob uses
 its variable defaults and asks nothing. Use server.variables to change
 them. ob show DOC sources/SRC prints the source with its embedded description.
-To see the top-level servers (paths and operations can declare their own):
+To see the top-level servers (paths and operations can declare their own), run
   ob show DOC sources/SRC -F json | jq .data.document.servers
 Set server.baseUrl alone to replace the whole server URL, even an unusable
 one. Give an absolute http or https URL without userinfo, query or fragment.
 
 Requests
-
-Pull keeps dots in keys taken from an operationId, such as book.read.
-In a key built from the method and path, dots become underscores:
-GET /files/info.json gives get_files_info_json.
-
-These kinds take at most one input value and return at most one output
-value. A binding can take path, query, header, cookie and body from input,
-plus querystring in 3.2, or map other input members to those parts.
-
-Pull maps a declared request body to the input member payload. For example,
+Pull keeps dots in keys taken from an operationId, such as book.read. In a
+key built from the method and path, dots become underscores, so
+GET /files/info.json gives get_files_info_json. These kinds take at most one
+input value and, except r4 as above, return at most one output value. A binding
+can take path, query, header, cookie and body from input, plus querystring in
+3.2, or map other input members to those parts. Pull maps a declared request
+body to the input member payload. For example,
   ob invoke tasks.obi.json createTask \
     --input '{"payload":{"title":"Plan the release"}}'
-
 To use a required object payload's own members as the operation's input,
 write "body": "*" in the binding's input map. Pull keeps this authored map.
 Supply a concrete partMedia in the binding to send a range-only part.
@@ -83,7 +88,6 @@ The built-in kinds use the loopback, proxy and TLS rules in
 needs separate confirmation at a terminal, even with --yes. The earlier
 request was already sent. For a script, refresh the source if the publisher
 moved, or set server.baseUrl to the new base URL in context.
-
 With --timeout, the call's deadline replaces the 30-second limit on each
 request. Each still has 10 seconds to connect (including TLS) and a 32 MiB
 response body limit, including after gzip removal. JSON allows 1,000,000 values.
@@ -93,11 +97,9 @@ Accept and Accept-Encoding sent. ob names unremoved codings and removes gzip
 and x-gzip. An invalid gzip stream sets invalidGzip to true in the diagnostic.
 
 Responses and invocation diagnostics
-
 Pull leaves responseMedia unset if every possible success has the same
 schema and is read the same way, counting default if it covers an unlisted
 2xx. If the only possible success offers JPEG and PNG, both can yield Base64.
-
 An authored responseMedia can be broader than a declared type. The declaration
 must cover its type and subtype, and parameters present in both must agree.
 For example, application/json can match a declaration of application/json;
@@ -111,14 +113,12 @@ for new credentials. An unmapped status can end the call with
 openbindings.openapi.status. When a 403 carries a Bearer challenge with
 error="insufficient_scope", ob names the scopes declared for the selected
 alternative. The JSON diagnostic gives bearerError and scopes.
-
 On failure, ob shows available status, Retry-After and masked content.
 It does not wait on Retry-After. It masks credentials everywhere and sent
 header, cookie and query values in exchanges and in values quoted by the
-adapter, decoded forms included: page=1 masks each 1 in the content shown. A
+adapter, decoded forms included, so page=1 masks each 1 in the content shown. A
 redirected 401 can show where ob sent no credential.
 Malformed JSON is for the service to correct, including a truncated body.
-
 With ob invoke -F json, diagnostic.kind names the kind that carried the call.
 On refusal, reason is qualified and class is its OA31-135 class when known.
 Response failure reasons include openbindings.openapi.malformed-json,
