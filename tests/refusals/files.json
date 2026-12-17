@@ -1,5 +1,5 @@
 {
-  "invoke-incomplete-security/doc.obi": {"value": {"openbindings": "0.2.0", "operations": {"read": {}}, "sources": {"api": {"kind": "local.openapi-3.2.r3", "data": {"location": "https://docs.example/root.json", "document": {"openapi": "3.2.0", "info": {"title": "Choices", "version": "1"}, "servers": [{"url": "https://api.example"}], "paths": {"/items": {"get": {"security": [{"other.json": []}, {}], "responses": {"204": {"description": "empty"}}}}}}}}}, "bindings": {"read.api": {"operation": "read", "source": "api", "data": {"path": "/items", "method": "get"}}}}},
+  "invoke-incomplete-security/doc.obi": {"value": {"openbindings": "0.2.0", "operations": {"read": {}}, "sources": {"api": {"kind": "local.openapi-3.2.r4", "data": {"location": "https://docs.example/root.json", "document": {"openapi": "3.2.0", "info": {"title": "Choices", "version": "1"}, "servers": [{"url": "https://api.example"}], "paths": {"/items": {"get": {"security": [{"other.json": []}, {}], "responses": {"204": {"description": "empty"}}}}}}}}}, "bindings": {"read.api": {"operation": "read", "source": "api", "data": {"path": "/items", "method": "get"}}}}},
   "stored-anonymous/keys.json": {"value": {"credentials": {"http://127.0.0.1:19985": {"auth": "test-stored-credential"}}}},
   "stored-anonymous/election.json": {"value": {"security": []}},
   "input-without-value/empty": {"value": ""},

@@ -1276,7 +1276,7 @@ const INVOKE: &[&str] = &["invoke", "call.obi.json", "read", "--timeout", "8s"];
 /// nothing before the server gave up and cut the body short.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn invoke_prints_each_record_of_the_record_kind_before_the_body_ends() {
+fn invoke_prints_each_record_of_a_3_2_sequence_before_the_body_ends() {
     use std::io::{BufRead, BufReader, Read};
     let work = Work::new();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1306,7 +1306,7 @@ fn invoke_prints_each_record_of_the_record_kind_before_the_body_ends() {
     let operation = json!({"operationId":"read",
         "responses":{"200":{"description":"Records","content":records}}});
     let doc = document(
-        openbindings_openapi::KIND_32_R4,
+        openbindings_openapi::KIND_32,
         json!({"document":api("3.2.0", &origin, json!({"/read":{"get":operation}}))}),
         json!({"path":"/read","method":"get","output":"$sum(n)"}),
     );
@@ -3302,59 +3302,68 @@ fn replacement_preview_summarises_server_and_kind_changes() {
     );
 }
 
-/// local.openapi-3.2.r4 is chosen only by its exact name. A 3.2
-/// description added without --kind gets local.openapi-3.2.r3, and --kind
-/// selects r4. A refresh, with or without a pull, and a pull keep the kind
-/// each source names. A refresh to another edition is refused for an r4
-/// source, writing nothing, until --kind names a kind deliberately.
+/// A 3.2 description added without --kind gets local.openapi-3.2.r4, the
+/// only 3.2 kind. A refresh, with or without a pull, and a pull keep it. A
+/// refresh to another edition is refused for a 3.2 source, writing
+/// nothing, until --kind names a kind deliberately, while a 3.1 source
+/// moves to the 3.2 kind as it moves to any edition's. --kind cannot name
+/// the retired local.openapi-3.2.r3, and a source stored with it is
+/// refused, writing nothing, until --kind names local.openapi-3.2.r4.
 #[test]
-fn the_record_kind_is_chosen_only_by_its_exact_name() {
-    use openbindings_openapi::{KIND_32, KIND_32_R4};
+fn the_3_2_kind_is_the_default_and_a_retired_source_moves_only_by_name() {
+    use openbindings_openapi::KIND_32;
+    const RETIRED: &str = "local.openapi-3.2.r3";
+    assert_eq!(KIND_32, "local.openapi-3.2.r4");
     let work = Work::new();
     let server = Some("https://api.example.test/v1");
     work.file("v32.json", tasks_value("3.2.0", server).to_string());
     work.file("v31.json", tasks_value("3.1.0", server).to_string());
-    let kind = |doc: &str| written(&work, doc)["sources"]["api"]["kind"].clone();
-    for (doc, named, expected) in [
-        ("plain.obi.json", None, KIND_32),
-        ("records.obi.json", Some(KIND_32_R4), KIND_32_R4),
-    ] {
-        work.run(&["init", doc], 0);
-        let mut add = add_from(doc, "api", "v32.json");
-        add.extend(
-            named
-                .into_iter()
-                .flat_map(|named| ["--kind".to_owned(), named.to_owned()]),
+    let doc = "api.obi.json";
+    let kind = || written(&work, doc)["sources"]["api"]["kind"].clone();
+    let refresh = |from: &str, kind: Option<&str>| {
+        let mut args = add_from(doc, "api", from);
+        args.push("--replace".into());
+        args.extend(
+            kind.into_iter()
+                .flat_map(|kind| ["--kind".to_owned(), kind.to_owned()]),
         );
-        run_owned(&work, &add, 0);
-        assert_eq!(kind(doc), expected);
-        let mut edited = tasks_value("3.2.0", server);
-        edited["info"]["description"] = json!("A change apart from the kind");
-        work.file("v32.json", edited.to_string());
-        for pull in [&[][..], &["--pull"][..]] {
-            let mut refresh = add_from(doc, "api", "v32.json");
-            refresh.push("--replace".into());
-            refresh.extend(pull.iter().map(|option| option.to_string()));
-            let output = run_owned(&work, &refresh, 0);
-            assert!(
-                !notes(&output).contains("kind changed"),
-                "{}",
-                notes(&output)
-            );
-            assert_eq!(kind(doc), expected);
-        }
-        work.run(&["source", "pull", doc, "api"], 0);
-        assert_eq!(kind(doc), expected);
-        work.file("v32.json", tasks_value("3.2.0", server).to_string());
+        args
+    };
+    work.run(&["init", doc], 0);
+    run_owned(&work, &add_from(doc, "api", "v32.json"), 0);
+    assert_eq!(kind(), KIND_32);
+    let mut edited = tasks_value("3.2.0", server);
+    edited["info"]["description"] = json!("A change apart from the kind");
+    work.file("v32.json", edited.to_string());
+    for pull in [&[][..], &["--pull"][..]] {
+        let mut args = refresh("v32.json", None);
+        args.extend(pull.iter().map(|option| option.to_string()));
+        let output = run_owned(&work, &args, 0);
+        assert!(
+            !notes(&output).contains("kind changed"),
+            "{}",
+            notes(&output)
+        );
+        assert_eq!(kind(), KIND_32);
     }
-    let doc = "records.obi.json";
+    work.run(&["source", "pull", doc, "api"], 0);
+    assert_eq!(kind(), KIND_32);
+
     let before = work.read(doc);
-    let mut refresh = add_from(doc, "api", "v31.json");
-    refresh.push("--replace".into());
-    let refused = run_owned(&work, &refresh, 3);
+    let named = run_owned(&work, &refresh("v32.json", Some(RETIRED)), 2);
+    assert!(
+        notes(&named).contains(&format!(
+            "no built-in reader takes descriptions for {RETIRED}"
+        )),
+        "{}",
+        notes(&named)
+    );
+    assert_eq!(work.read(doc), before);
+
+    let refused = run_owned(&work, &refresh("v31.json", None), 3);
     assert!(
         notes(&refused).contains(&format!(
-            "which {KIND_32_R4} does not read, and source api keeps its kind unless --kind names another"
+            "which {KIND_32} does not read, and source api keeps its kind unless --kind names another"
         )) && notes(&refused).contains(&format!(
             "hint: review every binding on source api, then give --kind {KIND_31} to change its kind deliberately"
         )),
@@ -3362,13 +3371,44 @@ fn the_record_kind_is_chosen_only_by_its_exact_name() {
         notes(&refused)
     );
     assert_eq!(work.read(doc), before);
-    refresh.extend(["--kind".into(), KIND_31.into()]);
-    let changed = run_owned(&work, &refresh, 0);
+    let changed = run_owned(&work, &refresh("v31.json", Some(KIND_31)), 0);
     assert!(
-        notes(&changed).contains(&format!("kind changed from {KIND_32_R4} to {KIND_31}")),
+        notes(&changed).contains(&format!("kind changed from {KIND_32} to {KIND_31}")),
         "{}",
         notes(&changed)
     );
+    let moved = run_owned(&work, &refresh("v32.json", None), 0);
+    assert!(
+        notes(&moved).contains(&format!("kind changed from {KIND_31} to {KIND_32}")),
+        "{}",
+        notes(&moved)
+    );
+    assert_eq!(kind(), KIND_32);
+
+    let mut stale = written(&work, doc);
+    stale["sources"]["api"]["kind"] = json!(RETIRED);
+    work.file(doc, stale.to_string());
+    let before = work.read(doc);
+    let refused = run_owned(&work, &refresh("v32.json", None), 3);
+    assert!(
+        notes(&refused).contains(&format!(
+            "source api has kind {RETIRED}, which this ob does not support, and keeps it unless --kind names another; nothing was written"
+        )) && notes(&refused).contains(&format!(
+            "hint: review every binding on source api, then give --kind {KIND_32} --replace to change its kind deliberately"
+        )),
+        "{}",
+        notes(&refused)
+    );
+    assert_eq!(work.read(doc), before);
+    let migrated = run_owned(&work, &refresh("v32.json", Some(KIND_32)), 0);
+    assert!(
+        notes(&migrated).contains(&format!("kind changed from {RETIRED} to {KIND_32}")),
+        "{}",
+        notes(&migrated)
+    );
+    assert_eq!(kind(), KIND_32);
+    work.run(&["source", "pull", doc, "api"], 0);
+    assert_eq!(kind(), KIND_32);
 }
 
 #[test]

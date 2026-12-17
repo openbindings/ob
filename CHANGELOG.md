@@ -16,15 +16,12 @@ and is not kept.
 
 ### Added
 
-- `local.openapi-3.2.r4`, a preview kind chosen only by its exact name, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. Each record's body value is a one-element array. A complete `application/json` array is still one value, and failure mappings still see a non-2xx response's complete representation. `local.openapi-3.2.r3` is unchanged and stays the kind a 3.2 description selects. Refresh, pull and apply keep the kind a source names. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
+- `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. Each record's body value is a one-element array. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
 - OpenAPI 3.2 accepts a single JSON value as the whole query. A supplied
   value, including null, excludes fixed query pairs and query API keys.
   An unusable explicit credential choice requires reselection or refusal.
   Omit an optional value to leave the query available.
-- `local.openapi-3.2.r3` reads complete JSON Lines, NDJSON and JSON text sequences
-  as one ordered array within the response limits. Empty sequences yield
-  `[]`. Invalid records fail the whole response. Delivery stays buffered.
-  Requests can send modeled Link headers and bodies, and a named multipart
+- OpenAPI 3.2 requests can send modeled Link headers and bodies, and a named multipart
   field can contain a URL form or positional `multipart/mixed` parts with
   explicit media types. Deeper nesting and top-level positional requests
   remain unsupported.
@@ -54,7 +51,7 @@ and is not kept.
   ob masks the keys in messages, request reports and failed responses. A result is printed as the service sent it.
 - Validate, pull checks, explicit keeps and invocation flag OpenAPI bindings
   whose input map has no place for a declared input member.
-- Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r3`.
+- Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r4`.
 
 - Invoke reports the evaluator's reason and schema pointer when an invalid
   regular expression leaves a value undefined. Its JSON error includes the
@@ -270,7 +267,7 @@ and is not kept.
 - The OpenAPI previews now interpret typed empty responses by media type.
   Empty text and binary data give `""`. Empty JSON fails decoding even if
   the operation declares no output schema. An empty 3.2 JSON text sequence
-  gives `[]`. A binding can use `"output": "()"` to discard a readable
+  in a 2xx response gives no value. A binding can use `"output": "()"` to discard a readable
   success. The CLI skips the missing-content note for discarded typed values.
 - Form inspection follows supported declared dialects across OpenAPI versions.
   Unsupported interpretations and ambiguous anchors affect the operations
@@ -1086,6 +1083,13 @@ and is not kept.
   of that kind is one this ob does not support; `ob source add <obi> <key>
   --from <description> --replace` adds its description again under the
   kind its edition selects.
+- The preview kind `local.openapi-3.2.r3`, which earlier builds of this
+  working draft selected for OpenAPI 3.2. `local.openapi-3.2.r4` takes its
+  place, with no alias, legacy runtime or way back. A source of the retired
+  kind is one this ob does not support, and a refresh never switches it on
+  its own. Review its bindings, then run `ob source add <obi> <key> --from
+  <description> --kind local.openapi-3.2.r4 --replace` and store its context
+  again. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
 
 ## 0.1.0 — 2026-04-15
 

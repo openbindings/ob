@@ -632,9 +632,8 @@ fn a_message_on_standard_error_is_written_at_once() {
     starts(
         &["kind", "local.openapi-3.1.r4"],
         &[
-            &["hint: did you mean local.openapi-3.1.r3?"],
             &["hint: did you mean local.openapi-3.2.r4?"],
-            &["hint: did you mean local.openapi-3.2.r3?"],
+            &["hint: did you mean local.openapi-3.1.r3?"],
             &["hint: did you mean local.openapi-3.0.r3?"],
         ],
     );

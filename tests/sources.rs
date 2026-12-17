@@ -907,10 +907,9 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     let r = add("openapi");
     assert!(
         r.stderr.ends_with(&format!(
-            "{}hint: did you mean local.openapi-3.2.r3?\n\
+            "{}hint: did you mean local.openapi-3.2.r4?\n\
              hint: did you mean local.openapi-3.1.r3?\n\
-             hint: did you mean local.openapi-3.0.r3?\n\
-             hint: did you mean local.openapi-3.2.r4?\n{registrations}",
+             hint: did you mean local.openapi-3.0.r3?\n{registrations}",
             unestablished("openapi")
         )),
         "{}",

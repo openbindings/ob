@@ -1408,7 +1408,7 @@ fn edition_registry() {
         .map(|row| row["kind"].as_str().unwrap())
         .collect();
     assert!(installed.contains(&KIND31) && installed.contains(&"local.openapi-3.0.r3"));
-    let kind = "local.openapi-3.2.r3";
+    let kind = "local.openapi-3.2.r4";
     assert!(installed.contains(&kind));
     assert!(!installed.contains(&"example.openapi@1"));
     for version in ["3.2.0", "3.2.1"] {
