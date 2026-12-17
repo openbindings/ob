@@ -48,6 +48,12 @@ pub(super) fn invocation_rule<T: 'static>(
         let Ok(Preflight::Refused(refusal)) = api.preflight_details(&request, &control) else {
             return Checked(BindingCheck::Met);
         };
+        // A missing security choice is a per-call requirement, like a credential
+        // challenge. Keep this candidate in the selection. Only the selected
+        // binding sees the actual context and checks the choice before dispatch.
+        if refusal.code() == "security-selection-required" {
+            return Checked(BindingCheck::Met);
+        }
         if let Some(check) = binding_data_check(&refusal) {
             return Checked(check);
         }
@@ -76,6 +82,12 @@ pub(super) fn invocation_rule<T: 'static>(
             request.context = Some(server_context);
             match api.preflight_details(&request, &control) {
                 Ok(Preflight::Ready | Preflight::Challenge(_)) => {
+                    return Checked(BindingCheck::Met);
+                }
+                Ok(Preflight::Refused(reason))
+                    if reason.code() == "security-selection-required" =>
+                {
+                    // The server-only check deliberately omitted the security choice.
                     return Checked(BindingCheck::Met);
                 }
                 Ok(Preflight::Refused(reason))

@@ -5,42 +5,47 @@ reads descriptions nested at most 128 levels deep.
 
 Credentials
 
-ob invoke <obi> <operation> --preflight --no-input shows any challenge.
-Key credentials by origin and then by OpenAPI scheme name. The security
-array names one alternative. A source-wide choice can adapt. After a 401,
-ob may send even a POST again with another stored key and reports the retry.
-ob keeps a security choice from --operation or --context and refuses it if
-the operation does not offer it. If the service rejects the chosen credentials,
-ob asks again at a terminal if it can ask for those credentials alone.
-Otherwise it returns the challenge.
+ob invoke <obi> <operation> --preflight --no-input shows any challenge. Key
+credentials by origin, then by OpenAPI scheme name. The security array names
+one alternative. A source-wide choice can adapt. After a 401, ob may resend
+even a POST with another stored key and reports it. ob keeps a security choice
+from --operation or --context and refuses it if the operation does not offer
+it. If the service rejects the chosen credentials, ob asks again at a terminal
+if it can ask for those credentials alone. Otherwise it returns the challenge.
+
+In OpenAPI 3.2, if a scheme the operation offers needs a resource ob lacks,
+supply it or set security to the exact keys of a fully resolved alternative
+with unambiguous scopes or roles. While the resource is missing, credentials
+alone never elect an alternative, and a 401 never switches the selected one.
+An empty set selects only a declared anonymous alternative. Fully described
+services work as above. An administrator can store a security or server
+choice for one operation. Credentials stay in the source context, keyed by
+origin. For this example, place {"security":["bearerAuth"]} in choice.json.
+  ob context set tasks.obi.json httpApi --operation listTasks @choice.json
+Callers run plain ob invoke tasks.obi.json listTasks. See 'ob help invoking'.
 
 Bearer tokens, including OAuth 2.0 and OpenID Connect access tokens, travel
 over plain HTTP only to loopback hosts (localhost, 127.0.0.0/8 and ::1).
-API keys and Basic credentials can go over plain HTTP to any host.
-Browser sign-in requests declared scopes. ob never checks a token's scopes.
-Only Bearer (any case) or an omitted token_type is accepted. ob keeps a refresh
-token only from an HTTPS token endpoint. Plain HTTP keeps
-none, even on loopback. If the service rejects the access token, ob renews it
-once at the original endpoint and retries the call. Local removal leaves the
-provider's grant in effect.
+API keys and Basic credentials can go over plain HTTP to any host. Browser
+sign-in requests declared scopes. ob never checks a token's scopes. Only Bearer
+(any case) or an omitted token_type is accepted. ob keeps a refresh token only
+from an HTTPS token endpoint. Plain HTTP keeps none, even on loopback. If the
+service rejects the access token, ob renews it once at the original endpoint
+and retries the call. Local removal leaves the provider's grant in effect.
 
 After successful browser sign-in, ob remembers the public OAuth client ID
 under oauth-client-ids in its per-user config, beside delegate registrations.
 OB_CONFIG_DIR sets the config directory. ob offers the ID on the next sign-in
 for the exact authorization endpoint and the same token server origin.
-Press Enter to accept it or type another ID. ob context remove leaves these
-client IDs in place.
+Press Enter to accept it or type another. ob context remove leaves these IDs.
 
 For bearerAuth at https://api.example.com, replace example-token below:
-
   {"security":["bearerAuth"],"credentials":{
     "https://api.example.com":{"bearerAuth":"example-token"}}}
-
-Use ob context set <obi> <source> @FILE to store the object. To use it
-for one call, pass --context @FILE to ob invoke. When the record matches
-its source entry, ob context list shows the OpenAPI scheme names, server
-and variable values. Server URLs omit userinfo, query and fragment.
-Credential values are always masked.
+Store it with ob context set <obi> <source> @FILE, or pass --context @FILE
+to ob invoke for one call. When the record matches its source entry, ob
+context list shows the OpenAPI scheme names, server and variable values. Server
+URLs omit userinfo, query and fragment. Credential values are always masked.
 
 Server choice
 
@@ -53,9 +58,6 @@ To see the top-level servers (paths and operations can declare their own):
 Set server.baseUrl alone to replace the whole server URL, even an unusable
 one. Give an absolute http or https URL without userinfo, query or fragment.
 
-Use ob context set --operation to store a server or security choice for one
-operation. Store credentials in the source object. See 'ob help invoking'.
-
 Requests
 
 Pull keeps dots in keys taken from an operationId, such as book.read.
@@ -67,7 +69,6 @@ value. A binding can take path, query, header, cookie and body from input,
 plus querystring in 3.2, or map other input members to those parts.
 
 Pull maps a declared request body to the input member payload. For example,
-
   ob invoke tasks.obi.json createTask \
     --input '{"payload":{"title":"Plan the release"}}'
 
@@ -97,13 +98,12 @@ Pull leaves responseMedia unset if every possible success has the same
 schema and is read the same way, counting default if it covers an unlisted
 2xx. If the only possible success offers JPEG and PNG, both can yield Base64.
 
-An authored responseMedia can be broader than a declared type. The
-declaration must cover its type and subtype, and parameters present in
-both must agree. For example, application/json can match a declaration of
-application/json; profile=v1. Pull proposes an output change if broadening
-the selector admits a different schema. If only the received parameters
-differ, the error suggests a selector that keeps the constraints the
-response met.
+An authored responseMedia can be broader than a declared type. The declaration
+must cover its type and subtype, and parameters present in both must agree.
+For example, application/json can match a declaration of application/json;
+profile=v1. Pull proposes an output change if broadening the selector admits
+a different schema. If only the received parameters differ, the error suggests
+a selector that keeps the constraints the response met.
 
 By default, a 2xx response supplies its content as output. The binding's
 failure member can accept other statuses. A 401 can lead to a challenge
